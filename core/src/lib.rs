@@ -1805,8 +1805,10 @@ fn answer_where(s: &Session, mac: &str) -> String {
 }
 
 /// What a Send to suggestion row says sending to `s` does (the Mac's route.ts `suggestionWords`):
-/// resumed on its Mac when not running, queued while working or stuck mid-turn, sent as a message
-/// from another session in the Claude app, else its next message.
+/// resumed on its Mac when not running (the phone always asks its Mac to resume it, rather than
+/// opening a local terminal or app), queued while working or stuck mid-turn (using `!left_running()`
+/// as `turn_running` does, so a stalled session waiting on background work isn't called stuck), sent
+/// as a message from another session in the Claude app, else its next message.
 fn send_why(s: &Session, status: Status) -> String {
     if !s.live {
         "It isn\u{2019}t running: its Mac resumes it with this prompt."

@@ -106,16 +106,12 @@ pub struct ProjectGroup {
     pub worktrees: Vec<WorktreeGroup>,
 }
 
-fn is_open(p: &PrRow) -> bool {
-    !matches!(p.state.as_str(), "merged" | "closed")
-}
-
 /// GitHub would merge it now: open, not a draft, no conflicts, its checks passed and none running,
 /// and not resting only on approvals of an earlier commit (`PrRow::stale`), which Codealong holds
 /// out of Ready to merge though GitHub counts them (prStatus.ts `prReady`). Only GitHub can say so:
 /// approved with passing checks can still conflict with its base.
 fn pr_ready(p: &PrRow) -> bool {
-    is_open(p) && p.state != "draft" && p.merge == "clean" && p.failing == 0 && p.pending == 0 && p.stale.is_none()
+    p.open && p.state != "draft" && p.merge == "clean" && p.failing == 0 && p.pending == 0 && p.stale.is_none()
 }
 
 /// What a PR needs of you, if it's your move (PrsView.tsx `prMove`): your review, asked for and
@@ -123,7 +119,7 @@ fn pr_ready(p: &PrRow) -> bool {
 /// or work, but not while an agent of yours is at work on it (`PrRow::agent_work`), which that
 /// waits on.
 fn your_move(p: &PrRow) -> Option<PrGroup> {
-    if !is_open(p) {
+    if !p.open {
         return None;
     }
     if p.waits {
@@ -143,7 +139,7 @@ fn your_move(p: &PrRow) -> Option<PrGroup> {
 
 /// Your review is asked for and put off until a time still to come.
 fn review_snoozed(p: &PrRow) -> bool {
-    p.review_requested && p.snoozed_until.is_some() && is_open(p)
+    p.review_requested && p.snoozed_until.is_some() && p.open
 }
 
 /// It's listed under `tab`.
@@ -188,7 +184,7 @@ pub(crate) fn pr_sections(prs: &[PrRow], project: &str, tab: PrTab, now: i64) ->
             G::Pinned
         } else if !in_tab(p, tab) {
             continue;
-        } else if !is_open(p) {
+        } else if !p.open {
             if now - p.updated_at > DONE_MS {
                 continue;
             }
@@ -437,6 +433,7 @@ mod tests {
         let mut p = pr_row(&format!("O/app#{number}"), "T", false);
         p.number = number;
         p.state = state.into();
+        p.open = !matches!(state, "merged" | "closed");
         p.updated_at = updated_at;
         p
     }

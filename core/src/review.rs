@@ -33,10 +33,6 @@ pub struct ReviewBox {
     pub approved: bool,
 }
 
-fn is_open(state: &str) -> bool {
-    !matches!(state, "merged" | "closed")
-}
-
 /// "4 comments".
 fn comments(n: u64) -> String {
     format!("{n} {}", if n == 1 { "comment" } else { "comments" })
@@ -61,7 +57,7 @@ fn asked(pr: &PrRow) -> Option<Asked<'_>> {
     if let Some(approves) = pr.agent.as_ref().filter(|a| a.kind == crate::quick::PrAgentKind::Approves).and_then(|a| a.approves.as_deref()) {
         return Some(Asked::SignOff(approves));
     }
-    (pr.review_requested && is_open(&pr.state) && pr.state != "draft").then_some(Asked::Again)
+    (pr.review_requested && pr.open && pr.state != "draft").then_some(Asked::Again)
 }
 
 /// Your standing review among `reviews`, in words. Where `pr` asks for your review again, that
@@ -108,7 +104,7 @@ fn yours(pr: &PrRow, reviews: &[PrReview]) -> Option<String> {
 /// The box for `pr`, with your draft review of it and its reviews as its page read them.
 #[uniffi::export]
 pub fn review_box(pr: PrRow, draft: Option<PrDraft>, reviews: Vec<PrReview>) -> ReviewBox {
-    let open = is_open(&pr.state);
+    let open = pr.open;
     let reviewable = open && !pr.opened_by_its_mac;
     let hint = if draft.is_some() {
         "Your words, before your draft review’s (optional)".to_string()
@@ -175,6 +171,7 @@ mod tests {
         let mut p = pr_row("o/r#7", "T", false);
         p.number = 7;
         p.state = state.into();
+        p.open = !matches!(state, "merged" | "closed");
         p.mine = mine;
         p.opened_by_its_mac = mine;
         p
@@ -310,7 +307,7 @@ mod tests {
         assert!(!approved(&|p| p.stale = Some("me approved 1a2b3c4, before the latest commits".into()), mine()));
         // A PR that takes only a comment has no Approve to step back.
         assert!(!approved(&|p| p.opened_by_its_mac = true, mine()));
-        assert!(!approved(&|p| p.state = "merged".into(), mine()));
+        assert!(!approved(&|p| { p.state = "merged".into(); p.open = false; }, mine()));
     }
 
     #[test]
