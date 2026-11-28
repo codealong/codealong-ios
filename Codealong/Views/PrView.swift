@@ -466,7 +466,7 @@ private struct PrHeader: View {
                 Spacer(minLength: 0)
                 mergeButton.fixedSize()
             }
-            if let words = mergeWords {
+            if let words = pr.mergeWords {
                 Text(words).font(.caption).foregroundStyle(.secondary)
             }
             if !pr.labels.isEmpty {
@@ -510,34 +510,16 @@ private struct PrHeader: View {
     @ViewBuilder
     private var mergeButton: some View {
         let button = Button(action: merge) {
-            Label(open ? "Merge…" : "Branch…", systemImage: "arrow.triangle.merge")
+            Label(pr.open ? "Merge…" : "Branch…", systemImage: "arrow.triangle.merge")
                 .font(.subheadline.weight(.medium))
         }
         .controlSize(.small)
         .buttonBorderShape(.capsule)
         .disabled(!canMerge)
-        if open && (pr.merge == "clean" || pr.merge == "unstable") {
+        if pr.mergeProminent {
             button.buttonStyle(.borderedProminent)
         } else {
             button.buttonStyle(.bordered)
-        }
-    }
-
-    private var open: Bool { ["open", "draft", "approved", "changes"].contains(pr.state) }
-
-    /// Whether it can merge, as the board reads it, for an open PR. Resting only on approvals of
-    /// an earlier commit, it isn't called ready (the core's `pr_ready`): its stale line says why
-    /// GitHub would merge it all the same.
-    private var mergeWords: String? {
-        guard open else { return nil }
-        if pr.stale != nil, pr.merge == "clean" || pr.merge == "unstable" { return nil }
-        switch pr.merge {
-        case "clean": return "Ready to merge"
-        case "conflicts": return "Conflicts with \(pr.base ?? "its base")"
-        case "behind": return "Behind \(pr.base ?? "its base")"
-        case "blocked": return "Merging is blocked"
-        case "unstable": return "Ready to merge, with checks the repo doesn’t require not passing"
-        default: return nil
         }
     }
 }

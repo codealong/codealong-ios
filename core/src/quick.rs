@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use codealong_peer::api;
 use codealong_peer::feed::{remote_key, split_remote};
-use codealong_peer::model::PrState;
+use codealong_peer::model::{Merge, PrState};
 
 use crate::{all_rows, all_worktrees, inbox_order, new_work_in, now_ms, Core, CoreError, Feeds, InboxSection, SessionRow, Status, Worktree};
 
@@ -88,12 +88,22 @@ pub struct PrRow {
     pub url: String,
     /// `draft`, `open`, `approved`, `changes`, `merged` or `closed`.
     pub state: String,
+    /// Open (not merged or closed), as `PrState::is_open` reads it: what the Merge button names
+    /// itself by ("Merge…" vs "Branch…").
+    pub open: bool,
     pub failing: u32,
     /// Checks still running.
     pub pending: u32,
     pub passed: u32,
     /// `clean`, `conflicts`, `behind`, `blocked`, `unstable` or `unknown`.
     pub merge: String,
+    /// Whether the Merge button is prominent: open and mergeable now (`Merge::Clean` or
+    /// `Merge::Unstable`).
+    pub merge_prominent: bool,
+    /// Whether an open PR can merge, in words, shown under its state and checks (`pr_merge_words`).
+    /// Resting only on approvals of an earlier commit (`stale`), it isn't called ready (lists.rs
+    /// `pr_ready`): its stale line says why GitHub would merge it all the same.
+    pub merge_words: Option<String>,
     /// Its repo's name.
     pub repo: String,
     pub branch: Option<String>,
@@ -301,6 +311,33 @@ pub(crate) fn pr_mark(pr: &PrRow) -> PrMark {
         _ if pr.waits => PrMark::Waits,
         _ if pr.failing > 0 => PrMark::Failing,
         _ => PrMark::Open,
+    }
+}
+
+/// Whether a PR's Merge button is prominent: open and mergeable now (`Merge::Clean` or
+/// `Merge::Unstable`).
+fn pr_merge_prominent(state: PrState, merge: Merge) -> bool {
+    state.is_open() && matches!(merge, Merge::Clean | Merge::Unstable)
+}
+
+/// Whether an open PR can merge, as the board reads it, in words for its page header. Resting only
+/// on approvals of an earlier commit (`stale`), it isn't called ready (lists.rs `pr_ready`): its
+/// stale line says why GitHub would merge it all the same.
+fn pr_merge_words(state: PrState, merge: Merge, base: Option<&str>, stale: bool) -> Option<String> {
+    if !state.is_open() {
+        return None;
+    }
+    if stale && matches!(merge, Merge::Clean | Merge::Unstable) {
+        return None;
+    }
+    let base = base.unwrap_or("its base");
+    match merge {
+        Merge::Clean => Some("Ready to merge".into()),
+        Merge::Conflicts => Some(format!("Conflicts with {base}")),
+        Merge::Behind => Some(format!("Behind {base}")),
+        Merge::Blocked => Some("Merging is blocked".into()),
+        Merge::Unstable => Some("Ready to merge, with checks the repo doesn\u{2019}t require not passing".into()),
+        Merge::Unknown => None,
     }
 }
 
@@ -944,6 +981,8 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                     reviewed.insert(out.len());
                 }
             }
+            // A PR card doesn't carry it: its worktree's PR on the same Mac does.
+            let stale = stale_words(p.state, replica.lanes.iter().filter_map(|l| l.pr.as_ref()).find(|w| !w.url.is_empty() && w.url == p.url).and_then(|w| w.stale_approval.as_ref()));
             out.push(PrRow {
                 key,
                 device: d.key.clone(),
@@ -953,10 +992,13 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 title: p.title.clone(),
                 url: p.url.clone(),
                 state: state_word(p.state).into(),
+                open: p.state.is_open(),
                 failing: p.checks.failed,
                 pending: p.checks.pending,
                 passed: p.checks.passed,
                 merge: merge_word(p.merge).into(),
+                merge_prominent: pr_merge_prominent(p.state, p.merge),
+                merge_words: pr_merge_words(p.state, p.merge, p.base.as_deref(), stale.is_some()),
                 repo: p.repo.rsplit('/').next().unwrap_or(&p.repo).to_string(),
                 branch: Some(p.head.clone()),
                 base: p.base.clone(),
@@ -979,8 +1021,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 sessions,
                 primary: primary_of(p, d),
                 labels: p.labels.iter().map(PrLabelRow::of).collect(),
-                // A PR card doesn't carry it: its worktree's PR on the same Mac does.
-                stale: stale_words(p.state, replica.lanes.iter().filter_map(|l| l.pr.as_ref()).find(|w| !w.url.is_empty() && w.url == p.url).and_then(|w| w.stale_approval.as_ref())),
+                stale,
                 agent_review: p.auto_review.as_ref().map(agent_review_line),
                 turn: if ours { turn(p) } else { None },
                 // Your sign-off, as whose move it is, is asked of the account a Mac is signed in as.
@@ -1019,6 +1060,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
             if l.sessions.iter().any(works_on_pr) {
                 at_work.insert(out.len());
             }
+            let stale = stale_words(pr.state, pr.stale_approval.as_ref());
             out.push(PrRow {
                 key,
                 device: d.key.clone(),
@@ -1028,10 +1070,13 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 title: pr.title.clone(),
                 url: pr.url.clone(),
                 state: state_word(pr.state).into(),
+                open: pr.state.is_open(),
                 failing: pr.checks.failed,
                 pending: pr.checks.pending,
                 passed: pr.checks.passed,
                 merge: merge_word(pr.merge).into(),
+                merge_prominent: pr_merge_prominent(pr.state, pr.merge),
+                merge_words: pr_merge_words(pr.state, pr.merge, None, stale.is_some()),
                 repo: l.repo.clone(),
                 branch: l.branch.clone(),
                 base: None,
@@ -1053,7 +1098,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 sessions,
                 primary: None,
                 labels: Vec::new(),
-                stale: stale_words(pr.state, pr.stale_approval.as_ref()),
+                stale,
                 agent_review: None,
                 turn: None,
                 agent: None,
@@ -1511,10 +1556,13 @@ pub(crate) mod tests {
             title: title.into(),
             url: String::new(),
             state: "open".into(),
+            open: true,
             failing: 0,
             pending: 0,
             passed: 0,
             merge: "clean".into(),
+            merge_prominent: true,
+            merge_words: Some("Ready to merge".into()),
             repo: "app".into(),
             branch: None,
             base: None,
@@ -1578,6 +1626,94 @@ pub(crate) mod tests {
         assert_eq!(with(&|p| p.passed = 3).0, K::ChecksPassed);
         // Your review asked of you marks it, over its checks.
         assert_eq!(with(&|p| { p.waits = true; p.failing = 1 }).2, PrMark::Waits);
+    }
+
+    #[test]
+    fn a_prs_merge_rules_follow_its_state_and_merge_status() {
+        // Open states, vs merged/closed.
+        for state in [PrState::Open, PrState::Draft, PrState::Approved, PrState::Changes] {
+            assert!(state.is_open(), "{state:?}");
+            assert!(pr_merge_prominent(state, Merge::Clean), "{state:?}");
+            assert!(pr_merge_prominent(state, Merge::Unstable), "{state:?}");
+            assert!(!pr_merge_prominent(state, Merge::Blocked), "{state:?}");
+            assert!(!pr_merge_prominent(state, Merge::Conflicts), "{state:?}");
+            assert!(!pr_merge_prominent(state, Merge::Behind), "{state:?}");
+            assert!(!pr_merge_prominent(state, Merge::Unknown), "{state:?}");
+        }
+        for state in [PrState::Merged, PrState::Closed] {
+            assert!(!state.is_open(), "{state:?}");
+            assert!(!pr_merge_prominent(state, Merge::Clean), "{state:?}");
+            assert!(!pr_merge_prominent(state, Merge::Unstable), "{state:?}");
+            assert_eq!(pr_merge_words(state, Merge::Clean, Some("main"), false), None);
+            assert_eq!(pr_merge_words(state, Merge::Conflicts, Some("main"), false), None);
+        }
+        // Merge words for every Merge variant on an open PR.
+        assert_eq!(pr_merge_words(PrState::Open, Merge::Clean, Some("main"), false).as_deref(), Some("Ready to merge"));
+        assert_eq!(pr_merge_words(PrState::Open, Merge::Conflicts, Some("main"), false).as_deref(), Some("Conflicts with main"));
+        assert_eq!(pr_merge_words(PrState::Open, Merge::Conflicts, None, false).as_deref(), Some("Conflicts with its base"));
+        assert_eq!(pr_merge_words(PrState::Open, Merge::Behind, Some("main"), false).as_deref(), Some("Behind main"));
+        assert_eq!(pr_merge_words(PrState::Open, Merge::Behind, None, false).as_deref(), Some("Behind its base"));
+        assert_eq!(pr_merge_words(PrState::Open, Merge::Blocked, Some("main"), false).as_deref(), Some("Merging is blocked"));
+        assert_eq!(
+            pr_merge_words(PrState::Open, Merge::Unstable, Some("main"), false).as_deref(),
+            Some("Ready to merge, with checks the repo doesn\u{2019}t require not passing")
+        );
+        assert_eq!(pr_merge_words(PrState::Open, Merge::Unknown, Some("main"), false), None);
+        // Resting only on approvals of an earlier commit suppresses Ready to merge words, while
+        // keeping conflicts/behind/blocked and a prominent Merge button.
+        assert_eq!(pr_merge_words(PrState::Approved, Merge::Clean, Some("main"), true), None);
+        assert_eq!(pr_merge_words(PrState::Approved, Merge::Unstable, Some("main"), true), None);
+        assert!(pr_merge_prominent(PrState::Approved, Merge::Clean));
+        assert!(pr_merge_prominent(PrState::Approved, Merge::Unstable));
+        assert_eq!(pr_merge_words(PrState::Approved, Merge::Conflicts, Some("main"), true).as_deref(), Some("Conflicts with main"));
+        assert_eq!(pr_merge_words(PrState::Approved, Merge::Behind, Some("main"), true).as_deref(), Some("Behind main"));
+        assert_eq!(pr_merge_words(PrState::Approved, Merge::Blocked, Some("main"), true).as_deref(), Some("Merging is blocked"));
+        // Through all_prs, both PR cards and worktree PRs carry the computed fields.
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::{Lane, Pr, StaleApproval};
+        let mac = Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
+        let mut stale_lane = Lane::new("/r/a", "App", "app");
+        stale_lane.repo_slug = Some("o/app".into());
+        stale_lane.pr = Some(Pr {
+            number: 7,
+            title: "Stale".into(),
+            url: "https://github.com/o/app/pull/7".into(),
+            state: PrState::Approved,
+            merge: Merge::Clean,
+            stale_approval: Some(StaleApproval { by: vec!["ana".into()], commit: "1a2b3c4d".into() }),
+            checks: Default::default(),
+            updated_at: 1,
+            merged_at: None,
+            closed_at: None,
+        });
+        let mut wt_lane = Lane::new("/r/b", "App", "app");
+        wt_lane.repo_slug = Some("o/app".into());
+        wt_lane.pr = Some(Pr {
+            number: 8,
+            title: "Behind".into(),
+            url: "https://github.com/o/app/pull/8".into(),
+            state: PrState::Open,
+            merge: Merge::Behind,
+            stale_approval: None,
+            checks: Default::default(),
+            updated_at: 2,
+            merged_at: None,
+            closed_at: None,
+        });
+        let replica = Replica {
+            lanes: vec![stale_lane, wt_lane],
+            prs: vec![
+                card_with(serde_json::json!({"key": "o/app#7", "number": 7, "url": "https://github.com/o/app/pull/7", "state": "approved", "merge": "clean", "base": "main"})),
+                card_with(serde_json::json!({"key": "o/app#9", "number": 9, "url": "https://github.com/o/app/pull/9", "state": "merged", "merge": "clean", "base": "main"})),
+            ],
+            ..Replica::default()
+        };
+        let prs = all_prs(&[(mac, &replica)], &crate::github::You::default());
+        let by = |n: u64| prs.iter().find(|p| p.number == n).unwrap();
+        assert_eq!((by(7).open, by(7).merge_prominent, by(7).merge_words.as_deref()), (true, true, None));
+        assert_eq!((by(8).open, by(8).merge_prominent, by(8).merge_words.as_deref()), (true, false, Some("Behind its base")));
+        assert_eq!((by(9).open, by(9).merge_prominent, by(9).merge_words.as_deref()), (false, false, None));
     }
 
     #[test]
