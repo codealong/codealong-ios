@@ -418,14 +418,7 @@ struct SuggestionRow: View {
                     ? ("arrow.up.forward", "Answer “\(x.title)”", "\(age)It’s waiting on you, so it opens and you answer there.", place)
                     : ("arrow.up.forward", "Open “\(x.title)”", age + (x.detail.map { String(Clock.text($0, now: .now).characters) } ?? ""), place)
             }
-            let why = !x.live
-                ? "It isn’t running: its Mac resumes it with this prompt."
-                : x.status == .working
-                    ? "It’s working, so this waits for its turn to end."
-                    : x.inApp && x.harness == "Claude Code"
-                        ? "It gets this as a message from another session, in the Claude app."
-                        : "It gets this as its next message."
-            return ("paperplane", "Send to “\(x.title)”", age + why, place)
+            return ("paperplane", "Send to “\(x.title)”", age + x.sendWhy, place)
         }
         guard let w = suggestion.worktree else { return ("plus", "Start a new session", "", "") }
         if w.chat {

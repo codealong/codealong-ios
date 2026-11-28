@@ -1390,6 +1390,7 @@ pub(crate) mod tests {
             live: true,
             in_app: false,
             answer_where: String::new(),
+            send_why: String::new(),
             asks: false,
             pr: None,
             worktree_pr: None,

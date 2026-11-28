@@ -248,6 +248,9 @@ pub struct SessionRow {
     /// Pro", in the app it's in, or "Answer on MacBook Pro" where its Mac doesn't say what it runs
     /// in or Codealong runs it.
     pub answer_where: String,
+    /// What a Send to suggestion row says sending to it does (the Mac's route.ts
+    /// `suggestionWords`).
+    pub send_why: String,
     /// Its reply asks you something, so what's typed next is its answer.
     pub asks: bool,
     /// Its worktree's PR, as "#12 Title", for the quick search to find it by.
@@ -1801,6 +1804,24 @@ fn answer_where(s: &Session, mac: &str) -> String {
     }
 }
 
+/// What a Send to suggestion row says sending to `s` does (the Mac's route.ts `suggestionWords`):
+/// resumed on its Mac when not running, queued while working or stuck mid-turn, sent as a message
+/// from another session in the Claude app, else its next message.
+fn send_why(s: &Session, status: Status) -> String {
+    if !s.live {
+        "It isn\u{2019}t running: its Mac resumes it with this prompt."
+    } else if status == Status::Working {
+        "It\u{2019}s working, so this waits for its turn to end."
+    } else if s.stalled_since.is_some() && !s.left_running() {
+        "It looks stuck, so this waits for the step it\u{2019}s stuck on to end."
+    } else if s.harness == Harness::Claude && s.surface == codealong_peer::model::Surface::App {
+        "It gets this as a message from another session, in the Claude app."
+    } else {
+        "It gets this as its next message."
+    }
+    .to_string()
+}
+
 /// Every session on the linked Macs once, archived ones left out, in the projects the Macs line
 /// up; unsorted.
 pub(crate) fn all_rows(feeds: &Feeds) -> Vec<SessionRow> {
@@ -1879,6 +1900,7 @@ pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
                 live: s.live,
                 in_app: s.surface == codealong_peer::model::Surface::App,
                 answer_where: answer_where(s, &d.name),
+                send_why: send_why(s, status),
                 asks: s.asks,
                 pr: lane.pr.as_ref().map(|p| format!("#{} {}", p.number, p.title)),
                 // Keyed as the PRs listed key a worktree's (quick.rs `all_prs`), so its page is found.
@@ -3770,6 +3792,45 @@ mod tests {
     }
 
     #[test]
+    fn a_send_to_row_says_how_the_prompt_reaches_the_session() {
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::{Lane, Surface};
+        let live = Session { live: true, ..Session::new(Harness::Claude, "claude", "a") };
+        assert_eq!(send_why(&Session { live: false, ..live.clone() }, Status::Stopped), "It isn\u{2019}t running: its Mac resumes it with this prompt.");
+        assert_eq!(send_why(&Session { live: false, surface: Surface::App, ..live.clone() }, Status::Idle), "It isn\u{2019}t running: its Mac resumes it with this prompt.");
+        assert_eq!(send_why(&live, Status::Working), "It\u{2019}s working, so this waits for its turn to end.");
+        // Stuck mid-turn (not only waiting on what an ended turn left running in the background).
+        assert_eq!(send_why(&Session { stalled_since: Some(5), ..live.clone() }, Status::Idle), "It looks stuck, so this waits for the step it\u{2019}s stuck on to end.");
+        assert_eq!(
+            send_why(&Session { stalled_since: Some(5), background: Some("sleep 9".into()), ..live.clone() }, Status::Idle),
+            "It gets this as its next message."
+        );
+        // Live in the Claude app vs Codex app vs CLI.
+        assert_eq!(
+            send_why(&Session { surface: Surface::App, ..live.clone() }, Status::Idle),
+            "It gets this as a message from another session, in the Claude app."
+        );
+        assert_eq!(
+            send_why(&Session { harness: Harness::Codex, surface: Surface::App, ..live.clone() }, Status::Idle),
+            "It gets this as its next message."
+        );
+        assert_eq!(send_why(&live, Status::Idle), "It gets this as its next message.");
+        // Carried onto SessionRow by all_rows.
+        let mac = Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
+        let mut lane = Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![
+            Session { surface: Surface::App, ..live.clone() },
+            Session { key: "codex:codex:b".into(), id: "b".into(), harness: Harness::Codex, surface: Surface::App, ..live },
+        ];
+        let replica = Replica { lanes: vec![lane], ..Replica::default() };
+        let rows = all_rows(&[(mac, &replica)]);
+        let by = |id: &str| rows.iter().find(|r| r.id == id).unwrap().send_why.as_str();
+        assert_eq!(by("a"), "It gets this as a message from another session, in the Claude app.");
+        assert_eq!(by("b"), "It gets this as its next message.");
+    }
+
+    #[test]
     fn a_session_pinned_in_a_worktree_in_no_project_stays_listed() {
         use codealong_peer::client::Device;
         use codealong_peer::feed::Replica;
@@ -5501,6 +5562,7 @@ mod order_tests {
             live: true,
             in_app: false,
             answer_where: String::new(),
+            send_why: String::new(),
             asks: false,
             pr: None,
             worktree_pr: None,
