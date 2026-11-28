@@ -269,7 +269,7 @@ pub(crate) fn pr_standing(pr: &PrRow) -> PrStanding {
     }
     // Where the agent stands says more still, a draft's too, as the Mac's pill leads with it.
     if let Some(a) = &pr.agent {
-        return said(if a.kind == "approves" { K::AgentApproves } else { K::AgentReviewing }, &a.words);
+        return said(if a.kind == PrAgentKind::Approves { K::AgentApproves } else { K::AgentReviewing }, &a.words);
     }
     if pr.state == "draft" {
         return said(K::Draft, "Draft");
@@ -543,6 +543,17 @@ fn turn_line(t: &codealong_peer::pr::Turn) -> Option<PrTurn> {
     Some(PrTurn { kind: kind.into(), words: words.into(), yours, says })
 }
 
+/// Where Codealong's agent stands on a PR that waits on your review (`PrAgent::kind`).
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrAgentKind {
+    /// Approves the commit the PR's at, waiting on your sign-off.
+    Approves,
+    /// Approved an earlier commit and reviews the commits pushed since.
+    Rereviewing,
+    /// Reviewing it before it waits on your review.
+    Reviewing,
+}
+
 /// Where Codealong's agent stands on a PR that waits on your review, as the Mac's pill says it ahead
 /// of whose move it is (prStatus.ts `agentPill`): approving the commit it's at, so it's yours to
 /// sign off; re-reviewing the commits pushed after one it approved; or reviewing it. It says more
@@ -550,9 +561,8 @@ fn turn_line(t: &codealong_peer::pr::Turn) -> Option<PrTurn> {
 /// you approve.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct PrAgent {
-    /// `approves`, `re-reviewing` or `reviewing`, for its icon and color: the Mac draws the first
-    /// green, as an approval, and the others grey.
-    pub kind: String,
+    /// For its icon and color: the Mac draws `Approves` green, as an approval, and the others grey.
+    pub kind: PrAgentKind,
     /// The pill's words: "Agent approves".
     pub words: String,
     /// What it means, in a sentence: what the Mac's pill says when you hover it.
@@ -574,11 +584,11 @@ fn agent_pill(p: &codealong_peer::pr::PrCard) -> Option<PrAgent> {
     // that's the round that approved it.
     let of_the_pr = |commit: &str| p.shared_review.as_ref().and_then(|s| s.round.as_ref()).is_some_and(|r| r.head == commit);
     let short = |commit: &str| commit.get(..7).unwrap_or(commit).to_string();
-    let pill = |kind: &str, words: &str, says: String, approves: Option<String>| Some(PrAgent { kind: kind.into(), words: words.into(), says, approves });
+    let pill = |kind: PrAgentKind, words: &str, says: String, approves: Option<String>| Some(PrAgent { kind, words: words.into(), says, approves });
     match a.approves.as_deref() {
-        Some(c) if !a.holds && p.review_requested && of_the_pr(c) => pill("approves", "Agent approves", format!("Codealong\u{2019}s agent approves {}: it waits on your sign-off", short(c)), Some(short(c))),
-        Some(c) if a.holds && p.review_requested && !of_the_pr(c) => pill("re-reviewing", "Agent re-reviewing", format!("Codealong\u{2019}s agent approved {} and reviews the commits since: it waits on your sign-off once the agent approves them", short(c)), Some(short(c))),
-        _ if a.holds => pill("reviewing", "Agent reviewing", "Codealong\u{2019}s agent is reviewing it: it waits on your review once that\u{2019}s done".into(), None),
+        Some(c) if !a.holds && p.review_requested && of_the_pr(c) => pill(PrAgentKind::Approves, "Agent approves", format!("Codealong\u{2019}s agent approves {}: it waits on your sign-off", short(c)), Some(short(c))),
+        Some(c) if a.holds && p.review_requested && !of_the_pr(c) => pill(PrAgentKind::Rereviewing, "Agent re-reviewing", format!("Codealong\u{2019}s agent approved {} and reviews the commits since: it waits on your sign-off once the agent approves them", short(c)), Some(short(c))),
+        _ if a.holds => pill(PrAgentKind::Reviewing, "Agent reviewing", "Codealong\u{2019}s agent is reviewing it: it waits on your review once that\u{2019}s done".into(), None),
         _ => None,
     }
 }
@@ -1611,9 +1621,10 @@ pub(crate) mod tests {
         // A failing check comes before anything else that's open.
         assert_eq!(with(&|p| { p.failing = 2; p.state = "approved".into() }), (K::Failing, "2 checks failing".into(), PrMark::Failing));
         assert_eq!(with(&|p| p.failing = 1).1, "1 check failing");
-        let agent = PrAgent { kind: "approves".into(), words: "Agent approves".into(), says: String::new(), approves: None };
+        let agent = PrAgent { kind: PrAgentKind::Approves, words: "Agent approves".into(), says: String::new(), approves: None };
         assert_eq!(with(&|p| { p.agent = Some(agent.clone()); p.state = "draft".into() }), (K::AgentApproves, "Agent approves".into(), PrMark::Draft));
-        assert_eq!(with(&|p| p.agent = Some(PrAgent { kind: "reviewing".into(), words: "Agent reviewing".into(), ..agent.clone() })).0, K::AgentReviewing);
+        assert_eq!(with(&|p| p.agent = Some(PrAgent { kind: PrAgentKind::Rereviewing, words: "Agent re-reviewing".into(), ..agent.clone() })).0, K::AgentReviewing);
+        assert_eq!(with(&|p| p.agent = Some(PrAgent { kind: PrAgentKind::Reviewing, words: "Agent reviewing".into(), ..agent.clone() })).0, K::AgentReviewing);
         assert_eq!(with(&|p| p.state = "draft".into()), (K::Draft, "Draft".into(), PrMark::Draft));
         let turn = PrTurn { kind: "reply-needed".into(), words: "Reply needed".into(), yours: true, says: String::new() };
         assert_eq!(with(&|p| { p.turn = Some(turn.clone()); p.state = "changes".into() }).0, K::Turn { turn: "reply-needed".into(), yours: true });
@@ -1797,19 +1808,19 @@ pub(crate) mod tests {
         // changes it asked for in your name before.
         assert_eq!(
             words(agent_pill(&card(Some(HEAD), false, Some(HEAD), serde_json::json!({})))),
-            Some(("approves".into(), "Agent approves".into(), "Codealong\u{2019}s agent approves 309811a: it waits on your sign-off".into(), Some("309811a".into())))
+            Some((PrAgentKind::Approves, "Agent approves".into(), "Codealong\u{2019}s agent approves 309811a: it waits on your sign-off".into(), Some("309811a".into())))
         );
         // Its author pushed since: it reviews the new commits, under way or not begun.
         for round_of in [Some(HEAD), None] {
             assert_eq!(
                 words(agent_pill(&card(Some(EARLIER), true, round_of, serde_json::json!({})))),
-                Some(("re-reviewing".into(), "Agent re-reviewing".into(), "Codealong\u{2019}s agent approved 1a2b3c4 and reviews the commits since: it waits on your sign-off once the agent approves them".into(), Some("1a2b3c4".into()))),
+                Some((PrAgentKind::Rereviewing, "Agent re-reviewing".into(), "Codealong\u{2019}s agent approved 1a2b3c4 and reviews the commits since: it waits on your sign-off once the agent approves them".into(), Some("1a2b3c4".into()))),
                 "{round_of:?}"
             );
         }
         // Reviewing it, with nothing approved, or with the approval of its commit still to go as
         // yours.
-        let reviewing = Some(("reviewing".into(), "Agent reviewing".into(), "Codealong\u{2019}s agent is reviewing it: it waits on your review once that\u{2019}s done".into(), None));
+        let reviewing = Some((PrAgentKind::Reviewing, "Agent reviewing".into(), "Codealong\u{2019}s agent is reviewing it: it waits on your review once that\u{2019}s done".into(), None));
         assert_eq!(words(agent_pill(&card(None, true, Some(HEAD), serde_json::json!({})))), reviewing);
         assert_eq!(words(agent_pill(&card(Some(HEAD), true, Some(HEAD), serde_json::json!({})))), reviewing);
         // An approval of an earlier commit whose hold ran out says nothing: it's yours to review.

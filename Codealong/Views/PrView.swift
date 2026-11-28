@@ -747,13 +747,23 @@ struct AgentLabel: View {
         Label {
             Text(agent.says)
         } icon: {
-            Image(systemName: Self.symbol(agent)).foregroundStyle(agent.kind == "approves" ? Color.green : Color.secondary)
+            Image(systemName: Self.symbol(agent)).foregroundStyle(tint)
         }
         .font(.footnote)
     }
 
+    private var tint: Color {
+        switch agent.kind {
+        case .approves: .green
+        case .rereviewing, .reviewing: .secondary
+        }
+    }
+
     static func symbol(_ agent: PrAgent) -> String {
-        agent.kind == "approves" ? "checkmark.seal" : "hourglass"
+        switch agent.kind {
+        case .approves: "checkmark.seal"
+        case .rereviewing, .reviewing: "hourglass"
+        }
     }
 }
 
@@ -776,7 +786,13 @@ struct StateChip: View {
     }
 
     private var said: (String, Color) {
-        if let agent { return (agent.words, agent.kind == "approves" ? .green : .gray) }
+        if let agent {
+            let color: Color = switch agent.kind {
+            case .approves: .green
+            case .rereviewing, .reviewing: .gray
+            }
+            return (agent.words, color)
+        }
         if let turn { return (turn.words, turn.yours ? .orange : .gray) }
         return switch state {
         case "draft": ("Draft", .gray)

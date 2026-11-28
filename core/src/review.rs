@@ -58,7 +58,7 @@ enum Asked<'a> {
 }
 
 fn asked(pr: &PrRow) -> Option<Asked<'_>> {
-    if let Some(approves) = pr.agent.as_ref().filter(|a| a.kind == "approves").and_then(|a| a.approves.as_deref()) {
+    if let Some(approves) = pr.agent.as_ref().filter(|a| a.kind == crate::quick::PrAgentKind::Approves).and_then(|a| a.approves.as_deref()) {
         return Some(Asked::SignOff(approves));
     }
     (pr.review_requested && is_open(&pr.state) && pr.state != "draft").then_some(Asked::Again)
@@ -270,8 +270,8 @@ mod tests {
 
     #[test]
     fn a_pr_the_agent_approves_asks_for_your_sign_off() {
-        use crate::quick::PrAgent;
-        let agent = |kind: &str, approves: Option<&str>| PrAgent { kind: kind.into(), words: String::new(), says: String::new(), approves: approves.map(str::to_string) };
+        use crate::quick::{PrAgent, PrAgentKind};
+        let agent = |kind: PrAgentKind, approves: Option<&str>| PrAgent { kind, words: String::new(), says: String::new(), approves: approves.map(str::to_string) };
         let yours = |agent: PrAgent, reviews: Vec<PrReview>| {
             let mut p = pr("changes", false);
             p.review_requested = true;
@@ -280,17 +280,17 @@ mod tests {
         };
         // Its first round asked for changes as your review; its second approves the fixed commit.
         let changes = || vec![review("me", "CHANGES_REQUESTED", Some(9), true)];
-        assert_eq!(yours(agent("approves", Some("309811a")), changes()).as_deref(), Some("Your sign-off is asked for again: Codealong’s agent approves 309811a. You asked for changes {ago:9}"));
-        assert_eq!(yours(agent("approves", Some("309811a")), vec![]).as_deref(), Some("Your sign-off is asked for: Codealong’s agent approves 309811a"));
-        assert_eq!(yours(agent("approves", Some("309811a")), vec![review("me", "DISMISSED", Some(9), true)]).as_deref(), Some("Your sign-off is asked for again: Codealong’s agent approves 309811a. Your last review was dismissed"));
+        assert_eq!(yours(agent(PrAgentKind::Approves, Some("309811a")), changes()).as_deref(), Some("Your sign-off is asked for again: Codealong’s agent approves 309811a. You asked for changes {ago:9}"));
+        assert_eq!(yours(agent(PrAgentKind::Approves, Some("309811a")), vec![]).as_deref(), Some("Your sign-off is asked for: Codealong’s agent approves 309811a"));
+        assert_eq!(yours(agent(PrAgentKind::Approves, Some("309811a")), vec![review("me", "DISMISSED", Some(9), true)]).as_deref(), Some("Your sign-off is asked for again: Codealong’s agent approves 309811a. Your last review was dismissed"));
         // While it re-reviews or reviews, it's your review that's asked, as before.
-        assert_eq!(yours(agent("re-reviewing", Some("1a2b3c4")), changes()).as_deref(), Some("Your review is asked for again: you asked for changes {ago:9}"));
-        assert_eq!(yours(agent("reviewing", None), vec![]), None);
+        assert_eq!(yours(agent(PrAgentKind::Rereviewing, Some("1a2b3c4")), changes()).as_deref(), Some("Your review is asked for again: you asked for changes {ago:9}"));
+        assert_eq!(yours(agent(PrAgentKind::Reviewing, None), vec![]), None);
     }
 
     #[test]
     fn your_approval_stands_until_your_review_is_asked_again() {
-        use crate::quick::PrAgent;
+        use crate::quick::{PrAgent, PrAgentKind};
         let approved = |f: &dyn Fn(&mut PrRow), reviews: Vec<PrReview>| {
             let mut p = pr("approved", false);
             f(&mut p);
@@ -304,7 +304,7 @@ mod tests {
         // Asked again, or the agent asking your sign-off, is a review still to give.
         assert!(!approved(&|p| p.review_requested = true, mine()));
         assert!(!approved(&|p| { p.state = "draft".into(); p.review_requested = true }, mine()));
-        let signs = PrAgent { kind: "approves".into(), words: String::new(), says: String::new(), approves: Some("309811a".into()) };
+        let signs = PrAgent { kind: PrAgentKind::Approves, words: String::new(), says: String::new(), approves: Some("309811a".into()) };
         assert!(!approved(&|p| p.agent = Some(signs.clone()), mine()));
         // Approved only before the commits since, which GitHub still counts.
         assert!(!approved(&|p| p.stale = Some("me approved 1a2b3c4, before the latest commits".into()), mine()));
