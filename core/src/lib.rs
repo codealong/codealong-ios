@@ -1852,7 +1852,11 @@ pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
     let mut unlisted = Vec::new();
     for (d, replica) in feeds {
         let by_key: std::collections::HashMap<&str, &Session> = replica.lanes.iter().flat_map(|l| l.sessions.iter()).map(|s| (s.key.as_str(), s)).collect();
-        let moved = moved_targets(&by_key, builds_since(&d.app, MOVED_TO_SINCE));
+        // By the feed these lanes came in, not the Mac as it's connected now: lanes kept from
+        // before it updated, or read by a build of this app that dropped the field, say nothing
+        // of moves.
+        let said = builds_since(&replica.device.app, MOVED_TO_SINCE) && replica.reads >= MOVED_TO_READS;
+        let moved = moved_targets(&by_key, said);
         let mut account_limits = limits::Board::new(&replica.lanes, &replica.usage, now);
         let mut seen = std::collections::HashSet::new();
         // A session shows under every lane it worked in; its own lane lists it without a
@@ -1878,7 +1882,8 @@ pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
             let working_since = s.status_since.map(|t| t.max(s.last_prompt_at)).filter(|_| status == Status::Working || aside);
             let (place, place_across) = place_words(lane, project.as_deref().unwrap_or(&lane.project));
             let talk = peer_talk(&s.peers, &d.short, |k| by_key.get(k).map(|f| f.title.clone()));
-            let goes_on_as = s.moved_to.as_deref().and_then(|k| by_key.get(k)).map(|to| MovedTo::of(&d.short, to));
+            // The end of any chain of moves, as the row's chip has it, so both go to one copy.
+            let goes_on_as = s.moved_to.as_deref().and_then(|k| by_key.get(k)).filter(|to| to.key != s.key).map(|&to| MovedTo::of(&d.short, moved.get(s.key.as_str()).copied().filter(|_| said).unwrap_or(to)));
             let row = SessionRow {
                 key: remote_key(&d.short, &s.key),
                 device: d.key.clone(),
@@ -5286,6 +5291,10 @@ const MOVES_ANY_SINCE: (u32, u32, u32) = (0, 33, 0);
 /// lineage for it, as its own windows read them.
 const MOVED_TO_SINCE: (u32, u32, u32) = (0, 35, 0);
 
+/// The peer crate's `feed::READS` from which a feed kept here has `Session::moved_to`: one a build
+/// before read whole lost it, until its Mac sends it whole again.
+const MOVED_TO_READS: u32 = 34;
+
 /// Whether a device's Codealong (`Device::app`, "0.25.0") is `since` or newer; one that doesn't
 /// say a version isn't.
 fn builds_since(app: &str, since: (u32, u32, u32)) -> bool {
@@ -6505,9 +6514,9 @@ mod order_tests {
     #[test]
     fn a_session_its_mac_says_moved_goes_on_as_its_copy_and_its_helpers_follow_it() {
         use codealong_peer::client::Device;
-        use codealong_peer::feed::Replica;
+        use codealong_peer::feed::{DeviceInfo, Replica};
         use codealong_peer::model::{Helper, SessionOrigin as Origin};
-        let mac = Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.35.0".into(), loading: false, linked_back: true };
+        let mac = || Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.35.0".into(), loading: false, linked_back: true };
         let from = |key: &str, how: OriginHow| Some(Origin { key: key.into(), how });
         let helper = |parent: &str, pr: Option<&str>| Some(Helper { parent: Some(parent.into()), pr: pr.map(str::to_string), ..Helper::default() });
         let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
@@ -6524,6 +6533,10 @@ mod order_tests {
             Session { last_activity: 10, title: "Twice moved".into(), origin: from("claude:claude:twice", OriginHow::Fork), ..Session::new(Harness::Codex, "codex", "moved-on") },
             // Its Mac names a copy it no longer lists: nothing to go on as here.
             Session { moved_to: Some("codex:codex:gone".into()), ..Session::new(Harness::Claude, "claude", "lost") },
+            // Moved on, then on again, each naming the next: the row and the box both go to the last.
+            Session { archived: true, moved_to: Some("claude:work:hop-b".into()), ..Session::new(Harness::Claude, "claude", "hop-a") },
+            Session { archived: true, moved_to: Some("claude:home:hop-c".into()), ..Session::new(Harness::Claude, "work", "hop-b") },
+            Session { title: "Hopped".into(), ..Session::new(Harness::Claude, "home", "hop-c") },
             // Helpers the lead started before it moved: their Mac follows the move.
             Session { title: "Write the guide".into(), origin: from("claude:claude:lead", OriginHow::Started), helper: helper("codex:codex:copy", None), ..Session::new(Harness::Claude, "claude", "helper") },
             // One forked from an earlier helper is still the lead's.
@@ -6535,11 +6548,13 @@ mod order_tests {
             // A helper with no origin written down still says whose it is.
             Session { helper: helper("codex:codex:copy", None), ..Session::new(Harness::Claude, "claude", "unwritten") },
         ];
-        let replica = Replica { lanes: vec![lane], ..Replica::default() };
-        let rows = session_rows(&[(mac, &replica)], true);
+        let fed = |app: &str, reads: u32| Replica { lanes: vec![lane.clone()], device: DeviceInfo { app: app.into(), ..DeviceInfo::default() }, reads, ..Replica::default() };
+        let replica = fed("0.35.0", codealong_peer::feed::READS);
+        let rows = session_rows(&[(mac(), &replica)], true);
         let row = |id: &str| rows.iter().find(|r| r.key.ends_with(&format!(":{id}"))).unwrap();
         let goes = |id: &str| row(id).goes_on_as.as_ref().map(|m| (m.key.as_str(), m.words.as_str(), m.says.as_str()));
         assert_eq!(goes("lead"), Some(("@m:codex:codex:copy", "Moved to codex", "Moved to “Lead the docs” on codex")));
+        assert_eq!((goes("hop-a").map(|m| m.0), row("hop-a").moved_to.as_ref().map(|m| m.key.as_str())), (Some("@m:claude:home:hop-c"), Some("@m:claude:home:hop-c")));
         assert_eq!(goes("copy"), None);
         assert_eq!(goes("kept"), None);
         assert_eq!(goes("lost"), None);
@@ -6549,6 +6564,13 @@ mod order_tests {
         // Mac says where its moves went (lineage.ts `movedTargets` from 441f49cb).
         assert_eq!(moved("kept"), None);
         assert_eq!(moved("copy"), None);
+        // Lanes kept from before the Mac updated, or read whole by a build of this app that didn't
+        // keep `moved_to`, say nothing of moves, though the Mac connected now does: by lineage.
+        for kept in [fed("0.34.0", codealong_peer::feed::READS), fed("0.35.0", 33)] {
+            let rows = session_rows(&[(mac(), &kept)], true);
+            let row = rows.iter().find(|r| r.key.ends_with(":kept")).unwrap();
+            assert_eq!(row.moved_to.as_ref().map(|m| m.key.as_str()), Some("@m:codex:codex:kept-copy"));
+        }
         // What ended its turn is said, but nothing to send it, nor a button: it takes nothing here.
         let error = row("lead").api_error.clone().unwrap();
         assert_eq!((error.says.as_str(), error.says_alone.as_str(), error.button), ("Its last turn ended on an API error: 529 Overloaded.", "Its last turn ended on an API error: 529 Overloaded.", None));
