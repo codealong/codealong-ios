@@ -1945,8 +1945,9 @@ pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
                 origin: origin_of(s, &by_key, &d.short),
                 // Where its Mac says where it went, that copy; else, from a Mac that says nothing
                 // of moves, as its lineage reads, as that Mac's row's chip does. So the menu and
-                // the line in place of its box go to one.
-                moved_to: goes_on_as.clone().or_else(|| moved.get(s.key.as_str()).map(|to| MovedTo::of(&d.short, to))),
+                // the line in place of its box go to one. A headless run's row has no chip where
+                // its Mac says, as the Mac's `movedTargets` skips it, though its page has the line.
+                moved_to: goes_on_as.clone().filter(|_| !(said && s.headless)).or_else(|| moved.get(s.key.as_str()).map(|to| MovedTo::of(&d.short, to))),
                 goes_on_as,
                 // One that goes on as its copy takes no new turn here.
                 account_limit: account_limits.note(s, status, snoozed_until.is_some()).filter(|_| s.moved_to.is_none()),
@@ -6537,6 +6538,8 @@ mod order_tests {
             Session { archived: true, moved_to: Some("claude:work:hop-b".into()), ..Session::new(Harness::Claude, "claude", "hop-a") },
             Session { archived: true, moved_to: Some("claude:home:hop-c".into()), ..Session::new(Harness::Claude, "work", "hop-b") },
             Session { title: "Hopped".into(), ..Session::new(Harness::Claude, "home", "hop-c") },
+            // A headless run its Mac says moved: no chip on its row, as on the Mac, but its page's line.
+            Session { headless: true, moved_to: Some("claude:home:hop-c".into()), ..Session::new(Harness::Claude, "claude", "run") },
             // Helpers the lead started before it moved: their Mac follows the move.
             Session { title: "Write the guide".into(), origin: from("claude:claude:lead", OriginHow::Started), helper: helper("codex:codex:copy", None), ..Session::new(Harness::Claude, "claude", "helper") },
             // One forked from an earlier helper is still the lead's.
@@ -6564,6 +6567,7 @@ mod order_tests {
         // Mac says where its moves went (lineage.ts `movedTargets` from 441f49cb).
         assert_eq!(moved("kept"), None);
         assert_eq!(moved("copy"), None);
+        assert_eq!((moved("run"), goes("run").map(|m| m.0)), (None, Some("@m:claude:home:hop-c")));
         // Lanes kept from before the Mac updated, or read whole by a build of this app that didn't
         // keep `moved_to`, say nothing of moves, though the Mac connected now does: by lineage.
         for kept in [fed("0.34.0", codealong_peer::feed::READS), fed("0.35.0", 33)] {
