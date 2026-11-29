@@ -80,7 +80,8 @@ tap opens it to the whole message;
 another session's message is a card that names who sent it, as a link to that session, over its
 first lines (one its own side conversation sent links to that side conversation). A session moved
 to another account on its Mac, or handed off to another provider's, says *Moved to* and the
-account on its row, and at the end of its
+account on its row (from a Mac of 0.35 or later, only where that Mac says it moved, so not one
+handed off with the original kept open), and at the end of its
 conversation a tap goes to the copy that carries it on, which says what it was moved from. Where its
 Mac (0.35 or later) says it goes on as that copy, which it no longer sends to or resumes, its page has
 no box of its own: a line in its place says where it went, and *Open it* opens the copy, whose box is

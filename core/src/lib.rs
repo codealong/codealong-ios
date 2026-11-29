@@ -313,7 +313,8 @@ pub struct SessionRow {
     pub origin: Option<SessionOrigin>,
     /// It was moved to another account, and the copy that carries it on there is on its Mac's
     /// board (the Mac's lineage.ts `movedTargets`): the Mac's row shows a Moved to chip that goes
-    /// to it.
+    /// to it. From a Mac of 0.35 or later, only where it says so (`Session::moved_to`), so not one
+    /// handed off with the original kept open; from one before, as its lineage reads.
     pub moved_to: Option<MovedTo>,
     /// Its Mac says it moved to another account or harness and goes on as this copy, which its Mac
     /// lists (`Session::moved_to`, 0.35 and later): it's neither sent to nor resumed there, so its
@@ -1238,11 +1239,14 @@ fn origin_of(s: &Session, by_key: &std::collections::HashMap<&str, &Session>, de
     Some(SessionOrigin { key: remote_key(device, &o.key), title: from.map(|f| f.title.clone()), words })
 }
 
-/// Where each session that moved to another account on a Mac went, by its key there: the copy
-/// still on the board that carries it on, following any chain of moves, as the Mac's lineage.ts
-/// `movedTargets` finds it. Copies of the same session share its start once closed, so a tie goes
-/// to one not archived, then live, then the latest active, then the latest started.
-fn moved_targets<'a>(sessions: &std::collections::HashMap<&'a str, &'a Session>) -> std::collections::HashMap<&'a str, &'a Session> {
+/// Where each session that moved on a Mac went, by its key there: the copy still on the board
+/// that carries it on, following any chain of moves, as the Mac's lineage.ts `movedTargets` finds
+/// it. With `said` (a Mac of `MOVED_TO_SINCE` or later), only where its Mac says one moved
+/// (`Session::moved_to`), so a handoff with the original kept open, a fork onto another account
+/// by lineage, isn't one. Else by lineage: a fork onto another account or harness. Copies of the
+/// same session share its start once closed, so a tie goes to one not archived, then live, then
+/// the latest active, then the latest started.
+fn moved_targets<'a>(sessions: &std::collections::HashMap<&'a str, &'a Session>, said: bool) -> std::collections::HashMap<&'a str, &'a Session> {
     let started = |s: &Session| s.started_at.unwrap_or(s.last_prompt_at);
     let better = |a: &Session, b: &Session| -> bool {
         if a.archived != b.archived {
@@ -1260,7 +1264,15 @@ fn moved_targets<'a>(sessions: &std::collections::HashMap<&'a str, &'a Session>)
         a.key > b.key
     };
     let mut direct: std::collections::HashMap<&'a str, &'a Session> = std::collections::HashMap::new();
-    for &to in sessions.values() {
+    if said {
+        for &from in sessions.values() {
+            let Some(&to) = from.moved_to.as_deref().filter(|_| !from.headless).and_then(|k| sessions.get(k)) else { continue };
+            if to.key != from.key {
+                direct.insert(from.key.as_str(), to);
+            }
+        }
+    }
+    for &to in sessions.values().filter(|_| !said) {
         let Some(origin) = to.origin.as_ref().filter(|_| !to.headless) else { continue };
         let Some(&from) = sessions.get(origin.key.as_str()) else { continue };
         if Kin::of(origin.how, from, to) != Kin::Moved {
@@ -1840,7 +1852,7 @@ pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
     let mut unlisted = Vec::new();
     for (d, replica) in feeds {
         let by_key: std::collections::HashMap<&str, &Session> = replica.lanes.iter().flat_map(|l| l.sessions.iter()).map(|s| (s.key.as_str(), s)).collect();
-        let moved = moved_targets(&by_key);
+        let moved = moved_targets(&by_key, builds_since(&d.app, MOVED_TO_SINCE));
         let mut account_limits = limits::Board::new(&replica.lanes, &replica.usage, now);
         let mut seen = std::collections::HashSet::new();
         // A session shows under every lane it worked in; its own lane lists it without a
@@ -1926,8 +1938,9 @@ pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
                 renames: renames(s),
                 name: s.name.clone(),
                 origin: origin_of(s, &by_key, &d.short),
-                // Where its Mac says where it went, that copy; else as its lineage reads, as the
-                // Mac's row's chip does, so the menu and the line in place of its box go to one.
+                // Where its Mac says where it went, that copy; else, from a Mac that says nothing
+                // of moves, as its lineage reads, as that Mac's row's chip does. So the menu and
+                // the line in place of its box go to one.
                 moved_to: goes_on_as.clone().or_else(|| moved.get(s.key.as_str()).map(|to| MovedTo::of(&d.short, to))),
                 goes_on_as,
                 // One that goes on as its copy takes no new turn here.
@@ -5267,6 +5280,12 @@ const ROOM_SNOOZE_SINCE: (u32, u32, u32) = (0, 34, 0);
 /// (daf8b3b1).
 const MOVES_ANY_SINCE: (u32, u32, u32) = (0, 33, 0);
 
+/// The first build whose Mac says which copy a moved session goes on as (`Session::moved_to`,
+/// 49db1e20), which the Mac's Moved to chips go by alone from 0.36 (441f49cb), so a handoff with
+/// the original kept open shows none. One before says nothing of it, so moves are read from
+/// lineage for it, as its own windows read them.
+const MOVED_TO_SINCE: (u32, u32, u32) = (0, 35, 0);
+
 /// Whether a device's Codealong (`Device::app`, "0.25.0") is `since` or newer; one that doesn't
 /// say a version isn't.
 fn builds_since(app: &str, since: (u32, u32, u32)) -> bool {
@@ -6526,6 +6545,10 @@ mod order_tests {
         assert_eq!(goes("lost"), None);
         let moved = |id: &str| row(id).moved_to.as_ref().map(|m| m.key.as_str());
         assert_eq!((goes("twice").map(|m| m.0), moved("twice")), (Some("@m:codex:codex:moved-on"), Some("@m:codex:codex:moved-on")));
+        // Nor is one handed off and kept open said to have moved, as lineage would have it: its
+        // Mac says where its moves went (lineage.ts `movedTargets` from 441f49cb).
+        assert_eq!(moved("kept"), None);
+        assert_eq!(moved("copy"), None);
         // What ended its turn is said, but nothing to send it, nor a button: it takes nothing here.
         let error = row("lead").api_error.clone().unwrap();
         assert_eq!((error.says.as_str(), error.says_alone.as_str(), error.button), ("Its last turn ended on an API error: 529 Overloaded.", "Its last turn ended on an API error: 529 Overloaded.", None));
@@ -6535,6 +6558,36 @@ mod order_tests {
         assert_eq!(came("unwritten"), Some(("@m:codex:codex:copy", "Helper of “Lead the docs”")));
         assert_eq!(came("review"), Some(("@m:claude:claude:lead", "Started by “Lead the docs”")));
         assert_eq!(came("orphan-helper"), Some(("@m:claude:claude:lead", "Started by “Lead the docs”")));
+    }
+
+    #[test]
+    fn moves_go_by_what_a_mac_says_where_it_says_them_else_by_lineage() {
+        use codealong_peer::model::SessionOrigin as Origin;
+        let from = |key: &str| Some(Origin { key: key.into(), how: OriginHow::Fork });
+        let sessions = [
+            // Handed off to codex and kept open: a fork onto another account by lineage.
+            Session::new(Harness::Claude, "claude", "kept"),
+            Session { origin: from("claude:claude:kept"), ..Session::new(Harness::Codex, "codex", "kept-copy") },
+            // Resumed in another worktree on the same account, which its Mac counts as a move.
+            Session { archived: true, moved_to: Some("claude:claude:resumed".into()), ..Session::new(Harness::Claude, "claude", "resumed-from") },
+            Session::new(Harness::Claude, "claude", "resumed"),
+            // Moved on, then on again: each says the copy it goes on as, and the chain is followed.
+            Session { archived: true, moved_to: Some("claude:work:b".into()), ..Session::new(Harness::Claude, "claude", "a") },
+            Session { archived: true, moved_to: Some("claude:home:c".into()), origin: from("claude:claude:a"), ..Session::new(Harness::Claude, "work", "b") },
+            Session { origin: from("claude:work:b"), ..Session::new(Harness::Claude, "home", "c") },
+            // A headless run and one naming itself are no moves.
+            Session { headless: true, moved_to: Some("claude:claude:resumed".into()), ..Session::new(Harness::Claude, "claude", "run") },
+            Session { moved_to: Some("claude:claude:self".into()), ..Session::new(Harness::Claude, "claude", "self") },
+        ];
+        let by_key: std::collections::HashMap<&str, &Session> = sessions.iter().map(|s| (s.key.as_str(), s)).collect();
+        let targets = |said: bool| {
+            let mut t: Vec<(&str, &str)> = moved_targets(&by_key, said).into_iter().map(|(k, s)| (k, s.key.as_str())).collect();
+            t.sort();
+            t
+        };
+        assert_eq!(targets(true), [("claude:claude:a", "claude:home:c"), ("claude:claude:resumed-from", "claude:claude:resumed"), ("claude:work:b", "claude:home:c")]);
+        // A Mac before 0.35 says nothing of moves, so they're read from lineage, as its windows do.
+        assert_eq!(targets(false), [("claude:claude:a", "claude:home:c"), ("claude:claude:kept", "codex:codex:kept-copy"), ("claude:work:b", "claude:home:c")]);
     }
 
     #[test]
