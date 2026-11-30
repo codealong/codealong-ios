@@ -143,8 +143,9 @@ struct StartBar: View {
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    // One at a time: a second tap while photos go to the Mac would send twice.
-                    .disabled(stale || (acting && s.kind != .open))
+                    // One at a time: a second tap while photos go to the Mac would send twice. A
+                    // start waits for the place as the Mac offers it, as the capsule's does.
+                    .disabled(stale || (acting && s.kind != .open) || (s.kind == .start && composer.chosenPlace == nil))
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { suggestionsHeight = $0 }

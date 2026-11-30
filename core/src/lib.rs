@@ -3236,28 +3236,20 @@ fn item_id(i: &api::Item) -> String {
 /// orchestrator (`orchestrating`), not the session's very first prompt where a schedule's run
 /// started it: Codealong sent that, and its run folds away where it found nothing
 /// (`fold_quiet_runs`), so pinned it would sit over a line it can't be found in (the Mac's
-/// SessionThread.tsx, since 2026-11-29).
+/// SessionThread.tsx, since 2026-11-29). The first page is the one with none before it, as the
+/// fold has it; a page a Mac's pager stopped at that prompt, short of the record's header lines,
+/// still has one, on the Mac too.
 fn look_back(mut at: Option<u64>, orchestrating: bool, mut read: impl FnMut(u64) -> Result<api::Page, CoreError>) -> Result<Option<Item>, CoreError> {
     for _ in 0..LOOK_BACK {
         let Some(cursor) = at else { return Ok(None) };
         let page = read(cursor)?;
-        let opens = orchestrating && page.items.first().is_some_and(|i| i.kind == "you" && from_schedule(&i.text)) && begins_session(&page, &mut read)?;
+        let opens = orchestrating && page.before.is_none() && page.items.first().is_some_and(|i| i.kind == "you" && from_schedule(&i.text));
         if let Some(found) = prompt_in(&page, opens) {
             return Ok(Some(found));
         }
         at = page.before;
     }
     Ok(None)
-}
-
-/// Nothing comes before the page: it has no page before it, or the one before has no items
-/// and none before that, as a Mac's pager gives where a page stops after the lines it counted,
-/// short of the record's header lines (the Mac's transcript.rs `file_page`). That page is read
-/// through `read`, which keeps it for scrolling up.
-fn begins_session(page: &api::Page, read: &mut impl FnMut(u64) -> Result<api::Page, CoreError>) -> Result<bool, CoreError> {
-    let Some(cursor) = page.before else { return Ok(true) };
-    let before = read(cursor)?;
-    Ok(before.items.is_empty() && before.before.is_none())
 }
 
 /// What `prompt_before` found before from `before`, looked for as an orchestrator's or not
@@ -4674,15 +4666,9 @@ mod tests {
         let further = api::Page { items: vec![item("agent", 1, None, None), opening.clone()], before: None, after: 3 };
         assert!(look_back(Some(3), true, |_| Ok(further.clone())).unwrap().is_some());
         // Read from partway, a schedule's words at the top of the page aren't the session's start.
-        let partway = |earlier: api::Page| {
-            let pages: std::collections::HashMap<u64, api::Page> = [(3, api::Page { before: Some(1), ..first.clone() }), (1, earlier)].into();
-            look_back(Some(3), true, |at| Ok(pages[&at].clone())).unwrap().map(|f| f.id)
-        };
-        assert_eq!(partway(api::Page { items: vec![item("agent", 0, None, None)], before: None, after: 1 }), Some("1:0".into()));
-        // Unless what's before it has no items and nothing before that: the record's header lines,
-        // where the Mac's pager stopped a page at its opening prompt.
-        assert_eq!(partway(api::Page { items: vec![], before: None, after: 1 }), None);
-        assert_eq!(partway(api::Page { items: vec![], before: Some(0), after: 1 }), Some("1:0".into()));
+        let partway = api::Page { before: Some(1), ..first.clone() };
+        let pages: std::collections::HashMap<u64, api::Page> = [(3, partway), (1, api::Page { items: vec![item("agent", 0, None, None)], before: None, after: 1 })].into();
+        assert_eq!(look_back(Some(3), true, |at| Ok(pages[&at].clone())).unwrap().map(|f| f.id), Some("1:0".into()));
     }
 
     #[test]
