@@ -3231,12 +3231,16 @@ fn item_id(i: &api::Item) -> String {
     format!("{}:{}", i.cursor, i.n)
 }
 
-/// Reads back from `at` a page at a time, through `read`, for your latest prompt there.
-fn look_back(mut at: Option<u64>, mut read: impl FnMut(u64) -> Result<api::Page, CoreError>) -> Result<Option<Item>, CoreError> {
+/// Reads back from `at` a page at a time, through `read`, for your latest prompt there. For an
+/// orchestrator (`orchestrating`), not the session's very first prompt where a schedule's run
+/// started it: Codealong sent that, and its run folds away where it found nothing
+/// (`fold_quiet_runs`), so pinned it would sit over a line it can't be found in (the Mac's
+/// SessionThread.tsx, since 2026-11-29).
+fn look_back(mut at: Option<u64>, orchestrating: bool, mut read: impl FnMut(u64) -> Result<api::Page, CoreError>) -> Result<Option<Item>, CoreError> {
     for _ in 0..LOOK_BACK {
         let Some(cursor) = at else { return Ok(None) };
         let page = read(cursor)?;
-        if let Some(found) = prompt_in(&page) {
+        if let Some(found) = prompt_in(&page, orchestrating) {
             return Ok(Some(found));
         }
         at = page.before;
@@ -3244,9 +3248,11 @@ fn look_back(mut at: Option<u64>, mut read: impl FnMut(u64) -> Result<api::Page,
     Ok(None)
 }
 
-/// The latest of your prompts in a page.
-fn prompt_in(page: &api::Page) -> Option<Item> {
-    page.items.iter().rev().find(|i| i.kind == "you").map(|i| Item {
+/// The latest of your prompts in a page; for an orchestrator, not a schedule's opening one
+/// (`look_back`).
+fn prompt_in(page: &api::Page, orchestrating: bool) -> Option<Item> {
+    let opens = |n: usize, i: &api::Item| orchestrating && page.before.is_none() && n == 0 && from_schedule(&i.text);
+    page.items.iter().enumerate().rev().find(|(n, i)| i.kind == "you" && !opens(*n, i)).map(|(_, i)| Item {
         id: item_id(i),
         call: None,
         at: i.at,
@@ -3438,6 +3444,7 @@ impl Conversation {
     /// long turn can write more than a page, and what you asked stays pinned over its reply. Reads
     /// back a page at a time, keeping the pages for scrolling up, and gives up after `LOOK_BACK`.
     pub fn prompt_before(&self) -> Result<Option<Item>, CoreError> {
+        let fold = self.orchestrating();
         let before = self.st.lock().unwrap_or_else(|e| e.into_inner()).before;
         // Looked for from here before: what was found then.
         if let Some((from, found)) = &self.st.lock().unwrap_or_else(|e| e.into_inner()).behind {
@@ -3445,7 +3452,7 @@ impl Conversation {
                 return Ok(found.clone());
             }
         }
-        let found = look_back(before, |at| {
+        let found = look_back(before, fold, |at| {
             let kept = self.st.lock().unwrap_or_else(|e| e.into_inner()).read_back.get(&at).cloned();
             let page = match kept {
                 Some(page) => page,
@@ -3621,7 +3628,7 @@ impl Conversation {
     /// `effort` where that place takes them, on `prompt`. Says how it went, as a send does.
     pub fn resume(&self, place: String, model: Option<String>, effort: Option<String>, prompt: String) -> Result<SendOutcome, CoreError> {
         let place = api::Place::from_word(&place).ok_or_else(|| CoreError::Failed(format!("{place} isn't a place a session can go on in.")))?;
-        let takes = place_takes_model(place);
+        let takes = place_takes_model(place, true);
         let resume = api::ResumeIn { place, model: model.filter(|_| takes), effort: effort.filter(|_| takes) };
         Ok(self.client.resume(&self.device, &self.key, resume, &prompt)?.into())
     }
@@ -3738,10 +3745,27 @@ fn answers_json(answers: &[QuestionAnswer]) -> Option<serde_json::Value> {
     (!out.is_empty()).then_some(serde_json::Value::Object(out))
 }
 
-/// Whether a session started or going on there can be asked for a model and effort: on the
-/// command line, or of Codealong's adapter. The apps choose their own.
-fn place_takes_model(place: api::Place) -> bool {
-    matches!(place, api::Place::Terminal | api::Place::Background | api::Place::Codealong)
+/// Whether a session started there, or going on there (`resuming`), can be asked for a model
+/// and effort, as the Mac's start.ts `placeTakesModel` has it: on the command line, of
+/// Codealong's adapter, and a start in the Codex app, whose thread its Mac makes on them. The
+/// apps choose their own otherwise.
+fn place_takes_model(place: api::Place, resuming: bool) -> bool {
+    matches!(place, api::Place::Terminal | api::Place::Background | api::Place::Codealong) || (place == api::Place::CodexApp && !resuming)
+}
+
+/// What a place is beyond its name, under it where it's picked (the Mac's start.ts `placeNote`,
+/// which its box's place chip lists since 2026-11-29): said of its Mac, where it runs, and that
+/// an app goes on its own model, as a model picked gives way there.
+fn place_note(place: api::Place, behind: bool, resuming: bool) -> String {
+    match place {
+        api::Place::Terminal => "A new tab on its Mac, in front",
+        api::Place::Background if behind => "A tab behind its Mac\u{2019}s windows",
+        api::Place::Background => "No window; a terminal can attach any time",
+        api::Place::Codealong => "Codealong runs it, with no terminal",
+        _ if place_takes_model(place, resuming) => "A new thread there, on the model picked",
+        _ => "On the app\u{2019}s own model",
+    }
+    .into()
 }
 
 /// How a message sent to a session would reach it, as its Mac says (the engine's send.rs
@@ -4598,7 +4622,7 @@ mod tests {
         ]
         .into();
         let mut asked = vec![];
-        let found = look_back(Some(40), |at| {
+        let found = look_back(Some(40), false, |at| {
             asked.push(at);
             Ok(pages[&at].clone())
         })
@@ -4608,15 +4632,34 @@ mod tests {
         assert_eq!((found.id.as_str(), found.kind), ("20:0", ItemKind::You));
         assert_eq!(asked, [40, 30]);
         // At the session's start there's nothing to read back.
-        assert!(look_back(None, |_| unreachable!()).unwrap().is_none());
+        assert!(look_back(None, false, |_| unreachable!()).unwrap().is_none());
         // It gives up rather than read a whole long session back.
         let mut reads = 0;
-        let none = look_back(Some(1000), |at| {
+        let none = look_back(Some(1000), false, |at| {
             reads += 1;
             Ok(api::Page { items: vec![item("agent", at, None, None)], before: Some(at - 1), after: at })
         });
         assert!(none.unwrap().is_none());
         assert_eq!(reads, LOOK_BACK);
+    }
+
+    #[test]
+    fn an_orchestrators_opening_schedule_prompt_isnt_pinned() {
+        let opening = api::Item { text: "Look over the sessions.\n\nThis comes from the schedule \u{201c}Orchestrator\u{201d}: its 8:00 run.".into(), ..item("you", 1, None, None) };
+        let first = api::Page { items: vec![opening.clone(), item("agent", 2, None, None)], before: None, after: 3 };
+        let pages: std::collections::HashMap<u64, api::Page> = [(10, api::Page { items: vec![item("codealong", 5, None, None), item("agent", 6, None, None)], before: Some(3), after: 10 }), (3, first.clone())].into();
+        let read = |at: u64| Ok(pages[&at].clone());
+        // An orchestrator's quiet runs fold, its opening prompt with them: nothing to pin.
+        assert!(look_back(Some(10), true, read).unwrap().is_none());
+        // Any other session's first prompt is yours to pin, a schedule's or not.
+        assert_eq!(look_back(Some(10), false, read).unwrap().map(|f| f.id), Some("1:0".into()));
+        // A prompt of yours after it is pinned, and the same words further on are a prompt too.
+        let later = api::Page { items: vec![opening.clone(), item("you", 2, None, None)], before: None, after: 3 };
+        assert_eq!(prompt_in(&later, true).map(|f| f.id), Some("2:0".into()));
+        let further = api::Page { items: vec![item("agent", 1, None, None), opening], before: None, after: 3 };
+        assert!(prompt_in(&further, true).is_some());
+        // Read from partway, a schedule's words at the top of the page aren't the session's start.
+        assert!(prompt_in(&api::Page { before: Some(1), ..first }, true).is_some());
     }
 }
 
@@ -4689,6 +4732,11 @@ pub struct StartPlace {
     /// (`new_worktree_by`): its harness, on its command line, or else Codealong itself; none where
     /// nobody does from here (the apps have their own choice). Always none in `resumes`.
     pub new_worktree_by: Option<String>,
+    /// A model and effort picked go with a session started, or going on, here
+    /// (`place_takes_model`): an app otherwise chooses its own.
+    pub takes_model: bool,
+    /// What it is beyond its name, under it where it's picked (`place_note`).
+    pub note: String,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -5118,7 +5166,7 @@ impl Core {
     /// `new_worktree`, its harness makes a worktree of its own for it from that one's repo.
     pub fn start_session(&self, device: String, worktree: String, account: String, place: String, prompt: String, model: Option<String>, effort: Option<String>, new_worktree: bool) -> Result<StartedSession, CoreError> {
         let place = api::Place::from_word(&place).ok_or_else(|| CoreError::Failed(format!("{place} isn't a place a session can start.")))?;
-        let takes = place_takes_model(place);
+        let takes = place_takes_model(place, false);
         let spec = api::StartSpec { lane_id: worktree, account, place, prompt, model: model.filter(|_| takes), effort: effort.filter(|_| takes), worktree: new_worktree, todos: Vec::new(), from: None, helper: false, report: false };
         let started = self.client.start_session(&device, &spec)?;
         let short = device.get(..10).unwrap_or(&device);
@@ -5467,7 +5515,15 @@ fn start_choices(o: api::StartOptions) -> StartChoices {
             let older = a.models.is_empty() && a.harness == Harness::Claude;
             let place = |p: api::Place, starts: bool| {
                 let tree = new_worktree_by(a, a.worktree || older, p).filter(|_| starts);
-                a.places.iter().find(|o| o.place == p).map(|o| StartPlace { id: p.word().to_string(), label: o.label.clone(), behind: o.behind, isolates_in: o.isolates_in.clone(), new_worktree_by: tree })
+                a.places.iter().find(|o| o.place == p).map(|o| StartPlace {
+                    id: p.word().to_string(),
+                    label: o.label.clone(),
+                    behind: o.behind,
+                    isolates_in: o.isolates_in.clone(),
+                    new_worktree_by: tree,
+                    takes_model: place_takes_model(p, !starts),
+                    note: place_note(p, o.behind, !starts),
+                })
             };
             StartAccount {
                 name: a.name.clone(),
@@ -6748,6 +6804,38 @@ mod start_tests {
         let mut behind = account(&[Terminal, Background], Some(Terminal));
         behind.places[1].behind = true;
         assert_eq!(start_place(&behind, &[Terminal, Background]).as_deref(), Some("terminal"));
+    }
+
+    #[test]
+    fn a_place_says_what_it_is_and_whether_a_model_picked_goes_there() {
+        use api::Place::*;
+        let mut codex = account(&[Terminal, Background, CodexApp, Codealong], None);
+        codex.name = "codex".into();
+        codex.harness = Harness::Codex;
+        codex.places[1].behind = true;
+        codex.resumes = vec![Terminal, Background, CodexApp, Codealong];
+        let mut claude = account(&[Background, ClaudeApp], None);
+        claude.resumes = vec![Background, ClaudeApp];
+        let o = api::StartOptions { accounts: vec![codex, claude], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default() };
+        let c = start_choices(o);
+        let of = |places: &[StartPlace]| places.iter().map(|p| (p.id.clone(), p.takes_model, p.note.clone())).collect::<Vec<_>>();
+        let row = |id: &str, takes: bool, note: &str| (id.to_string(), takes, note.to_string());
+        // The Codex app starts a thread on the model picked, but goes on with one on its own.
+        assert_eq!(
+            of(&c.accounts[0].places),
+            [
+                row("terminal", true, "A new tab on its Mac, in front"),
+                row("background", true, "A tab behind its Mac\u{2019}s windows"),
+                row("codex-app", true, "A new thread there, on the model picked"),
+                row("codealong", true, "Codealong runs it, with no terminal"),
+            ]
+        );
+        assert_eq!(of(&c.accounts[0].resumes)[2], row("codex-app", false, "On the app\u{2019}s own model"));
+        assert_eq!(
+            of(&c.accounts[1].resumes),
+            [row("background", true, "No window; a terminal can attach any time"), row("claude-app", false, "On the app\u{2019}s own model")]
+        );
+        assert_eq!(of(&c.accounts[1].places)[1], row("claude-app", false, "On the app\u{2019}s own model"));
     }
 
     #[test]

@@ -4325,9 +4325,10 @@ private struct ReplyRules {
         return places.first { $0.id == resumePlace } ?? places.first { $0.id == account?.resume } ?? places.first
     }
 
-    /// That place takes a model and effort: the command line and Codealong do, the apps choose.
+    /// That place takes a model and effort (the core's `place_takes_model`): the command line and
+    /// Codealong do, the apps go on their own.
     var resumeTakesModel: Bool {
-        ["terminal", "background", "codealong"].contains(resumeAt?.id ?? "")
+        resumeAt?.takesModel == true
     }
 
     /// What its Mac sends it goes to an app that runs it on its own model and effort (the Codex
@@ -4452,10 +4453,16 @@ private struct ModelMenu: View {
             let effort = account.efforts.first { $0.id == resumeEffort }?.label
             let place = rules.resumeAt?.label ?? "a terminal"
             Menu {
+                // Each with what it is under its name, as the Mac's place chip lists them.
                 Section("Goes on in") {
-                    Picker("Goes on in", selection: Binding(get: { rules.resumeAt?.id }, set: { resumePlace = $0 })) {
-                        ForEach(account.resumes, id: \.id) { p in
-                            Text(p.behind ? "\(p.label) (behind its windows)" : p.label).tag(Optional(p.id))
+                    ForEach(account.resumes, id: \.id) { p in
+                        Button { resumePlace = p.id } label: {
+                            if p.id == rules.resumeAt?.id {
+                                Label(p.label, systemImage: "checkmark")
+                            } else {
+                                Text(p.label)
+                            }
+                            Text(p.note)
                         }
                     }
                 }

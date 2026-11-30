@@ -220,15 +220,23 @@ struct StartBar: View {
                         .pickerStyle(.menu)
                     }
                     if let a = composer.chosenAccount, !a.places.isEmpty {
-                        Picker(selection: Binding(get: { composer.place }, set: { composer.place = $0; lastPlace = $0 ?? "" })) {
+                        // Each with what it is under its name (Background with no service of its
+                        // own is a terminal behind the Mac's windows), as the Mac's Runs in row
+                        // says it.
+                        Menu {
                             ForEach(a.places, id: \.id) { p in
-                                // Background with no service of its own is a terminal behind the Mac's windows.
-                                Label(p.behind ? "\(p.label) (behind its windows)" : p.label, systemImage: placeSymbol(p.id)).tag(Optional(p.id))
+                                Button {
+                                    composer.place = p.id
+                                    lastPlace = p.id
+                                } label: {
+                                    Label(p.label, systemImage: composer.place == p.id ? "checkmark" : placeSymbol(p.id))
+                                    Text(p.note)
+                                }
                             }
                         } label: {
                             Label("Runs in", systemImage: placeSymbol(composer.place ?? ""))
+                            Text(a.places.first { $0.id == composer.place }?.label ?? "")
                         }
-                        .pickerStyle(.menu)
                     }
                 }
             }

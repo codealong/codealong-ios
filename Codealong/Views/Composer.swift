@@ -36,10 +36,11 @@ struct Composer {
 
     var takesNewWorktree: Bool { newWorktreeBy != nil }
 
-    /// The place chosen takes a model and effort: the command line and Codealong do, the apps
-    /// choose their own.
+    /// The place chosen takes a model and effort, as its Mac's do (the core's
+    /// `place_takes_model`): the command line, Codealong and a start in the Codex app; the other
+    /// apps choose their own.
     var takesModel: Bool {
-        place == "terminal" || place == "background" || place == "codealong"
+        chosenAccount?.places.first { $0.id == place }?.takesModel == true
     }
 
     /// Background is a terminal opened behind the Mac's windows, for a harness with no background

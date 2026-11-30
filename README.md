@@ -178,7 +178,8 @@ need you, as on the Mac.
   the same way. A block with no language gets Run when each of its lines starts with a command
   that Mac has. Needs a Mac newer than 0.22;
 - resume one that isn't running, where and on what model you pick: in Codealong where its account
-  offers that, as its Mac does, unless you pick another place;
+  offers that, as its Mac does, unless you pick another place, each saying what it is (a new tab
+  in front, no window, on the app's own model) as the Mac's place chip lists them;
 - fork it, go on from before one of your prompts with an edit of it (hold the prompt, *Edit from
   here*), or mark it done (closing it where its Mac can);
 - ask a Claude Code, Codex or Antigravity session something on the side (*Ask on the side* in its menu, or
@@ -235,7 +236,8 @@ which says where it starts: its menu picks the Mac (each saying how busy it is, 
 *Strained*, as its machine menu and the Macs sheet say it), the repo (a sheet of the Mac's repos under
 their projects, each saying where a session would start in it) and the worktree in it (the main
 checkout first, then *New worktree* and the ones ready for new work), or *General chat*, in a folder of its own and
-no repo, and the account, model, effort and place. A new worktree is made by the harness on its
+no repo, and the account, model, effort and place, each place saying what it is as the Mac's Runs
+in row does (a start in the Codex app goes on the model picked, as its Mac makes the thread on it). A new worktree is made by the harness on its
 command line where it can (Claude Code's and Cursor's `--worktree`), and by Codealong otherwise, in the repo's
 `.codealong/worktrees` from its default branch: for Codex, OpenCode and Antigravity from a
 terminal or the background, and for any session Codealong runs itself (from Macs since 0.28). A repo picked starts where new work goes in it,
