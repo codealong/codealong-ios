@@ -3068,8 +3068,9 @@ struct Thread {
     /// Pages read back looking for the prompt behind the oldest shown, by the place each was asked
     /// for: scrolling up takes them from here instead of asking the Mac again.
     read_back: std::collections::HashMap<u64, api::Page>,
-    /// The prompt found behind the oldest read, for the place it was looked for from.
-    behind: Option<(Option<u64>, Option<Item>)>,
+    /// The prompt found behind the oldest read, for the place it was looked for from and whether
+    /// it was looked for as an orchestrator's (`look_back`), which the feed may say only later.
+    behind: Option<(Option<u64>, bool, Option<Item>)>,
     /// When its Mac was last read.
     read_at: Option<std::time::Instant>,
 }
@@ -3240,7 +3241,8 @@ fn look_back(mut at: Option<u64>, orchestrating: bool, mut read: impl FnMut(u64)
     for _ in 0..LOOK_BACK {
         let Some(cursor) = at else { return Ok(None) };
         let page = read(cursor)?;
-        if let Some(found) = prompt_in(&page, orchestrating) {
+        let opens = orchestrating && page.items.first().is_some_and(|i| i.kind == "you" && from_schedule(&i.text)) && begins_session(&page, &mut read)?;
+        if let Some(found) = prompt_in(&page, opens) {
             return Ok(Some(found));
         }
         at = page.before;
@@ -3248,11 +3250,26 @@ fn look_back(mut at: Option<u64>, orchestrating: bool, mut read: impl FnMut(u64)
     Ok(None)
 }
 
-/// The latest of your prompts in a page; for an orchestrator, not a schedule's opening one
-/// (`look_back`).
-fn prompt_in(page: &api::Page, orchestrating: bool) -> Option<Item> {
-    let opens = |n: usize, i: &api::Item| orchestrating && page.before.is_none() && n == 0 && from_schedule(&i.text);
-    page.items.iter().enumerate().rev().find(|(n, i)| i.kind == "you" && !opens(*n, i)).map(|(_, i)| Item {
+/// Nothing comes before the page: it has no page before it, or the one before has no items
+/// and none before that, as a Mac's pager gives where a page stops after the lines it counted,
+/// short of the record's header lines (the Mac's transcript.rs `file_page`). That page is read
+/// through `read`, which keeps it for scrolling up.
+fn begins_session(page: &api::Page, read: &mut impl FnMut(u64) -> Result<api::Page, CoreError>) -> Result<bool, CoreError> {
+    let Some(cursor) = page.before else { return Ok(true) };
+    let before = read(cursor)?;
+    Ok(before.items.is_empty() && before.before.is_none())
+}
+
+/// What `prompt_before` found before from `before`, looked for as an orchestrator's or not
+/// (`fold`); None where it hasn't looked from there that way.
+fn looked_for(behind: &Option<(Option<u64>, bool, Option<Item>)>, before: Option<u64>, fold: bool) -> Option<Option<Item>> {
+    behind.as_ref().filter(|(from, was, _)| *from == before && *was == fold).map(|(_, _, found)| found.clone())
+}
+
+/// The latest of your prompts in a page; not its first item where that `opens` the session, a
+/// schedule's prompt to an orchestrator (`look_back`).
+fn prompt_in(page: &api::Page, opens: bool) -> Option<Item> {
+    page.items.iter().enumerate().rev().find(|(n, i)| i.kind == "you" && !(opens && *n == 0)).map(|(_, i)| Item {
         id: item_id(i),
         call: None,
         at: i.at,
@@ -3446,11 +3463,9 @@ impl Conversation {
     pub fn prompt_before(&self) -> Result<Option<Item>, CoreError> {
         let fold = self.orchestrating();
         let before = self.st.lock().unwrap_or_else(|e| e.into_inner()).before;
-        // Looked for from here before: what was found then.
-        if let Some((from, found)) = &self.st.lock().unwrap_or_else(|e| e.into_inner()).behind {
-            if *from == before {
-                return Ok(found.clone());
-            }
+        // Looked for from here before, as the same kind of session: what was found then.
+        if let Some(found) = looked_for(&self.st.lock().unwrap_or_else(|e| e.into_inner()).behind, before, fold) {
+            return Ok(found);
         }
         let found = look_back(before, fold, |at| {
             let kept = self.st.lock().unwrap_or_else(|e| e.into_inner()).read_back.get(&at).cloned();
@@ -3461,7 +3476,7 @@ impl Conversation {
             self.st.lock().unwrap_or_else(|e| e.into_inner()).read_back.insert(at, page.clone());
             Ok(page)
         })?;
-        self.st.lock().unwrap_or_else(|e| e.into_inner()).behind = Some((before, found.clone()));
+        self.st.lock().unwrap_or_else(|e| e.into_inner()).behind = Some((before, fold, found.clone()));
         Ok(found)
     }
 
@@ -4655,11 +4670,30 @@ mod tests {
         assert_eq!(look_back(Some(10), false, read).unwrap().map(|f| f.id), Some("1:0".into()));
         // A prompt of yours after it is pinned, and the same words further on are a prompt too.
         let later = api::Page { items: vec![opening.clone(), item("you", 2, None, None)], before: None, after: 3 };
-        assert_eq!(prompt_in(&later, true).map(|f| f.id), Some("2:0".into()));
-        let further = api::Page { items: vec![item("agent", 1, None, None), opening], before: None, after: 3 };
-        assert!(prompt_in(&further, true).is_some());
+        assert_eq!(look_back(Some(3), true, |_| Ok(later.clone())).unwrap().map(|f| f.id), Some("2:0".into()));
+        let further = api::Page { items: vec![item("agent", 1, None, None), opening.clone()], before: None, after: 3 };
+        assert!(look_back(Some(3), true, |_| Ok(further.clone())).unwrap().is_some());
         // Read from partway, a schedule's words at the top of the page aren't the session's start.
-        assert!(prompt_in(&api::Page { before: Some(1), ..first }, true).is_some());
+        let partway = |earlier: api::Page| {
+            let pages: std::collections::HashMap<u64, api::Page> = [(3, api::Page { before: Some(1), ..first.clone() }), (1, earlier)].into();
+            look_back(Some(3), true, |at| Ok(pages[&at].clone())).unwrap().map(|f| f.id)
+        };
+        assert_eq!(partway(api::Page { items: vec![item("agent", 0, None, None)], before: None, after: 1 }), Some("1:0".into()));
+        // Unless what's before it has no items and nothing before that: the record's header lines,
+        // where the Mac's pager stopped a page at its opening prompt.
+        assert_eq!(partway(api::Page { items: vec![], before: None, after: 1 }), None);
+        assert_eq!(partway(api::Page { items: vec![], before: Some(0), after: 1 }), Some("1:0".into()));
+    }
+
+    #[test]
+    fn a_prompt_found_behind_is_kept_for_the_kind_of_session_it_was_looked_for_as() {
+        let prompt = prompt_in(&api::Page { items: vec![item("you", 1, None, None)], before: None, after: 2 }, false);
+        let found = Some((Some(10), false, prompt));
+        assert!(looked_for(&found, Some(10), false).is_some_and(|f| f.is_some()));
+        // The feed said only later that it's an orchestrator's: looked for again.
+        assert_eq!(looked_for(&found, Some(10), true), None);
+        assert_eq!(looked_for(&found, Some(9), false), None);
+        assert_eq!(looked_for(&None, Some(10), false), None);
     }
 }
 

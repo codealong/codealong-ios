@@ -223,13 +223,16 @@ struct StartBar: View {
                         // Each with what it is under its name (Background with no service of its
                         // own is a terminal behind the Mac's windows), as the Mac's Runs in row
                         // says it.
+                        // A toggle, so the one picked is checked as a picker's is, VoiceOver
+                        // saying so.
                         Menu {
                             ForEach(a.places, id: \.id) { p in
-                                Button {
+                                Toggle(isOn: Binding(get: { composer.place == p.id }, set: { on in
+                                    guard on else { return }
                                     composer.place = p.id
                                     lastPlace = p.id
-                                } label: {
-                                    Label(p.label, systemImage: composer.place == p.id ? "checkmark" : placeSymbol(p.id))
+                                })) {
+                                    Label(p.label, systemImage: placeSymbol(p.id))
                                     Text(p.note)
                                 }
                             }
@@ -348,7 +351,9 @@ struct StartBar: View {
     }
 
     private var ready: Bool {
-        whyNot == nil && worktree != nil && composer.account != nil && composer.place != nil && !acting
+        // The place as the Mac offers it now, so what it takes is known: not while its choices
+        // are asked for again.
+        whyNot == nil && worktree != nil && composer.account != nil && composer.chosenPlace != nil && !acting
     }
 
     /// What starting does, in a sentence, as the Mac's panel says it: over the capsule's menu.

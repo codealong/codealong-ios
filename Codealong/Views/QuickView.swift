@@ -1235,7 +1235,8 @@ struct QuickView: View {
     /// Starts a session with what's typed: in the worktree chosen below, or where a suggestion says.
     private func start(in over: Worktree? = nil, newWorktree over2: Bool? = nil) async {
         let worktree = over ?? composer.startWorktree(store: store, project: startProject)
-        guard !acting, let worktree, let account = composer.account, let place = composer.place else { return }
+        // The place as the Mac offers it now, so a model picked goes where it takes one.
+        guard !acting, let worktree, let account = composer.account, let place = composer.chosenPlace?.id else { return }
         let newTree = composer.takesNewWorktree && !worktree.chat && (over2 ?? composer.newWorktree)
         // What starts is what's written and chosen as it's tapped: the box and the menu stay open
         // while the photos go to the Mac.
@@ -1257,6 +1258,11 @@ struct QuickView: View {
             photos = []
             typing = false
             leaveImproving(improving)
+            // What its Mac says of it, with a key too: where it went instead, or that its prompt
+            // waits in the Codex app to be sent from there (its first turn didn't go).
+            if let message = begun.message {
+                store.notice = message
+            }
             // It opens once its Mac lists it; a start whose id the Mac doesn't know yet says what's next.
             if let key = begun.key {
                 store.openWhenListed = key
@@ -1266,8 +1272,6 @@ struct QuickView: View {
                 if store.openWhenListed == key {
                     problem = "It started, but \(macName(worktree.device)) hasn’t listed it yet. It opens once it does."
                 }
-            } else if let message = begun.message {
-                store.notice = message
             }
         } catch {
             acting = false

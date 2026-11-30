@@ -4453,15 +4453,14 @@ private struct ModelMenu: View {
             let effort = account.efforts.first { $0.id == resumeEffort }?.label
             let place = rules.resumeAt?.label ?? "a terminal"
             Menu {
-                // Each with what it is under its name, as the Mac's place chip lists them.
+                // Each with what it is under its name, as the Mac's place chip lists them; a
+                // toggle, so the one picked is checked as a picker's is, VoiceOver saying so.
                 Section("Goes on in") {
                     ForEach(account.resumes, id: \.id) { p in
-                        Button { resumePlace = p.id } label: {
-                            if p.id == rules.resumeAt?.id {
-                                Label(p.label, systemImage: "checkmark")
-                            } else {
-                                Text(p.label)
-                            }
+                        Toggle(isOn: Binding(get: { p.id == rules.resumeAt?.id }, set: { on in
+                            if on { resumePlace = p.id }
+                        })) {
+                            Text(p.label)
                             Text(p.note)
                         }
                     }

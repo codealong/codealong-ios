@@ -21,17 +21,21 @@ struct Composer {
 
     var chosenAccount: StartAccount? { choices?.accounts.first { $0.name == account } }
 
+    /// The place picked, as the Mac chosen offers it now: none while its choices are asked for
+    /// again (a reconnect), when what it takes isn't known.
+    var chosenPlace: StartPlace? { chosenAccount?.places.first { $0.id == place } }
+
     /// The main checkouts on `device` that a session started at the place picked moves out of
     /// into a worktree of its own before it changes anything (Claude Code's background jobs), so
     /// it starts in one of those whatever work is under way there. None from Macs before
     /// 2026-11-16.
-    var isolatesIn: [String] { chosenAccount?.places.first { $0.id == place }?.isolatesIn ?? [] }
+    var isolatesIn: [String] { chosenPlace?.isolatesIn ?? [] }
 
     /// Who makes a new worktree for a session started at the place picked (the core's
     /// `new_worktree_by`): its harness on its command line, or Codealong; none where nobody does
     /// from here, as the apps have their own choice on their new-session pages.
     var newWorktreeBy: String? {
-        chosenAccount?.places.first { $0.id == place }?.newWorktreeBy
+        chosenPlace?.newWorktreeBy
     }
 
     var takesNewWorktree: Bool { newWorktreeBy != nil }
@@ -40,7 +44,7 @@ struct Composer {
     /// `place_takes_model`): the command line, Codealong and a start in the Codex app; the other
     /// apps choose their own.
     var takesModel: Bool {
-        chosenAccount?.places.first { $0.id == place }?.takesModel == true
+        chosenPlace?.takesModel == true
     }
 
     /// Background is a terminal opened behind the Mac's windows, for a harness with no background
