@@ -657,8 +657,9 @@ struct SessionView: View {
                 if let auto = store.autoSnooze(key) {
                     Section {
                         Button {
-                            // Picked again as it's pressed, from now, rather than when the menu was drawn.
-                            let now = store.autoSnooze(key) ?? auto
+                            // Picked again as it's pressed, from now, rather than when the menu was drawn;
+                            // none where Auto no longer applies.
+                            guard let now = store.autoSnooze(key) else { return }
                             Task { await snooze(until: Date(ms: now.until), wake: now.wake) }
                         } label: {
                             Text(Snooze.auto(auto))
@@ -2058,12 +2059,12 @@ struct SessionView: View {
     }
 
     /// Snoozes it until `until` as it goes on to `next`, leaving it as it was: it comes back as Your
-    /// turn when the snooze ends. With `wake`, until that happens, `until` the latest; its Mac can
-    /// end such a snooze in the board that makes it, so it isn't left out of the end as it is now.
+    /// turn when the snooze ends. With `wake`, until that happens, `until` the latest
+    /// (`Store.snoozeLater`).
     private func snooze(until: Date, wake: SnoozeWake? = nil, goingOn next: Onward, speed: CGFloat = 0) {
         guard swipe.to == nil else { return }
         store.snoozeLater(key, title: title, until: until, wake: wake)
-        moveOn(to: next, outcome: Outcome(.snoozed, "Snoozed “\(title)” until \(Snooze.ends(until, wake: wake))."), speed: speed, seen: false, leftAtEnd: wake == nil)
+        moveOn(to: next, outcome: Outcome(.snoozed, "Snoozed “\(title)” until \(Snooze.ends(until, wake: wake))."), speed: speed, seen: false)
     }
 
     /// Auto snooze in the bar's menu: what it picks now, as the session's own Snooze menu offers it
@@ -2093,7 +2094,7 @@ struct SessionView: View {
     private func moveOn(to next: Onward, outcome: Outcome? = nil, speed: CGFloat = 0, seen: Bool = true, leftAtEnd: Bool = true) {
         guard swipe.to == nil else { return }
         if next.key != key { store.trail.append(key) }
-        if next == .end && leftAtEnd { store.goingToEnd(from: key) }
+        if next == .end { leftAtEnd ? store.goingToEnd(from: key) : store.backAtEnd(key) }
         store.outcome = outcome ?? saidOn
         slide(to: next.key, back: false, speed: speed, seen: seen)
     }

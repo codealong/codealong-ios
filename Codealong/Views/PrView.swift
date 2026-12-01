@@ -236,9 +236,10 @@ struct PrView: View {
                         if let auto = store.autoSnooze(pr) {
                             Section {
                                 Button {
-                                    // Picked again as it's pressed, from now, rather than when the menu was drawn.
-                                    let now = store.autoSnooze(pr) ?? auto
-                                    Task { await snooze(pr, until: Date(ms: now.until), wake: now.wake) }
+                                    // Picked again as it's pressed, from the PR and the time now, rather than
+                                    // as they were when the menu was drawn; none where Auto no longer applies.
+                                    guard let current = store.pr(pr.key), let now = store.autoSnooze(current) else { return }
+                                    Task { await snooze(current, until: Date(ms: now.until), wake: now.wake) }
                                 } label: {
                                     Text(Snooze.auto(auto))
                                     Text(auto.why)
@@ -326,27 +327,26 @@ struct PrView: View {
     /// going on doesn't: it goes after the rest meanwhile, and leaves what waits on you once its Mac
     /// has it snoozed; it isn't kept as dealt with, so it's back when the snooze ends, as the Mac's
     /// queue has it. One its Mac didn't snooze says why (`Store.snoozeLater`).
-    /// With `wake`, until that happens, `until` the latest; its Mac can end such a snooze in the
-    /// board that makes it (its checks were done), so it isn't left out of the end as it is now.
+    /// With `wake`, until that happens, `until` the latest (`Store.snoozeLater`).
     private func snooze(until: Date, wake: SnoozeWake? = nil, goingOn next: Onward, speed: CGFloat = 0) {
         guard swipe.to == nil, let pr else { return }
         store.snoozeLater(pr, until: until, wake: wake)
-        moveOn(to: next, outcome: Outcome(.snoozed, "Snoozed your review of #\(pr.number) until \(Snooze.ends(until, wake: wake))."), speed: speed, leftAtEnd: wake == nil)
+        moveOn(to: next, outcome: Outcome(.snoozed, "Snoozed your review of #\(pr.number) until \(Snooze.ends(until, wake: wake))."), speed: speed)
     }
 
     /// Auto snooze in the bar's menu: what it picks now, as the review's own Snooze menu offers it
     /// first, then goes on.
     private func autoSnooze(goingOn next: Onward) {
-        guard let pr, let auto = store.autoSnooze(pr) else { return }
+        guard let pr, let auto = store.autoSnooze(store.pr(pr.key) ?? pr) else { return }
         snooze(until: Date(ms: auto.until), wake: auto.wake, goingOn: next)
     }
 
     /// Shows `next` in this one's place, saying there how this one went once you've acted here.
     /// Left without a review while it waits on one, this one comes round again after the rest.
-    private func moveOn(to next: Onward, outcome: Outcome? = nil, speed: CGFloat = 0, leftAtEnd: Bool = true) {
+    private func moveOn(to next: Onward, outcome: Outcome? = nil, speed: CGFloat = 0) {
         guard swipe.to == nil else { return }
         if next.key != page { store.trail.append(page) }
-        if next == .end && leftAtEnd { store.goingToEnd(from: page) }
+        if next == .end { store.goingToEnd(from: page) }
         store.outcome = outcome ?? saidOn
         slide(to: next.key, back: false, speed: speed)
     }
