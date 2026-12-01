@@ -623,10 +623,10 @@ final class Store {
 
     /// Snoozes your review of a PR a swipe went on from, without holding up the swipe: one its Mac
     /// didn't snooze comes round again, saying why.
-    func snoozeLater(_ pr: PrRow, until: Date) {
+    func snoozeLater(_ pr: PrRow, until: Date, wake: SnoozeWake? = nil) {
         Task {
             do {
-                try await prSnooze(pr, until: until)
+                try await prSnooze(pr, until: until, wake: wake)
             } catch {
                 comeRound(PrView.prefix + pr.key)
                 tellLater(.problem("Your review of #\(pr.number) wasn’t snoozed: \(words(error))"))
@@ -883,11 +883,11 @@ final class Store {
     /// whose prompt would end the snooze as it lands (`Going.of`). It goes after the rest until its Mac
     /// has it snoozed, and isn't kept as dealt with, so it's back when the snooze ends, as the
     /// Mac's queue has it; one its Mac didn't snooze comes round again, saying why.
-    func snoozeLater(_ key: String, title: String, until: Date) {
+    func snoozeLater(_ key: String, title: String, until: Date, wake: SnoozeWake? = nil) {
         handled[key] = nil
         Task {
             do {
-                try await snooze(key, until: until)
+                try await snooze(key, until: until, wake: wake)
             } catch {
                 comeRound(key)
                 tellLater(.problem("“\(title)” wasn’t snoozed: \(words(error))"))

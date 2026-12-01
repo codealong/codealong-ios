@@ -951,7 +951,9 @@ struct QuickView: View {
                     if let auto = store.autoSnooze(r.key) {
                         Section {
                             Button {
-                                act { try await store.snooze(r.key, until: Date(ms: auto.until), wake: auto.wake) }
+                                // Picked again as it's pressed, from now, rather than when the menu was drawn.
+                                let now = store.autoSnooze(r.key) ?? auto
+                                act { try await store.snooze(r.key, until: Date(ms: now.until), wake: now.wake) }
                             } label: {
                                 Text(Snooze.auto(auto))
                                 Text(auto.why)
@@ -968,7 +970,7 @@ struct QuickView: View {
                     Button("Pick a time…", systemImage: "calendar") {
                         snoozing = SnoozePick(id: r.key, title: "Snooze") { until in act { try await store.snooze(r.key, until: until) } }
                     }
-                    if r.snoozedUntil != nil {
+                    if r.snoozed {
                         Button("Wake now", systemImage: "sun.max") { act { try await store.snooze(r.key, until: nil) } }
                     }
                 }
@@ -1026,7 +1028,8 @@ struct QuickView: View {
                     if let auto = store.autoSnooze(pr) {
                         Section {
                             Button {
-                                act { try await store.prSnooze(pr, until: Date(ms: auto.until), wake: auto.wake) }
+                                let now = store.autoSnooze(pr) ?? auto
+                                act { try await store.prSnooze(pr, until: Date(ms: now.until), wake: now.wake) }
                             } label: {
                                 Text(Snooze.auto(auto))
                                 Text(auto.why)

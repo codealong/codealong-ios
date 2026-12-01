@@ -657,7 +657,9 @@ struct SessionView: View {
                 if let auto = store.autoSnooze(key) {
                     Section {
                         Button {
-                            Task { await snooze(until: Date(ms: auto.until), wake: auto.wake) }
+                            // Picked again as it's pressed, from now, rather than when the menu was drawn.
+                            let now = store.autoSnooze(key) ?? auto
+                            Task { await snooze(until: Date(ms: now.until), wake: now.wake) }
                         } label: {
                             Text(Snooze.auto(auto))
                             Text(auto.why)
@@ -674,7 +676,7 @@ struct SessionView: View {
                 Button("Pick a time…", systemImage: "calendar") {
                     snoozing = SnoozePick(id: key, title: "Snooze") { until in Task { await snooze(until: until) } }
                 }
-                if row?.snoozedUntil != nil {
+                if row?.snoozed == true {
                     Button("Wake now", systemImage: "sun.max") { Task { await snooze(until: nil) } }
                 }
             }
@@ -811,7 +813,7 @@ struct SessionView: View {
             // Not while you write here, or your own answer to a question: the room is theirs, and
             // what's next waits. A moved page has no box, so what it keeps written holds nothing up.
             if let onward, movedOn || (draft.isEmpty && attached.isEmpty), !writingAnswer {
-                GoOnBar(next: onward, left: after.count, going: going(swipeDoes), offers: SwipeOn.offers(row: row, pending: pending, acted: replied), pickTime: pickSnooze) { goOn(to: onward, doing: $0 ?? swipeDoes) }
+                GoOnBar(next: onward, left: after.count, going: going(swipeDoes), offers: SwipeOn.offers(row: row, pending: pending, acted: replied), pickTime: pickSnooze, auto: store.autoSnooze(key), autoSnooze: { autoSnooze(goingOn: onward) }) { goOn(to: onward, doing: $0 ?? swipeDoes) }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             // Snoozed from here as from its Snooze menu: it goes on to what's next, if anything. A
@@ -1745,7 +1747,7 @@ struct SessionView: View {
     /// that happens (its account has room again, its PR's checks finish…), `until` the latest.
     /// Without a time, it wakes and stays.
     private func snooze(until: Date?, wake: SnoozeWake? = nil) async {
-        let room = wake == .room
+        let wakesSooner = wake != nil
         do {
             try await store.snooze(key, until: until, wake: wake)
         } catch {
@@ -1758,11 +1760,12 @@ struct SessionView: View {
         }
         let outcome = "Snoozed “\(title)” until \(Snooze.ends(until, wake: wake))."
         if let onward {
-            // Left as it was: it comes back as Your turn when the snooze ends. One until room isn't
-            // left out of the end of what waits as it is now: its Mac can wake it in the very
-            // board that snoozes it (its account had room already), which looks the same as before
-            // the snooze, and its Mac answered only once that board was out.
-            moveOn(to: onward, outcome: Outcome(.snoozed, outcome), seen: false, leftAtEnd: !room)
+            // Left as it was: it comes back as Your turn when the snooze ends. One until something
+            // happens isn't left out of the end of what waits as it is now: its Mac can wake it in
+            // the very board that snoozes it (its account had room already, its checks were done,
+            // its turn had ended), which looks the same as before the snooze, and its Mac answered
+            // only once that board was out.
+            moveOn(to: onward, outcome: Outcome(.snoozed, outcome), seen: false, leftAtEnd: !wakesSooner)
         } else {
             store.notice = outcome
             dismiss()
@@ -2055,11 +2058,19 @@ struct SessionView: View {
     }
 
     /// Snoozes it until `until` as it goes on to `next`, leaving it as it was: it comes back as Your
-    /// turn when the snooze ends.
-    private func snooze(until: Date, goingOn next: Onward, speed: CGFloat = 0) {
+    /// turn when the snooze ends. With `wake`, until that happens, `until` the latest; its Mac can
+    /// end such a snooze in the board that makes it, so it isn't left out of the end as it is now.
+    private func snooze(until: Date, wake: SnoozeWake? = nil, goingOn next: Onward, speed: CGFloat = 0) {
         guard swipe.to == nil else { return }
-        store.snoozeLater(key, title: title, until: until)
-        moveOn(to: next, outcome: Outcome(.snoozed, "Snoozed “\(title)” until \(Snooze.words(until))."), speed: speed, seen: false)
+        store.snoozeLater(key, title: title, until: until, wake: wake)
+        moveOn(to: next, outcome: Outcome(.snoozed, "Snoozed “\(title)” until \(Snooze.ends(until, wake: wake))."), speed: speed, seen: false, leftAtEnd: wake == nil)
+    }
+
+    /// Auto snooze in the bar's menu: what it picks now, as the session's own Snooze menu offers it
+    /// first, then goes on.
+    private func autoSnooze(goingOn next: Onward) {
+        guard let auto = store.autoSnooze(key) else { return }
+        snooze(until: Date(ms: auto.until), wake: auto.wake, goingOn: next)
     }
 
     /// Says how what a swipe did to the sessions gone on from went, once their Macs have answered,
@@ -4372,7 +4383,7 @@ private struct ReplyRules {
     /// app, Cursor, OpenCode), running or not.
     var goesOnWithIt: Bool {
         switch way {
-        case .cursor, .codexApp, .opencode, .aside: true
+        case .cursor, .codexApp, .opencode: true
         default: false
         }
     }

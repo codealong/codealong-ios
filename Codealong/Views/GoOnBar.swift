@@ -213,6 +213,10 @@ struct GoOnBar<Pick: GoOnPick>: View {
     var offers: [Pick] = []
     /// Pick a time… under Snooze: asks for a time to snooze it to, then goes on.
     var pickTime: (() -> Void)?
+    /// Auto snooze, first under Snooze where snoozing is offered, as the Mac's queue strip has it
+    /// on its Snooze button (a Mac of 0.38 or later), and what pressing it does before going on.
+    var auto: AutoSnooze?
+    var autoSnooze: (() -> Void)?
     /// Does a pick to it and goes on; nil for what a swipe does.
     let go: (Pick?) -> Void
     @ScaledMetric(relativeTo: .subheadline) private var symbolWidth: CGFloat = 22
@@ -250,6 +254,14 @@ struct GoOnBar<Pick: GoOnPick>: View {
         let snoozes = offers.filter { $0.time != nil }
         if !snoozes.isEmpty {
             Menu("Snooze", systemImage: "moon.zzz") {
+                if let auto, let autoSnooze {
+                    Section {
+                        Button(action: autoSnooze) {
+                            Text(Snooze.auto(auto))
+                            Text(auto.why)
+                        }
+                    }
+                }
                 ForEach(snoozes, id: \.self) { pick in
                     Button(pick.time?.picked().label ?? pick.label) { go(pick) }
                 }

@@ -239,9 +239,13 @@ pub struct SessionRow {
     /// it says "until it has room" in place of a time (the Mac's `snoozedWords`, its row's Room
     /// chip). False while it isn't snoozed, and from Macs before 0.34.
     pub snoozed_for_room: bool,
-    /// What ends its snooze sooner, while it's snoozed (`Session::snoozed_wake`): its account
-    /// having room (as `snoozed_for_room` says), its PR's checks finishing, activity on its PR, or
-    /// its turn ending, `snoozed_until` the latest. None from Macs before 0.38, but for room.
+    /// It's snoozed on its Mac, working or not: one snoozed while it works (until its turn ends,
+    /// say) has no `snoozed_until`, since it's listed with what's working, yet Wake now wakes it,
+    /// as its Mac's menu offers.
+    pub snoozed: bool,
+    /// What ends its snooze sooner, while it's snoozed (`snoozed`, `Session::snoozed_wake`): its
+    /// account having room (as `snoozed_for_room` says), its PR's checks finishing, activity on
+    /// its PR, or its turn ending, its time the latest. None from Macs before 0.38, but for room.
     pub snoozed_wake: Option<SnoozeWake>,
     pub started_at: Option<i64>,
     /// Its process is running: a prompt reaches it as its next message.
@@ -1581,7 +1585,9 @@ impl Core {
             if !builds_since(&d.app, AUTO_SNOOZE_SINCE) {
                 return None;
             }
-            let (lane, s) = replica.lanes.iter().find_map(|l| l.sessions.iter().find(|s| s.key == own && s.visitor.is_none()).map(|s| (l, s)))?;
+            // Its own lane's, else where it's listed as a visitor, as the Mac finds its home.
+            let listed = |visiting: bool| replica.lanes.iter().find_map(|l| l.sessions.iter().find(|s| s.key == own && s.visitor.is_some() == visiting).map(|s| (l, s)));
+            let (lane, s) = listed(false).or_else(|| listed(true))?;
             (!s.archived && s.orchestrator.is_none()).then(|| snooze::for_session(s, lane.pr.as_ref(), &clock))
         })
     }
@@ -1909,7 +1915,8 @@ pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
                 continue;
             }
             let status: Status = s.status.into();
-            let snoozed_until = s.snoozed_until.filter(|&t| t > now && status != Status::Working);
+            let snoozed_now = s.snoozed_until.is_some_and(|t| t > now);
+            let snoozed_until = s.snoozed_until.filter(|_| snoozed_now && status != Status::Working);
             let aside = s.aside.is_some() && status == Status::Needs;
             // Listed with what's working (lanes.ts `listedStatus`), its time is how long it has
             // worked on what you last asked, which its detail no longer leads with.
@@ -1949,7 +1956,8 @@ pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
                 section: section(status, snoozed_until, aside),
                 snoozed_until,
                 snoozed_for_room: s.snoozed_for_room && snoozed_until.is_some(),
-                snoozed_wake: snoozed_until.and(s.snoozed_wake.map(SnoozeWake::from).or(s.snoozed_for_room.then_some(SnoozeWake::Room))),
+                snoozed: snoozed_now,
+                snoozed_wake: snoozed_now.then(|| s.snoozed_wake.map(SnoozeWake::from).or(s.snoozed_for_room.then_some(SnoozeWake::Room))).flatten(),
                 started_at: s.started_at,
                 live: s.live,
                 in_app: s.surface == codealong_peer::model::Surface::App,
@@ -5770,6 +5778,7 @@ mod order_tests {
             section: section(status, snoozed_until, false),
             snoozed_until,
             snoozed_for_room: false,
+            snoozed: false,
             snoozed_wake: None,
             started_at: None,
             live: true,
@@ -6598,6 +6607,7 @@ mod order_tests {
             Session { snoozed_until: Some(now - 1), snoozed_for_room: true, ..Session::new(Harness::Claude, "claude", "woken") },
             Session { snoozed_until: Some(now + 1_800_000), snoozed_wake: Some(codealong_peer::model::SnoozeWake::ChecksDone), ..Session::new(Harness::Claude, "claude", "ci") },
             Session { snoozed_until: Some(now - 1), snoozed_wake: Some(codealong_peer::model::SnoozeWake::TurnDone), ..Session::new(Harness::Claude, "claude", "turn-ended") },
+            Session { status: PeerStatus::Working, snoozed_until: Some(now + 1_800_000), snoozed_wake: Some(codealong_peer::model::SnoozeWake::TurnDone), ..Session::new(Harness::Claude, "claude", "turn") },
         ];
         let replica = Replica { lanes: vec![lane], ..Replica::default() };
         let rows = |app: &str| session_rows(&[(mac(app), &replica)], true);
@@ -6613,6 +6623,11 @@ mod order_tests {
         assert_eq!(row(&new, "ci").snoozed_wake, Some(SnoozeWake::ChecksDone));
         assert_eq!(row(&new, "turn-ended").snoozed_wake, None);
         assert_eq!(row(&new, "woken").snoozed_wake, None);
+        // One snoozed until its turn ends is listed with what's working, and can still be woken.
+        let turn = row(&new, "turn");
+        assert!(turn.snoozed && turn.snoozed_until.is_none() && turn.section == InboxSection::Working);
+        assert_eq!(turn.snoozed_wake, Some(SnoozeWake::TurnDone));
+        assert!(!row(&new, "woken").snoozed && row(&new, "ci").snoozed);
     }
 
     #[test]

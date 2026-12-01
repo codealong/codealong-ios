@@ -1391,6 +1391,7 @@ pub(crate) mod tests {
             section: crate::section(status, None, false),
             snoozed_until: None,
             snoozed_for_room: false,
+            snoozed: false,
             snoozed_wake: None,
             started_at: Some(at),
             live: true,
