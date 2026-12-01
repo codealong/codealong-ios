@@ -45,7 +45,7 @@ struct QuickSessionRow: View {
                                 .accessibilityLabel("Snoozed until its account has room, back by \(Snooze.words(Date(ms: until), now: context.date)) at the latest")
                         } else if let until = row.snoozedUntil {
                             Label(Clock.until(until, now: context.date), systemImage: "moon.zzz")
-                                .accessibilityLabel("Snoozed, back in \(Clock.until(until, now: context.date))")
+                                .accessibilityLabel(row.snoozedWake.map { "Snoozed until \(Snooze.ends(Date(ms: until), wake: $0, now: context.date)), back in \(Clock.until(until, now: context.date)) at the latest" } ?? "Snoozed, back in \(Clock.until(until, now: context.date))")
                         } else if row.archived && row.mark == .archived {
                             // Its mark is the box already.
                             Text(Clock.ago(row.since, now: context.date))

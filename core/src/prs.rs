@@ -4,9 +4,10 @@
 //! does to answer an approval. A PR is asked about by its Mac (`PrRow::device`), its repo
 //! (`owner/name`) and its number.
 
+use codealong_peer::api::{self, params};
 use codealong_peer::pr;
 
-use crate::{Core, CoreError};
+use crate::{Core, CoreError, SnoozeWake};
 
 /// A PR's description, reviews, comments and changed files, as the Mac's PR panel shows them.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -300,10 +301,16 @@ impl Core {
 
     /// Snoozes your review of PR `number` of `repo` (`owner/name`, as `device` names it) there until
     /// `until` (ms), or wakes it with none: out of what waits on you there and everywhere until
-    /// then.
-    pub fn pr_snooze(&self, device: String, repo: String, number: u64, until: Option<i64>) -> Result<(), CoreError> {
+    /// then. With `wake`, until that happens, `until` at the latest (`params::Snooze::wake`), which
+    /// a Mac before 0.38 reads as until `until`: Auto snooze offers it only from 0.38.
+    pub fn pr_snooze(&self, device: String, repo: String, number: u64, until: Option<i64>, wake: Option<SnoozeWake>) -> Result<(), CoreError> {
         // Its key there, which a renamed repo's PR has under the name the Mac knows it by.
-        self.client.pr_snooze(&device, &[format!("{repo}#{number}")], until).map_err(CoreError::Failed)
+        let keys = [format!("{repo}#{number}")];
+        let Some(wake) = wake.filter(|_| until.is_some()) else {
+            return self.client.pr_snooze(&device, &keys, until).map_err(CoreError::Failed);
+        };
+        let params = params::Snooze { keys: keys.to_vec(), until, room: false, wake: Some(wake.into()) };
+        self.client.ask(&device, api::PR_SNOOZE, serde_json::to_value(params).unwrap_or_default(), crate::ACT_WAIT).map(|_| ()).map_err(CoreError::Failed)
     }
 }
 

@@ -945,11 +945,21 @@ struct QuickView: View {
             }
             if !r.archived, !orchestrating {
                 Menu("Snooze", systemImage: "moon.zzz") {
-                    // The time its limit lifts (or until its account has room), or its last reply
-                    // says the work goes on, first and apart, as on the Mac.
-                    if let suggested = r.suggestedSnooze, Date.now.ms < suggested.offeredTill {
+                    // Auto snooze first and apart, as on the Mac (0.38 and later); from a Mac
+                    // before, the time its limit lifts (or until its account has room), or its
+                    // last reply says the work goes on.
+                    if let auto = store.autoSnooze(r.key) {
                         Section {
-                            Button(Snooze.suggested(suggested)) { act { try await store.snooze(r.key, until: Date(ms: suggested.until), room: suggested.why == .room) } }
+                            Button {
+                                act { try await store.snooze(r.key, until: Date(ms: auto.until), wake: auto.wake) }
+                            } label: {
+                                Text(Snooze.auto(auto))
+                                Text(auto.why)
+                            }
+                        }
+                    } else if let suggested = r.suggestedSnooze, Date.now.ms < suggested.offeredTill {
+                        Section {
+                            Button(Snooze.suggested(suggested)) { act { try await store.snooze(r.key, until: Date(ms: suggested.until), wake: suggested.why == .room ? .room : nil) } }
                         }
                     }
                     ForEach(Snooze.choices()) { c in
@@ -1012,6 +1022,17 @@ struct QuickView: View {
             }
             if pr.reviewRequested && !pr.slug.isEmpty {
                 Menu("Snooze review", systemImage: "moon.zzz") {
+                    // Auto snooze first and apart, as on the Mac (0.38 and later).
+                    if let auto = store.autoSnooze(pr) {
+                        Section {
+                            Button {
+                                act { try await store.prSnooze(pr, until: Date(ms: auto.until), wake: auto.wake) }
+                            } label: {
+                                Text(Snooze.auto(auto))
+                                Text(auto.why)
+                            }
+                        }
+                    }
                     ForEach(Snooze.choices()) { c in
                         Button(c.label) { act { try await store.prSnooze(pr, until: c.until) } }
                     }

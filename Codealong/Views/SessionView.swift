@@ -651,9 +651,21 @@ struct SessionView: View {
         }
         if row?.archived != true, !orchestrating {
             Menu("Snooze", systemImage: "moon.zzz") {
-                if let suggested = row?.suggestedSnooze, Date.now.ms < suggested.offeredTill {
+                // Auto snooze first, as on the Mac (0.38 and later): a time, and what ends it
+                // sooner, picked from where it stands. From a Mac before, the time its limit lifts
+                // (or until its account has room), or its last reply says the work goes on.
+                if let auto = store.autoSnooze(key) {
                     Section {
-                        Button(Snooze.suggested(suggested)) { Task { await snooze(until: Date(ms: suggested.until), room: suggested.why == .room) } }
+                        Button {
+                            Task { await snooze(until: Date(ms: auto.until), wake: auto.wake) }
+                        } label: {
+                            Text(Snooze.auto(auto))
+                            Text(auto.why)
+                        }
+                    }
+                } else if let suggested = row?.suggestedSnooze, Date.now.ms < suggested.offeredTill {
+                    Section {
+                        Button(Snooze.suggested(suggested)) { Task { await snooze(until: Date(ms: suggested.until), wake: suggested.why == .room ? .room : nil) } }
                     }
                 }
                 ForEach(Snooze.choices()) { c in
@@ -744,7 +756,7 @@ struct SessionView: View {
             if let limit = row?.limit {
                 // Snoozed from here as from its Snooze menu: it goes on to what's next, if anything.
                 // Carried on as the box sends a message, as Try again is.
-                LimitLine(note: limit, suggested: row?.suggestedSnooze, carryOn: canAct && pending == nil && !movedOn ? { carryOn(limit) } : nil, sending: store.carriedOn[key] == limit.at || !(store.outgoing[key] ?? []).isEmpty, snoozes: online) { s in Task { await snooze(until: Date(ms: s.until), room: s.why == .room) } }
+                LimitLine(note: limit, suggested: row?.suggestedSnooze, carryOn: canAct && pending == nil && !movedOn ? { carryOn(limit) } : nil, sending: store.carriedOn[key] == limit.at || !(store.outgoing[key] ?? []).isEmpty, snoozes: online) { s in Task { await snooze(until: Date(ms: s.until), wake: s.why == .room ? .room : nil) } }
                     // Its row is read again as the limit lifts, which brings Carry on then.
                     .task(id: limit.liftsAt) {
                         guard let at = limit.liftsAt else { return }
@@ -1729,11 +1741,13 @@ struct SessionView: View {
     }
 
     /// Snoozes it until `until`, as the Mac's Snooze does: off Needs you and Your turn everywhere
-    /// until then, so the screen goes on to what's next, or back to the list. With `room`, until
-    /// its account has room again, `until` the latest. Without a time, it wakes and stays.
-    private func snooze(until: Date?, room: Bool = false) async {
+    /// until then, so the screen goes on to what's next, or back to the list. With `wake`, until
+    /// that happens (its account has room again, its PR's checks finish…), `until` the latest.
+    /// Without a time, it wakes and stays.
+    private func snooze(until: Date?, wake: SnoozeWake? = nil) async {
+        let room = wake == .room
         do {
-            try await store.snooze(key, until: until, room: room)
+            try await store.snooze(key, until: until, wake: wake)
         } catch {
             said = words(error)
             return
@@ -1742,7 +1756,7 @@ struct SessionView: View {
             said = "Awake: it waits on you again as it would."
             return
         }
-        let outcome = "Snoozed “\(title)” until \(Snooze.ends(until, room: room))."
+        let outcome = "Snoozed “\(title)” until \(Snooze.ends(until, wake: wake))."
         if let onward {
             // Left as it was: it comes back as Your turn when the snooze ends. One until room isn't
             // left out of the end of what waits as it is now: its Mac can wake it in the very
@@ -1762,7 +1776,7 @@ struct SessionView: View {
     /// presses Send (a command led by `!` runs on its Mac), and `label:<name>` puts
     /// that label on, or takes it off where it wears it, as Labels › and New label… do. `box`
     /// opens the reply box, as a tap on it does, and `mode:<id>` picks that mode in the menu beside
-    /// Send, where it offers one.
+    /// Send, where it offers one; `autosnooze` presses Auto snooze, first in its Snooze menu.
     private func pressed(_ what: String) async {
         let held = heldShown.first
         if what.hasPrefix("mode:") {
@@ -1795,6 +1809,9 @@ struct SessionView: View {
         }
         switch what {
         case "raise": await raise()
+        // What Auto snooze, first in its Snooze menu, picks for it now.
+        case "autosnooze":
+            if online, let auto = store.autoSnooze(key) { await snooze(until: Date(ms: auto.until), wake: auto.wake) }
         case "box": if canAct { typing = true }
         // Try again beside the note of an API error that ended its last turn.
         case "tryagain":
@@ -2084,12 +2101,15 @@ struct SessionView: View {
     }
 }
 
-/// A tool call the session waits on you to allow, a plan to approve, or another session's message
+/// A tool call the session waits on you to allow, a plan to approve, another session's message
 /// it holds for you to deliver, which names its sender as a link to that session (the core's
-/// `pending_label`) and reads as prose. A call its agent offers no way to allow just this once has
-/// no Allow, only Always where it can be allowed from now on. As on the Mac, its head is only what
-/// it wants (a plan's, Plan), and what each answer does is in that button's hint: the line under
-/// them says only what changes how you'd answer, a call that can't be allowed just once.
+/// `pending_label`) and reads as prose, or its own agent's ask to move it to another account
+/// (`Pending.moveTo`), which says what moving carries and Moves or keeps it where it is. A call its
+/// agent offers no way to allow just this once has no Allow, only Always where it can be allowed
+/// from now on. As on the Mac, its head is only what it wants (a plan's, Plan), and what each
+/// answer does is in that button's hint: the line under them says only what changes how you'd
+/// answer, a call that can't be allowed just once, or what a move carries, as a warning where the
+/// account it goes to skips the prompts this one asks.
 private struct ApprovalCard: View {
     let pending: Pending
     /// Codealong runs it on its Mac.
@@ -2108,14 +2128,14 @@ private struct ApprovalCard: View {
             Label {
                 Text(pending.plan ? AttributedString("Plan") : Clock.text(pending.label, now: .now)).font(.subheadline.weight(.medium))
             } icon: {
-                Image(systemName: pending.message ? "bubble.left.fill" : pending.plan ? "list.bullet.clipboard" : "hand.raised.fill").foregroundStyle(.orange)
+                Image(systemName: symbol).foregroundStyle(.orange)
             }
             if let input = pending.input, !input.isEmpty {
                 // A plan or a message is prose to read; anything else is a command or a change,
                 // shown as is. As tall as it is, up to a point, and it scrolls past that.
-                UpTo(most: pending.plan || pending.message ? 320 : 120) {
+                UpTo(most: prose ? 320 : 120) {
                     ScrollView {
-                        if pending.plan || pending.message {
+                        if prose {
                             MarkdownText(text: input).font(.subheadline)
                         } else {
                             Text(input).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
@@ -2156,7 +2176,12 @@ private struct ApprovalCard: View {
                     }
                 }
                 .disabled(answering != nil)
-                if pending.noOnce {
+                if let move = pending.moveTo {
+                    // Red where it would skip the prompts this session asks, as the Mac's note is.
+                    Text(move.says)
+                        .font(.footnote)
+                        .foregroundStyle(move.escalates ? Color.red : Color.secondary)
+                } else if pending.noOnce {
                     Text(pending.always ? "Its agent allows calls like this only from now on" : "Its agent offers no way to allow this")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -2168,8 +2193,18 @@ private struct ApprovalCard: View {
         .modifier(WaitingCard())
     }
 
+    /// What it shows: what a message, a plan or a move's next step says is prose to read; anything
+    /// else is a command or a change, shown as is.
+    private var prose: Bool { pending.plan || pending.message || pending.moveTo != nil }
+
+    private var symbol: String {
+        if let move = pending.moveTo { return move.escalates ? "exclamationmark.triangle.fill" : "arrow.up.right" }
+        return pending.message ? "bubble.left.fill" : pending.plan ? "list.bullet.clipboard" : "hand.raised.fill"
+    }
+
     /// What Deny does, as the Mac's button says it under the pointer.
     private var denies: String {
+        if pending.moveTo != nil { return "Keeps it on this account, or write below what to do instead" }
         if pending.plan { return "Keeps it planning, or write below what to change" }
         if pending.message { return "Drops it: its sender is told it was declined" }
         return hosted || pending.noOnce ? "Tells it no, and it carries on" : "Stops the turn, or write below what to do instead"
@@ -2177,6 +2212,7 @@ private struct ApprovalCard: View {
 
     /// What Allow (or Approve, or Deliver) does, as the Mac's button says it.
     private var allows: String {
+        if let move = pending.moveTo { return "Moves this session to \(move.account)" }
         if pending.plan { return "Approves the plan" }
         if pending.message { return "Gives it to the session as that session’s message" }
         return "Allows this call once"
@@ -2184,6 +2220,7 @@ private struct ApprovalCard: View {
 
     private var allowLabel: String {
         let busy = answering == .allow
+        if pending.moveTo != nil { return busy ? "Moving…" : "Move" }
         if pending.message { return busy ? "Delivering…" : "Deliver" }
         if pending.plan { return busy ? "Approving…" : "Approve" }
         return busy ? "Allowing…" : "Allow"
@@ -4335,7 +4372,7 @@ private struct ReplyRules {
     /// app, Cursor, OpenCode), running or not.
     var goesOnWithIt: Bool {
         switch way {
-        case .cursor, .codexApp, .opencode: true
+        case .cursor, .codexApp, .opencode, .aside: true
         default: false
         }
     }

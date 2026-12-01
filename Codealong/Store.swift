@@ -653,23 +653,38 @@ final class Store {
         return try await Task.detached { try core.prMerge(device: pr.device, repo: pr.slug, number: pr.number, id: id, act: act) }.value
     }
 
-    /// Snoozes your review of a PR until `until`, or wakes it with none, on its Mac.
-    func prSnooze(_ pr: PrRow, until: Date?) async throws {
+    /// Snoozes your review of a PR until `until`, or wakes it with none, on its Mac. With `wake`,
+    /// until that happens (its checks finishing, activity on it), `until` at the latest.
+    func prSnooze(_ pr: PrRow, until: Date?, wake: SnoozeWake? = nil) async throws {
         let core = try running()
         let ms = until.map { Int64($0.timeIntervalSince1970 * 1000) }
-        try await Task.detached { try core.prSnooze(device: pr.device, repo: pr.slug, number: pr.number, until: ms) }.value
+        try await Task.detached { try core.prSnooze(device: pr.device, repo: pr.slug, number: pr.number, until: ms, wake: wake) }.value
     }
 
     /// Snoozes a session until `until`, or wakes it with none, on its Mac: off Needs you and Your
-    /// turn everywhere until then. With `room`, until its account has room again, `until` at the
-    /// latest (the core's `SnoozeWhy.room`). Snoozed, it isn't kept as dealt with, so it's back in
-    /// what waits when the snooze ends though the time of its status hasn't moved (a turn that
-    /// ended on its usage limit, woken once its account has room), as the Mac's queue has it.
-    func snooze(_ key: String, until: Date?, room: Bool = false) async throws {
+    /// turn everywhere until then. With `wake`, until that happens, `until` at the latest: its
+    /// account having room again (the core's `SnoozeWhy.room`), or what Auto snooze picked (its
+    /// PR's checks finishing, activity on its PR, its turn ending). Snoozed, it isn't kept as dealt
+    /// with, so it's back in what waits when the snooze ends though the time of its status hasn't
+    /// moved (a turn that ended on its usage limit, woken once its account has room), as the
+    /// Mac's queue has it.
+    func snooze(_ key: String, until: Date?, wake: SnoozeWake? = nil) async throws {
         let core = try running()
         let ms = until.map { Int64($0.timeIntervalSince1970 * 1000) }
-        try await Task.detached { try core.snooze(keys: [key], until: ms, room: room) }.value
+        try await Task.detached { try core.snooze(keys: [key], until: ms, wake: wake) }.value
         if until != nil { handled[key] = nil }
+    }
+
+    /// What Auto snooze picks for a session now, by this phone's clock, to offer first in its
+    /// Snooze menu: none on a Mac before 0.38, or for one that isn't snoozed (the core's
+    /// `auto_snooze`).
+    func autoSnooze(_ key: String, now: Date = .now) -> AutoSnooze? {
+        core?.autoSnooze(key: key, clock: Snooze.clock(now: now))
+    }
+
+    /// What Auto snooze picks for your review of a PR now, as `autoSnooze` does for a session.
+    func autoSnooze(_ pr: PrRow, now: Date = .now) -> AutoSnooze? {
+        core?.autoPrSnooze(pr: pr, clock: Snooze.clock(now: now))
     }
 
     /// Quiets a session, or makes it heard again, on its Mac: a quiet one's turns don't wait on

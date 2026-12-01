@@ -232,6 +232,17 @@ struct PrView: View {
                 }
                 if let pr, pr.reviewRequested || pr.snoozedUntil != nil {
                     Menu("Snooze review", systemImage: "moon.zzz") {
+                        // Auto snooze first and apart, as on the Mac (0.38 and later).
+                        if let auto = store.autoSnooze(pr) {
+                            Section {
+                                Button {
+                                    Task { await snooze(pr, until: Date(ms: auto.until), wake: auto.wake) }
+                                } label: {
+                                    Text(Snooze.auto(auto))
+                                    Text(auto.why)
+                                }
+                            }
+                        }
                         ForEach(Snooze.choices()) { c in
                             Button(c.label) { Task { await snooze(pr, until: c.until) } }
                         }
@@ -261,10 +272,10 @@ struct PrView: View {
         }
     }
 
-    private func snooze(_ pr: PrRow, until: Date?) async {
+    private func snooze(_ pr: PrRow, until: Date?, wake: SnoozeWake? = nil) async {
         do {
-            try await store.prSnooze(pr, until: until)
-            said = until.map { "Your review is snoozed until \(Snooze.words($0))." } ?? "Your review waits on you again."
+            try await store.prSnooze(pr, until: until, wake: wake)
+            said = until.map { "Your review is snoozed until \(Snooze.ends($0, wake: wake))." } ?? "Your review waits on you again."
         } catch {
             said = words(error)
         }
@@ -497,7 +508,7 @@ private struct PrHeader: View {
                 }
                 .font(.footnote)
             } else if let until = pr.snoozedUntil {
-                Label("Your review is snoozed until \(Snooze.words(Date(timeIntervalSince1970: Double(until) / 1000)))", systemImage: "moon.zzz")
+                Label("Your review is snoozed until \(Snooze.ends(Date(ms: until), wake: pr.snoozedWake))", systemImage: "moon.zzz")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

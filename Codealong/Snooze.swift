@@ -91,10 +91,22 @@ enum Snooze {
         return text.replacingCharacters(in: token, with: words(Date(ms: until), now: now))
     }
 
-    /// When a session's snooze ends, as its outcome says it: its time, or "it has room" for one
-    /// until its account has room, whose time is only the latest (snooze.ts `snoozedWords`).
-    static func ends(_ until: Date, room: Bool, now: Date = .now) -> String {
-        room ? "it has room" : words(until, now: now)
+    /// When a snooze ends, as its outcome says it (the core's `snooze_ends`, snooze.ts
+    /// `snoozedWords`): its time, or what ends it sooner where something does, "it has room",
+    /// "CI finishes", its time "or PR activity".
+    static func ends(_ until: Date, wake: SnoozeWake?, now: Date = .now) -> String {
+        timed(snoozeEnds(until: until.ms, wake: wake), until: until.ms, now: now)
+    }
+
+    /// Now, and the times of day the menus' snoozes run to, for the core to pick from (its
+    /// `SnoozeClock`): the same evening, morning and Monday the menus offer.
+    static func clock(now: Date = .now) -> SnoozeClock {
+        SnoozeClock(now: now.ms, hour: UInt32(Calendar.current.component(.hour, from: now)), evening: evening(now: now)?.ms, morning: morning(now: now).ms, week: week(now: now).ms)
+    }
+
+    /// Auto snooze's line in a Snooze menu, its time said as a clock says it.
+    static func auto(_ a: AutoSnooze, now: Date = .now) -> String {
+        timed(a.label, until: a.until, now: now)
     }
 
     /// A choice as a phrase to go after a verb: "for 1 hour", "until tomorrow 9 AM".

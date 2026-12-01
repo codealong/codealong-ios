@@ -151,7 +151,9 @@ need you, as on the Mac.
   now* to put it in the turn at once, *Edit* to take it out into the box, and *Remove* so it's never
   sent;
 - allow or deny what it wants to run (or deny it and say what to do instead), deliver or drop
-  another session's message it holds for you, and answer its
+  another session's message it holds for you, *Move* a session whose own agent asks to go on under
+  another account (a Mac of 0.38 or later: it says whether the conversation carries over or is
+  handed off, and warns where that account skips the permission prompts this one asks), and answer its
   questions (what its Mac can't answer for you says where to go: "Answer in Ghostty on MacBook
   Pro", and why), folded to a line over the box while you read and brought up from that line: the card
   over the box stands in for the call's line in the conversation until it's answered. A dialog of
@@ -200,7 +202,12 @@ who read the reply so (Jev, or the agent that tagged it) and never beside a ques
 stopped at its usage limit a snooze until the limit lifts, beside the limit's note; where its account
 is out of credits too, or the limit says no time, that's *Snooze until it has room*, which its Mac
 ends as soon as the account has room again, the lift (or a month on) at the latest, and its row says
-*Room* in place of a time, from a Mac on 0.34 or later) and *Quiet* (its turns stop waiting
+*Room* in place of a time, from a Mac on 0.34 or later; from a Mac on 0.38 or later, *Auto* comes
+first in a session's Snooze menu and a review's, as the Mac's ⇧⌘H, picking a time and what ends it
+sooner from where it stands: until its limit lifts or it has room, a day its reply puts the work off
+to, until CI finishes on its PR, until its turn ends, or for a while by Jev's read or the time of
+day, ended sooner by activity on its PR; what ends a snooze says so, "Snoozed until CI finishes")
+and *Quiet* (its turns stop waiting
 on you; it comes to you only when it needs you) work with any Mac, remote control or not, and so
 do *Labels*: the labels you put on a session there, as todos wear them, shown on its row and under
 its title, put on or taken off from its menu (*New label…* names one its Mac doesn't have yet), and
@@ -354,8 +361,8 @@ No. The phone reaches your Macs anywhere through iroh. Your Macs need to be awak
 Codealong to answer.
 
 **Does it work with any coding agent?**
-It shows every session your Macs' Codealong sees: Claude Code, Codex, OpenCode, Antigravity and
-Cursor. What you can do to one is what its Mac can do: replies and approvals work where Codealong
+It shows every session your Macs' Codealong sees: Claude Code, Codex, OpenCode, Antigravity,
+Cursor and Aside (a Mac of 0.38 or later). What you can do to one is what its Mac can do: replies and approvals work where Codealong
 on the Mac can send and answer for that agent (see the Mac app's
 [support table](https://github.com/codealong/codealong#what-works-with-each-agent)).
 

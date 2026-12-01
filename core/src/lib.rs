@@ -27,6 +27,7 @@ mod queue;
 mod quick;
 mod review;
 mod run;
+mod snooze;
 mod sounds;
 mod turns;
 pub use limits::AccountLimitNote;
@@ -34,6 +35,7 @@ pub use lists::*;
 pub use md::*;
 pub use quick::*;
 pub use run::{bang_command, CodeRun};
+pub use snooze::{snooze_ends, AutoSnooze, SnoozeClock, SnoozeWake};
 pub use sounds::Sound;
 pub use turns::*;
 
@@ -237,6 +239,10 @@ pub struct SessionRow {
     /// it says "until it has room" in place of a time (the Mac's `snoozedWords`, its row's Room
     /// chip). False while it isn't snoozed, and from Macs before 0.34.
     pub snoozed_for_room: bool,
+    /// What ends its snooze sooner, while it's snoozed (`Session::snoozed_wake`): its account
+    /// having room (as `snoozed_for_room` says), its PR's checks finishing, activity on its PR, or
+    /// its turn ending, `snoozed_until` the latest. None from Macs before 0.38, but for room.
+    pub snoozed_wake: Option<SnoozeWake>,
     pub started_at: Option<i64>,
     /// Its process is running: a prompt reaches it as its next message.
     pub live: bool,
@@ -666,7 +672,7 @@ pub(crate) const SNOOZE_WORTH_MS: i64 = 5 * 60 * 1000;
 /// The longest a snooze until room runs, from the refusal, where the limit doesn't say when it
 /// lifts (snooze.ts `ROOM_LONGEST`): as long as its Mac counts a refusal as word that the account
 /// is out, which a monthly spend limit's month is inside.
-const ROOM_LONGEST_MS: i64 = 31 * 24 * 60 * 60 * 1000;
+pub(crate) const ROOM_LONGEST_MS: i64 = 31 * 24 * 60 * 60 * 1000;
 
 /// The snooze to offer a session (`SuggestedSnooze`), while it's worth one, and for none that's
 /// snoozed already or archived (snooze.ts `suggestedSnooze`): while it isn't working, until the
@@ -1548,19 +1554,46 @@ impl Core {
     }
 
     /// Snoozes sessions until `until` (ms), or wakes them with none, on the Macs they're on: off
-    /// Needs you and Your turn everywhere until then. With `room`, until each one's account has
-    /// room again, `until` at the latest (`params::Snooze::room`), which a Mac before 0.34 reads
-    /// as until `until`; the phone offers it only from 0.34 (`SuggestedSnooze`). Macs before
+    /// Needs you and Your turn everywhere until then. With `wake`, until that happens, `until` at
+    /// the latest (`params::Snooze::wake`): its account having room again, which a Mac before 0.34
+    /// reads as until `until` (the phone offers it only from 0.34, `SuggestedSnooze`), and from 0.38
+    /// its PR's checks finishing, activity on its PR or its turn ending (`AutoSnooze`, offered only
+    /// from 0.38). `room` goes with a snooze until room, as a Mac before 0.38 reads it. Macs before
     /// 2026-10-09 refuse it.
-    pub fn snooze(&self, keys: Vec<String>, until: Option<i64>, room: bool) -> Result<(), CoreError> {
+    pub fn snooze(&self, keys: Vec<String>, until: Option<i64>, wake: Option<SnoozeWake>) -> Result<(), CoreError> {
         self.sorted(&keys);
         each_mac(&keys, |device, keys| {
-            if !room || until.is_none() {
+            let Some(wake) = wake.filter(|_| until.is_some()) else {
                 return self.client.snooze(device, keys, until);
-            }
-            let params = serde_json::to_value(params::Snooze { keys: keys.to_vec(), until, room: true }).unwrap_or_default();
-            self.client.ask(device, api::SESSION_SNOOZE, params, ACT_WAIT).map(|_| ())
+            };
+            let params = params::Snooze { keys: keys.to_vec(), until, room: wake == SnoozeWake::Room, wake: Some(wake.into()) };
+            self.client.ask(device, api::SESSION_SNOOZE, serde_json::to_value(params).unwrap_or_default(), ACT_WAIT).map(|_| ())
         })
+    }
+
+    /// What Auto snooze picks for a session now (`snooze::for_session`), first in its Snooze menu
+    /// as on the Mac, by the phone's clock (`clock`). None for one archived or an orchestrator's,
+    /// which aren't snoozed, and on a Mac before 0.38, which doesn't know what wakes it sooner.
+    pub fn auto_snooze(&self, key: String, clock: SnoozeClock) -> Option<AutoSnooze> {
+        let (device, own) = split_remote(&key)?;
+        self.client.with_feeds(|feeds| {
+            let (d, replica) = feeds.iter().find(|(d, _)| d.short == device || d.key == device)?;
+            if !builds_since(&d.app, AUTO_SNOOZE_SINCE) {
+                return None;
+            }
+            let (lane, s) = replica.lanes.iter().find_map(|l| l.sessions.iter().find(|s| s.key == own && s.visitor.is_none()).map(|s| (l, s)))?;
+            (!s.archived && s.orchestrator.is_none()).then(|| snooze::for_session(s, lane.pr.as_ref(), &clock))
+        })
+    }
+
+    /// What Auto snooze picks for your review of `pr` now (`snooze::for_pr`), first in its Snooze
+    /// review menu as on the Mac: one asked of you, open, on a Mac from 0.38.
+    pub fn auto_pr_snooze(&self, pr: PrRow, clock: SnoozeClock) -> Option<AutoSnooze> {
+        if !pr.review_requested || !pr.open {
+            return None;
+        }
+        let knows = self.client.with_feeds(|feeds| feeds.iter().any(|(d, _)| (d.key == pr.device || d.short == pr.device) && builds_since(&d.app, AUTO_SNOOZE_SINCE)));
+        knows.then(|| snooze::for_pr(&pr, &clock))
     }
 
     /// Quiets sessions, or makes them heard again, on the Macs they're on: a quiet one's turns
@@ -1784,12 +1817,12 @@ pub(crate) fn in_inbox(s: &SessionRow, now: i64) -> bool {
 }
 
 /// Whether Codealong can name `s` where its harness keeps names (the Mac's harness.ts `renames`,
-/// harness.rs `rename`): Cursor keeps none, and Codex none for an archived thread.
+/// harness.rs `rename`): Cursor and Aside keep none, and Codex none for an archived thread.
 fn renames(s: &Session) -> bool {
     match s.harness {
         Harness::Claude | Harness::Opencode | Harness::Antigravity => true,
         Harness::Codex => !s.archived,
-        Harness::Cursor => false,
+        Harness::Cursor | Harness::Aside => false,
     }
 }
 
@@ -1806,6 +1839,7 @@ fn answer_where(s: &Session, mac: &str) -> String {
             Harness::Opencode => "OpenCode",
             Harness::Antigravity => "Antigravity",
             Harness::Cursor => "Cursor",
+            Harness::Aside => "Aside",
         })
     } else {
         s.terminal.as_deref().filter(|t| !t.trim().is_empty())
@@ -1915,6 +1949,7 @@ pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
                 section: section(status, snoozed_until, aside),
                 snoozed_until,
                 snoozed_for_room: s.snoozed_for_room && snoozed_until.is_some(),
+                snoozed_wake: snoozed_until.and(s.snoozed_wake.map(SnoozeWake::from).or(s.snoozed_for_room.then_some(SnoozeWake::Room))),
                 started_at: s.started_at,
                 live: s.live,
                 in_app: s.surface == codealong_peer::model::Surface::App,
@@ -2740,6 +2775,39 @@ pub struct Pending {
     /// What a form says it's for, in Markdown, to read above its questions, where it says more
     /// than they do (its `input`, the Mac's SessionReply.tsx `form.says`).
     pub says: Option<String>,
+    /// It's the session's own agent asking to move it to another account (`api::Pending::move_to`,
+    /// Macs from 0.38): `input` is what it means to do there, to read as prose; Allow (Move) moves
+    /// it, and Deny keeps it where it is. Only you allow it, at its Mac or from a phone. A phone
+    /// older than this shows it as a call to allow, which comes to the same.
+    pub move_to: Option<MoveAsk>,
+}
+
+/// Where a session's agent asks to move it (`Pending::move_to`), as the Mac's approval box says it
+/// (SessionApproval.tsx).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct MoveAsk {
+    /// The account it would go on under.
+    pub account: String,
+    /// What moving it does, in a sentence: the conversation carried over, or handed off with a
+    /// brief and its transcript; first, where it would skip the permission prompts this session
+    /// asks you, that.
+    pub says: String,
+    /// The account it would go to skips permission prompts where this session doesn't: `says`
+    /// is a warning.
+    pub escalates: bool,
+}
+
+/// What an agent's ask to move its session comes to (the Mac's SessionApproval.tsx `says`).
+fn move_ask(m: &api::MoveAsk) -> MoveAsk {
+    let carries = if m.native { "Carries the conversation over.".to_string() } else { format!("Hands off to {} with a brief and its transcript.", m.harness) };
+    let says = if m.escalates {
+        format!("{} skips permission prompts, where this session asks you. {carries}", m.account)
+    } else if m.native {
+        format!("Carries the whole conversation over to {}.", m.account)
+    } else {
+        format!("Hands off to {} ({}) with a brief and its whole transcript.", m.account, m.harness)
+    };
+    MoveAsk { account: m.account.clone(), says, escalates: m.escalates }
 }
 
 /// What a session waits on you for, as the card shows it; `hosted`: Codealong runs the session,
@@ -2755,6 +2823,7 @@ fn pending_of(p: api::Pending, hosted: bool, named: Named) -> Pending {
         form,
         says: p.input.clone().filter(|says| form && !says.trim().is_empty()),
         label: pending_label(&p, named),
+        move_to: p.move_to.as_ref().map(move_ask),
         id: p.id,
         input: p.input,
         cannot: p.cannot,
@@ -3799,6 +3868,9 @@ pub enum Way {
     /// Nothing takes a prompt from outside the Cursor app: it comes forward on the chat's folder
     /// with it on the clipboard.
     Cursor,
+    /// Sent to Aside's own service with its `aside` command: it resumes one that's idle, and one
+    /// that's working takes it once the step it's on ends (the Mac's aside/send.rs).
+    Aside,
 }
 
 impl From<api::Way> for Way {
@@ -3813,6 +3885,7 @@ impl From<api::Way> for Way {
             api::Way::Opencode => Way::Opencode,
             api::Way::Antigravity => Way::Antigravity,
             api::Way::Cursor => Way::Cursor,
+            api::Way::Aside => Way::Aside,
         }
     }
 }
@@ -4178,6 +4251,7 @@ mod tests {
             dialog: false,
             form: false,
             says: None,
+            move_to: None,
         };
         let line = |qs: &[api::Question], result: Option<api::Item>| {
             let mut call = item("tool", 20, Some("call-2"), None);
@@ -4221,6 +4295,7 @@ mod tests {
             dialog: false,
             form: false,
             says: None,
+            move_to: None,
         };
         let line = |label: &str, input: Option<&str>, result: Option<api::Item>| {
             let mut call = item("tool", 20, Some("call-2"), None);
@@ -4307,6 +4382,29 @@ mod tests {
         // A call to allow is never one.
         let call = api::Pending { questions: vec![], ..asked(None) };
         assert!(!pending_of(call, true, none).form);
+    }
+
+    /// An agent's ask to move its session says where to and what that carries, as the Mac's
+    /// approval box does, and warns where the account it'd go to skips the prompts this one asks.
+    #[test]
+    fn an_agents_ask_to_move_its_session_says_where_and_what_it_carries() {
+        let ask = |native: bool, escalates: bool| api::Pending {
+            id: "move-1".into(),
+            label: "Move to work for Slack".into(),
+            input: Some("Check the outage thread in Slack".into()),
+            move_to: Some(api::MoveAsk { account: "work".into(), harness: "Codex".into(), mcp: Some("Slack".into()), escalates, native }),
+            ..Default::default()
+        };
+        let none: Named = &|_| None;
+        let says = |native, escalates| pending_of(ask(native, escalates), false, none).move_to.unwrap().says;
+        assert_eq!(says(true, false), "Carries the whole conversation over to work.");
+        assert_eq!(says(false, false), "Hands off to work (Codex) with a brief and its whole transcript.");
+        assert_eq!(says(true, true), "work skips permission prompts, where this session asks you. Carries the conversation over.");
+        assert_eq!(says(false, true), "work skips permission prompts, where this session asks you. Hands off to Codex with a brief and its transcript.");
+        let p = pending_of(ask(true, true), false, none);
+        assert!(p.move_to.as_ref().is_some_and(|m| m.escalates && m.account == "work"));
+        assert_eq!(p.input.as_deref(), Some("Check the outage thread in Slack"));
+        assert!(pending_of(api::Pending { move_to: None, ..ask(true, false) }, false, none).move_to.is_none());
     }
 
     #[test]
@@ -5349,6 +5447,12 @@ const SWITCHES_STOPPED_SINCE: (u32, u32, u32) = (0, 33, 0);
 /// the latest time, a month for a limit that says no time, so it's offered only from this one.
 const ROOM_SNOOZE_SINCE: (u32, u32, u32) = (0, 34, 0);
 
+/// The first build whose Mac snoozes until something happens besides its account having room (its
+/// PR's checks finishing, activity on its PR, its turn ending: `params::Snooze::wake`; e8f8b86f),
+/// which its own Snooze menus offer first as Auto snooze. One before reads such a snooze as until
+/// its time, so Auto snooze is offered only from this one.
+const AUTO_SNOOZE_SINCE: (u32, u32, u32) = (0, 38, 0);
+
 /// The first build whose Mac moves or hands off a session of any harness to another account,
 /// another provider's included, so a usage limit's stop says who has room whatever its harness
 /// (daf8b3b1).
@@ -5614,6 +5718,7 @@ fn placeholder(s: &Session, way: Option<&Way>, resuming: Option<(api::Place, boo
         Some(Way::Message) => format!("{to} as a message from Codealong{working}"),
         Some(Way::CodexApp) => format!("{to} via the Codex app{working}"),
         Some(Way::Opencode) => format!("{to} via OpenCode{working}"),
+        Some(Way::Aside) => format!("{to} via Aside{working}"),
         Some(Way::Resume { app }) => {
             let (place, behind) = resuming.unwrap_or((api::Place::Terminal, false));
             format!("{to}: {off} {}", resume_words(place, app, behind))
@@ -5665,6 +5770,7 @@ mod order_tests {
             section: section(status, snoozed_until, false),
             snoozed_until,
             snoozed_for_room: false,
+            snoozed_wake: None,
             started_at: None,
             live: true,
             in_app: false,
@@ -6490,6 +6596,8 @@ mod order_tests {
             Session { limit: Some(limit), status: PeerStatus::Error, ..Session::new(Harness::Claude, "claude", "capped") },
             Session { snoozed_until: Some(now + 3_600_000), snoozed_for_room: true, ..Session::new(Harness::Claude, "claude", "snoozed") },
             Session { snoozed_until: Some(now - 1), snoozed_for_room: true, ..Session::new(Harness::Claude, "claude", "woken") },
+            Session { snoozed_until: Some(now + 1_800_000), snoozed_wake: Some(codealong_peer::model::SnoozeWake::ChecksDone), ..Session::new(Harness::Claude, "claude", "ci") },
+            Session { snoozed_until: Some(now - 1), snoozed_wake: Some(codealong_peer::model::SnoozeWake::TurnDone), ..Session::new(Harness::Claude, "claude", "turn-ended") },
         ];
         let replica = Replica { lanes: vec![lane], ..Replica::default() };
         let rows = |app: &str| session_rows(&[(mac(app), &replica)], true);
@@ -6499,6 +6607,12 @@ mod order_tests {
         assert_eq!(row(&old, "capped").suggested_snooze.map(|s| s.why), Some(SnoozeWhy::Limit));
         assert!(row(&new, "snoozed").snoozed_for_room);
         assert!(!row(&new, "woken").snoozed_for_room);
+        // What ends a snooze sooner goes with it while it's snoozed: room, as a 0.34 Mac says it
+        // alone, and from 0.38 the rest.
+        assert_eq!(row(&new, "snoozed").snoozed_wake, Some(SnoozeWake::Room));
+        assert_eq!(row(&new, "ci").snoozed_wake, Some(SnoozeWake::ChecksDone));
+        assert_eq!(row(&new, "turn-ended").snoozed_wake, None);
+        assert_eq!(row(&new, "woken").snoozed_wake, None);
     }
 
     #[test]

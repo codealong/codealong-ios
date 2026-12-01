@@ -11,7 +11,7 @@ use codealong_peer::api;
 use codealong_peer::feed::{remote_key, split_remote};
 use codealong_peer::model::{Merge, PrState};
 
-use crate::{all_rows, all_worktrees, inbox_order, new_work_in, now_ms, Core, CoreError, Feeds, InboxSection, SessionRow, Status, Worktree};
+use crate::{all_rows, all_worktrees, inbox_order, new_work_in, now_ms, Core, CoreError, Feeds, InboxSection, SessionRow, SnoozeWake, Status, Worktree};
 
 /// How far back the empty list's recent sessions go, and how many it lists at most.
 const RECENT_MS: i64 = 24 * 60 * 60 * 1000;
@@ -123,6 +123,9 @@ pub struct PrRow {
     pub requested_by: Option<String>,
     pub requested_at: Option<i64>,
     pub snoozed_until: Option<i64>,
+    /// What ends your review's snooze sooner (`PrCard::snoozed_wake`): its checks finishing or
+    /// activity on it, `snoozed_until` the latest. None from Macs before 0.38.
+    pub snoozed_wake: Option<SnoozeWake>,
     pub pinned: bool,
     pub additions: u64,
     pub deletions: u64,
@@ -1023,6 +1026,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 requested_by: p.requested_by.clone(),
                 requested_at: p.requested_at,
                 snoozed_until: p.snoozed_until,
+                snoozed_wake: p.snoozed_until.and(p.snoozed_wake.map(SnoozeWake::from)),
                 pinned: p.pinned,
                 additions: p.additions,
                 deletions: p.deletions,
@@ -1100,6 +1104,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 requested_by: None,
                 requested_at: None,
                 snoozed_until: None,
+                snoozed_wake: None,
                 pinned: false,
                 additions: 0,
                 deletions: 0,
@@ -1386,6 +1391,7 @@ pub(crate) mod tests {
             section: crate::section(status, None, false),
             snoozed_until: None,
             snoozed_for_room: false,
+            snoozed_wake: None,
             started_at: Some(at),
             live: true,
             in_app: false,
@@ -1587,6 +1593,7 @@ pub(crate) mod tests {
             requested_by: None,
             requested_at: None,
             snoozed_until: None,
+            snoozed_wake: None,
             pinned: false,
             additions: 0,
             deletions: 0,
