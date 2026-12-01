@@ -1748,7 +1748,7 @@ struct SessionView: View {
     /// that happens (its account has room again, its PR's checks finish…), `until` the latest.
     /// Without a time, it wakes and stays.
     private func snooze(until: Date?, wake: SnoozeWake? = nil) async {
-        let wakesSooner = wake != nil
+        let room = wake == .room
         do {
             try await store.snooze(key, until: until, wake: wake)
         } catch {
@@ -1761,12 +1761,11 @@ struct SessionView: View {
         }
         let outcome = "Snoozed “\(title)” until \(Snooze.ends(until, wake: wake))."
         if let onward {
-            // Left as it was: it comes back as Your turn when the snooze ends. One until something
-            // happens isn't left out of the end of what waits as it is now: its Mac can wake it in
-            // the very board that snoozes it (its account had room already, its checks were done,
-            // its turn had ended), which looks the same as before the snooze, and its Mac answered
-            // only once that board was out.
-            moveOn(to: onward, outcome: Outcome(.snoozed, outcome), seen: false, leftAtEnd: !wakesSooner)
+            // Left as it was: it comes back as Your turn when the snooze ends. One until room isn't
+            // left out of the end of what waits as it is now: its Mac can wake it in the very
+            // board that snoozes it (its account had room already), which looks the same as before
+            // the snooze, and its Mac answered only once that board was out.
+            moveOn(to: onward, outcome: Outcome(.snoozed, outcome), seen: false, leftAtEnd: !room)
         } else {
             store.notice = outcome
             dismiss()

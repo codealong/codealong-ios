@@ -627,8 +627,6 @@ final class Store {
         Task {
             do {
                 try await prSnooze(pr, until: until, wake: wake)
-                // Its Mac can end a snooze until its checks finish as it makes it, as a session's.
-                if wake != nil { backAtEnd(PrView.prefix + pr.key) }
             } catch {
                 comeRound(PrView.prefix + pr.key)
                 tellLater(.problem("Your review of #\(pr.number) wasn’t snoozed: \(words(error))"))
@@ -885,15 +883,13 @@ final class Store {
     /// whose prompt would end the snooze as it lands (`Going.of`). It goes after the rest until its Mac
     /// has it snoozed, and isn't kept as dealt with, so it's back when the snooze ends, as the
     /// Mac's queue has it; one its Mac didn't snooze comes round again, saying why.
-    /// With `wake`, its Mac can end the snooze in the very board that makes it (its account had
-    /// room, its checks were done, its turn had ended), which looks as it did before: the end of
-    /// what waits leaves it out only until its Mac has answered, then offers it if it still waits.
+    /// With `wake`, until that happens, `until` the latest. The end of what waits leaves it out as
+    /// it is now, as it does any gone on from, even where its Mac ends the snooze as it makes it.
     func snoozeLater(_ key: String, title: String, until: Date, wake: SnoozeWake? = nil) {
         handled[key] = nil
         Task {
             do {
                 try await snooze(key, until: until, wake: wake)
-                if wake != nil { backAtEnd(key) }
             } catch {
                 comeRound(key)
                 tellLater(.problem("“\(title)” wasn’t snoozed: \(words(error))"))
