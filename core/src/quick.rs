@@ -753,6 +753,21 @@ fn session(row: &SessionRow) -> QuickRow {
 /// the others that match as closely, as the Mac's quick panel lists them with its Archived box
 /// checked: you mostly look for what you still work on.
 pub(crate) fn quick_list(rows: &[SessionRow], prs: &[PrRow], project: &str, query: &str, said: &[SaidHit], ranked: &[String], archived: bool, now: i64) -> QuickList {
+    quick_list_served(rows, prs, project, query, said, ranked, archived, now, None)
+}
+
+/// How many archived sessions a search finds on the Macs that keep them off their feeds, as they
+/// answered it (`archive`), and those Macs (their device keys): what `rows` has of theirs is some
+/// of that, so it isn't counted again.
+pub(crate) struct Served {
+    pub devices: std::collections::HashSet<String>,
+    pub total: u32,
+}
+
+/// `quick_list`, the archived sessions found counted with what the Macs that serve them answered
+/// (`served`), as the Mac's quick panel counts its own and theirs (Quick.tsx `archivedFound`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &str, query: &str, said: &[SaidHit], ranked: &[String], archived: bool, now: i64, served: Option<Served>) -> QuickList {
     let inp = |p: &str| project.is_empty() || p == project;
     let words = words_of(query);
     let rows: Vec<&SessionRow> = rows.iter().filter(|r| inp(&r.project) && (!r.archived || !words.is_empty())).collect();
@@ -836,7 +851,7 @@ pub(crate) fn quick_list(rows: &[SessionRow], prs: &[PrRow], project: &str, quer
             }
         })
         .collect();
-    let archived_found = found.iter().filter(|f| f.3.archived).count() as u32;
+    let archived_found = found.iter().filter(|f| f.3.archived && served.as_ref().is_none_or(|s| !s.devices.contains(&f.3.device))).count() as u32 + served.as_ref().map_or(0, |s| s.total);
     if !archived {
         found.retain(|f| !f.3.archived);
     }
@@ -1305,11 +1320,29 @@ impl Core {
     /// What the quick search lists for `query` in `project` (empty for all), with the Macs' text
     /// search hits for it (`said`) and the sessions a Mac's suggestion ranked first (`ranked`);
     /// archived sessions too when `archived` asks for them.
+    ///
+    /// A Mac that keeps its archived sessions off its feed is asked what the words (and what its
+    /// text search found) find there, listed or only counted as `archived` asks, and Swift is told
+    /// when it answers, so this is asked again (`archive`).
     pub fn quick(&self, project: String, query: String, said: Vec<SaidHit>, ranked: Vec<String>, archived: bool) -> QuickList {
         // Sessions the list leaves out (archived ones, and those in worktrees in no project) are
         // read only for words, which find them, and count the archived ones listed or not.
-        let searching = !words_of(&query).is_empty();
-        self.client.with_feeds(|feeds| quick_list(&crate::session_rows(feeds, searching), &all_prs(feeds, &self.you(feeds)), &project, &query, &said, &ranked, archived, now_ms()))
+        let words = words_of(&query);
+        let searching = !words.is_empty();
+        let search = searching.then(|| {
+            let mut said: Vec<(String, u8)> = said.iter().map(|h| (h.key.clone(), h.score)).collect();
+            said.sort();
+            said.dedup_by(|a, b| a.0 == b.0);
+            crate::archive::Search { words: words.join(" "), said, listed: archived }
+        });
+        if let Some(search) = &search {
+            self.search_archived(search.clone());
+        }
+        self.client.with_feeds(|feeds| {
+            let kept = self.kept_archive();
+            let served = search.as_ref().and_then(|s| kept.total(s)).map(|total| Served { devices: feeds.iter().filter(|(_, r)| r.archived_on_demand).map(|(d, _)| d.key.clone()).collect(), total });
+            quick_list_served(&crate::session_rows_with(feeds, searching, &kept), &all_prs(feeds, &self.you(feeds)), &project, &query, &said, &ranked, archived, now_ms(), served)
+        })
     }
 
     /// Looks for the words in what was said in sessions on every connected Mac, at once.
@@ -2228,6 +2261,7 @@ pub(crate) mod tests {
             habit: Default::default(),
             duplicate: None,
             agents: vec![],
+            project_agents: Default::default(),
             needs: None,
             model: "jev".into(),
             ms: 1,
@@ -2285,6 +2319,19 @@ pub(crate) mod tests {
         assert!(keys(&quick_list(&[pinned], &[], "", "", &[], &[], true, NOW)).is_empty());
     }
 
+    #[test]
+    fn archived_sessions_a_mac_serves_are_counted_as_it_answered() {
+        let archived = |key: &str, device: &str| SessionRow { archived: true, device: device.into(), ..row(key, "Fix the webhook", Status::Idle, NOW - 3_600_000) };
+        // One an older Mac sent in its feed, and one read from a Mac that serves them, which says
+        // the words find three there.
+        let rows = vec![archived("inline", "old"), archived("read", "new")];
+        let served = Served { devices: ["new".to_string()].into(), total: 3 };
+        let l = quick_list_served(&rows, &[], "", "webhook", &[], &[], false, NOW, Some(served));
+        assert_eq!(l.archived_found, 4, "the older Mac's one and the three the other says");
+        // Before it answers, what's read is counted.
+        assert_eq!(quick_list(&rows, &[], "", "webhook", &[], &[], false, NOW).archived_found, 2);
+    }
+
     fn worktree(id: &str, main: bool, reuse: Option<crate::WorktreeReuse>, at: i64) -> Worktree {
         Worktree { id: id.into(), project: "App".into(), repo: "app".into(), name: id.trim_start_matches('/').into(), branch: None, last_activity: at, device: "abcdef0123ffff".into(), main, folder: false, chat: false, reuse, codealong: false, codealong_ios: false }
     }
@@ -2303,6 +2350,7 @@ pub(crate) mod tests {
             habit: Default::default(),
             duplicate: None,
             agents: vec![],
+            project_agents: Default::default(),
             needs: None,
             model: "jev".into(),
             ms: 1,

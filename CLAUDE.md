@@ -54,7 +54,9 @@ the core whenever `core/` isn't what it was last built from).
 - It never sends a feed and answers every request with a refusal.
 - It reads with `session-page`, `session-newer`, `session-pending`, `session-way`,
   `session-stream`, `session-watch`, `start-options`, `route`, `search`, `session-task-output`, `shell-commands`,
-  `side-get`, `side-past`, `pr-detail`, `pr-merge-box` and `image-read`, and organizes
+  `side-get`, `side-past`, `pr-detail`, `pr-merge-box`, `image-read` and `archived-sessions`
+  (core/src/archive.rs, whose query and answer mirror the main repo's archived.rs until
+  `codealong-peer` carries them), and organizes
   (`mark-seen`, `mark-unread`, `session-archive`, `session-rename`, `session-raise`,
   `session-pin`, `session-snooze`, `session-quiet`, `session-label`, `session-suggest`,
   `pr-snooze`) with any Mac. It can only act (`session-send`, `session-answer`,

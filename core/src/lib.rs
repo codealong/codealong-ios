@@ -17,6 +17,7 @@ use codealong_peer::{net, proto};
 uniffi::setup_scaffolding!();
 
 mod github;
+mod archive;
 mod kept;
 mod limits;
 mod md;
@@ -1415,6 +1416,10 @@ pub struct Core {
     github: Mutex<github::Github>,
     watched: Watched,
     commands: run::Commands,
+    /// Archived sessions read from the Macs that keep them off their feeds (`archive`).
+    archive: Arc<Mutex<archive::Archive>>,
+    /// Tells Swift something changed, as the client does when a feed comes.
+    nudge: archive::Nudge,
 }
 
 /// The sessions each Mac is asked to send the replies of as they're written, by the Mac as a
@@ -1453,6 +1458,7 @@ impl Core {
         let secret = iroh::SecretKey::from_bytes(&bytes);
         let wake = Arc::new((Mutex::new(false), Condvar::new()));
         let signal = wake.clone();
+        let nudge = wake.clone();
         let conversations = PathBuf::from(&dir).join("conversations");
         let github = Mutex::new(github::Github::load(PathBuf::from(&dir).join("github.json")));
         let client = Client::new(
@@ -1482,7 +1488,7 @@ impl Core {
                 std::thread::sleep(COALESCE);
             })
             .map_err(|e| CoreError::Failed(e.to_string()))?;
-        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default() }))
+        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive: Arc::default(), nudge }))
     }
 
     /// This phone's device key, as hex.
@@ -1522,7 +1528,7 @@ impl Core {
             if let Some(s) = kept::load(&saved, &key, continues.as_deref(), &mac) {
                 thread = Thread { loaded: true, items: s.items, before: s.before, after: s.after, ..Thread::default() };
             }
-            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone() })
+            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone() })
         }))
     }
 
@@ -1715,11 +1721,15 @@ impl Core {
     /// The rows of the sessions `keys` that the Macs have, archived ones too: a search finds
     /// sessions the snapshot's list leaves out (older ones, ones in worktrees in no project, and
     /// archived ones when it's asked to), and a page opened from there shows one of them.
+    ///
+    /// A Mac that keeps its archived sessions off its feed is asked for the ones it doesn't list,
+    /// and Swift is told when it answers, so this is asked again (`archive`).
     pub fn sessions(&self, keys: Vec<String>) -> Vec<SessionRow> {
         if keys.is_empty() {
             return Vec::new();
         }
-        self.client.with_feeds(|feeds| session_rows(feeds, true).into_iter().filter(|r| keys.contains(&r.key)).collect())
+        self.ask_archived(&keys);
+        self.client.with_feeds(|feeds| session_rows_with(feeds, true, &self.kept_archive()).into_iter().filter(|r| keys.contains(&r.key)).collect())
     }
 
     /// The session a link to one names (`codealong://session/<name>`, as an agent writes one), by
@@ -1727,12 +1737,20 @@ impl Core {
     /// the Mac (`DeviceRow::key`) whose conversation has the link: a key there is that Mac's own,
     /// written without the `@<short>:` it has here, so only its sessions are named, unless it's
     /// written with one. Without `on` (a link opened from elsewhere), any Mac's.
+    ///
+    /// A link that names a session by its whole key, on a Mac that keeps its archived sessions off
+    /// its feed and doesn't list it, has that Mac asked for it: Swift is told when it answers.
     pub fn session_named(&self, url: String, on: Option<String>) -> Option<String> {
         let name = md::session_link_name(&url)?;
-        self.client.with_feeds(|feeds| {
+        let (named, wanted) = self.client.with_feeds(|feeds| {
             let short = on.and_then(|key| feeds.iter().find(|(d, _)| d.key == key).map(|(d, _)| d.short.clone()));
-            session_named_in(&session_rows(feeds, true), &name, short.as_deref())
-        })
+            let named = session_named_in(&session_rows_with(feeds, true, &self.kept_archive()), &name, short.as_deref());
+            (named, archived_link_keys(feeds, &name, short.as_deref()))
+        });
+        if named.is_none() {
+            self.ask_archived(&wanted);
+        }
+        named
     }
 
     /// The sound due for what came to wait on you since the last time this was asked, if any,
@@ -1886,12 +1904,34 @@ pub(crate) fn all_rows(feeds: &Feeds) -> Vec<SessionRow> {
 /// leaves out too (archived ones, and those in worktrees in no project), as the Mac's search finds
 /// them: for a search, and a page opened from one. Those come after, as they are, counting no runs.
 pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
+    session_rows_with(feeds, every, &archive::Archive::default())
+}
+
+/// The keys a link's session name (`name`) could be, as a whole key, on the Macs that keep their
+/// archived sessions off their feeds: on the one it's written with (`@<short>:…`), else on `on`
+/// (a Mac's short id), else on any. None for a name that isn't a whole key (`harness:account:id`).
+fn archived_link_keys(feeds: &Feeds, name: &str, on: Option<&str>) -> Vec<String> {
+    if split_remote(name).is_some() {
+        return vec![name.to_string()];
+    }
+    if name.split(':').count() < 3 {
+        return Vec::new();
+    }
+    feeds.iter().filter(|(d, r)| r.archived_on_demand && on.is_none_or(|s| s == d.short)).map(|(d, _)| remote_key(&d.short, name)).collect()
+}
+
+/// `session_rows`, with `every` the archived sessions read from Macs that keep them off their
+/// feeds (`archived`) too, after the ones their feeds list, each in the worktree its Mac lists
+/// (else as its Mac sent it).
+pub(crate) fn session_rows_with(feeds: &Feeds, every: bool, archived: &archive::Archive) -> Vec<SessionRow> {
     let now = now_ms();
     let projects = Projects::of_feeds(feeds);
     let mut sessions = Vec::new();
     let mut unlisted = Vec::new();
     for (d, replica) in feeds {
-        let by_key: std::collections::HashMap<&str, &Session> = replica.lanes.iter().flat_map(|l| l.sessions.iter()).map(|s| (s.key.as_str(), s)).collect();
+        let kept: Vec<&archive::Entry> = if every { archived.of(&d.key).collect() } else { Vec::new() };
+        // What the feed lists goes over what was read of it before.
+        let by_key: std::collections::HashMap<&str, &Session> = kept.iter().map(|e| &e.session).chain(replica.lanes.iter().flat_map(|l| l.sessions.iter())).map(|s| (s.key.as_str(), s)).collect();
         // By the feed these lanes came in, not the Mac as it's connected now: lanes kept from
         // before it updated, or read by a build of this app that dropped the field, say nothing
         // of moves.
@@ -1903,6 +1943,7 @@ pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
         // visitor note, so that one goes first.
         let mut all: Vec<(&Lane, &Session)> = replica.lanes.iter().flat_map(|l| l.sessions.iter().map(move |s| (l, s))).collect();
         all.sort_by_key(|(_, s)| s.visitor.is_some());
+        all.extend(kept.iter().map(|e| (replica.lanes.iter().find(|l| l.id == e.lane.id).unwrap_or(&e.lane), &e.session)));
         for (lane, s) in all {
             if !seen.insert(s.key.as_str()) {
                 continue;
@@ -3134,6 +3175,8 @@ pub struct Conversation {
     mac: String,
     watched: Watched,
     commands: run::Commands,
+    /// The archived sessions read from Macs that keep them off their feeds, which a link can name.
+    archive: Arc<Mutex<archive::Archive>>,
 }
 
 #[derive(Default)]
@@ -3461,7 +3504,7 @@ impl Conversation {
     fn named(&self) -> impl Fn(&str) -> Option<String> + '_ {
         let rows: std::cell::OnceCell<Vec<SessionRow>> = std::cell::OnceCell::new();
         move |key: &str| {
-            let rows = rows.get_or_init(|| self.client.with_feeds(|feeds| session_rows(feeds, true)));
+            let rows = rows.get_or_init(|| self.client.with_feeds(|feeds| session_rows_with(feeds, true, &self.archive.lock().unwrap_or_else(|e| e.into_inner()))));
             let listed = session_named_in(rows, key, Some(&self.device))?;
             rows.iter().find(|r| r.key == listed).map(|r| r.title.clone())
         }
@@ -4476,6 +4519,13 @@ mod tests {
         off.hosted = true;
         off.status = PeerStatus::Working;
         assert_eq!(placeholder(&off, None, None), "Send to claude: it takes this after its current turn");
+        // Waiting on you to allow a call, its turn goes on after; one that ended on a reply asking
+        // you something is over, and this starts the next (55f15018e).
+        off.status = PeerStatus::Needs;
+        off.excerpt = Some("Bash · `make`".into());
+        assert_eq!(placeholder(&off, None, None), "Send to claude: it takes this after its current turn");
+        off.asks = true;
+        assert_eq!(placeholder(&off, None, None), "Answer claude");
     }
 
     #[test]
@@ -5713,7 +5763,8 @@ fn reply_to(s: &Session) -> String {
 /// `resuming` says, else in a terminal.
 fn placeholder(s: &Session, way: Option<&Way>, resuming: Option<(api::Place, bool)>) -> String {
     let to = reply_to(s);
-    let busy = matches!(s.status, PeerStatus::Working | PeerStatus::Needs);
+    // A turn that ended on a reply asking you something is over: this starts the next one.
+    let busy = s.status == PeerStatus::Working || (s.status == PeerStatus::Needs && s.need() != Some(Need::Reply));
     if s.hosted {
         return if busy { format!("{to}: it takes this after its current turn") } else { to };
     }
@@ -6397,6 +6448,51 @@ mod order_tests {
         ];
         rows.sort_by(inbox_order);
         assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["done-up", "ended", "older", "done-new"]);
+    }
+
+    #[test]
+    fn archived_sessions_a_mac_serves_when_asked_are_listed_with_its_feed_once_read() {
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::Lane;
+        let mac = Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
+        let s = |id: &str| Session { last_prompt_at: now_ms(), ..Session::new(Harness::Claude, "claude", id) };
+        let mut lane = Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![s("live")];
+        let replica = Replica { lanes: vec![lane], archived_on_demand: true, archived_counts: [("/src/app".to_string(), 2)].into(), ..Replica::default() };
+        let entry = |lane: &Lane, id: &str| archive::Entry { lane: lane.clone(), session: Session { archived: true, ..s(id) } };
+        // One archived in a worktree the feed lists (its header as it was when archived), one in
+        // a worktree it no longer lists, and one brought back since it was read.
+        let (header, gone) = (Lane::new("/src/app", "Elsewhere", "stale"), Lane::new("/src/old", "App", "old"));
+        let mut kept = archive::Archive::default();
+        let asked: Vec<String> = ["a", "b", "live"].map(|id| format!("claude:claude:{id}")).to_vec();
+        kept.take_named("m", "m", &asked, Some(vec![entry(&header, "a"), entry(&gone, "b"), entry(&header, "live")]), std::time::Instant::now());
+        let rows = session_rows_with(&[(mac.clone(), &replica)], true, &kept);
+        let by = |id: &str| rows.iter().find(|r| r.key == format!("@m:claude:claude:{id}")).cloned().unwrap();
+        let a = by("a");
+        assert!(a.archived);
+        assert_eq!((a.repo.as_str(), a.project.as_str(), a.mark), ("app", "App", Mark::Archived), "in the worktree the feed lists");
+        assert_eq!(by("b").repo, "old", "as its Mac sent it");
+        assert!(!by("live").archived, "what the feed lists goes over what was read before");
+        assert_eq!(rows.iter().filter(|r| r.key == "@m:claude:claude:live").count(), 1);
+        // The list leaves them out, as it leaves out archived ones a feed lists.
+        assert_eq!(session_rows_with(&[(mac, &replica)], false, &kept).iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["@m:claude:claude:live"]);
+    }
+
+    #[test]
+    fn a_link_by_a_whole_key_is_asked_of_the_macs_that_serve_archived_sessions() {
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        let mac = |short: &str| Device { key: format!("{short}-key"), short: short.into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
+        let (serving, older) = (Replica { archived_on_demand: true, ..Replica::default() }, Replica::default());
+        let feeds = [(mac("n"), &serving), (mac("o"), &older), (mac("p"), &serving)];
+        // Written with its Mac, it's that Mac's; else on the Mac whose conversation has it, else on
+        // any that serves them. A name short of a whole key isn't asked for.
+        assert_eq!(archived_link_keys(&feeds, "@o:claude:claude:abc", None), ["@o:claude:claude:abc"]);
+        assert_eq!(archived_link_keys(&feeds, "claude:claude:abc", Some("p")), ["@p:claude:claude:abc"]);
+        assert_eq!(archived_link_keys(&feeds, "claude:claude:abc", Some("o")), Vec::<String>::new());
+        assert_eq!(archived_link_keys(&feeds, "claude:claude:abc", None), ["@n:claude:claude:abc", "@p:claude:claude:abc"]);
+        assert_eq!(archived_link_keys(&feeds, "abc12", None), Vec::<String>::new());
     }
 
     #[test]

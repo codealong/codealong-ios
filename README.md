@@ -44,7 +44,10 @@ sessions hearing a meeting first (*Listening*), then those pinned on your Macs, 
 (pin or unpin one from its long-press menu), then the ones that need you, then the ones whose turn just ended (the working ones when
 nothing is waiting), then the rest from the last day. Typing in the box finds sessions, by what
 was said in them too, and PRs; *Archived* on the sessions' heading lists archived ones as well,
-after the others that match as closely, and stays on until you turn it off. The menu at the top left orders the sessions *By project* instead,
+after the others that match as closely, and stays on until you turn it off. A Mac on a build that
+keeps its archived sessions off what it sends is asked for them as they're wanted: the ones a
+search finds there (counted, or listed with *Archived* on), and the ones a PR, a link or a page
+open here names. The menu at the top left orders the sessions *By project* instead,
 worktree by worktree (tap a worktree to fold it away, or its ✎ to start a session in it), or
 *Recent*, the last active first. Both lead with your orchestrators' sessions (*Orchestrator*), as
 the Mac's Sessions does: the one that keeps watch over the project picked, or under All every one,
