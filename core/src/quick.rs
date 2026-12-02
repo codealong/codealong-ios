@@ -752,22 +752,18 @@ fn session(row: &SessionRow) -> QuickRow {
 /// sessions in `rows` are found only by words, and listed only when `archived` asks for them, after
 /// the others that match as closely, as the Mac's quick panel lists them with its Archived box
 /// checked: you mostly look for what you still work on.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn quick_list(rows: &[SessionRow], prs: &[PrRow], project: &str, query: &str, said: &[SaidHit], ranked: &[String], archived: bool, now: i64) -> QuickList {
     quick_list_served(rows, prs, project, query, said, ranked, archived, now, None)
 }
 
-/// How many archived sessions a search finds on the Macs that keep them off their feeds, as they
-/// answered it (`archive`), and those Macs (their device keys): what `rows` has of theirs is some
-/// of that, so it isn't counted again.
-pub(crate) struct Served {
-    pub devices: std::collections::HashSet<String>,
-    pub total: u32,
-}
-
 /// `quick_list`, the archived sessions found counted with what the Macs that serve them answered
-/// (`served`), as the Mac's quick panel counts its own and theirs (Quick.tsx `archivedFound`).
+/// (`served`), as the Mac's quick panel counts its own and theirs (Quick.tsx `archivedFound`), and
+/// those they found found here too: a Mac's search reads what an archived session is about
+/// (`Session::excerpt`), which the rows don't carry.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &str, query: &str, said: &[SaidHit], ranked: &[String], archived: bool, now: i64, served: Option<Served>) -> QuickList {
+pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &str, query: &str, said: &[SaidHit], ranked: &[String], archived: bool, now: i64, served: Option<crate::archive::Served>) -> QuickList {
     let inp = |p: &str| project.is_empty() || p == project;
     let words = words_of(query);
     let rows: Vec<&SessionRow> = rows.iter().filter(|r| inp(&r.project) && (!r.archived || !words.is_empty())).collect();
@@ -846,8 +842,10 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
                 Some((0, 0, session(r), *r))
             } else if has_all(&hay) {
                 Some((1, 0, session(r), *r))
+            } else if let Some(h) = said.get(r.key.as_str()) {
+                Some((2, h.score, QuickRow::Session { row: (*r).clone(), said: Some((*h).clone()) }, *r))
             } else {
-                said.get(r.key.as_str()).map(|h| (2, h.score, QuickRow::Session { row: (*r).clone(), said: Some((*h).clone()) }, *r))
+                served.as_ref().filter(|s| s.keys.contains(&r.key)).map(|_| (1, 0, session(r), *r))
             }
         })
         .collect();
@@ -1333,14 +1331,15 @@ impl Core {
             let mut said: Vec<(String, u8)> = said.iter().map(|h| (h.key.clone(), h.score)).collect();
             said.sort();
             said.dedup_by(|a, b| a.0 == b.0);
-            crate::archive::Search { words: words.join(" "), said, listed: archived }
+            let macs = self.client.with_feeds(|feeds| crate::archive::search_macs(feeds, &project));
+            crate::archive::Search { words: words.join(" "), said, listed: archived, macs }
         });
         if let Some(search) = &search {
             self.search_archived(search.clone());
         }
         self.client.with_feeds(|feeds| {
             let kept = self.kept_archive();
-            let served = search.as_ref().and_then(|s| kept.total(s)).map(|total| Served { devices: feeds.iter().filter(|(_, r)| r.archived_on_demand).map(|(d, _)| d.key.clone()).collect(), total });
+            let served = search.as_ref().and_then(|s| kept.served(s));
             quick_list_served(&crate::session_rows_with(feeds, searching, &kept), &all_prs(feeds, &self.you(feeds)), &project, &query, &said, &ranked, archived, now_ms(), served)
         })
     }
@@ -2325,11 +2324,16 @@ pub(crate) mod tests {
         // One an older Mac sent in its feed, and one read from a Mac that serves them, which says
         // the words find three there.
         let rows = vec![archived("inline", "old"), archived("read", "new")];
-        let served = Served { devices: ["new".to_string()].into(), total: 3 };
-        let l = quick_list_served(&rows, &[], "", "webhook", &[], &[], false, NOW, Some(served));
+        let served = || crate::archive::Served { devices: ["new".to_string()].into(), total: 3, keys: ["read".to_string()].into() };
+        let l = quick_list_served(&rows, &[], "", "webhook", &[], &[], false, NOW, Some(served()));
         assert_eq!(l.archived_found, 4, "the older Mac's one and the three the other says");
         // Before it answers, what's read is counted.
         assert_eq!(quick_list(&rows, &[], "", "webhook", &[], &[], false, NOW).archived_found, 2);
+        // What its search found is found here though the words are in what it's about, which
+        // the row doesn't carry; the older Mac's isn't.
+        let about = vec![SessionRow { title: "Payments".into(), ..archived("read", "new") }, SessionRow { title: "Payments".into(), ..archived("inline", "old") }];
+        let l = quick_list_served(&about, &[], "", "webhook", &[], &[], true, NOW, Some(served()));
+        assert_eq!((keys(&l), l.archived_found), (vec![(QuickGroup::Sessions, vec!["read".to_string()])], 3));
     }
 
     fn worktree(id: &str, main: bool, reuse: Option<crate::WorktreeReuse>, at: i64) -> Worktree {

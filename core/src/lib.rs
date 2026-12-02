@@ -1461,6 +1461,7 @@ impl Core {
         let nudge = wake.clone();
         let conversations = PathBuf::from(&dir).join("conversations");
         let github = Mutex::new(github::Github::load(PathBuf::from(&dir).join("github.json")));
+        let archive = Arc::new(Mutex::new(archive::Archive::load(PathBuf::from(&dir).join("archived-sessions.json"))));
         let client = Client::new(
             PathBuf::from(dir),
             secret,
@@ -1488,7 +1489,7 @@ impl Core {
                 std::thread::sleep(COALESCE);
             })
             .map_err(|e| CoreError::Failed(e.to_string()))?;
-        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive: Arc::default(), nudge }))
+        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge }))
     }
 
     /// This phone's device key, as hex.
@@ -1518,9 +1519,8 @@ impl Core {
     pub fn conversation(&self, key: String) -> Result<Arc<Conversation>, CoreError> {
         let (device, own) = split_remote(&key).ok_or_else(|| CoreError::Failed("That isn't a session on one of your Macs.".into()))?;
         let (continues, mac) = self.client.with_feeds(|feeds| {
-            let mac = feeds.iter().filter(|(d, _)| d.short == device || d.key == device);
-            let continues = mac.clone().flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).find(|s| s.key == own).and_then(|s| s.continues.clone());
-            (continues, mac.map(|(d, _)| d.app.clone()).next().unwrap_or_default())
+            let continues = mac_sessions(feeds, &self.kept_archive(), device).into_iter().find(|s| s.key == own).and_then(|s| s.continues.clone());
+            (continues, feeds.iter().find(|(d, _)| d.short == device || d.key == device).map(|(d, _)| d.app.clone()).unwrap_or_default())
         });
         Ok(self.kept.get(&key, continues.as_deref(), &mac, || {
             let saved = kept::file_for(&self.conversations, &key);
@@ -1528,7 +1528,7 @@ impl Core {
             if let Some(s) = kept::load(&saved, &key, continues.as_deref(), &mac) {
                 thread = Thread { loaded: true, items: s.items, before: s.before, after: s.after, ..Thread::default() };
             }
-            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone() })
+            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone() })
         }))
     }
 
@@ -1644,10 +1644,7 @@ impl Core {
     /// The labels a session's menu offers (`label_choices`), checked where it wears them.
     pub fn label_choices(&self, key: String) -> Vec<LabelChoice> {
         let Some((device, own)) = split_remote(&key) else { return vec![] };
-        self.client.with_feeds(|feeds| {
-            let on_mac: Vec<&Session> = feeds.iter().filter(|(d, _)| d.short == device || d.key == device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).collect();
-            label_choices(&on_mac, own)
-        })
+        self.client.with_feeds(|feeds| label_choices(&mac_sessions(feeds, &self.kept_archive(), device), own))
     }
 
     /// Takes away the replies suggested for a session, on its Mac, as the Mac's Dismiss does.
@@ -1751,6 +1748,17 @@ impl Core {
             self.ask_archived(&wanted);
         }
         named
+    }
+
+    /// Whether a Mac is being asked for the session a link names (`session_named` asks a Mac that
+    /// keeps its archived sessions off its feed for one it doesn't list): it can be named once
+    /// that Mac answers, and Swift is told when it does.
+    pub fn session_named_asked(&self, url: String, on: Option<String>) -> bool {
+        let Some(name) = md::session_link_name(&url) else { return false };
+        self.client.with_feeds(|feeds| {
+            let short = on.and_then(|key| feeds.iter().find(|(d, _)| d.key == key).map(|(d, _)| d.short.clone()));
+            self.kept_archive().asking_for(feeds, &archived_link_keys(feeds, &name, short.as_deref()))
+        })
     }
 
     /// The sound due for what came to wait on you since the last time this was asked, if any,
@@ -1910,6 +1918,19 @@ pub(crate) fn session_rows(feeds: &Feeds, every: bool) -> Vec<SessionRow> {
 /// The keys a link's session name (`name`) could be, as a whole key, on the Macs that keep their
 /// archived sessions off their feeds: on the one it's written with (`@<short>:…`), else on `on`
 /// (a Mac's short id), else on any. None for a name that isn't a whole key (`harness:account:id`).
+/// The sessions on the Mac `device` (its short id or key) as the phone knows them: what its feed
+/// lists, then the archived ones read from it (`archive`), when it keeps those off its feed.
+fn mac_sessions<'a>(feeds: &'a Feeds, archived: &'a archive::Archive, device: &str) -> Vec<&'a Session> {
+    feeds
+        .iter()
+        .filter(|(d, _)| d.short == device || d.key == device)
+        .flat_map(|(d, r)| {
+            let kept = if archive::has_archived(r) { archived.of(&d.key) } else { Vec::new() };
+            r.lanes.iter().flat_map(|l| l.sessions.iter()).chain(kept.into_iter().map(|e| &e.session))
+        })
+        .collect()
+}
+
 fn archived_link_keys(feeds: &Feeds, name: &str, on: Option<&str>) -> Vec<String> {
     if split_remote(name).is_some() {
         return vec![name.to_string()];
@@ -1929,7 +1950,9 @@ pub(crate) fn session_rows_with(feeds: &Feeds, every: bool, archived: &archive::
     let mut sessions = Vec::new();
     let mut unlisted = Vec::new();
     for (d, replica) in feeds {
-        let kept: Vec<&archive::Entry> = if every { archived.of(&d.key).collect() } else { Vec::new() };
+        // A Mac gone back to a build that lists its archived sessions, or with none left,
+        // says what it has itself.
+        let kept: Vec<&archive::Entry> = if every && archive::has_archived(replica) { archived.of(&d.key) } else { Vec::new() };
         // What the feed lists goes over what was read of it before.
         let by_key: std::collections::HashMap<&str, &Session> = kept.iter().map(|e| &e.session).chain(replica.lanes.iter().flat_map(|l| l.sessions.iter())).map(|s| (s.key.as_str(), s)).collect();
         // By the feed these lanes came in, not the Mac as it's connected now: lanes kept from
@@ -3175,8 +3198,10 @@ pub struct Conversation {
     mac: String,
     watched: Watched,
     commands: run::Commands,
-    /// The archived sessions read from Macs that keep them off their feeds, which a link can name.
+    /// The archived sessions read from Macs that keep them off their feeds, which a link can name,
+    /// and Swift's change signal, for when one asked for comes.
     archive: Arc<Mutex<archive::Archive>>,
+    nudge: archive::Nudge,
 }
 
 #[derive(Default)]
@@ -3505,7 +3530,13 @@ impl Conversation {
         let rows: std::cell::OnceCell<Vec<SessionRow>> = std::cell::OnceCell::new();
         move |key: &str| {
             let rows = rows.get_or_init(|| self.client.with_feeds(|feeds| session_rows_with(feeds, true, &self.archive.lock().unwrap_or_else(|e| e.into_inner()))));
-            let listed = session_named_in(rows, key, Some(&self.device))?;
+            let Some(listed) = session_named_in(rows, key, Some(&self.device)) else {
+                // One archived on a Mac that keeps those off its feed is asked for, so it's
+                // named the next time this reads.
+                let wanted = self.client.with_feeds(|feeds| archived_link_keys(feeds, key, Some(&self.device)));
+                archive::ask_keys(&self.client, &self.archive, &self.nudge, &wanted);
+                return None;
+            };
             rows.iter().find(|r| r.key == listed).map(|r| r.title.clone())
         }
     }
@@ -5441,7 +5472,8 @@ impl Core {
         let Some((device, own)) = split_remote(&key) else { return unknown() };
         let resuming = resume_place.as_deref().and_then(api::Place::from_word).map(|p| (p, behind));
         self.client.with_feeds(|feeds| {
-            let session = feeds.iter().filter(|(d, _)| d.short == device || d.key == device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).find(|s| s.key == own);
+            let archive = self.kept_archive();
+            let session = mac_sessions(feeds, &archive, device).into_iter().find(|s| s.key == own);
             session.map_or_else(unknown, |s| ReplyPlaceholder { short: reply_to(s), full: placeholder(s, way.as_ref(), resuming) })
         })
     }
@@ -6460,13 +6492,13 @@ mod order_tests {
         let mut lane = Lane::new("/src/app", "App", "app");
         lane.sessions = vec![s("live")];
         let replica = Replica { lanes: vec![lane], archived_on_demand: true, archived_counts: [("/src/app".to_string(), 2)].into(), ..Replica::default() };
-        let entry = |lane: &Lane, id: &str| archive::Entry { lane: lane.clone(), session: Session { archived: true, ..s(id) } };
+        let entry = |lane: &Lane, id: &str| (archive::Entry { lane: lane.clone(), session: Session { archived: true, ..s(id) } }, serde_json::json!({ "id": id }));
         // One archived in a worktree the feed lists (its header as it was when archived), one in
         // a worktree it no longer lists, and one brought back since it was read.
         let (header, gone) = (Lane::new("/src/app", "Elsewhere", "stale"), Lane::new("/src/old", "App", "old"));
         let mut kept = archive::Archive::default();
         let asked: Vec<String> = ["a", "b", "live"].map(|id| format!("claude:claude:{id}")).to_vec();
-        kept.take_named("m", "m", &asked, Some(vec![entry(&header, "a"), entry(&gone, "b"), entry(&header, "live")]), std::time::Instant::now());
+        kept.take_named("m", &asked, Some(vec![entry(&header, "a"), entry(&gone, "b"), entry(&header, "live")]), std::time::Instant::now());
         let rows = session_rows_with(&[(mac.clone(), &replica)], true, &kept);
         let by = |id: &str| rows.iter().find(|r| r.key == format!("@m:claude:claude:{id}")).cloned().unwrap();
         let a = by("a");
@@ -6476,7 +6508,14 @@ mod order_tests {
         assert!(!by("live").archived, "what the feed lists goes over what was read before");
         assert_eq!(rows.iter().filter(|r| r.key == "@m:claude:claude:live").count(), 1);
         // The list leaves them out, as it leaves out archived ones a feed lists.
-        assert_eq!(session_rows_with(&[(mac, &replica)], false, &kept).iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["@m:claude:claude:live"]);
+        assert_eq!(session_rows_with(&[(mac.clone(), &replica)], false, &kept).iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["@m:claude:claude:live"]);
+        // A Mac gone back to a build that lists them itself, or with none archived now, says
+        // what it has: what was read of it before isn't listed.
+        let older = Replica { archived_on_demand: false, ..replica.clone() };
+        let none_left = Replica { archived_counts: [("App".to_string(), 0)].into(), ..replica.clone() };
+        for r in [&older, &none_left] {
+            assert_eq!(session_rows_with(&[(mac.clone(), r)], true, &kept).iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["@m:claude:claude:live"]);
+        }
     }
 
     #[test]

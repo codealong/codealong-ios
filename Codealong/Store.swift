@@ -198,6 +198,12 @@ final class Store {
         core?.sessionNamed(url: url.absoluteString, on: mac)
     }
 
+    /// Whether a Mac is being asked for the session a link names, an archived one it keeps off
+    /// its feed (the core's `sessionNamedAsked`): it's named once that Mac answers.
+    func sessionNamedAsked(_ url: URL, on mac: String?) -> Bool {
+        core?.sessionNamedAsked(url: url.absoluteString, on: mac) ?? false
+    }
+
     /// The pages open now, by their keys in the list's path: the sessions among them that the list
     /// doesn't have (older ones, archived ones, opened from a search) are read from the core as
     /// their Macs change them, so their pages have their rows.

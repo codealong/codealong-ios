@@ -66,6 +66,9 @@ struct SessionView: View {
     @State private var goingThrough = false
     @Environment(\.dismiss) private var dismiss
     @State private var conversation: Conversation?
+    /// A link tapped here to a session its Mac is being asked for, with whether it was tapped on
+    /// the side: it opens once the Mac answers.
+    @State private var linkAsked: (url: URL, fromSide: Bool)?
     @State private var items: [Item] = []
     /// The conversation's rows as the core lays them out (`ConversationRows`), and the finished
     /// turns opened from their lines.
@@ -235,13 +238,34 @@ struct SessionView: View {
             return .handled
         }
         guard url.scheme?.lowercased() == "codealong", url.host()?.lowercased() == "session" else { return .systemAction }
+        linkAsked = nil
         if let named = store.sessionNamed(url, on: row?.device) {
             if fromSide { aside = nil }
             if named != key { follow(named) }
+        } else if store.sessionNamedAsked(url, on: row?.device) {
+            linkAsked = (url, fromSide)
         } else {
-            store.notice = "That link names no session \(row.map { "on \(Names.short($0.deviceName))" } ?? "here")."
+            noSessionNamed()
         }
         return .handled
+    }
+
+    private func noSessionNamed() {
+        store.notice = "That link names no session \(row.map { "on \(Names.short($0.deviceName))" } ?? "here")."
+    }
+
+    /// The link waiting on its Mac's answer, once there's news: the session it names, or that
+    /// it names none.
+    private func openAsked() {
+        guard let asked = linkAsked else { return }
+        if let named = store.sessionNamed(asked.url, on: row?.device) {
+            linkAsked = nil
+            if asked.fromSide { aside = nil }
+            if named != key { follow(named) }
+        } else if !store.sessionNamedAsked(asked.url, on: row?.device) {
+            linkAsked = nil
+            noSessionNamed()
+        }
     }
 
     var body: some View {
@@ -337,6 +361,7 @@ struct SessionView: View {
         .onChange(of: row?.mode?.id) { _, _ in modePicked = nil }
         // A reply being written comes as a change the core reports.
         .onChange(of: store.tick) { _, _ in
+            openAsked()
             guard watching, let conv = conversation else { return }
             let now = conv.live()
             // The turn ended: the reply stays up until the conversation has it, so the list never

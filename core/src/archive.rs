@@ -2,28 +2,30 @@
 //!
 //! A Mac of a build that serves archived sessions on demand (the main repo's archived.rs), told
 //! this phone can ask for them (`proto::ARCHIVED`, which the client's hello says), sends only its
-//! live sessions, with how many it has archived in each worktree (`Replica::archived_counts`), and
+//! live sessions, with how many it has archived in each project (`Replica::archived_counts`), and
 //! answers `api::ARCHIVED_SESSIONS` for the rest: those a search's words find, or the ones a page,
 //! a PR or a link names by key. What a Mac answers is kept here and listed with what the feeds
-//! have (`session_rows_with`), as such a Mac's feed listed them before. A Mac of a build before
-//! still sends them in its feed, and isn't asked.
+//! have (`session_rows_with`), as such a Mac's feed listed them before; the ones named by key are
+//! saved too, so they still show after the app starts again while their Mac is away, as the feed
+//! it saved does. A Mac of a build before still sends them in its feed, and isn't asked.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use codealong_peer::api;
-use codealong_peer::client::{Client, Device};
+use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote, Replica};
 use codealong_peer::model::{Lane, Session};
 use serde::{Deserialize, Serialize};
 
-use crate::Core;
+use crate::{Core, Feeds};
 
 /// How long what a Mac said of a key holds before it's asked again: found or not, an archived
 /// session can be brought back, renamed or deleted there, and no feed says so.
 const RECHECK: Duration = Duration::from_secs(60);
-/// How soon a key is asked again when the ask itself failed.
+/// How soon what failed to be asked is asked again: a key, or a search some Mac didn't answer.
 const RETRY: Duration = Duration::from_secs(10);
 /// How long a Mac has to answer (its own wait is four seconds).
 const ASK_FOR: Duration = Duration::from_secs(8);
@@ -32,8 +34,11 @@ const ASK_FOR: Duration = Duration::from_secs(8);
 const SEARCH_LISTS: usize = 100;
 /// How many named ones are kept, the ones read longest ago going first.
 const KEPT_MOST: usize = 400;
-/// What a search ranks in where it names no project (archived.rs `ALL_PROJECTS`): the phone
-/// narrows to a project itself, by its own names for them.
+/// How many searches' answers are kept: two windows on an iPad search for different words, and
+/// a word typed and taken back finds the answer it had.
+const ANSWERS_KEPT: usize = 4;
+/// What a search ranks in (archived.rs `ALL_PROJECTS`): a project is narrowed to by its
+/// worktrees, by the phone's own names for projects.
 const ALL_PROJECTS: &str = "All projects";
 
 /// What a Mac is asked for (the main repo's `archived::ArchivedQuery`, which `codealong-peer`
@@ -52,6 +57,9 @@ pub(crate) struct Query {
     /// The sessions wanted by key, its own: these and nothing else come back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keys: Option<Vec<String>>,
+    /// The worktrees a search is narrowed to, by their ids there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane_ids: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rank_project: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -80,30 +88,48 @@ pub(crate) struct Entry {
 }
 
 impl Page {
+    /// The entries this build can read, each with what its Mac sent, which is what's saved.
+    fn read(self) -> Vec<(Entry, serde_json::Value)> {
+        self.items.into_iter().filter_map(|v| serde_json::from_value(v.clone()).ok().map(|e| (e, v))).collect()
+    }
+
     fn entries(self) -> Vec<Entry> {
-        self.items.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect()
+        self.read().into_iter().map(|(e, _)| e).collect()
     }
 }
 
-/// A search, as it's asked of the Macs: its words, the sessions their text searches found, and
-/// whether archived ones are listed or only counted.
+/// A Mac a search is asked of: its short id and key, the worktrees a project narrows it to (none
+/// for every project), and how many archived sessions it says it has, so a search is asked
+/// again once that changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SearchMac {
+    pub short: String,
+    pub key: String,
+    pub lanes: Option<Vec<String>>,
+    pub archived: usize,
+}
+
+/// A search, as it's asked of the Macs: its words, the sessions their text searches found,
+/// whether archived ones are listed or only counted, and the Macs it's asked of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Search {
     pub words: String,
     /// Keys as they are here (`@<short>:…`), each with how well its line matched, in key order.
     pub said: Vec<(String, u8)>,
     pub listed: bool,
+    pub macs: Vec<SearchMac>,
 }
 
 impl Search {
-    /// What `device` (its short id) is asked for this search.
-    fn query(&self, short: &str, now: i64) -> Query {
-        let prefix = format!("@{short}:");
+    /// What `mac` is asked for this search.
+    fn query(&self, mac: &SearchMac, now: i64) -> Query {
+        let prefix = format!("@{}:", mac.short);
         let said: Vec<(String, u8)> = self.said.iter().filter_map(|(k, score)| k.strip_prefix(&prefix).map(|own| (own.to_string(), *score))).collect();
         Query {
             query: Some(self.words.clone()),
             said_keys: (!said.is_empty()).then(|| said.iter().map(|(k, _)| k.clone()).collect()),
             said_scores: (!said.is_empty()).then(|| said.into_iter().collect()),
+            lane_ids: mac.lanes.clone(),
             rank_project: Some(ALL_PROJECTS.to_string()),
             now: Some(now),
             limit: Some(if self.listed { SEARCH_LISTS } else { 0 }),
@@ -112,25 +138,83 @@ impl Search {
     }
 }
 
+/// The Macs a search in `project` (empty for every one) is asked of: those connected that keep
+/// their archived sessions off their feeds and have some, narrowed to the worktrees there that
+/// show in that project here. One with none there isn't asked: it has nothing in it. An archived
+/// session in a worktree its Mac no longer lists is found only searching every project.
+pub(crate) fn search_macs(feeds: &Feeds, project: &str) -> Vec<SearchMac> {
+    let projects = crate::Projects::of_feeds(feeds);
+    feeds
+        .iter()
+        .filter(|(d, r)| d.online && has_archived(r))
+        .filter_map(|(d, r)| {
+            let lanes = (!project.is_empty()).then(|| r.lanes.iter().filter(|l| projects.lane(l).unwrap_or_else(|| l.project.clone()) == project).map(|l| l.id.clone()).collect::<Vec<_>>());
+            if lanes.as_ref().is_some_and(Vec::is_empty) {
+                return None;
+            }
+            Some(SearchMac { short: d.short.clone(), key: d.key.clone(), lanes, archived: r.archived_counts.values().sum() })
+        })
+        .collect()
+}
+
+/// What the Macs asked answered for a search: what each found, by its device key, and how many
+/// match there.
+struct Answer {
+    search: Search,
+    found: HashMap<String, (Vec<Entry>, u32)>,
+    at: Instant,
+}
+
+impl Answer {
+    /// Whether every Mac asked answered: else it's asked again after `RETRY`.
+    fn whole(&self) -> bool {
+        self.search.macs.iter().all(|m| self.found.contains_key(&m.key))
+    }
+}
+
+/// How many archived sessions a search finds on the Macs that answered it (their device keys),
+/// and which they listed, by their keys here: what the rows have of theirs is some of that, so
+/// it isn't counted again, and a row they found matches though its words here don't.
+pub(crate) struct Served {
+    pub devices: HashSet<String>,
+    pub total: u32,
+    pub keys: HashSet<String>,
+}
+
+/// One asked for by key, as its Mac sent it (`raw`, what's saved), and when it was read.
+struct Named {
+    entry: Entry,
+    raw: serde_json::Value,
+    at: Instant,
+}
+
+/// What's saved of the named ones: as their Macs sent them, by the Mac's device key.
+type Saved = HashMap<String, Vec<serde_json::Value>>;
+
 /// What's been read of the Macs' archived sessions, and what's being asked.
 #[derive(Default)]
 pub(crate) struct Archive {
-    /// The ones asked for by key, by the Mac's device key, then the session's own key there,
-    /// with when they were read.
-    named: HashMap<String, HashMap<String, (Entry, Instant)>>,
-    /// Keys asked for, as they are here, and when they're due to be asked again.
-    asked: HashMap<String, Instant>,
-    /// What the last search answered found on each Mac.
-    found: HashMap<String, Vec<Entry>>,
-    /// The search wanted now, and whether one is being asked.
+    /// The ones asked for by key, by the Mac's device key, then the session's own key there.
+    named: HashMap<String, HashMap<String, Named>>,
+    /// Keys asked for, by the Mac's device key and the session's own key there, and when
+    /// they're due to be asked again.
+    asked: HashMap<(String, String), Instant>,
+    /// Keys being asked for now, as `asked` has them.
+    asking: HashSet<(String, String)>,
+    /// The last searches answered, the latest last.
+    answers: VecDeque<Answer>,
+    /// The latest search wanted, the one being asked, and whether a thread asks.
     wanted: Option<Search>,
-    asking: bool,
-    /// The last search answered, with how many archived sessions match it on the Macs asked.
-    answered: Option<(Search, u32)>,
+    current: Option<Search>,
+    running: bool,
+    /// Where the named ones are saved.
+    path: Option<PathBuf>,
 }
 
-/// Whether `replica`'s Mac keeps its archived sessions off its feed and has some to ask for.
-fn has_archived(replica: &Replica) -> bool {
+/// Whether `replica`'s Mac keeps its archived sessions off its feed and has some to ask for: what
+/// was read of a Mac that no longer does (one gone back to an older build, which lists them, or
+/// one with none left) isn't listed.
+pub(crate) fn has_archived(replica: &Replica) -> bool {
     replica.archived_on_demand && replica.archived_counts.values().any(|&n| n > 0)
 }
 
@@ -140,24 +224,78 @@ fn lists(replica: &Replica, own: &str) -> bool {
 }
 
 impl Archive {
-    /// The archived sessions read from `device` (its key), the ones named first.
-    pub(crate) fn of<'a>(&'a self, device: &str) -> impl Iterator<Item = &'a Entry> + 'a {
-        let named = self.named.get(device).into_iter().flat_map(|m| m.values().map(|(e, _)| e));
-        named.chain(self.found.get(device).into_iter().flatten())
+    /// What was saved at `path`, saved there from now on.
+    pub(crate) fn load(path: PathBuf) -> Archive {
+        let saved: Saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let at = Instant::now();
+        let named = saved
+            .into_iter()
+            .map(|(device, items)| {
+                let kept = items.into_iter().filter_map(|raw| serde_json::from_value::<Entry>(raw.clone()).ok().map(|entry| (entry.session.key.clone(), Named { entry, raw, at }))).collect();
+                (device, kept)
+            })
+            .collect();
+        Archive { named, path: Some(path), ..Archive::default() }
+    }
+
+    /// What to write to save the named ones, when there's somewhere to.
+    fn to_save(&self) -> Option<(PathBuf, Vec<u8>)> {
+        let path = self.path.clone()?;
+        let saved: HashMap<&str, Vec<&serde_json::Value>> = self.named.iter().map(|(d, m)| (d.as_str(), m.values().map(|n| &n.raw).collect())).collect();
+        serde_json::to_vec(&saved).ok().map(|b| (path, b))
+    }
+
+    /// The archived sessions read from `device` (its key), each once: the ones named, then what
+    /// the latest searches found.
+    pub(crate) fn of<'a>(&'a self, device: &str) -> Vec<&'a Entry> {
+        let mut seen = HashSet::new();
+        let named = self.named.get(device).into_iter().flat_map(|m| m.values().map(|n| &n.entry));
+        let found = self.answers.iter().rev().flat_map(|a| a.found.get(device).into_iter().flat_map(|(f, _)| f.iter()));
+        named.chain(found).filter(|e| seen.insert(e.session.key.as_str())).collect()
+    }
+
+    /// The session `own` on `device` (its key), as its feed lists it or as it was read.
+    fn session<'a>(&'a self, device: &str, replica: &'a Replica, own: &str) -> Option<&'a Session> {
+        replica.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| s.key == own).or_else(|| self.of(device).into_iter().map(|e| &e.session).find(|s| s.key == own))
+    }
+
+    /// The sessions what `keys` names show with (as they are here): the session each moved to,
+    /// along any chain of moves, the one it helps and the one it was started from, which its
+    /// page and row name, so they're asked for too.
+    fn related(&self, feeds: &Feeds, keys: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for key in keys {
+            let Some((short, own)) = split_remote(key) else { continue };
+            let Some((d, replica)) = feeds.iter().find(|(d, r)| d.short == short && has_archived(r)) else { continue };
+            let Some(s) = self.session(&d.key, replica, own) else { continue };
+            let parent = s.helper.as_ref().filter(|h| h.pr.is_none()).and_then(|h| h.parent.clone());
+            out.extend(parent.into_iter().chain(s.origin.as_ref().map(|o| o.key.clone())).map(|k| remote_key(short, &k)));
+            let mut seen = HashSet::from([s.key.as_str()]);
+            let mut at = s;
+            while let Some(to) = at.moved_to.as_deref().filter(|to| seen.insert(to)) {
+                out.push(remote_key(short, to));
+                let Some(next) = self.session(&d.key, replica, to) else { break };
+                at = next;
+            }
+        }
+        out
     }
 
     /// Which of `keys` to ask which Mac for, by its short id and key: those of a Mac that serves
-    /// archived sessions and is connected, that its feed doesn't list, and that weren't asked
-    /// lately. They count as asked from now.
-    pub(crate) fn asks_for(&mut self, feeds: &[(Device, &Replica)], keys: &[String], now: Instant) -> Vec<(String, String, Vec<String>)> {
+    /// archived sessions and is connected, that its feed doesn't list, and that aren't being
+    /// asked and weren't lately. They count as asked from now.
+    fn asks_for(&mut self, feeds: &Feeds, keys: &[String], now: Instant) -> Vec<(String, String, Vec<String>)> {
+        self.asked.retain(|_, due| *due > now);
         let mut out: Vec<(String, String, Vec<String>)> = Vec::new();
         for key in keys {
             let Some((short, own)) = split_remote(key) else { continue };
             let Some((d, replica)) = feeds.iter().find(|(d, _)| d.short == short) else { continue };
-            if !d.online || !has_archived(replica) || lists(replica, own) || self.asked.get(key).is_some_and(|&due| due > now) {
+            let id = (d.key.clone(), own.to_string());
+            if !d.online || !has_archived(replica) || lists(replica, own) || self.asked.contains_key(&id) || self.asking.contains(&id) {
                 continue;
             }
-            self.asked.insert(key.clone(), now + RECHECK);
+            self.asked.insert(id.clone(), now + RECHECK);
+            self.asking.insert(id);
             match out.iter_mut().find(|(s, _, _)| s == short) {
                 Some((_, _, own_keys)) => own_keys.push(own.to_string()),
                 None => out.push((short.to_string(), d.key.clone(), vec![own.to_string()])),
@@ -166,74 +304,111 @@ impl Archive {
         out
     }
 
-    /// What `device` (its key and short id) answered for the keys `asked` (its own): the ones
-    /// it sent are kept, and the rest it no longer has go; with no answer, they're asked again
-    /// soon.
-    pub(crate) fn take_named(&mut self, device: &str, short: &str, asked: &[String], answer: Option<Vec<Entry>>, now: Instant) {
-        let Some(entries) = answer else {
-            for own in asked {
-                self.asked.insert(remote_key(short, own), now + RETRY);
-            }
-            return;
-        };
-        let kept = self.named.entry(device.to_string()).or_default();
-        for own in asked {
-            if !entries.iter().any(|e| &e.session.key == own) {
-                kept.remove(own);
-            }
-        }
-        for e in entries {
-            kept.insert(e.session.key.clone(), (e, now));
-        }
-        self.trim();
+    /// Whether a Mac is being asked for any of `keys` (as they are here).
+    pub(crate) fn asking_for(&self, feeds: &Feeds, keys: &[String]) -> bool {
+        keys.iter().filter_map(|k| split_remote(k)).any(|(short, own)| feeds.iter().any(|(d, _)| d.short == short && self.asking.contains(&(d.key.clone(), own.to_string()))))
     }
 
-    /// Keeps the named ones to `KEPT_MOST`, letting go of those read longest ago.
-    fn trim(&mut self) {
+    /// What `device` (its key) answered for the keys `asked` (its own): the ones it sent are
+    /// kept, and the rest it no longer has go, from what searches found there too; with no
+    /// answer, they're asked again soon. Whether what's saved changed.
+    pub(crate) fn take_named(&mut self, device: &str, asked: &[String], answer: Option<Vec<(Entry, serde_json::Value)>>, now: Instant) -> bool {
+        for own in asked {
+            self.asking.remove(&(device.to_string(), own.clone()));
+        }
+        let Some(entries) = answer else {
+            for own in asked {
+                self.asked.insert((device.to_string(), own.clone()), now + RETRY);
+            }
+            return false;
+        };
+        let mut changed = false;
+        let kept = self.named.entry(device.to_string()).or_default();
+        for own in asked {
+            self.asked.insert((device.to_string(), own.clone()), now + RECHECK);
+            if !entries.iter().any(|(e, _)| &e.session.key == own) {
+                changed |= kept.remove(own).is_some();
+                for a in &mut self.answers {
+                    if let Some((found, _)) = a.found.get_mut(device) {
+                        found.retain(|e| &e.session.key != own);
+                    }
+                }
+            }
+        }
+        for (entry, raw) in entries {
+            let own = entry.session.key.clone();
+            changed |= kept.get(&own).is_none_or(|n| n.raw != raw);
+            kept.insert(own, Named { entry, raw, at: now });
+        }
+        self.trim() || changed
+    }
+
+    /// Keeps the named ones to `KEPT_MOST`, letting go of those read longest ago, which are
+    /// asked for afresh when they're wanted again. Whether it let any go.
+    fn trim(&mut self) -> bool {
         let count: usize = self.named.values().map(HashMap::len).sum();
         if count <= KEPT_MOST {
-            return;
+            return false;
         }
-        let mut all: Vec<(Instant, String, String)> = self.named.iter().flat_map(|(d, m)| m.iter().map(move |(k, (_, at))| (*at, d.clone(), k.clone()))).collect();
+        let mut all: Vec<(Instant, String, String)> = self.named.iter().flat_map(|(d, m)| m.iter().map(move |(k, n)| (n.at, d.clone(), k.clone()))).collect();
         all.sort();
         for (_, d, k) in all.into_iter().take(count - KEPT_MOST) {
             if let Some(m) = self.named.get_mut(&d) {
                 m.remove(&k);
             }
+            self.asked.remove(&(d, k));
         }
+        true
     }
 
-    /// Wants `search` asked, unless it's being asked or was answered: whether a thread is to
-    /// start asking (none is yet).
-    pub(crate) fn want(&mut self, search: Search) -> bool {
-        if self.answered.as_ref().is_some_and(|(s, _)| *s == search) || self.wanted.as_ref() == Some(&search) {
+    fn answer(&self, search: &Search) -> Option<&Answer> {
+        self.answers.iter().find(|a| a.search == *search)
+    }
+
+    /// Wants `search` asked, unless it's being asked, or was answered by every Mac asked (or
+    /// lately, by some): whether a thread is to start asking (none is yet).
+    pub(crate) fn want(&mut self, search: Search, now: Instant) -> bool {
+        if self.current.as_ref() == Some(&search) {
+            // Back to the one being asked: what was typed since needn't be asked after it.
+            self.wanted = None;
+            return false;
+        }
+        if self.answer(&search).is_some_and(|a| a.whole() || now < a.at + RETRY) {
+            self.wanted = None;
             return false;
         }
         self.wanted = Some(search);
-        !std::mem::replace(&mut self.asking, true)
+        !std::mem::replace(&mut self.running, true)
     }
 
-    /// The search to ask next, if it's another than the one just answered (`after`); none ends
-    /// the asking.
-    pub(crate) fn next(&mut self, after: Option<&Search>) -> Option<Search> {
-        let next = self.wanted.clone().filter(|w| Some(w) != after);
-        if next.is_none() {
-            self.asking = false;
+    /// The search to ask next, the latest wanted; none ends the asking.
+    pub(crate) fn next(&mut self) -> Option<Search> {
+        self.current = self.wanted.take();
+        if self.current.is_none() {
+            self.running = false;
         }
-        next
+        self.current.clone()
     }
 
-    /// What the Macs answered for `search`: what each found, by its device key, and how many
-    /// match on them all.
-    pub(crate) fn take_found(&mut self, search: Search, found: HashMap<String, Vec<Entry>>, total: u32) {
-        self.found = found;
-        self.answered = Some((search, total));
+    /// What the Macs that answered `search` found, by their device keys, and how many match on
+    /// each: with what they answered it before, for those that didn't this time.
+    pub(crate) fn take_found(&mut self, search: Search, mut found: HashMap<String, (Vec<Entry>, u32)>, now: Instant) {
+        if let Some(old) = self.answers.iter().position(|a| a.search == search).and_then(|i| self.answers.remove(i)) {
+            for (device, f) in old.found {
+                found.entry(device).or_insert(f);
+            }
+        }
+        self.answers.push_back(Answer { search, found, at: now });
+        while self.answers.len() > ANSWERS_KEPT {
+            self.answers.pop_front();
+        }
     }
 
-    /// How many archived sessions `search` finds on the Macs that serve them, once they've
-    /// answered it.
-    pub(crate) fn total(&self, search: &Search) -> Option<u32> {
-        self.answered.as_ref().filter(|(s, _)| s == search).map(|(_, n)| *n)
+    /// What `search` finds on the Macs that answered it, once some have.
+    pub(crate) fn served(&self, search: &Search) -> Option<Served> {
+        let a = self.answer(search)?;
+        let keys = search.macs.iter().filter_map(|m| a.found.get(&m.key).map(|(f, _)| (m, f))).flat_map(|(m, f)| f.iter().map(|e| remote_key(&m.short, &e.session.key))).collect();
+        Some(Served { devices: a.found.keys().cloned().collect(), total: a.found.values().map(|(_, n)| n).sum(), keys })
     }
 }
 
@@ -242,6 +417,14 @@ fn ask(client: &Client, short: &str, query: &Query) -> Option<Page> {
     let params = serde_json::to_value(query).ok()?;
     let answer = client.ask(short, api::ARCHIVED_SESSIONS, params, ASK_FOR).ok()?;
     serde_json::from_value(answer).ok()
+}
+
+/// A save that fails costs only a read from the Mac while it's there.
+fn save((path, bytes): (PathBuf, Vec<u8>)) {
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 /// What Swift's change signal is: set, then the thread that tells Swift is woken.
@@ -253,60 +436,82 @@ pub(crate) fn nudge(n: &Nudge) {
     cv.notify_one();
 }
 
+fn lock(archive: &Mutex<Archive>) -> MutexGuard<'_, Archive> {
+    archive.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Asks the Macs that keep archived sessions off their feeds for the ones `keys` names (and the
+/// ones they show with) that their feeds don't list, each Mac on a thread of its own, and tells
+/// Swift once one answers, so what reads them reads them again.
+pub(crate) fn ask_keys(client: &Client, archive: &Arc<Mutex<Archive>>, nudged: &Nudge, keys: &[String]) {
+    if keys.is_empty() {
+        return;
+    }
+    let asks = client.with_feeds(|feeds| {
+        let mut a = lock(archive);
+        let mut keys = keys.to_vec();
+        keys.extend(a.related(feeds, &keys));
+        a.asks_for(feeds, &keys, Instant::now())
+    });
+    for (short, device, own) in asks {
+        let (client, archive, nudged) = (client.clone(), archive.clone(), nudged.clone());
+        std::thread::spawn(move || {
+            let page = ask(&client, &short, &Query { keys: Some(own.clone()), ..Query::default() });
+            let saving = {
+                let mut a = lock(&archive);
+                if a.take_named(&device, &own, page.map(Page::read), Instant::now()) { a.to_save() } else { None }
+            };
+            if let Some(s) = saving {
+                save(s);
+            }
+            nudge(&nudged);
+        });
+    }
+}
+
 impl Core {
     pub(crate) fn kept_archive(&self) -> MutexGuard<'_, Archive> {
-        self.archive.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.archive)
     }
 
-    /// Asks the Macs that keep archived sessions off their feeds for the ones `keys` names that
-    /// their feeds don't list, each Mac on a thread of its own, and tells Swift once one answers,
-    /// so what reads them reads them again.
+    /// `ask_keys`, for this phone's Macs.
     pub(crate) fn ask_archived(&self, keys: &[String]) {
-        let asks = self.client.with_feeds(|feeds| self.kept_archive().asks_for(feeds, keys, Instant::now()));
-        for (short, device, own) in asks {
-            let (client, archive, nudged) = (self.client.clone(), self.archive.clone(), self.nudge.clone());
-            std::thread::spawn(move || {
-                let page = ask(&client, &short, &Query { keys: Some(own.clone()), ..Query::default() });
-                archive.lock().unwrap_or_else(|e| e.into_inner()).take_named(&device, &short, &own, page.map(Page::entries), Instant::now());
-                nudge(&nudged);
-            });
-        }
+        ask_keys(&self.client, &self.archive, &self.nudge, keys);
     }
 
-    /// Asks the Macs that keep archived sessions off their feeds what `search` finds, on a thread
-    /// of its own, unless it's asking already, in which case the latest search wanted is asked
-    /// once that's answered. Swift is told after each answer.
+    /// Asks the Macs `search` names what it finds there, on a thread of its own, unless it's
+    /// asking already, in which case the latest search wanted is asked once that's answered.
+    /// Swift is told after each answer.
     pub(crate) fn search_archived(&self, search: Search) {
-        let serving = self.client.with_feeds(|feeds| feeds.iter().any(|(d, r)| d.online && has_archived(r)));
-        if !serving || !self.kept_archive().want(search) {
+        if search.macs.is_empty() || !self.kept_archive().want(search, Instant::now()) {
             return;
         }
         let (client, archive, nudged) = (self.client.clone(), self.archive.clone(), self.nudge.clone());
         std::thread::spawn(move || {
-            let mut last: Option<Search> = None;
             loop {
-                let Some(search) = archive.lock().unwrap_or_else(|e| e.into_inner()).next(last.as_ref()) else { break };
-                let macs: Vec<(String, String)> = client.with_feeds(|feeds| feeds.iter().filter(|(d, r)| d.online && has_archived(r)).map(|(d, _)| (d.short.clone(), d.key.clone())).collect());
+                // Taken on a line of its own, so the lock goes before the Macs are asked: in a
+                // `while let` it would be held for the whole loop.
+                let next = lock(&archive).next();
+                let Some(search) = next else { break };
                 let now = crate::now_ms();
-                let handles: Vec<_> = macs
-                    .into_iter()
-                    .map(|(short, device)| {
-                        let (client, query) = (client.clone(), search.query(&short, now));
+                let handles: Vec<_> = search
+                    .macs
+                    .iter()
+                    .map(|m| {
+                        let (client, short, device, query) = (client.clone(), m.short.clone(), m.key.clone(), search.query(m, now));
                         std::thread::spawn(move || ask(&client, &short, &query).map(|p| (device, p)))
                     })
                     .collect();
-                let mut found = HashMap::new();
-                let mut total = 0u32;
-                for (device, page) in handles.into_iter().filter_map(|h| h.join().ok().flatten()) {
-                    total += page.total as u32;
-                    found.insert(device, page.entries());
-                }
-                // With no Mac answering, what's read stays as it was, counted as it is.
-                if !found.is_empty() {
-                    archive.lock().unwrap_or_else(|e| e.into_inner()).take_found(search.clone(), found, total);
-                    nudge(&nudged);
-                }
-                last = Some(search);
+                let found: HashMap<String, (Vec<Entry>, u32)> = handles
+                    .into_iter()
+                    .filter_map(|h| h.join().ok().flatten())
+                    .map(|(device, page)| {
+                        let total = page.total as u32;
+                        (device, (page.entries(), total))
+                    })
+                    .collect();
+                lock(&archive).take_found(search, found, Instant::now());
+                nudge(&nudged);
             }
         });
     }
@@ -315,6 +520,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codealong_peer::client::Device;
     use codealong_peer::model::{Harness, Status};
     use serde_json::json;
 
@@ -323,11 +529,20 @@ mod tests {
     }
 
     fn serving(lanes: Vec<Lane>, archived: usize) -> Replica {
-        Replica { lanes, archived_on_demand: true, archived_counts: [("/src/app".to_string(), archived)].into(), ..Replica::default() }
+        Replica { lanes, archived_on_demand: true, archived_counts: [("App".to_string(), archived)].into(), ..Replica::default() }
     }
 
     fn entry(id: &str) -> Entry {
         Entry { lane: Lane::new("/src/app", "App", "app"), session: Session { archived: true, status: Status::Idle, ..Session::new(Harness::Claude, "claude", id) } }
+    }
+
+    fn sent(e: Entry) -> (Entry, serde_json::Value) {
+        let raw = json!({ "key": e.session.key, "title": e.session.title });
+        (e, raw)
+    }
+
+    fn search(words: &str, macs: &[&str]) -> Search {
+        Search { words: words.into(), said: vec![], listed: false, macs: macs.iter().map(|s| SearchMac { short: s.to_string(), key: format!("{s}-key"), lanes: None, archived: 3 }).collect() }
     }
 
     #[test]
@@ -335,14 +550,16 @@ mod tests {
         let keys = Query { keys: Some(vec!["claude:claude:a".into()]), ..Query::default() };
         assert_eq!(serde_json::to_value(&keys).unwrap(), json!({ "keys": ["claude:claude:a"] }));
         // A search, as the Mac's quick panel asks one: its own keys of what its text search found.
-        let search = Search { words: "fix webhook".into(), said: vec![("@m:claude:claude:a".into(), 6), ("@other:claude:claude:b".into(), 3)], listed: true };
+        let m = SearchMac { short: "m".into(), key: "m-key".into(), lanes: None, archived: 3 };
+        let s = Search { words: "fix webhook".into(), said: vec![("@m:claude:claude:a".into(), 6), ("@other:claude:claude:b".into(), 3)], listed: true, macs: vec![m.clone()] };
         assert_eq!(
-            serde_json::to_value(search.query("m", 5)).unwrap(),
+            serde_json::to_value(s.query(&m, 5)).unwrap(),
             json!({ "query": "fix webhook", "saidKeys": ["claude:claude:a"], "saidScores": { "claude:claude:a": 6 }, "rankProject": "All projects", "now": 5, "limit": 100 })
         );
-        // Counted only, with nothing its text search found there.
-        let counted = Search { listed: false, ..search };
-        assert_eq!(serde_json::to_value(counted.query("x", 5)).unwrap(), json!({ "query": "fix webhook", "rankProject": "All projects", "now": 5, "limit": 0 }));
+        // Counted only, with nothing its text search found there, narrowed to a project's worktrees.
+        let x = SearchMac { short: "x".into(), key: "x-key".into(), lanes: Some(vec!["lane-1".into()]), archived: 3 };
+        let counted = Search { listed: false, ..s };
+        assert_eq!(serde_json::to_value(counted.query(&x, 5)).unwrap(), json!({ "query": "fix webhook", "laneIds": ["lane-1"], "rankProject": "All projects", "now": 5, "limit": 0 }));
     }
 
     #[test]
@@ -358,6 +575,22 @@ mod tests {
     }
 
     #[test]
+    fn a_search_is_asked_of_the_serving_macs_narrowed_to_a_projects_worktrees_there() {
+        let mut app = Lane::new("/src/app", "App", "app");
+        app.id = "app-lane".into();
+        let mut site = Lane::new("/src/site", "Site", "site");
+        site.id = "site-lane".into();
+        let new = serving(vec![app.clone(), site], 3);
+        let only_app = serving(vec![app.clone()], 2);
+        let old = Replica { lanes: vec![app], ..Replica::default() };
+        let feeds = [(mac("n", true), &new), (mac("a", true), &only_app), (mac("o", true), &old), (mac("f", false), &new)];
+        let every = search_macs(&feeds, "");
+        assert_eq!(every.iter().map(|m| (m.short.as_str(), m.lanes.clone(), m.archived)).collect::<Vec<_>>(), [("n", None, 3), ("a", None, 2)]);
+        let site_only = search_macs(&feeds, "Site");
+        assert_eq!(site_only.iter().map(|m| (m.short.as_str(), m.lanes.clone())).collect::<Vec<_>>(), [("n", Some(vec!["site-lane".to_string()]))], "the Mac with nothing in it isn't asked");
+    }
+
+    #[test]
     fn only_what_a_serving_mac_doesnt_list_is_asked_for_and_not_again_for_a_while() {
         let mut lane = Lane::new("/src/app", "App", "app");
         lane.sessions = vec![Session::new(Harness::Claude, "claude", "live")];
@@ -370,62 +603,144 @@ mod tests {
         let t = Instant::now();
         // Only the newer Mac with archived sessions, connected, for those its feed doesn't list.
         assert_eq!(archive.asks_for(&feeds, &keys, t), [("n".to_string(), "n-key".to_string(), vec!["claude:claude:a".to_string(), "claude:claude:b".into()])]);
-        assert!(archive.asks_for(&feeds, &keys, t + Duration::from_secs(30)).is_empty(), "asked lately");
+        assert!(archive.asking_for(&feeds, &["@n:claude:claude:a".into()]));
+        assert!(archive.asks_for(&feeds, &keys, t + Duration::from_secs(90)).is_empty(), "being asked");
         // A failed ask is tried again soon; one answered, after a minute.
-        archive.take_named("n-key", "n", &["claude:claude:a".into()], None, t);
-        archive.take_named("n-key", "n", &["claude:claude:b".into()], Some(vec![entry("b")]), t);
+        archive.take_named("n-key", &["claude:claude:a".into()], None, t);
+        archive.take_named("n-key", &["claude:claude:b".into()], Some(vec![sent(entry("b"))]), t);
+        assert!(!archive.asking_for(&feeds, &["@n:claude:claude:a".into(), "@n:claude:claude:b".into()]));
+        assert!(archive.asks_for(&feeds, &keys, t + Duration::from_secs(5)).is_empty(), "asked lately");
         assert_eq!(archive.asks_for(&feeds, &keys, t + Duration::from_secs(11)), [("n".to_string(), "n-key".to_string(), vec!["claude:claude:a".to_string()])]);
         assert_eq!(archive.asks_for(&feeds, &keys, t + Duration::from_secs(61)), [("n".to_string(), "n-key".to_string(), vec!["claude:claude:b".to_string()])]);
+        assert!(archive.asked.values().all(|due| *due > t + Duration::from_secs(61)), "what's no longer due is let go");
     }
 
     #[test]
     fn what_a_mac_answers_for_keys_is_kept_until_it_no_longer_has_them() {
         let mut archive = Archive::default();
         let t = Instant::now();
-        archive.take_named("n-key", "n", &["claude:claude:a".into(), "claude:claude:b".into()], Some(vec![entry("a"), entry("b")]), t);
+        assert!(archive.take_named("n-key", &["claude:claude:a".into(), "claude:claude:b".into()], Some(vec![sent(entry("a")), sent(entry("b"))]), t));
+        assert!(!archive.take_named("n-key", &["claude:claude:a".into()], Some(vec![sent(entry("a"))]), t), "the same again changes nothing saved");
         let keys = |a: &Archive| {
-            let mut k: Vec<String> = a.of("n-key").map(|e| e.session.key.clone()).collect();
+            let mut k: Vec<String> = a.of("n-key").iter().map(|e| e.session.key.clone()).collect();
             k.sort();
             k
         };
         assert_eq!(keys(&archive), ["claude:claude:a", "claude:claude:b"]);
-        // Brought back or deleted there since: gone here once it's asked again.
-        archive.take_named("n-key", "n", &["claude:claude:a".into()], Some(vec![]), t);
+        // A search's finds come after, each once.
+        archive.take_found(search("x", &["n"]), [("n-key".to_string(), (vec![entry("c"), entry("a")], 2))].into(), t);
+        assert_eq!(keys(&archive), ["claude:claude:a", "claude:claude:b", "claude:claude:c"]);
+        assert_eq!(archive.of("n-key").len(), 3);
+        // Brought back or deleted there since: gone here once it's asked again, found or named.
+        assert!(archive.take_named("n-key", &["claude:claude:a".into(), "claude:claude:c".into()], Some(vec![]), t));
         assert_eq!(keys(&archive), ["claude:claude:b"]);
-        // A search's finds come after, kept until the next search answers.
-        archive.take_found(Search { words: "x".into(), said: vec![], listed: true }, [("n-key".to_string(), vec![entry("c")])].into(), 1);
-        assert_eq!(archive.of("n-key").map(|e| e.session.key.as_str()).collect::<Vec<_>>(), ["claude:claude:b", "claude:claude:c"]);
-        assert_eq!(archive.of("other").count(), 0);
+        assert!(archive.of("other").is_empty());
+    }
+
+    #[test]
+    fn the_named_ones_are_saved_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("archive-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("archived-sessions.json");
+        let _ = std::fs::remove_file(&path);
+        let mut archive = Archive::load(path.clone());
+        let session = serde_json::to_value(Session { archived: true, ..Session::new(Harness::Claude, "claude", "a") }).unwrap();
+        let raw = json!({ "lane": serde_json::to_value(Lane::new("/src/app", "App", "app")).unwrap(), "session": session });
+        let e: Entry = serde_json::from_value(raw.clone()).unwrap();
+        assert!(archive.take_named("n-key", &["claude:claude:a".into()], Some(vec![(e, raw)]), Instant::now()));
+        save(archive.to_save().unwrap());
+        let back = Archive::load(path.clone());
+        assert_eq!(back.of("n-key").iter().map(|e| e.session.key.as_str()).collect::<Vec<_>>(), ["claude:claude:a"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_latest_search_wanted_is_asked_once_the_one_being_asked_is_answered() {
-        let s = |w: &str| Search { words: w.into(), said: vec![], listed: false };
+        let s = |w: &str| search(w, &["n"]);
         let mut archive = Archive::default();
-        assert!(archive.want(s("f")), "the first starts the asking");
-        assert_eq!(archive.next(None), Some(s("f")));
+        let t = Instant::now();
+        assert!(archive.want(s("f"), t), "the first starts the asking");
+        assert_eq!(archive.next(), Some(s("f")));
         // Typed on while it's asked: no second thread, and only the latest is asked after.
-        assert!(!archive.want(s("fi")));
-        assert!(!archive.want(s("fix")));
-        archive.take_found(s("f"), HashMap::new(), 2);
-        assert_eq!(archive.total(&s("f")), Some(2));
-        assert_eq!(archive.next(Some(&s("f"))), Some(s("fix")));
-        archive.take_found(s("fix"), HashMap::new(), 1);
-        assert_eq!(archive.next(Some(&s("fix"))), None, "nothing new wanted: the asking ends");
-        assert_eq!((archive.total(&s("fix")), archive.total(&s("f"))), (Some(1), None));
-        assert!(!archive.want(s("fix")), "answered already");
-        assert!(archive.want(s("fixe")), "a new one starts it again");
+        assert!(!archive.want(s("fi"), t));
+        assert!(!archive.want(s("fix"), t));
+        assert!(!archive.want(s("f"), t), "being asked");
+        assert!(!archive.want(s("fix"), t));
+        archive.take_found(s("f"), [("n-key".to_string(), (vec![], 2))].into(), t);
+        assert_eq!(archive.served(&s("f")).map(|x| x.total), Some(2));
+        assert_eq!(archive.next(), Some(s("fix")));
+        archive.take_found(s("fix"), [("n-key".to_string(), (vec![entry("a")], 1))].into(), t);
+        assert_eq!(archive.next(), None, "nothing new wanted: the asking ends");
+        let served = archive.served(&s("fix")).unwrap();
+        assert_eq!((served.total, served.devices, served.keys), (1, HashSet::from(["n-key".to_string()]), HashSet::from(["@n:claude:claude:a".to_string()])));
+        // Two windows searching apart: each one's answer is kept, so neither asks again.
+        assert!(!archive.want(s("fix"), t), "answered already");
+        assert!(!archive.want(s("f"), t), "answered before, and kept");
+        assert!(archive.want(s("fixe"), t), "a new one starts it again");
+        // A Mac whose archive changed is asked again.
+        assert_eq!(archive.next(), Some(s("fixe")));
+        assert_eq!(archive.next(), None);
+        let changed = Search { macs: vec![SearchMac { archived: 4, ..s("fix").macs[0].clone() }], ..s("fix") };
+        assert!(archive.want(changed, t));
     }
 
     #[test]
-    fn named_ones_are_kept_to_a_limit_the_oldest_going_first() {
+    fn a_search_some_mac_didnt_answer_is_asked_again_soon_keeping_what_others_said() {
+        let s = search("fix", &["n", "m"]);
+        let mut archive = Archive::default();
+        let t = Instant::now();
+        assert!(archive.want(s.clone(), t));
+        assert_eq!(archive.next(), Some(s.clone()));
+        archive.take_found(s.clone(), [("n-key".to_string(), (vec![entry("a")], 2))].into(), t);
+        assert_eq!(archive.next(), None);
+        assert_eq!(archive.served(&s).map(|x| (x.devices.len(), x.total)), Some((1, 2)), "counted as far as it was answered");
+        assert!(!archive.want(s.clone(), t + Duration::from_secs(5)), "not again at once");
+        assert!(archive.want(s.clone(), t + Duration::from_secs(11)));
+        assert_eq!(archive.next(), Some(s.clone()));
+        archive.take_found(s.clone(), [("m-key".to_string(), (vec![], 1))].into(), t + Duration::from_secs(11));
+        assert_eq!(archive.next(), None);
+        assert_eq!(archive.served(&s).map(|x| (x.devices.len(), x.total, x.keys.len())), Some((2, 3, 1)), "the first Mac's answer is kept");
+        assert!(!archive.want(s, t + Duration::from_secs(60)), "answered by every Mac");
+        // None answering is asked again soon too.
+        let lone = search("lone", &["n"]);
+        assert!(archive.want(lone.clone(), t));
+        assert_eq!(archive.next(), Some(lone.clone()));
+        archive.take_found(lone.clone(), HashMap::new(), t);
+        assert_eq!(archive.next(), None);
+        assert!(!archive.want(lone.clone(), t + Duration::from_secs(5)));
+        assert!(archive.want(lone, t + Duration::from_secs(11)));
+    }
+
+    #[test]
+    fn named_ones_are_kept_to_a_limit_the_oldest_going_first_and_asked_afresh() {
         let mut archive = Archive::default();
         let t = Instant::now();
         for i in 0..KEPT_MOST + 2 {
             let id = i.to_string();
-            archive.take_named("n-key", "n", &[format!("claude:claude:{id}")], Some(vec![entry(&id)]), t + Duration::from_millis(i as u64));
+            let at = t + Duration::from_millis(i as u64);
+            archive.asked.insert(("n-key".into(), format!("claude:claude:{id}")), at + RECHECK);
+            archive.take_named("n-key", &[format!("claude:claude:{id}")], Some(vec![sent(entry(&id))]), at);
         }
-        assert_eq!(archive.of("n-key").count(), KEPT_MOST);
-        assert!(!archive.of("n-key").any(|e| e.session.key == "claude:claude:0" || e.session.key == "claude:claude:1"));
+        assert_eq!(archive.of("n-key").len(), KEPT_MOST);
+        assert!(!archive.of("n-key").iter().any(|e| e.session.key == "claude:claude:0" || e.session.key == "claude:claude:1"));
+        assert!(!archive.asked.contains_key(&("n-key".to_string(), "claude:claude:0".to_string())), "one let go can be asked for at once");
+    }
+
+    #[test]
+    fn what_a_session_moved_to_helps_or_came_from_is_asked_for_too() {
+        let mut lane = Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![Session::new(Harness::Claude, "claude", "c")];
+        let replica = serving(vec![lane], 3);
+        let feeds = [(mac("n", true), &replica)];
+        let mut archive = Archive::default();
+        let t = Instant::now();
+        let a = Session { moved_to: Some("claude:claude:b".into()), origin: Some(codealong_peer::model::SessionOrigin { key: "claude:claude:o".into(), how: codealong_peer::model::OriginHow::Started }), ..entry("a").session };
+        archive.take_named("n-key", &["claude:claude:a".into()], Some(vec![sent(Entry { session: a, ..entry("a") })]), t);
+        assert_eq!(archive.related(&feeds, &["@n:claude:claude:a".into()]), ["@n:claude:claude:o", "@n:claude:claude:b"]);
+        // Once the one it moved to is read, where that went is asked for too: the end of the
+        // chain is the feed's.
+        let b = Session { moved_to: Some("claude:claude:c".into()), ..entry("b").session };
+        archive.take_named("n-key", &["claude:claude:b".into()], Some(vec![sent(Entry { session: b, ..entry("b") })]), t);
+        assert_eq!(archive.related(&feeds, &["@n:claude:claude:a".into()]), ["@n:claude:claude:o", "@n:claude:claude:b", "@n:claude:claude:c"]);
     }
 }
