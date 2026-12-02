@@ -1687,7 +1687,8 @@ impl Core {
     pub fn snapshot(&self) -> Snapshot {
         self.client.with_feeds(|feeds| {
             let now = now_ms();
-            let all = all_rows(feeds);
+            // With the archived sessions read, which name what a listed one was started from.
+            let all = session_rows_with(feeds, false, &self.kept_archive());
             let mut devices = Vec::new();
             for (d, replica) in feeds {
                 devices.push(DeviceRow {
@@ -1748,6 +1749,13 @@ impl Core {
             self.ask_archived(&wanted);
         }
         named
+    }
+
+    /// Asks the Macs that keep archived sessions off their feeds for the ones the pages `keys`
+    /// show name (`ask_archived`), for pages of sessions the list has, whose rows come with it:
+    /// what each was started from, helps or moved to. Swift is told when they come.
+    pub fn read_archived(&self, keys: Vec<String>) {
+        self.ask_archived(&keys);
     }
 
     /// Whether a Mac is being asked for the session a link names (`session_named` asks a Mac that
@@ -1943,8 +1951,15 @@ fn archived_link_keys(feeds: &Feeds, name: &str, on: Option<&str>) -> Vec<String
 
 /// `session_rows`, with `every` the archived sessions read from Macs that keep them off their
 /// feeds (`archived`) too, after the ones their feeds list, each in the worktree its Mac lists
-/// (else as its Mac sent it).
+/// (else as its Mac sent it). Without `every` they're read only for what names them: where a
+/// session moved, and what it was started from.
 pub(crate) fn session_rows_with(feeds: &Feeds, every: bool, archived: &archive::Archive) -> Vec<SessionRow> {
+    session_rows_for(feeds, every, archived, None)
+}
+
+/// `session_rows_with`, for `search`: once it's answered, the archived sessions other searches
+/// found are left out (`Archive::of_for`).
+pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::Archive, search: Option<&archive::Search>) -> Vec<SessionRow> {
     let now = now_ms();
     let projects = Projects::of_feeds(feeds);
     let mut sessions = Vec::new();
@@ -1952,7 +1967,7 @@ pub(crate) fn session_rows_with(feeds: &Feeds, every: bool, archived: &archive::
     for (d, replica) in feeds {
         // A Mac gone back to a build that lists its archived sessions, or with none left,
         // says what it has itself.
-        let kept: Vec<&archive::Entry> = if every && archive::has_archived(replica) { archived.of(&d.key) } else { Vec::new() };
+        let kept: Vec<&archive::Entry> = if archive::has_archived(replica) { archived.of_for(&d.key, search) } else { Vec::new() };
         // What the feed lists goes over what was read of it before.
         let by_key: std::collections::HashMap<&str, &Session> = kept.iter().map(|e| &e.session).chain(replica.lanes.iter().flat_map(|l| l.sessions.iter())).map(|s| (s.key.as_str(), s)).collect();
         // By the feed these lanes came in, not the Mac as it's connected now: lanes kept from

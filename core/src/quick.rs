@@ -1340,7 +1340,7 @@ impl Core {
         self.client.with_feeds(|feeds| {
             let kept = self.kept_archive();
             let served = search.as_ref().and_then(|s| kept.served(s));
-            quick_list_served(&crate::session_rows_with(feeds, searching, &kept), &all_prs(feeds, &self.you(feeds)), &project, &query, &said, &ranked, archived, now_ms(), served)
+            quick_list_served(&crate::session_rows_for(feeds, searching, &kept, search.as_ref()), &all_prs(feeds, &self.you(feeds)), &project, &query, &said, &ranked, archived, now_ms(), served)
         })
     }
 

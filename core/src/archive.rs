@@ -245,13 +245,44 @@ impl Archive {
         serde_json::to_vec(&saved).ok().map(|b| (path, b))
     }
 
-    /// The archived sessions read from `device` (its key), each once: the ones named, then what
-    /// the latest searches found.
+    /// The archived sessions read from `device` (its key), each once, as read last: the ones
+    /// named and what the latest searches found.
     pub(crate) fn of<'a>(&'a self, device: &str) -> Vec<&'a Entry> {
-        let mut seen = HashSet::new();
-        let named = self.named.get(device).into_iter().flat_map(|m| m.values().map(|n| &n.entry));
-        let found = self.answers.iter().rev().flat_map(|a| a.found.get(device).into_iter().flat_map(|(f, _)| f.iter()));
-        named.chain(found).filter(|e| seen.insert(e.session.key.as_str())).collect()
+        self.of_for(device, None)
+    }
+
+    /// `of`, for `search`: once it's answered, what other searches found is left out, so what
+    /// it says it no longer finds goes.
+    pub(crate) fn of_for<'a>(&'a self, device: &str, search: Option<&Search>) -> Vec<&'a Entry> {
+        let answers: Vec<&Answer> = match search.and_then(|s| self.answer(s)) {
+            Some(a) => vec![a],
+            None => self.answers.iter().collect(),
+        };
+        let named = self.named.get(device).into_iter().flat_map(|m| m.values().map(|n| (&n.entry, n.at)));
+        let found = answers.into_iter().flat_map(|a| a.found.get(device).into_iter().flat_map(move |(f, _)| f.iter().map(move |e| (e, a.at))));
+        let mut newest: HashMap<&str, (&Entry, Instant)> = HashMap::new();
+        for (e, at) in named.chain(found) {
+            let slot = newest.entry(e.session.key.as_str()).or_insert((e, at));
+            if at > slot.1 {
+                *slot = (e, at);
+            }
+        }
+        let mut out: Vec<&Entry> = newest.into_values().map(|(e, _)| e).collect();
+        out.sort_by(|a, b| a.session.key.cmp(&b.session.key));
+        out
+    }
+
+    /// Lets go of what was read of Macs no longer linked (`feeds` has the linked ones), so one
+    /// linked again shows only what it says then. Whether what's saved changed.
+    fn keep_macs(&mut self, feeds: &Feeds) -> bool {
+        let linked = |d: &str| feeds.iter().any(|(f, _)| f.key == d);
+        let before = self.named.len();
+        self.named.retain(|d, _| linked(d));
+        self.asked.retain(|(d, _), _| linked(d));
+        for a in &mut self.answers {
+            a.found.retain(|d, _| linked(d));
+        }
+        self.named.len() != before
     }
 
     /// The session `own` on `device` (its key), as its feed lists it or as it was read.
@@ -340,17 +371,21 @@ impl Archive {
             changed |= kept.get(&own).is_none_or(|n| n.raw != raw);
             kept.insert(own, Named { entry, raw, at: now });
         }
-        self.trim() || changed
+        self.trim(now) || changed
     }
 
     /// Keeps the named ones to `KEPT_MOST`, letting go of those read longest ago, which are
-    /// asked for afresh when they're wanted again. Whether it let any go.
-    fn trim(&mut self) -> bool {
+    /// asked for afresh when they're wanted again. Ones read within `RECHECK` stay, so what's
+    /// on screen isn't let go and asked for again over and over. Whether it let any go.
+    fn trim(&mut self, now: Instant) -> bool {
         let count: usize = self.named.values().map(HashMap::len).sum();
         if count <= KEPT_MOST {
             return false;
         }
-        let mut all: Vec<(Instant, String, String)> = self.named.iter().flat_map(|(d, m)| m.iter().map(move |(k, n)| (n.at, d.clone(), k.clone()))).collect();
+        let mut all: Vec<(Instant, String, String)> = self.named.iter().flat_map(|(d, m)| m.iter().map(move |(k, n)| (n.at, d.clone(), k.clone()))).filter(|(at, _, _)| *at + RECHECK <= now).collect();
+        if all.is_empty() {
+            return false;
+        }
         all.sort();
         for (_, d, k) in all.into_iter().take(count - KEPT_MOST) {
             if let Some(m) = self.named.get_mut(&d) {
@@ -365,16 +400,14 @@ impl Archive {
         self.answers.iter().find(|a| a.search == *search)
     }
 
-    /// Wants `search` asked, unless it's being asked, or was answered by every Mac asked (or
-    /// lately, by some): whether a thread is to start asking (none is yet).
+    /// Wants `search` asked, unless it's being asked, or was answered within `RECHECK` (an
+    /// archived session can be renamed or swapped for another, the counts the same), or within
+    /// `RETRY` when some Mac didn't answer: whether a thread is to start asking (none is yet).
     pub(crate) fn want(&mut self, search: Search, now: Instant) -> bool {
         if self.current.as_ref() == Some(&search) {
-            // Back to the one being asked: what was typed since needn't be asked after it.
-            self.wanted = None;
             return false;
         }
-        if self.answer(&search).is_some_and(|a| a.whole() || now < a.at + RETRY) {
-            self.wanted = None;
+        if self.answer(&search).is_some_and(|a| now < a.at + if a.whole() { RECHECK } else { RETRY }) {
             return false;
         }
         self.wanted = Some(search);
@@ -391,17 +424,21 @@ impl Archive {
     }
 
     /// What the Macs that answered `search` found, by their device keys, and how many match on
-    /// each: with what they answered it before, for those that didn't this time.
-    pub(crate) fn take_found(&mut self, search: Search, mut found: HashMap<String, (Vec<Entry>, u32)>, now: Instant) {
+    /// each: with what they answered it before, for those that didn't this time. Whether every
+    /// Mac asked has answered it.
+    pub(crate) fn take_found(&mut self, search: Search, mut found: HashMap<String, (Vec<Entry>, u32)>, now: Instant) -> bool {
         if let Some(old) = self.answers.iter().position(|a| a.search == search).and_then(|i| self.answers.remove(i)) {
             for (device, f) in old.found {
                 found.entry(device).or_insert(f);
             }
         }
-        self.answers.push_back(Answer { search, found, at: now });
+        let answer = Answer { search, found, at: now };
+        let whole = answer.whole();
+        self.answers.push_back(answer);
         while self.answers.len() > ANSWERS_KEPT {
             self.answers.pop_front();
         }
+        whole
     }
 
     /// What `search` finds on the Macs that answered it, once some have.
@@ -417,6 +454,17 @@ fn ask(client: &Client, short: &str, query: &Query) -> Option<Page> {
     let params = serde_json::to_value(query).ok()?;
     let answer = client.ask(short, api::ARCHIVED_SESSIONS, params, ASK_FOR).ok()?;
     serde_json::from_value(answer).ok()
+}
+
+/// Saves what's kept now, one save at a time, so a later save is never written over by an
+/// earlier one.
+fn save_now(archive: &Mutex<Archive>) {
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    let saving = lock(archive).to_save();
+    if let Some(s) = saving {
+        save(s);
+    }
 }
 
 /// A save that fails costs only a read from the Mac while it's there.
@@ -436,6 +484,16 @@ pub(crate) fn nudge(n: &Nudge) {
     cv.notify_one();
 }
 
+/// Tells Swift again once what failed is due to be asked again (`RETRY`), so it's asked then
+/// though nothing else changes.
+fn nudge_after_retry(n: &Nudge) {
+    let n = n.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(RETRY + Duration::from_secs(1));
+        nudge(&n);
+    });
+}
+
 fn lock(archive: &Mutex<Archive>) -> MutexGuard<'_, Archive> {
     archive.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -447,24 +505,29 @@ pub(crate) fn ask_keys(client: &Client, archive: &Arc<Mutex<Archive>>, nudged: &
     if keys.is_empty() {
         return;
     }
-    let asks = client.with_feeds(|feeds| {
+    let (asks, unlinked) = client.with_feeds(|feeds| {
         let mut a = lock(archive);
+        let unlinked = a.keep_macs(feeds);
         let mut keys = keys.to_vec();
         keys.extend(a.related(feeds, &keys));
-        a.asks_for(feeds, &keys, Instant::now())
+        (a.asks_for(feeds, &keys, Instant::now()), unlinked)
     });
+    if unlinked {
+        save_now(archive);
+    }
     for (short, device, own) in asks {
         let (client, archive, nudged) = (client.clone(), archive.clone(), nudged.clone());
         std::thread::spawn(move || {
             let page = ask(&client, &short, &Query { keys: Some(own.clone()), ..Query::default() });
-            let saving = {
-                let mut a = lock(&archive);
-                if a.take_named(&device, &own, page.map(Page::read), Instant::now()) { a.to_save() } else { None }
-            };
-            if let Some(s) = saving {
-                save(s);
+            let failed = page.is_none();
+            let changed = lock(&archive).take_named(&device, &own, page.map(Page::read), Instant::now());
+            if changed {
+                save_now(&archive);
             }
             nudge(&nudged);
+            if failed {
+                nudge_after_retry(&nudged);
+            }
         });
     }
 }
@@ -510,8 +573,11 @@ impl Core {
                         (device, (page.entries(), total))
                     })
                     .collect();
-                lock(&archive).take_found(search, found, Instant::now());
+                let whole = lock(&archive).take_found(search, found, Instant::now());
                 nudge(&nudged);
+                if !whole {
+                    nudge_after_retry(&nudged);
+                }
             }
         });
     }
@@ -677,11 +743,46 @@ mod tests {
         assert!(!archive.want(s("fix"), t), "answered already");
         assert!(!archive.want(s("f"), t), "answered before, and kept");
         assert!(archive.want(s("fixe"), t), "a new one starts it again");
-        // A Mac whose archive changed is asked again.
+        // Another window's search, answered, read again before the thread takes this one: this
+        // one's still asked.
+        assert!(!archive.want(s("fix"), t));
         assert_eq!(archive.next(), Some(s("fixe")));
         assert_eq!(archive.next(), None);
+        // A Mac whose archive changed is asked again, and anything after a while.
         let changed = Search { macs: vec![SearchMac { archived: 4, ..s("fix").macs[0].clone() }], ..s("fix") };
         assert!(archive.want(changed, t));
+        assert_eq!(archive.next().map(|x| x.words), Some("fix".to_string()));
+        assert_eq!(archive.next(), None);
+        assert!(archive.want(s("f"), t + RECHECK));
+    }
+
+    #[test]
+    fn what_was_read_last_of_a_session_is_what_shows_and_an_answered_search_reads_only_its_own() {
+        let mut archive = Archive::default();
+        let t = Instant::now();
+        let titled = |id: &str, title: &str| Entry { session: Session { title: title.into(), ..entry(id).session }, ..entry(id) };
+        archive.take_named("n-key", &["claude:claude:a".into()], Some(vec![sent(titled("a", "Alpha"))]), t);
+        archive.take_found(search("beta", &["n"]), [("n-key".to_string(), (vec![titled("a", "Beta")], 1))].into(), t + Duration::from_secs(5));
+        assert_eq!(archive.of("n-key").iter().map(|e| e.session.title.as_str()).collect::<Vec<_>>(), ["Beta"], "renamed since it was named");
+        archive.take_found(search("other", &["n"]), [("n-key".to_string(), (vec![titled("b", "Other")], 1))].into(), t + Duration::from_secs(6));
+        let titles = |s: Option<&Search>| archive.of_for("n-key", s).iter().map(|e| e.session.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(None), ["Beta", "Other"]);
+        assert_eq!(titles(Some(&search("other", &["n"]))), ["Alpha", "Other"], "the named one, and what this search found");
+        assert_eq!(titles(Some(&search("unasked", &["n"]))), ["Beta", "Other"], "before it's answered, what was read");
+    }
+
+    #[test]
+    fn what_was_read_of_a_mac_no_longer_linked_goes() {
+        let mut archive = Archive::default();
+        let t = Instant::now();
+        archive.take_named("n-key", &["claude:claude:a".into()], Some(vec![sent(entry("a"))]), t);
+        archive.take_named("m-key", &["claude:claude:b".into()], Some(vec![sent(entry("b"))]), t);
+        let replica = serving(vec![], 3);
+        let feeds = [(mac("m", true), &replica)];
+        assert!(archive.keep_macs(&feeds));
+        assert!(archive.of("n-key").is_empty());
+        assert_eq!(archive.of("m-key").len(), 1);
+        assert!(!archive.keep_macs(&feeds));
     }
 
     #[test]
@@ -715,14 +816,17 @@ mod tests {
     fn named_ones_are_kept_to_a_limit_the_oldest_going_first_and_asked_afresh() {
         let mut archive = Archive::default();
         let t = Instant::now();
+        // Read together, as a page with more than the limit reads them: all stay for now.
         for i in 0..KEPT_MOST + 2 {
             let id = i.to_string();
-            let at = t + Duration::from_millis(i as u64);
-            archive.asked.insert(("n-key".into(), format!("claude:claude:{id}")), at + RECHECK);
-            archive.take_named("n-key", &[format!("claude:claude:{id}")], Some(vec![sent(entry(&id))]), at);
+            archive.take_named("n-key", &[format!("claude:claude:{id}")], Some(vec![sent(entry(&id))]), t + Duration::from_millis(i as u64));
         }
+        assert_eq!(archive.of("n-key").len(), KEPT_MOST + 2);
+        // Once they're old, one more read lets the oldest go.
+        let later = t + RECHECK + Duration::from_secs(1);
+        archive.take_named("n-key", &["claude:claude:new".into()], Some(vec![sent(entry("new"))]), later);
         assert_eq!(archive.of("n-key").len(), KEPT_MOST);
-        assert!(!archive.of("n-key").iter().any(|e| e.session.key == "claude:claude:0" || e.session.key == "claude:claude:1"));
+        assert!(!archive.of("n-key").iter().any(|e| ["claude:claude:0", "claude:claude:1", "claude:claude:2"].contains(&e.session.key.as_str())));
         assert!(!archive.asked.contains_key(&("n-key".to_string(), "claude:claude:0".to_string())), "one let go can be asked for at once");
     }
 

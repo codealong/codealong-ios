@@ -238,34 +238,34 @@ struct SessionView: View {
             return .handled
         }
         guard url.scheme?.lowercased() == "codealong", url.host()?.lowercased() == "session" else { return .systemAction }
-        linkAsked = nil
-        if let named = store.sessionNamed(url, on: row?.device) {
-            if fromSide { aside = nil }
-            if named != key { follow(named) }
-        } else if store.sessionNamedAsked(url, on: row?.device) {
-            linkAsked = (url, fromSide)
-        } else {
-            noSessionNamed()
-        }
+        followNamed(url, fromSide: fromSide)
         return .handled
     }
 
-    private func noSessionNamed() {
+    /// Follows the session a link names; while its Mac is being asked for it (an archived one it
+    /// keeps off its feed), once that Mac answers (`openAsked`); else says it names none.
+    private func followNamed(_ url: URL, fromSide: Bool) {
+        // Read again once the asking's over: the answer may have come between the two reads.
+        for _ in 0..<2 {
+            if let named = store.sessionNamed(url, on: row?.device) {
+                linkAsked = nil
+                if fromSide { aside = nil }
+                if named != key { follow(named) }
+                return
+            }
+            if store.sessionNamedAsked(url, on: row?.device) {
+                linkAsked = (url, fromSide)
+                return
+            }
+        }
+        linkAsked = nil
         store.notice = "That link names no session \(row.map { "on \(Names.short($0.deviceName))" } ?? "here")."
     }
 
-    /// The link waiting on its Mac's answer, once there's news: the session it names, or that
-    /// it names none.
+    /// The link waiting on its Mac's answer, read again with each change the core reports.
     private func openAsked() {
         guard let asked = linkAsked else { return }
-        if let named = store.sessionNamed(asked.url, on: row?.device) {
-            linkAsked = nil
-            if asked.fromSide { aside = nil }
-            if named != key { follow(named) }
-        } else if !store.sessionNamedAsked(asked.url, on: row?.device) {
-            linkAsked = nil
-            noSessionNamed()
-        }
+        followNamed(asked.url, fromSide: asked.fromSide)
     }
 
     var body: some View {

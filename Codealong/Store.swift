@@ -214,7 +214,11 @@ final class Store {
 
     private func readOthers() {
         let listed = Set(sessions.map(\.key))
-        let wanted = Set(followed + trail.filter { !$0.hasPrefix(PrView.prefix) }).subtracting(listed)
+        let shown = Set(followed + trail.filter { !$0.hasPrefix(PrView.prefix) })
+        let wanted = shown.subtracting(listed)
+        // The listed ones' rows come with the list; the archived sessions they name are asked for.
+        let listedShown = shown.intersection(listed)
+        if !listedShown.isEmpty { core?.readArchived(keys: Array(listedShown)) }
         let read = wanted.isEmpty ? [] : core?.sessions(keys: Array(wanted)) ?? []
         let now = Dictionary(read.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         if now != others { others = now }
