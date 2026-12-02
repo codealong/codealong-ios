@@ -1695,7 +1695,7 @@ impl Core {
                 (session_rows_with(feeds, false, &kept), unlinked)
             };
             if unlinked {
-                archive::save_now(&self.archive);
+                archive::save_soon(&self.archive);
             }
             let mut devices = Vec::new();
             for (d, replica) in feeds {
@@ -1985,7 +1985,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
     for (d, replica) in feeds {
         // A Mac gone back to a build that lists its archived sessions, or with none left,
         // says what it has itself.
-        let kept: Vec<&archive::Entry> = if archive::has_archived(replica) { archived.of_for(&d.key, search) } else { Vec::new() };
+        let kept: Vec<&archive::Entry> = if archive::has_archived(replica) { archived.of_for(&d.key, d.online, search) } else { Vec::new() };
         // What the feed lists goes over what was read of it before.
         let by_key: std::collections::HashMap<&str, &Session> = kept.iter().map(|e| &e.session).chain(replica.lanes.iter().flat_map(|l| l.sessions.iter())).map(|s| (s.key.as_str(), s)).collect();
         // By the feed these lanes came in, not the Mac as it's connected now: lanes kept from
