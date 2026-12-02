@@ -1687,8 +1687,16 @@ impl Core {
     pub fn snapshot(&self) -> Snapshot {
         self.client.with_feeds(|feeds| {
             let now = now_ms();
-            // With the archived sessions read, which name what a listed one was started from.
-            let all = session_rows_with(feeds, false, &self.kept_archive());
+            // With the archived sessions read, which name what a listed one was started from;
+            // what was read of a Mac unlinked since goes.
+            let (all, unlinked) = {
+                let mut kept = self.kept_archive();
+                let unlinked = kept.keep_macs(feeds);
+                (session_rows_with(feeds, false, &kept), unlinked)
+            };
+            if unlinked {
+                archive::save_now(&self.archive);
+            }
             let mut devices = Vec::new();
             for (d, replica) in feeds {
                 devices.push(DeviceRow {
@@ -1766,6 +1774,16 @@ impl Core {
         self.client.with_feeds(|feeds| {
             let short = on.and_then(|key| feeds.iter().find(|(d, _)| d.key == key).map(|(d, _)| d.short.clone()));
             self.kept_archive().asking_for(feeds, &archived_link_keys(feeds, &name, short.as_deref()))
+        })
+    }
+
+    /// Whether the last ask of a Mac for the session a link names went unanswered
+    /// (`session_named_asked`), as against its saying it has none.
+    pub fn session_named_failed(&self, url: String, on: Option<String>) -> bool {
+        let Some(name) = md::session_link_name(&url) else { return false };
+        self.client.with_feeds(|feeds| {
+            let short = on.and_then(|key| feeds.iter().find(|(d, _)| d.key == key).map(|(d, _)| d.short.clone()));
+            self.kept_archive().failed_for(feeds, &archived_link_keys(feeds, &name, short.as_deref()))
         })
     }
 

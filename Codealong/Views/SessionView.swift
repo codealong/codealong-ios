@@ -259,7 +259,9 @@ struct SessionView: View {
             }
         }
         linkAsked = nil
-        store.notice = "That link names no session \(row.map { "on \(Names.short($0.deviceName))" } ?? "here")."
+        store.notice = store.sessionNamedFailed(url, on: row?.device)
+            ? "The Mac with the session that link names didn't answer. Try it again in a moment."
+            : "That link names no session \(row.map { "on \(Names.short($0.deviceName))" } ?? "here")."
     }
 
     /// The link waiting on its Mac's answer, read again with each change the core reports.

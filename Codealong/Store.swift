@@ -204,6 +204,11 @@ final class Store {
         core?.sessionNamedAsked(url: url.absoluteString, on: mac) ?? false
     }
 
+    /// Whether the last ask of a Mac for the session a link names went unanswered.
+    func sessionNamedFailed(_ url: URL, on mac: String?) -> Bool {
+        core?.sessionNamedFailed(url: url.absoluteString, on: mac) ?? false
+    }
+
     /// The pages open now, by their keys in the list's path: the sessions among them that the list
     /// doesn't have (older ones, archived ones, opened from a search) are read from the core as
     /// their Macs change them, so their pages have their rows.
