@@ -6,29 +6,88 @@
 //!
 //! The Mac isn't told they're back (`session-ack-returned`): it drops them only once a box has
 //! saved them for good, and a box here lasts only while the app runs. So a Mac's own box gets
-//! them too, unless a turn has begun by then.
+//! them too, unless a turn has begun by then, and the ids put back here are saved, so one already
+//! sent again isn't put back a second time after the app opens anew.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use codealong_peer::model::QueuedMessage;
+use serde::{Deserialize, Serialize};
+
+use crate::HeldMessage;
 
 /// Ids put back that a session no longer lists, kept so one listed again late, from a feed
 /// behind, doesn't go back twice (drafts.ts `RETURNED_CAP`).
 const RETIRED: usize = 50;
 
-/// What each session's box here has had put back, by the session's key here.
-pub(crate) type PutBack = Arc<Mutex<HashMap<String, Vec<String>>>>;
+/// How long what a session had put back is kept once it last changed: a session lists what it
+/// gave back only until its next turn begins or a Mac's box has it.
+const KEPT_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// What each session's box here has had put back, by the session's key here, and where that's
+/// saved.
+#[derive(Default)]
+pub(crate) struct PutBack {
+    seen: HashMap<String, Seen>,
+    path: Option<PathBuf>,
+}
+
+pub(crate) type Shared = Arc<Mutex<PutBack>>;
+
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+struct Seen {
+    ids: Vec<String>,
+    /// When `ids` last changed, in seconds since 1970.
+    at: i64,
+}
+
+impl PutBack {
+    /// What was saved at `path`, but what's older than `KEPT_SECS`; none when it can't be read.
+    pub(crate) fn load(path: PathBuf) -> PutBack {
+        let seen: HashMap<String, Seen> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut put_back = PutBack { seen, path: Some(path) };
+        put_back.forget_before(now() - KEPT_SECS);
+        put_back
+    }
+
+    /// What of `listed` goes in the box of `key`'s session (`take`), and whether what's kept
+    /// changed, to be saved.
+    pub(crate) fn take(&mut self, key: &str, listed: &[HeldMessage]) -> (Option<String>, bool) {
+        let seen = self.seen.entry(key.to_string()).or_default();
+        let before = seen.ids.clone();
+        let words = take(&mut seen.ids, listed);
+        let changed = seen.ids != before;
+        if changed {
+            seen.at = now();
+        }
+        if seen.ids.is_empty() {
+            self.seen.remove(key);
+        }
+        (words, changed)
+    }
+
+    fn forget_before(&mut self, at: i64) {
+        self.seen.retain(|_, s| s.at >= at);
+    }
+
+    fn to_save(&mut self) -> Option<(PathBuf, Vec<u8>)> {
+        self.forget_before(now() - KEPT_SECS);
+        let path = self.path.clone()?;
+        serde_json::to_vec(&self.seen).ok().map(|b| (path, b))
+    }
+}
 
 /// What of `listed`, a session's returned messages as its Mac lists them now, goes in its box:
 /// those not put back before (`seen`), their words in order, a blank line between, empty ones
 /// left out. None when nothing's new. `seen` becomes what's listed now and the latest of what
 /// was before.
-pub(crate) fn take(seen: &mut Vec<String>, listed: &[QueuedMessage]) -> Option<String> {
+pub(crate) fn take(seen: &mut Vec<String>, listed: &[HeldMessage]) -> Option<String> {
     if listed.is_empty() && seen.is_empty() {
         return None;
     }
-    let fresh: Vec<&QueuedMessage> = listed.iter().filter(|m| !seen.contains(&m.id)).collect();
+    let fresh: Vec<&HeldMessage> = listed.iter().filter(|m| !seen.contains(&m.id)).collect();
     let mut retired: Vec<String> = seen.iter().filter(|id| !listed.iter().any(|m| &m.id == *id)).cloned().collect();
     retired.drain(..retired.len().saturating_sub(RETIRED));
     *seen = retired.into_iter().chain(listed.iter().map(|m| m.id.clone())).collect();
@@ -36,12 +95,38 @@ pub(crate) fn take(seen: &mut Vec<String>, listed: &[QueuedMessage]) -> Option<S
     (!words.is_empty()).then(|| words.join("\n\n"))
 }
 
+/// Saves what's kept on a thread of its own, so the UI that put words back never waits on the
+/// disk, one save at a time, so a later save is never written over by an earlier one. A save
+/// that fails costs only words put back again after the app opens anew.
+pub(crate) fn save_soon(put_back: &Shared) {
+    let put_back = put_back.clone();
+    std::thread::spawn(move || {
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        let saving = put_back.lock().unwrap_or_else(|e| e.into_inner()).to_save();
+        if let Some(s) = saving {
+            save(s);
+        }
+    });
+}
+
+fn save((path, bytes): (PathBuf, Vec<u8>)) {
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn held(id: &str, text: &str) -> QueuedMessage {
-        QueuedMessage { id: id.into(), at: 1, text: text.into() }
+    fn held(id: &str, text: &str) -> HeldMessage {
+        HeldMessage { id: id.into(), at: 1, text: text.into(), words: Some(text.into()) }
     }
 
     #[test]
@@ -77,5 +162,30 @@ mod tests {
         take(&mut seen, &[]);
         assert_eq!(seen.len(), RETIRED);
         assert!(!seen.contains(&"q-0".to_string()) && seen.contains(&format!("q-{}", RETIRED + 9)));
+    }
+
+    /// One put back and sent again stays put back after the app opens anew, though no Mac's box
+    /// has told its Mac it's back, so the Mac lists it still.
+    #[test]
+    fn what_went_back_stays_put_back_after_the_app_opens_anew() {
+        let dir = std::env::temp_dir().join(format!("returned-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("returned.json");
+        let _ = std::fs::remove_file(&path);
+        let mut put_back = PutBack::load(path.clone());
+        let listed = [held("q-1", "Fix the parser")];
+        assert_eq!(put_back.take("@atlas:claude:claude:a", &listed), (Some("Fix the parser".into()), true));
+        // Listed again: nothing changed, nothing to save.
+        assert_eq!(put_back.take("@atlas:claude:claude:a", &listed), (None, false));
+        save(put_back.to_save().unwrap());
+        let mut again = PutBack::load(path.clone());
+        assert_eq!(again.take("@atlas:claude:claude:a", &listed).0, None);
+        // Another session's are its own.
+        assert_eq!(again.take("@atlas:claude:claude:b", &[held("q-1", "Other words")]).0.as_deref(), Some("Other words"));
+        // What's older than KEPT_SECS is forgotten.
+        again.seen.get_mut("@atlas:claude:claude:b").unwrap().at = now() - KEPT_SECS - 1;
+        save(again.to_save().unwrap());
+        assert_eq!(PutBack::load(path.clone()).seen.keys().collect::<Vec<_>>(), ["@atlas:claude:claude:a"]);
+        let _ = std::fs::remove_file(&path);
     }
 }

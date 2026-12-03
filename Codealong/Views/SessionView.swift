@@ -362,18 +362,18 @@ struct SessionView: View {
         // Its Mac says the mode it's in now: that's the one shown.
         .onChange(of: row?.mode?.id) { _, _ in modePicked = nil }
         // What its Mac gives back of what Codealong held for it goes in the box as it comes.
-        .task(id: "\(row?.returned.map(\.id) ?? [])\(canAct)\(conversation != nil)") { takeReturned() }
+        .task(id: "\(row?.returned.map(\.id) ?? [])\(canAct)\(conversation != nil)\(sending)") { takeReturned() }
         // A reply being written comes as a change the core reports.
         .onChange(of: store.tick) { _, _ in
             openAsked()
             guard watching, let conv = conversation else { return }
-            let now = conv.live()
+            let now = liveNow(conv)
             // The turn ended: the reply stays up until the conversation has it, so the list never
             // shrinks under where it's scrolled to.
             if now == nil, live != nil {
                 Task {
                     await refresh()
-                    live = conv.live()
+                    live = liveNow(conv)
                 }
             } else {
                 live = now
@@ -1101,7 +1101,7 @@ struct SessionView: View {
             bringUpAnswer()
             if !watching, let conv = conversation, row?.hosted == true {
                 await follow(conv)
-                live = conv.live()
+                live = liveNow(conv)
                 // What it wrote while it wasn't followed, its turn's end among it.
                 await refresh()
             }
@@ -1153,7 +1153,7 @@ struct SessionView: View {
         // A session Codealong runs sends its reply as it's written, while it's shown here.
         if row?.hosted == true {
             await follow(conv)
-            live = conv.live()
+            live = liveNow(conv)
         }
     }
 
@@ -1188,11 +1188,24 @@ struct SessionView: View {
     /// What its Mac gave back of what Codealong held for it, as the turn those waited for was
     /// stopped or ended on an error, goes in the box after what's written there, once each, as
     /// each Mac's box takes them (drafts.ts `returnQueued`), without bringing the keyboard up. Not
-    /// where nothing can be sent from here: its Mac's own box has them then.
+    /// where nothing can be sent from here: its Mac's own box has them then. Nor while what's in
+    /// the box is on its way (a deny with your words, a `!` command), which empties it once it's
+    /// gone: they go in once that's over.
     private func takeReturned() {
-        guard canAct, !movedOn, let conv = conversation, let words = conv.takeReturned() else { return }
-        let written = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft = written.isEmpty ? words : written + "\n\n" + words
+        guard canAct, !movedOn, !sending, let conv = conversation, let returned = row?.returned, let words = conv.takeReturned(listed: returned) else { return }
+        // What's written keeps its indenting, as the Mac's `addToDraft` keeps it.
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft = words
+        } else {
+            while draft.last?.isWhitespace == true { draft.removeLast() }
+            draft += "\n\n" + words
+        }
+    }
+
+    /// The reply being written now, as the core has it, given whether a message from here is on
+    /// its way into it (`Conversation::live`).
+    private func liveNow(_ conv: Conversation) -> Live? {
+        conv.live(yoursOnTheWay: !outgoingShown.isEmpty)
     }
 
     /// Carries on one Codealong runs whose turn was cut off, as Carry on on its Mac does: its Mac
@@ -1418,10 +1431,13 @@ struct SessionView: View {
                 }
             }
         }
+        let grew = all.last?.id != items.last?.id
         items = all
         hasOlder = conv.hasOlder()
         // Messages sent from here that the conversation shows now are in it: their bubbles go.
         store.shown(key, items: all)
+        // What it ends on now may be the reply being written, which isn't then shown twice.
+        if grew, live != nil { live = liveNow(conv) }
         if above { Task { await lookBack() } }
     }
 
@@ -1524,7 +1540,7 @@ struct SessionView: View {
         if empty { await lookBack() }
         if row?.hosted == true {
             await follow(conv)
-            live = conv.live()
+            live = liveNow(conv)
         }
     }
 

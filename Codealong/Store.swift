@@ -238,6 +238,7 @@ final class Store {
         if snap.sessions != sessions { sessions = snap.sessions }
         readOthers()
         settleRemovals()
+        settleReturned()
         if snap.prs != prs {
             prs = snap.prs
             reviews = reviewsWaiting()
@@ -1074,12 +1075,25 @@ final class Store {
         let row = self.row(key)
         let going = list.filter { $0.state != .queued && !$0.held(in: row) }.map { SentAt(id: $0.id, at: Int64($0.at.timeIntervalSince1970 * 1000)) }
         let found = Set(sendsInRecord(sends: going, items: items))
-        // One Codealong held and gave back to the box, as the turn it waited for was stopped or
-        // ended on an error, goes at once: it was never sent (ahead.ts `settled`).
-        let back = Set(row?.returned.map(\.id) ?? [])
         // A message goes after a while whatever the record says: its bubble has said what it knows.
-        let kept = list.filter { !found.contains($0.id) && !($0.heldAs.map(back.contains) ?? false) && ($0.held(in: row) || Date.now.timeIntervalSince($0.at) < Outgoing.longest) }
+        let kept = list.filter { !found.contains($0.id) && !givenBack($0, in: row) && ($0.held(in: row) || Date.now.timeIntervalSince($0.at) < Outgoing.longest) }
         if kept != list { outgoing[key] = kept }
+    }
+
+    /// One Codealong held and gave back to the box, as the turn it waited for was stopped or ended
+    /// on an error: it was never sent, so it goes at once (ahead.ts `settled`).
+    private func givenBack(_ o: Outgoing, in row: SessionRow?) -> Bool {
+        guard let id = o.heldAs, let row else { return false }
+        return row.returned.contains { $0.id == id }
+    }
+
+    /// Those given back go as soon as the feed says so, with no read of the conversation to wait on.
+    private func settleReturned() {
+        for (key, list) in outgoing {
+            let row = row(key)
+            let kept = list.filter { !givenBack($0, in: row) }
+            if kept != list { outgoing[key] = kept }
+        }
     }
 
     /// Sends a message the session's harness holds until its turn ends into the turn it's taking

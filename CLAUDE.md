@@ -56,7 +56,9 @@ the core whenever `core/` isn't what it was last built from).
   `session-stream`, `session-watch`, `start-options`, `route`, `search`, `session-task-output`, `shell-commands`,
   `side-get`, `side-past`, `pr-detail`, `pr-merge-box`, `image-read` and `archived-sessions`
   (core/src/archive.rs, whose query and answer mirror the main repo's archived.rs until
-  `codealong-peer` carries them), and organizes
+  `codealong-peer` carries them; asked only of a Mac that keeps archived sessions off the phone's
+  feed, which it does only for a phone whose hello says `archived`, and the client's
+  `watcher_knows` has left that out since fa4fbbf1), and organizes
   (`mark-seen`, `mark-unread`, `session-archive`, `session-rename`, `session-raise`,
   `session-pin`, `session-snooze`, `session-quiet`, `session-label`, `session-suggest`,
   `pr-snooze`) with any Mac. It can only act (`session-send`, `session-answer`,

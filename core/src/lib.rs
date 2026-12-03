@@ -1435,7 +1435,7 @@ pub struct Core {
     /// Tells Swift something changed, as the client does when a feed comes.
     nudge: archive::Nudge,
     /// The messages given back to each session's box that went in it here (`returned`).
-    put_back: returned::PutBack,
+    put_back: returned::Shared,
 }
 
 /// The sessions each Mac is asked to send the replies of as they're written, by the Mac as a
@@ -1478,6 +1478,7 @@ impl Core {
         let conversations = PathBuf::from(&dir).join("conversations");
         let github = Mutex::new(github::Github::load(PathBuf::from(&dir).join("github.json")));
         let archive = Arc::new(Mutex::new(archive::Archive::load(PathBuf::from(&dir).join("archived-sessions.json"))));
+        let put_back = Arc::new(Mutex::new(returned::PutBack::load(PathBuf::from(&dir).join("returned.json"))));
         let client = Client::new(
             PathBuf::from(dir),
             secret,
@@ -1505,7 +1506,7 @@ impl Core {
                 std::thread::sleep(COALESCE);
             })
             .map_err(|e| CoreError::Failed(e.to_string()))?;
-        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge, put_back: returned::PutBack::default() }))
+        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge, put_back }))
     }
 
     /// This phone's device key, as hex.
@@ -3141,10 +3142,11 @@ pub struct Live {
 
 /// Whether `text`, the reply its agent is writing, is the one the conversation read ends on
 /// already (SessionThread.tsx `recorded`): the agent's last word only, so the same words written
-/// after a message of yours still show.
-fn repeats_reply(items: &[api::Item], text: &str) -> bool {
+/// after a message of yours still show, and not while one of yours is on its way and not yet in
+/// what's read (`yours_on_the_way`), after which the same words would be a new reply.
+fn repeats_reply(items: &[api::Item], text: &str, yours_on_the_way: bool) -> bool {
     let text = text.trim();
-    !text.is_empty() && items.last().is_some_and(|i| i.kind == "agent" && i.text.trim() == text)
+    !yours_on_the_way && !text.is_empty() && items.last().is_some_and(|i| i.kind == "agent" && i.text.trim() == text)
 }
 
 /// A session's side conversation: a throwaway copy of its conversation on its Mac, answering
@@ -3262,7 +3264,7 @@ pub struct Conversation {
     /// and Swift's change signal, for when one asked for comes.
     archive: Arc<Mutex<archive::Archive>>,
     nudge: archive::Nudge,
-    put_back: returned::PutBack,
+    put_back: returned::Shared,
 }
 
 #[derive(Default)]
@@ -3746,8 +3748,9 @@ impl Conversation {
     /// The reply it's writing now, if it's taking a turn and the Mac sends it. None once its turn
     /// is over, as its Mac's feed says: a reply kept from while this page followed it ends with
     /// its turn only on the devices following it then, so one followed again after its turn
-    /// ended would show it still being written.
-    pub fn live(&self) -> Option<Live> {
+    /// ended would show it still being written. `yours_on_the_way`: a message sent from here is
+    /// on its way into it and not yet in what's read, so a reply like the last one may be anew.
+    pub fn live(&self, yours_on_the_way: bool) -> Option<Live> {
         let s = self.client.stream(&self.device, &self.key)?;
         let busy = self.client.with_feeds(|feeds| {
             feeds.iter().filter(|(d, _)| d.key == self.device || d.short == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).find(|x| x.key == self.key).map(turn_running)
@@ -3757,23 +3760,23 @@ impl Conversation {
         }
         // Its agent's stream holds a reply until its next call or the turn's end, though its
         // record may have it by then: once the conversation read here ends on that reply, it isn't
-        // written out a second time under it (SessionThread.tsx `recorded`).
-        if repeats_reply(&self.st.lock().unwrap_or_else(|e| e.into_inner()).items, &s.text) {
+        // written out a second time under it.
+        if repeats_reply(&self.st.lock().unwrap_or_else(|e| e.into_inner()).items, &s.text, yours_on_the_way) {
             return s.tool.map(|tool| Live { text: String::new(), tool: Some(tool) });
         }
         Some(Live { text: s.text, tool: s.tool })
     }
 
-    /// What its Mac gave back of the messages Codealong held for it (its row's `returned`) that
-    /// hasn't gone in its box here yet, as the box takes it: each once, the words of several a
-    /// blank line apart. None when nothing's new. Its Mac isn't told (`returned`).
-    pub fn take_returned(&self) -> Option<String> {
-        let listed = self.client.with_feeds(|feeds| {
-            feeds.iter().filter(|(d, _)| d.short == self.device || d.key == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).find(|s| s.key == self.key).map(|s| s.returned_queued.clone())
-        })?;
-        let mut put_back = self.put_back.lock().unwrap_or_else(|e| e.into_inner());
-        let seen = put_back.entry(self.remote.clone()).or_default();
-        returned::take(seen, &listed)
+    /// What its Mac gave back of the messages Codealong held for it, `listed` (its row's
+    /// `returned`, as the page that takes them shows it), that hasn't gone in its box here yet,
+    /// as the box takes it: each once, though the app opens anew, the words of several a blank
+    /// line apart. None when nothing's new. Its Mac isn't told (`returned`).
+    pub fn take_returned(&self, listed: Vec<HeldMessage>) -> Option<String> {
+        let (words, changed) = self.put_back.lock().unwrap_or_else(|e| e.into_inner()).take(&self.remote, &listed);
+        if changed {
+            returned::save_soon(&self.put_back);
+        }
+        words
     }
 
     /// Goes on with one Codealong runs whose turn was cut off (its row's `carries_on`): its Mac
@@ -4180,11 +4183,13 @@ mod tests {
     /// again under it; the same words after a message of yours are.
     fn a_reply_its_record_has_isnt_written_twice() {
         let said = |kind: &str, text: &str| api::Item { text: text.into(), ..item(kind, 1, None, None) };
-        assert!(repeats_reply(&[said("you", "Fix it"), said("agent", "Done.\n")], " Done."));
-        assert!(!repeats_reply(&[said("agent", "Done."), said("you", "Again")], "Done."));
-        assert!(!repeats_reply(&[said("agent", "Done.")], "Done. And"));
-        assert!(!repeats_reply(&[], "Done."));
-        assert!(!repeats_reply(&[said("agent", "")], " "));
+        assert!(repeats_reply(&[said("you", "Fix it"), said("agent", "Done.\n")], " Done.", false));
+        assert!(!repeats_reply(&[said("agent", "Done."), said("you", "Again")], "Done.", false));
+        assert!(!repeats_reply(&[said("agent", "Done.")], "Done. And", false));
+        assert!(!repeats_reply(&[], "Done.", false));
+        assert!(!repeats_reply(&[said("agent", "")], " ", false));
+        // Sent from here and not read yet, the same words again may be its reply to that.
+        assert!(!repeats_reply(&[said("you", "Fix it"), said("agent", "Done.")], "Done.", true));
     }
 
     /// A PR's card says `#<number>` in its first happening, each happening short, as the Mac's
