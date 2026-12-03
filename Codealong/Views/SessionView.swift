@@ -124,6 +124,8 @@ struct SessionView: View {
     /// The reply it's writing, while it takes a turn Codealong runs on its Mac.
     @State private var live: Live?
     @State private var watching = false
+    /// What its Mac gave back while what's in the box was on its way (`takeReturned`).
+    @State private var returnedWaiting: [HeldMessage] = []
     /// It's on screen, not covered by another session's page: a watch that comes back after it
     /// went lets go again (`follow`).
     @State private var here = false
@@ -1192,20 +1194,31 @@ struct SessionView: View {
     /// the box is on its way (a deny with your words, a `!` command), which empties it once it's
     /// gone: they go in once that's over.
     private func takeReturned() {
-        guard canAct, !movedOn, !sending, let conv = conversation, let returned = row?.returned, let words = conv.takeReturned(listed: returned) else { return }
+        guard canAct, !movedOn, let conv = conversation else { return }
+        // Gathered while the box is busy, so what a Mac's box takes meanwhile, which its Mac then
+        // lists no more, still comes here.
+        var listed = returnedWaiting
+        for m in row?.returned ?? [] where !listed.contains(where: { $0.id == m.id }) { listed.append(m) }
+        if sending {
+            returnedWaiting = listed
+            return
+        }
+        returnedWaiting = []
+        guard let words = conv.takeReturned(listed: listed) else { return }
         // What's written keeps its indenting, as the Mac's `addToDraft` keeps it.
-        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let written = draft
+        if written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             draft = words
         } else {
-            while draft.last?.isWhitespace == true { draft.removeLast() }
-            draft += "\n\n" + words
+            let end = written.lastIndex { !$0.isWhitespace }.map(written.index(after:)) ?? written.endIndex
+            draft = String(written[..<end]) + "\n\n" + words
         }
     }
 
-    /// The reply being written now, as the core has it, given whether a message from here is on
-    /// its way into it (`Conversation::live`).
+    /// The reply being written now, as the core has it, given whether a message from here that
+    /// starts a turn is on its way into it (`Conversation::live`).
     private func liveNow(_ conv: Conversation) -> Live? {
-        conv.live(yoursOnTheWay: !outgoingShown.isEmpty)
+        conv.live(yoursOnTheWay: outgoingShown.contains(where: \.starts))
     }
 
     /// Carries on one Codealong runs whose turn was cut off, as Carry on on its Mac does: its Mac
@@ -1436,8 +1449,9 @@ struct SessionView: View {
         hasOlder = conv.hasOlder()
         // Messages sent from here that the conversation shows now are in it: their bubbles go.
         store.shown(key, items: all)
-        // What it ends on now may be the reply being written, which isn't then shown twice.
-        if grew, live != nil { live = liveNow(conv) }
+        // What it ends on now may be the reply being written, which isn't then shown twice, or a
+        // message before it, after which it's a reply of its own.
+        if grew, watching { live = liveNow(conv) }
         if above { Task { await lookBack() } }
     }
 

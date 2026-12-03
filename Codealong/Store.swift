@@ -1019,7 +1019,9 @@ final class Store {
     /// waiting: it shows in the conversation at once, going after any still on their way to that
     /// session. One that doesn't go is back in the session's box with why, with any after it.
     func post(_ key: String, title: String, text: String, how: Outgoing.How) {
-        outgoing[key, default: []].append(Outgoing(id: UUID().uuidString, text: text, at: .now, how: how, state: .queued))
+        // A message to a session that isn't working starts its turn, as the Mac's `sendAhead` says.
+        let starts = if case .send = how { row(key)?.status != .working } else { false }
+        outgoing[key, default: []].append(Outgoing(id: UUID().uuidString, text: text, at: .now, how: how, state: .queued, starts: starts))
         sendProblems[key] = nil
         pump(key, title: title)
     }
@@ -1280,6 +1282,9 @@ struct Outgoing: Identifiable, Equatable {
     let at: Date
     let how: How
     var state: State
+    /// It went to a session that wasn't working, so it starts a turn: what's written next may be
+    /// a reply to it, whatever the conversation ends on before it.
+    var starts = false
 
     enum How: Equatable {
         /// A message, into the running turn at once with `now`.

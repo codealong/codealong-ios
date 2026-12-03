@@ -5,9 +5,9 @@
 //! `returnQueued`). Each goes back once, by its id, though the feed lists it a while longer.
 //!
 //! The Mac isn't told they're back (`session-ack-returned`): it drops them only once a box has
-//! saved them for good, and a box here lasts only while the app runs. So a Mac's own box gets
-//! them too, unless a turn has begun by then, and the ids put back here are saved, so one already
-//! sent again isn't put back a second time after the app opens anew.
+//! saved them for good, and a box here lasts only while the app runs. So it lists them until a
+//! box on a Mac that shows the session has them, and the ids put back here are saved, so one
+//! already sent again isn't put back a second time after the app opens anew.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -22,9 +22,9 @@ use crate::HeldMessage;
 /// behind, doesn't go back twice (drafts.ts `RETURNED_CAP`).
 const RETIRED: usize = 50;
 
-/// How long what a session had put back is kept once it last changed: a session lists what it
-/// gave back only until its next turn begins or a Mac's box has it.
-const KEPT_SECS: i64 = 7 * 24 * 60 * 60;
+/// How long what a session had put back is kept once it was last listed or changed, as long as a
+/// Mac's box keeps its note of them (drafts.ts `KEEP_MS`).
+const KEPT_SECS: i64 = 30 * 24 * 60 * 60;
 
 /// What each session's box here has had put back, by the session's key here, and where that's
 /// saved.
@@ -39,7 +39,7 @@ pub(crate) type Shared = Arc<Mutex<PutBack>>;
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 struct Seen {
     ids: Vec<String>,
-    /// When `ids` last changed, in seconds since 1970.
+    /// When `ids` last changed or the session last listed any, in seconds since 1970.
     at: i64,
 }
 
@@ -53,12 +53,13 @@ impl PutBack {
     }
 
     /// What of `listed` goes in the box of `key`'s session (`take`), and whether what's kept
-    /// changed, to be saved.
+    /// changed, to be saved. Those it still lists are kept a while longer, however long since
+    /// they went back: its Mac lists them until a box there has them.
     pub(crate) fn take(&mut self, key: &str, listed: &[HeldMessage]) -> (Option<String>, bool) {
         let seen = self.seen.entry(key.to_string()).or_default();
         let before = seen.ids.clone();
         let words = take(&mut seen.ids, listed);
-        let changed = seen.ids != before;
+        let changed = seen.ids != before || !listed.is_empty();
         if changed {
             seen.at = now();
         }
@@ -175,8 +176,11 @@ mod tests {
         let mut put_back = PutBack::load(path.clone());
         let listed = [held("q-1", "Fix the parser")];
         assert_eq!(put_back.take("@atlas:claude:claude:a", &listed), (Some("Fix the parser".into()), true));
-        // Listed again: nothing changed, nothing to save.
-        assert_eq!(put_back.take("@atlas:claude:claude:a", &listed), (None, false));
+        // Listed again: nothing goes in, though it's kept a while longer from now.
+        assert_eq!(put_back.take("@atlas:claude:claude:a", &listed), (None, true));
+        // Listed no more: it's kept as it was, retired, nothing to save.
+        put_back.take("@atlas:claude:claude:c", &listed);
+        assert_eq!(put_back.take("@atlas:claude:claude:c", &[]), (None, false));
         save(put_back.to_save().unwrap());
         let mut again = PutBack::load(path.clone());
         assert_eq!(again.take("@atlas:claude:claude:a", &listed).0, None);
@@ -185,7 +189,9 @@ mod tests {
         // What's older than KEPT_SECS is forgotten.
         again.seen.get_mut("@atlas:claude:claude:b").unwrap().at = now() - KEPT_SECS - 1;
         save(again.to_save().unwrap());
-        assert_eq!(PutBack::load(path.clone()).seen.keys().collect::<Vec<_>>(), ["@atlas:claude:claude:a"]);
+        let mut kept: Vec<String> = PutBack::load(path.clone()).seen.into_keys().collect();
+        kept.sort();
+        assert_eq!(kept, ["@atlas:claude:claude:a", "@atlas:claude:claude:c"]);
         let _ = std::fs::remove_file(&path);
     }
 }
