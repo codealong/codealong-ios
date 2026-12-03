@@ -22,9 +22,9 @@ use crate::HeldMessage;
 /// behind, doesn't go back twice (drafts.ts `RETURNED_CAP`).
 const RETIRED: usize = 50;
 
-/// How long what a session had put back is kept once it was last listed or changed, as long as a
-/// Mac's box keeps its note of them (drafts.ts `KEEP_MS`).
-const KEPT_SECS: i64 = 30 * 24 * 60 * 60;
+/// How many sessions' are kept, those last listed or changed: never by age, since its Mac lists
+/// them until a box there has them, however long that takes.
+const SESSIONS: usize = 500;
 
 /// What each session's box here has had put back, by the session's key here, and where that's
 /// saved.
@@ -44,12 +44,10 @@ struct Seen {
 }
 
 impl PutBack {
-    /// What was saved at `path`, but what's older than `KEPT_SECS`; none when it can't be read.
+    /// What was saved at `path`; none when it can't be read.
     pub(crate) fn load(path: PathBuf) -> PutBack {
         let seen: HashMap<String, Seen> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let mut put_back = PutBack { seen, path: Some(path) };
-        put_back.forget_before(now() - KEPT_SECS);
-        put_back
+        PutBack { seen, path: Some(path) }
     }
 
     /// What of `listed` goes in the box of `key`'s session (`take`), and whether what's kept
@@ -69,12 +67,18 @@ impl PutBack {
         (words, changed)
     }
 
-    fn forget_before(&mut self, at: i64) {
-        self.seen.retain(|_, s| s.at >= at);
+    /// Only the latest `SESSIONS` sessions' are kept.
+    fn keep_latest(&mut self) {
+        if self.seen.len() > SESSIONS {
+            let mut ats: Vec<i64> = self.seen.values().map(|s| s.at).collect();
+            ats.sort_unstable_by(|a, b| b.cmp(a));
+            let oldest_kept = ats[SESSIONS - 1];
+            self.seen.retain(|_, s| s.at >= oldest_kept);
+        }
     }
 
     fn to_save(&mut self) -> Option<(PathBuf, Vec<u8>)> {
-        self.forget_before(now() - KEPT_SECS);
+        self.keep_latest();
         let path = self.path.clone()?;
         serde_json::to_vec(&self.seen).ok().map(|b| (path, b))
     }
@@ -186,12 +190,20 @@ mod tests {
         assert_eq!(again.take("@atlas:claude:claude:a", &listed).0, None);
         // Another session's are its own.
         assert_eq!(again.take("@atlas:claude:claude:b", &[held("q-1", "Other words")]).0.as_deref(), Some("Other words"));
-        // What's older than KEPT_SECS is forgotten.
-        again.seen.get_mut("@atlas:claude:claude:b").unwrap().at = now() - KEPT_SECS - 1;
+        // However long ago, what was put back is kept: its Mac may list it still.
+        again.seen.get_mut("@atlas:claude:claude:b").unwrap().at = 1;
         save(again.to_save().unwrap());
         let mut kept: Vec<String> = PutBack::load(path.clone()).seen.into_keys().collect();
         kept.sort();
-        assert_eq!(kept, ["@atlas:claude:claude:a", "@atlas:claude:claude:c"]);
+        assert_eq!(kept, ["@atlas:claude:claude:a", "@atlas:claude:claude:b", "@atlas:claude:claude:c"]);
+        // Only the latest sessions' are, past SESSIONS.
+        let mut many = PutBack::default();
+        for i in 0..=SESSIONS {
+            many.seen.insert(format!("@atlas:claude:claude:{i}"), Seen { ids: vec!["q-1".into()], at: i as i64 + 10 });
+        }
+        many.keep_latest();
+        assert_eq!(many.seen.len(), SESSIONS);
+        assert!(!many.seen.contains_key("@atlas:claude:claude:0"));
         let _ = std::fs::remove_file(&path);
     }
 }

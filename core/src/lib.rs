@@ -318,6 +318,9 @@ pub struct SessionRow {
     /// it once to carry on (`Conversation::carry_on`; the Mac's menus.ts `carriesOn`). Not where
     /// it runs, has moved on, or its Mac is from before 0.41, which has no such Carry on.
     pub carries_on: bool,
+    /// It's taking a turn, or stuck in one, so a message sent now waits on that rather than
+    /// starting one (the Mac's ahead.ts `sendAhead` `working`, with lanes.ts `stuckMidTurn`).
+    pub mid_turn: bool,
     /// While it runs, the page that opens it in the Claude app, through its Remote Control: what
     /// you type there goes to it where it runs.
     pub remote_control: Option<String>,
@@ -2097,6 +2100,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 flagged: s.flagged,
                 cut_off: s.cut_off.filter(|_| status != Status::Working).map(|_| CUT_OFF.to_string()),
                 carries_on: s.hosted && s.cut_off.is_some() && status != Status::Working && !s.live && s.moved_to.is_none() && builds_since(&d.app, CARRIES_ON_SINCE),
+                mid_turn: status == Status::Working || (s.stalled_since.is_some() && !s.left_running()),
                 remote_control: s.remote_control.as_deref().filter(|_| s.live).map(remote_control_url),
                 edits: matches!(s.harness, Harness::Claude | Harness::Codex | Harness::Opencode),
                 sides: matches!(s.harness, Harness::Claude | Harness::Codex | Harness::Antigravity),
@@ -5995,6 +5999,7 @@ mod order_tests {
             flagged: false,
             cut_off: None,
             carries_on: false,
+            mid_turn: false,
             remote_control: None,
             edits: false,
             renames: false,
@@ -6856,6 +6861,7 @@ mod order_tests {
             Session { hosted: true, cut_off: Some(5), returned_queued: vec![held("q-4"), held("q-5")], ..Session::new(Harness::Claude, "claude", "cut") },
             Session { hosted: true, live: true, cut_off: Some(5), ..Session::new(Harness::Claude, "claude", "cut-live") },
             Session { cut_off: Some(5), ..Session::new(Harness::Claude, "claude", "cut-terminal") },
+            Session { live: true, stalled_since: Some(5), ..Session::new(Harness::Claude, "claude", "stuck") },
         ];
         let replica = Replica { lanes: vec![lane], ..Replica::default() };
         let rows = |app: &str| session_rows(&[(mac(app), &replica)], true);
@@ -6868,6 +6874,8 @@ mod order_tests {
         // Running again, in a terminal, or on a Mac with no such Carry on: the note alone.
         assert!(!row(&new, "cut-live").carries_on && !row(&new, "cut-terminal").carries_on && !row(&old, "cut").carries_on);
         assert!(row(&old, "cut").cut_off.is_some());
+        // A message to one working or stuck mid-turn waits on that turn; to one idle, it starts one.
+        assert!(row(&new, "hosted").mid_turn && row(&new, "stuck").mid_turn && !row(&new, "cut").mid_turn);
     }
 
     #[test]

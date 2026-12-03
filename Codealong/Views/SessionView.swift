@@ -1197,8 +1197,9 @@ struct SessionView: View {
         guard canAct, !movedOn, let conv = conversation else { return }
         // Gathered while the box is busy, so what a Mac's box takes meanwhile, which its Mac then
         // lists no more, still comes here.
-        var listed = returnedWaiting
-        for m in row?.returned ?? [] where !listed.contains(where: { $0.id == m.id }) { listed.append(m) }
+        // Its Mac's latest order goes for what it lists still, after those it lists no more.
+        let current = row?.returned ?? []
+        let listed = returnedWaiting.filter { w in !current.contains { $0.id == w.id } } + current
         if sending {
             returnedWaiting = listed
             return

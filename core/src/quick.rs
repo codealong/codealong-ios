@@ -1448,6 +1448,7 @@ pub(crate) mod tests {
             flagged: false,
             cut_off: None,
             carries_on: false,
+            mid_turn: false,
             remote_control: None,
             edits: false,
             renames: false,
