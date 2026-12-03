@@ -44,8 +44,8 @@ sessions hearing a meeting first (*Listening*), then those pinned on your Macs, 
 (pin or unpin one from its long-press menu), then the ones that need you, then the ones whose turn just ended (the working ones when
 nothing is waiting), then the rest from the last day. Typing in the box finds sessions, by what
 was said in them too, and PRs; *Archived* on the sessions' heading lists archived ones as well,
-after the others that match as closely, and stays on until you turn it off. A Mac on a build that
-keeps its archived sessions off what it sends is asked for them as they're wanted: the ones a
+after the others that match as closely, and stays on until you turn it off. A Mac that keeps its
+archived sessions off what it sends here is asked for them as they're wanted: the ones a
 search finds there (counted, or listed with *Archived* on), and the ones a PR, a link or a page
 open here names, which stay here for while that Mac is away. The menu at the top left orders the sessions *By project* instead,
 worktree by worktree (tap a worktree to fold it away, or its ✎ to start a session in it), or
@@ -152,7 +152,11 @@ need you, as on the Mac.
   image (screenshots and the like) attached, which the agent gets as the Mac's paste does; a
   message its harness holds until the turn ends shows at the end of the conversation, with *Send
   now* to put it in the turn at once, *Edit* to take it out into the box, and *Remove* so it's never
-  sent;
+  sent (where Codealong runs the session and holds them itself, *Edit* and *Remove* whether or not
+  the turn could take one sooner, and what it held goes back in the box, once, when the turn it
+  waited for is stopped or ends on an error);
+- *Carry on* a session Codealong runs whose last turn was cut off (a Mac of 0.41 or later): its Mac
+  takes it up again and tells it to carry on;
 - allow or deny what it wants to run (or deny it and say what to do instead), deliver or drop
   another session's message it holds for you, *Move* a session whose own agent asks to go on under
   another account (a Mac of 0.38 or later: it says whether the conversation carries over or is

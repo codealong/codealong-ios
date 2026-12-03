@@ -361,6 +361,8 @@ struct SessionView: View {
         }
         // Its Mac says the mode it's in now: that's the one shown.
         .onChange(of: row?.mode?.id) { _, _ in modePicked = nil }
+        // What its Mac gives back of what Codealong held for it goes in the box as it comes.
+        .task(id: "\(row?.returned.map(\.id) ?? [])\(canAct)\(conversation != nil)") { takeReturned() }
         // A reply being written comes as a change the core reports.
         .onChange(of: store.tick) { _, _ in
             openAsked()
@@ -814,7 +816,7 @@ struct SessionView: View {
                 SessionNote(words: out, symbol: "person.crop.circle.badge.exclamationmark", tint: .orange)
             }
             if let cut = row?.cutOff {
-                SessionNote(words: cut, symbol: "scissors", tint: .orange)
+                CutOffLine(words: cut, carryOn: row?.carriesOn == true && canAct && pending == nil && !movedOn ? { Task { await carryOnCut() } } : nil, sending: sending)
             }
             if row?.flagged == true {
                 SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)
@@ -1166,11 +1168,16 @@ struct SessionView: View {
         return (row?.queued ?? []).filter { !steered.contains($0.id) && !removed.contains($0.id) }
     }
 
-    /// A message it holds, with what can be done to it from here.
+    /// A message it holds, with what can be done to it from here: Send now while the turn would
+    /// take it sooner, and Edit and Remove then too, or wherever Codealong holds it (the row's
+    /// `unqueues`), as for a session it runs, whose agent may take nothing mid-turn.
     private func heldView(_ m: HeldMessage) -> HeldView {
         var view = HeldView(message: m, busy: removingHeld, why: unheld?.id == m.id ? unheld?.why : nil)
-        guard canHandleHeld else { return view }
-        view.sendNow = { Task { await steer(m) } }
+        guard canAct else { return view }
+        if row?.steerable == true {
+            view.sendNow = { Task { await steer(m) } }
+        }
+        guard row?.unqueues == true else { return view }
         view.remove = { Task { await removeHeld(m) } }
         if let words = store.heldWords(key, m) {
             view.edit = { Task { await editHeld(m, words: words) } }
@@ -1178,9 +1185,30 @@ struct SessionView: View {
         return view
     }
 
-    /// Send now, Edit and Remove beside a message it holds: while the turn would take it sooner,
-    /// and keys reach its harness.
-    private var canHandleHeld: Bool { canAct && row?.steerable == true }
+    /// What its Mac gave back of what Codealong held for it, as the turn those waited for was
+    /// stopped or ended on an error, goes in the box after what's written there, once each, as
+    /// each Mac's box takes them (drafts.ts `returnQueued`), without bringing the keyboard up. Not
+    /// where nothing can be sent from here: its Mac's own box has them then.
+    private func takeReturned() {
+        guard canAct, !movedOn, let conv = conversation, let words = conv.takeReturned() else { return }
+        let written = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = written.isEmpty ? words : written + "\n\n" + words
+    }
+
+    /// Carries on one Codealong runs whose turn was cut off, as Carry on on its Mac does: its Mac
+    /// takes it up in Codealong again and tells it once to carry on.
+    private func carryOnCut() async {
+        guard let conv = conversation else { return }
+        sending = true
+        defer { sending = false }
+        do {
+            let sent = try await Task.detached { try conv.carryOn() }.value
+            said = sent.message
+            store.dealtWith(key)
+        } catch {
+            said = words(error)
+        }
+    }
 
     /// One is being taken out: Claude Code gives back all it holds and they go in again under new
     /// ids, so nothing else is done to them until it's over.
@@ -2707,6 +2735,36 @@ private struct ApiErrorLine: View {
     }
 }
 
+/// A turn cut off partway, as its Mac says it, with Carry on beside it for one Codealong runs (the
+/// row's `carriesOn`): its Mac takes it up in Codealong again and tells it once to carry on, as
+/// Carry on in its header there does (menus.ts `carriesOn`).
+private struct CutOffLine: View {
+    let words: String
+    /// Carries it on; none where it can't be from here.
+    let carryOn: (() -> Void)?
+    /// It's on its way: the button waits, so a second tap doesn't go before its Mac says.
+    var sending = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Label {
+                Text(words)
+            } icon: {
+                Image(systemName: "scissors").foregroundStyle(.orange)
+            }
+            .font(.footnote)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let carryOn {
+                Button("Carry on", action: carryOn)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(sending)
+                    .accessibilityHint("Its Mac goes on with it in Codealong, telling it its last turn was cut off, to carry on where it left off")
+            }
+        }
+    }
+}
+
 /// A snooze offered for a session whose last reply says its work goes on at a later time, with
 /// nothing for you or it to do before then, on a line above its box as the Mac offers it
 /// (SnoozeSuggestion.tsx; the core's `SuggestedSnooze`): a tap snoozes it until then, as the first
@@ -4162,7 +4220,7 @@ struct SessionGlance: View {
                 SessionNote(words: out, symbol: "person.crop.circle.badge.exclamationmark", tint: .orange)
             }
             if let cut = row?.cutOff {
-                SessionNote(words: cut, symbol: "scissors", tint: .orange)
+                CutOffLine(words: cut, carryOn: row?.carriesOn == true && canAct && pending == nil && !movedOn ? {} : nil)
             }
             if row?.flagged == true {
                 SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)

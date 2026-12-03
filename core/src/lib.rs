@@ -26,6 +26,7 @@ mod prs;
 mod lists;
 mod queue;
 mod quick;
+mod returned;
 mod review;
 mod run;
 mod snooze;
@@ -295,6 +296,15 @@ pub struct SessionRow {
     /// The messages its harness holds until the turn it's taking ends, in the order they'll go,
     /// where its harness says what they are (the Codex app's queue), whoever sent them.
     pub queued: Vec<HeldMessage>,
+    /// Edit and Remove beside a message it holds: while the turn would take it sooner
+    /// (`steerable`, which Send now goes by), and wherever Codealong holds them itself, as for a
+    /// session it runs, whose messages wait for the turn to end whether or not its agent could
+    /// take one sooner (the Mac's SessionThread.tsx).
+    pub unqueues: bool,
+    /// Messages Codealong held for it that it didn't send on, since the turn they waited for was
+    /// stopped or ended on an error (`Session::returned_queued`), until its next turn begins:
+    /// they go back in its box (`Conversation::take_returned`).
+    pub returned: Vec<HeldMessage>,
     /// When the latest message its harness holds came, where its harness says only that
     /// (Antigravity's terminal UI); none when it holds none.
     pub queued_at: Option<i64>,
@@ -304,6 +314,10 @@ pub struct SessionRow {
     /// Its last turn was cut off partway (its terminal closed, Codealong or the machine restarted)
     /// and nothing has been said since: what that comes to, as the Mac says it.
     pub cut_off: Option<String>,
+    /// Carry on beside `cut_off`: Codealong runs it and its Mac takes it up there again, telling
+    /// it once to carry on (`Conversation::carry_on`; the Mac's menus.ts `carriesOn`). Not where
+    /// it runs, has moved on, or its Mac is from before 0.41, which has no such Carry on.
+    pub carries_on: bool,
     /// While it runs, the page that opens it in the Claude app, through its Remote Control: what
     /// you type there goes to it where it runs.
     pub remote_control: Option<String>,
@@ -1420,6 +1434,8 @@ pub struct Core {
     archive: Arc<Mutex<archive::Archive>>,
     /// Tells Swift something changed, as the client does when a feed comes.
     nudge: archive::Nudge,
+    /// The messages given back to each session's box that went in it here (`returned`).
+    put_back: returned::PutBack,
 }
 
 /// The sessions each Mac is asked to send the replies of as they're written, by the Mac as a
@@ -1489,7 +1505,7 @@ impl Core {
                 std::thread::sleep(COALESCE);
             })
             .map_err(|e| CoreError::Failed(e.to_string()))?;
-        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge }))
+        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge, put_back: returned::PutBack::default() }))
     }
 
     /// This phone's device key, as hex.
@@ -1528,7 +1544,7 @@ impl Core {
             if let Some(s) = kept::load(&saved, &key, continues.as_deref(), &mac) {
                 thread = Thread { loaded: true, items: s.items, before: s.before, after: s.after, ..Thread::default() };
             }
-            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone() })
+            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone(), put_back: self.put_back.clone() })
         }))
     }
 
@@ -2074,9 +2090,12 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 mode: s.mode.as_ref().map(ModeChoice::from),
                 modes: s.modes.iter().map(ModeChoice::from).collect(),
                 queued: s.queued.iter().map(|m| HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text) }).collect(),
+                unqueues: s.steerable || s.hosted,
+                returned: s.returned_queued.iter().map(|m| HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text) }).collect(),
                 queued_at: s.queued_at,
                 flagged: s.flagged,
                 cut_off: s.cut_off.filter(|_| status != Status::Working).map(|_| CUT_OFF.to_string()),
+                carries_on: s.hosted && s.cut_off.is_some() && status != Status::Working && !s.live && s.moved_to.is_none() && builds_since(&d.app, CARRIES_ON_SINCE),
                 remote_control: s.remote_control.as_deref().filter(|_| s.live).map(remote_control_url),
                 edits: matches!(s.harness, Harness::Claude | Harness::Codex | Harness::Opencode),
                 sides: matches!(s.harness, Harness::Claude | Harness::Codex | Harness::Antigravity),
@@ -3120,6 +3139,14 @@ pub struct Live {
     pub tool: Option<String>,
 }
 
+/// Whether `text`, the reply its agent is writing, is the one the conversation read ends on
+/// already (SessionThread.tsx `recorded`): the agent's last word only, so the same words written
+/// after a message of yours still show.
+fn repeats_reply(items: &[api::Item], text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && items.last().is_some_and(|i| i.kind == "agent" && i.text.trim() == text)
+}
+
 /// A session's side conversation: a throwaway copy of its conversation on its Mac, answering
 /// what's asked on the side while the session carries on and never hears of it (the Mac's
 /// side.rs). A session has one open at a time; closed, it's kept on its Mac to read.
@@ -3235,6 +3262,7 @@ pub struct Conversation {
     /// and Swift's change signal, for when one asked for comes.
     archive: Arc<Mutex<archive::Archive>>,
     nudge: archive::Nudge,
+    put_back: returned::PutBack,
 }
 
 #[derive(Default)]
@@ -3727,7 +3755,33 @@ impl Conversation {
         if busy == Some(false) {
             return None;
         }
+        // Its agent's stream holds a reply until its next call or the turn's end, though its
+        // record may have it by then: once the conversation read here ends on that reply, it isn't
+        // written out a second time under it (SessionThread.tsx `recorded`).
+        if repeats_reply(&self.st.lock().unwrap_or_else(|e| e.into_inner()).items, &s.text) {
+            return s.tool.map(|tool| Live { text: String::new(), tool: Some(tool) });
+        }
         Some(Live { text: s.text, tool: s.tool })
+    }
+
+    /// What its Mac gave back of the messages Codealong held for it (its row's `returned`) that
+    /// hasn't gone in its box here yet, as the box takes it: each once, the words of several a
+    /// blank line apart. None when nothing's new. Its Mac isn't told (`returned`).
+    pub fn take_returned(&self) -> Option<String> {
+        let listed = self.client.with_feeds(|feeds| {
+            feeds.iter().filter(|(d, _)| d.short == self.device || d.key == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).find(|s| s.key == self.key).map(|s| s.returned_queued.clone())
+        })?;
+        let mut put_back = self.put_back.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = put_back.entry(self.remote.clone()).or_default();
+        returned::take(seen, &listed)
+    }
+
+    /// Goes on with one Codealong runs whose turn was cut off (its row's `carries_on`): its Mac
+    /// takes it up in Codealong again and tells it once to carry on, checking first what its last
+    /// step did (start.rs `carry_on_hosted`). Says how it went, as a send does.
+    pub fn carry_on(&self) -> Result<SendOutcome, CoreError> {
+        let resume = api::ResumeIn { place: api::Place::Codealong, model: None, effort: None };
+        Ok(self.client.resume(&self.device, &self.key, resume, "")?.into())
     }
 
     /// Stops the turn it's taking (one whose row says `stoppable`; needs remote control there).
@@ -4119,6 +4173,18 @@ mod tests {
 
     fn item(kind: &str, cursor: u64, id: Option<&str>, output: Option<&str>) -> api::Item {
         api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, glance: None, id: id.map(String::from), input: None, output: output.map(String::from), failed: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, cursor, n: 0 }
+    }
+
+    #[test]
+    /// A reply still coming in the stream that the conversation already ends on isn't written out
+    /// again under it; the same words after a message of yours are.
+    fn a_reply_its_record_has_isnt_written_twice() {
+        let said = |kind: &str, text: &str| api::Item { text: text.into(), ..item(kind, 1, None, None) };
+        assert!(repeats_reply(&[said("you", "Fix it"), said("agent", "Done.\n")], " Done."));
+        assert!(!repeats_reply(&[said("agent", "Done."), said("you", "Again")], "Done."));
+        assert!(!repeats_reply(&[said("agent", "Done.")], "Done. And"));
+        assert!(!repeats_reply(&[], "Done."));
+        assert!(!repeats_reply(&[said("agent", "")], " "));
     }
 
     /// A PR's card says `#<number>` in its first happening, each happening short, as the Mac's
@@ -5587,6 +5653,11 @@ const MOVES_ANY_SINCE: (u32, u32, u32) = (0, 33, 0);
 /// lineage for it, as its own windows read them.
 const MOVED_TO_SINCE: (u32, u32, u32) = (0, 35, 0);
 
+/// The first Codealong whose Carry on goes on with a session it runs that was cut off, in
+/// Codealong, when it's resumed there with nothing to say (start.rs `carry_on_hosted`, 92ee6fd8):
+/// one before has no Carry on for those.
+const CARRIES_ON_SINCE: (u32, u32, u32) = (0, 41, 0);
+
 /// The peer crate's `feed::READS` from which a feed kept here has `Session::moved_to`: one a build
 /// before read whole lost it, until its Mac sends it whole again.
 const MOVED_TO_READS: u32 = 34;
@@ -5913,9 +5984,12 @@ mod order_tests {
             mode: None,
             modes: vec![],
             queued: vec![],
+            unqueues: false,
+            returned: vec![],
             queued_at: None,
             flagged: false,
             cut_off: None,
+            carries_on: false,
             remote_control: None,
             edits: false,
             renames: false,
@@ -6757,6 +6831,38 @@ mod order_tests {
         assert!(room(&new, "limited") && room(&new, "claude-limited"));
         assert!(!room(&old, "limited") && room(&old, "claude-limited"));
         assert!(!row(&old, "limited").limit.unwrap().says.contains("No other account"));
+    }
+
+    #[test]
+    /// What Codealong holds for a session it runs can be taken out whether or not its agent takes a
+    /// message mid-turn; Send now still goes by `steerable`. What it gave back is listed for the
+    /// box, and one cut off is carried on in Codealong from 0.41, while it isn't running.
+    fn codealong_held_messages_come_out_and_a_cut_off_one_carries_on_from_0_41() {
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::QueuedMessage;
+        let mac = |app: &str| Device { key: app.into(), short: app.into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: app.into(), loading: false, linked_back: true };
+        let held = |id: &str| QueuedMessage { id: id.into(), at: 1, text: format!("Message {id}") };
+        let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![
+            Session { hosted: true, live: true, status: codealong_peer::model::Status::Working, queued: vec![held("q-1")], ..Session::new(Harness::Codex, "codex", "hosted") },
+            Session { live: true, status: codealong_peer::model::Status::Working, steerable: true, queued: vec![held("q-2")], ..Session::new(Harness::Codex, "codex", "app") },
+            Session { live: true, status: codealong_peer::model::Status::Working, queued: vec![held("q-3")], ..Session::new(Harness::Claude, "claude", "terminal") },
+            Session { hosted: true, cut_off: Some(5), returned_queued: vec![held("q-4"), held("q-5")], ..Session::new(Harness::Claude, "claude", "cut") },
+            Session { hosted: true, live: true, cut_off: Some(5), ..Session::new(Harness::Claude, "claude", "cut-live") },
+            Session { cut_off: Some(5), ..Session::new(Harness::Claude, "claude", "cut-terminal") },
+        ];
+        let replica = Replica { lanes: vec![lane], ..Replica::default() };
+        let rows = |app: &str| session_rows(&[(mac(app), &replica)], true);
+        let row = |rows: &[SessionRow], id: &str| rows.iter().find(|r| r.key.ends_with(&format!(":{id}"))).cloned().unwrap();
+        let (new, old) = (rows("0.41.0"), rows("0.40.0"));
+        let takes = |id: &str| (row(&new, id).unqueues, row(&new, id).steerable);
+        assert_eq!([takes("hosted"), takes("app"), takes("terminal")], [(true, false), (true, true), (false, false)]);
+        assert_eq!(row(&new, "cut").returned.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Message q-4", "Message q-5"]);
+        assert!(row(&new, "cut").carries_on && row(&new, "cut").cut_off.is_some());
+        // Running again, in a terminal, or on a Mac with no such Carry on: the note alone.
+        assert!(!row(&new, "cut-live").carries_on && !row(&new, "cut-terminal").carries_on && !row(&old, "cut").carries_on);
+        assert!(row(&old, "cut").cut_off.is_some());
     }
 
     #[test]

@@ -1074,8 +1074,11 @@ final class Store {
         let row = self.row(key)
         let going = list.filter { $0.state != .queued && !$0.held(in: row) }.map { SentAt(id: $0.id, at: Int64($0.at.timeIntervalSince1970 * 1000)) }
         let found = Set(sendsInRecord(sends: going, items: items))
+        // One Codealong held and gave back to the box, as the turn it waited for was stopped or
+        // ended on an error, goes at once: it was never sent (ahead.ts `settled`).
+        let back = Set(row?.returned.map(\.id) ?? [])
         // A message goes after a while whatever the record says: its bubble has said what it knows.
-        let kept = list.filter { !found.contains($0.id) && ($0.held(in: row) || Date.now.timeIntervalSince($0.at) < Outgoing.longest) }
+        let kept = list.filter { !found.contains($0.id) && !($0.heldAs.map(back.contains) ?? false) && ($0.held(in: row) || Date.now.timeIntervalSince($0.at) < Outgoing.longest) }
         if kept != list { outgoing[key] = kept }
     }
 
