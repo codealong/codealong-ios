@@ -1381,35 +1381,34 @@ struct SessionView: View {
         pending = now.map(asking) == answered ? nil : now
     }
 
-    /// What a call answered here is known by: its id and, where its Mac stamps one, which asking
-    /// it was (`Pending.instance`), so a new asking that comes with the same id is offered.
-    private func asking(_ p: Pending) -> String {
-        "\(p.id) \(p.instance.map(String.init) ?? "")"
-    }
 
     /// Waits for the discards on their way to its Mac to be done, so an answer to `p`, which lets
     /// Codealong send what it holds, can't send one you discarded just before. Says whether the
     /// answer can still go: not when its Mac refused one (it's held again, and the note says
-    /// why), nor when what it waits on changed meanwhile.
+    /// why), nor when what it waits on is another asking now, as its Mac says it after the wait.
     private func discardsLanded(for p: Pending) async -> Bool {
-        guard !discarded.isEmpty else { return true }
+        guard !discarded.isEmpty, let conv = conversation else { return true }
         let refused = discardsRefused
         while !discarded.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
         guard discardsRefused == refused else { return false }
-        guard pending.map(asking) == asking(p) else {
+        let now = try? await Task.detached { try conv.pending() }.value
+        guard now.map(asking) == asking(p) else {
             said = "What it waits on changed meanwhile: look at it again."
+            await readPending()
             return false
         }
         return true
     }
 
     /// `p` was answered here: it isn't offered again, and its card and the answers drafted for
-    /// it go, unless the card already shows another asking, read while the answer was on its way.
-    private func answeredHere(_ p: Pending) {
+    /// it go. Says whether that was what the card showed: not when it already shows another
+    /// asking, read while the answer was on its way, which still waits on you.
+    private func answeredHere(_ p: Pending) -> Bool {
         answered = asking(p)
-        guard pending.map(asking) ?? asking(p) == asking(p) else { return }
+        guard pending.map(asking) ?? asking(p) == asking(p) else { return false }
         pending = nil
         store.forgetAnswers(key)
+        return true
     }
 
     /// The scroll view moved, or what's in it changed size.
@@ -1738,9 +1737,12 @@ struct SessionView: View {
         guard await discardsLanded(for: p) else { return }
         do {
             let result = try await Task.detached { try conv.denySaying(id: p.id, message: text) }.value
-            answeredHere(p)
             clear()
             typing = false
+            guard answeredHere(p) else {
+                said = result
+                return
+            }
             done(result, outcome: "\(p.questions.isEmpty ? "Denied" : "Declined") “\(title)”, saying what to do instead.", thenNext: thenNext)
         } catch {
             said = words(error)
@@ -1814,7 +1816,10 @@ struct SessionView: View {
                 if let questions { return try conv.answerQuestions(id: p.id, answers: questions) }
                 return try conv.answer(id: p.id, choice: choice)
             }.value
-            answeredHere(p)
+            guard answeredHere(p) else {
+                said = result
+                return
+            }
             let outcome = questions != nil ? "Answered “\(title)”." : choice == .deny ? "Denied “\(title)”." : "Allowed “\(title)” to go on."
             done(result, outcome: outcome)
         } catch {
@@ -1845,7 +1850,10 @@ struct SessionView: View {
         guard await discardsLanded(for: p) else { return }
         do {
             let result = try await Task.detached { try conv.useHeld(pending: p.id, instance: p.instance, held: m.id) }.value
-            answeredHere(p)
+            guard answeredHere(p) else {
+                said = result
+                return
+            }
             done(result, outcome: "Answered “\(title)”.")
         } catch {
             said = words(error)
@@ -2318,6 +2326,13 @@ struct SessionView: View {
     }
 }
 
+/// Which asking a card is: its id and, where its Mac stamps one, which asking it was
+/// (`Pending.instance`), so a new asking that comes with the same id isn't taken for the one
+/// before (answered, or its picks).
+private func asking(_ p: Pending) -> String {
+    "\(p.id) \(p.instance.map(String.init) ?? "")"
+}
+
 /// Messages Codealong holds for a session while it waits on you (`Pending.held`), which would
 /// answer what it asks if typed into it now: each says who sent it and when, what it says, and
 /// where it can be acted on, Discard, and Use as answer on questions a message can answer
@@ -2634,7 +2649,7 @@ private struct QuestionsCard: View {
         // drawn again, is here again; another set of questions starts folded, at its first, with
         // nothing picked, unless some were picked for it before.
         .onAppear { take() }
-        .onChange(of: pending.id) { _, _ in
+        .onChange(of: asking(pending)) { _, _ in
             open = false
             take()
         }
@@ -2650,7 +2665,7 @@ private struct QuestionsCard: View {
 
     /// Takes up what was picked and written for these questions, if any was.
     private func take() {
-        let kept = store.keptAnswers(key, call: pending.id)
+        let kept = store.keptAnswers(key, call: asking(pending))
         picks = Self.stillOffered(pending.questions, kept?.picks ?? [:])
         own = kept?.own ?? [:]
         at = kept?.at ?? 0
@@ -2658,7 +2673,7 @@ private struct QuestionsCard: View {
 
     /// Keeps what's picked and written so far, for when you come back.
     private func keep() {
-        store.keepAnswers(key, KeptAnswers(call: pending.id, picks: picks, own: own, at: at))
+        store.keepAnswers(key, KeptAnswers(call: asking(pending), picks: picks, own: own, at: at))
     }
 
     /// The picks the questions still offer, as the Mac's SessionReply.tsx `stillOffered` keeps

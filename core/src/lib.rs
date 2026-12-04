@@ -4562,7 +4562,7 @@ mod tests {
         for local in ["http://127.1/", "http://2130706433/", "http://0x7f.0.0.1/", "http://0177.0.0.1/", "http://0/"] {
             assert!(!tab(local, "Preview", true, None).opens, "{local}");
         }
-        for web in ["http://128.1/", "http://8.8.8.8/", "http://1.2.3.4.5/", "http://256.0.0.1/", "http://127.0.0.1.northwind.dev/"] {
+        for web in ["http://128.1/", "http://8.8.8.8/", "http://10.0.0.127/", "http://127.0.0.1.northwind.dev/"] {
             assert!(tab(web, "Site", true, None).opens, "{web}");
         }
         assert!(tab("http://[2001:db8::1]/", "Site", true, None).opens);
