@@ -101,6 +101,11 @@ struct SessionView: View {
     /// The call last answered here. The Mac can still say it waits on it for a moment after, and
     /// it isn't offered again.
     @State private var answered: String?
+    /// Held messages discarded here whose Mac hasn't answered yet: they're out of the card
+    /// meanwhile, and back if it refuses.
+    @State private var discarded: Set<String> = []
+    /// The held message being used as the answer, while it is.
+    @State private var usingHeld: String?
     /// The latest read of what it waits on you for (`readPending`).
     @State private var pendingRead = 0
     @State private var problem: String?
@@ -339,8 +344,9 @@ struct SessionView: View {
         // What it asks can reach its Mac after it says it waits, and a command's request to run in
         // your terminal comes back under a new id once a relaunched Mac is up. Neither moves
         // `lastActivity`: when it began waiting and its line do, as the Mac's own box goes by
-        // (SessionReply.tsx `Approval`).
-        .onChange(of: "\(row?.statusSince ?? 0) \(row?.detail ?? "")") { _, _ in Task { await readPending() } }
+        // (SessionReply.tsx `Approval`). So does what Codealong holds for it while it waits on
+        // you, as one comes, goes or is replaced (`heldStamp`): its card shows them as they are.
+        .onChange(of: "\(row?.statusSince ?? 0) \(row?.detail ?? "") \(row?.heldStamp ?? "")") { _, _ in Task { await readPending() } }
         // A message its Mac took: read for it at once.
         .task(id: awaitingRecord) { await followSent() }
         // Opened from the feeds saved before its Mac connected, or back after it went away: read
@@ -648,6 +654,22 @@ struct SessionView: View {
                     .disabled(title == nil)
             }
         }
+        // The browser tabs it works in or opened, as the Mac's header has them on chips, saying
+        // where and when: a web page opens here, as the Mac's chip on another device opens it; one
+        // on its Mac itself is only named.
+        if let tabs = row?.browserTabs, !tabs.isEmpty {
+            Section("Browser tabs") {
+                ForEach(Array(tabs.enumerated()), id: \.offset) { _, tab in
+                    Button {
+                        if let url = URL(string: tab.url) { openURL(url) }
+                    } label: {
+                        Label(tab.label, systemImage: "globe")
+                        Text(Clock.text(tab.says, now: .now))
+                    }
+                    .disabled(!tab.opens)
+                }
+            }
+        }
         // The labels its Mac's sessions wear, each checked where it wears it, as the Mac's Labels ›.
         Menu("Labels", systemImage: "tag") {
             ForEach(store.labelChoices(key), id: \.by) { choice in
@@ -769,11 +791,11 @@ struct SessionView: View {
         VStack(spacing: 8) {
             if let pending {
                 if pending.questions.isEmpty || pending.cannot != nil {
-                    ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: whyNot, answering: answering) { choice in
+                    ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: whyNot, answering: answering, held: outboxShown(pending), discardHeld: { m in Task { await discardHeld(m) } }) { choice in
                         Task { await answer(pending, choice) }
                     }
                 } else {
-                    QuestionsCard(key: key, pending: pending, canAct: canAct, why: whyNot, answering: answering, open: $questionsOpen, writing: typing, writingOwn: $writingAnswer) { answers in
+                    QuestionsCard(key: key, pending: pending, canAct: canAct, why: whyNot, answering: answering, open: $questionsOpen, writing: typing, writingOwn: $writingAnswer, held: outboxShown(pending), usingHeld: usingHeld, useHeld: pending.heldAnswers ? { m in Task { await useHeld(pending, m) } } : nil, discardHeld: { m in Task { await discardHeld(m) } }) { answers in
                         Task { await answer(pending, .allow, questions: answers) }
                     } decline: {
                         Task { await answer(pending, .deny) }
@@ -1763,6 +1785,48 @@ struct SessionView: View {
         }
     }
 
+    /// What Codealong holds for it that its card shows: what its Mac lists, less what was
+    /// discarded here and is on its way.
+    private func outboxShown(_ p: Pending) -> [OutboxMessage] {
+        p.held.filter { !discarded.contains($0.id) }
+    }
+
+    /// Answers the questions it asks with a message Codealong holds for it, which then isn't sent
+    /// again, as the Mac's Use as answer does; it goes on as an answer from the card does.
+    private func useHeld(_ p: Pending, _ m: OutboxMessage) async {
+        guard let conv = conversation, answering == nil else { return }
+        answering = .allow
+        usingHeld = m.id
+        defer {
+            answering = nil
+            usingHeld = nil
+        }
+        do {
+            let result = try await Task.detached { try conv.useHeld(pending: p.id, instance: p.instance, held: m.id) }.value
+            answered = p.id
+            pending = nil
+            store.forgetAnswers(key)
+            done(result, outcome: "Answered “\(title)”.")
+        } catch {
+            said = words(error)
+            await readPending()
+        }
+    }
+
+    /// Drops a message Codealong holds for it without sending it, as the Mac's Discard does: out
+    /// of the card at once, and back with why if its Mac refuses.
+    private func discardHeld(_ m: OutboxMessage) async {
+        guard let conv = conversation, !discarded.contains(m.id) else { return }
+        discarded.insert(m.id)
+        defer { discarded.remove(m.id) }
+        do {
+            _ = try await Task.detached { try conv.discardHeld(id: m.id) }.value
+            pending?.held.removeAll { $0.id == m.id }
+        } catch {
+            said = words(error)
+        }
+    }
+
     /// Forks it from just before one of your prompts, your edit in its place (Edit from here):
     /// the copy shows once it's listed, as the Mac's window follows it, and this one stays as it
     /// was.
@@ -1910,6 +1974,20 @@ struct SessionView: View {
             if let limit = row?.limit, limit.button != nil, canAct, pending == nil, store.carriedOn[key] != limit.at, (store.outgoing[key] ?? []).isEmpty { carryOn(limit) }
         case "remove":
             if let held { await removeHeld(held) }
+        // Use as answer, or Discard, on the first message Codealong holds for it while it waits on
+        // you (`Pending.held`), once its Mac has connected and said what it waits on.
+        case "useheld", "discardheld":
+            var tries = 0
+            while tries < 60, !canAct || (pending?.held.isEmpty ?? true) {
+                tries += 1
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard let p = pending, canAct, let m = outboxShown(p).first else { return }
+            if what == "discardheld" {
+                await discardHeld(m)
+            } else if p.heldAnswers {
+                await useHeld(p, m)
+            }
         case "edit":
             if let held, let words = store.heldWords(key, held) { await editHeld(held, words: words) }
         // What a tap on the questions card's folded head does, once the screen has settled as a
@@ -2198,6 +2276,68 @@ struct SessionView: View {
     }
 }
 
+/// Messages Codealong holds for a session while it waits on you (`Pending.held`), which would
+/// answer what it asks if typed into it now: each says who sent it and when, what it says, and
+/// where it can be acted on, Discard, and Use as answer on questions a message can answer
+/// (`use`), as the Mac's card has them (HeldMessages.tsx). They go once it's answered.
+private struct HeldMessages: View {
+    let held: [OutboxMessage]
+    let canAct: Bool
+    /// The one being used as the answer, while it is.
+    let busy: String?
+    let use: ((OutboxMessage) -> Void)?
+    let discard: (OutboxMessage) -> Void
+
+    var body: some View {
+        if !held.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(held, id: \.id) { m in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: "tray.full").font(.caption).foregroundStyle(.secondary)
+                            // The time is read again every half a minute, so it doesn't stand still.
+                            TimelineView(.periodic(from: .now, by: 30)) { context in
+                                Text(Clock.text(m.from, now: context.date)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            if canAct {
+                                Button { discard(m) } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(minWidth: 28, minHeight: 28)
+                                        .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Discard held message")
+                                .accessibilityHint("Drops it without sending it")
+                            }
+                        }
+                        // As tall as it is, up to a point, and it scrolls past that.
+                        UpTo(most: 140) {
+                            ScrollView {
+                                MarkdownText(text: m.text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                        }
+                        if canAct || busy == m.id, let use {
+                            Button(busy == m.id ? "Answering…" : "Use as answer", systemImage: "arrow.up.message") { use(m) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(!canAct)
+                                .accessibilityHint("Answers the question with this message, which then isn't sent again")
+                        }
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.05)))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Held message")
+                }
+            }
+        }
+    }
+}
+
 /// A tool call the session waits on you to allow, a plan to approve, another session's message
 /// it holds for you to deliver, which names its sender as a link to that session (the core's
 /// `pending_label`) and reads as prose, or its own agent's ask to move it to another account
@@ -2218,6 +2358,9 @@ private struct ApprovalCard: View {
     let why: String?
     /// The answer on its way, if one is.
     let answering: Choice?
+    /// What Codealong holds for it meanwhile (`Pending.held`, less what's being discarded).
+    let held: [OutboxMessage]
+    let discardHeld: (OutboxMessage) -> Void
     let answer: (Choice) -> Void
 
     var body: some View {
@@ -2241,6 +2384,9 @@ private struct ApprovalCard: View {
                     .scrollBounceBehavior(.basedOnSize)
                 }
             }
+            // Under what it asks, before the answers, as on the Mac: kept to read and discard
+            // where it can't be answered from here too.
+            HeldMessages(held: held, canAct: canAct && answering == nil, busy: nil, use: nil, discard: discardHeld)
             if let cannot = pending.cannot {
                 // Where to go, as the Mac's composer says it for another device's session, then
                 // why its Mac can't answer it for you.
@@ -2355,6 +2501,13 @@ private struct QuestionsCard: View {
     /// Your own answer's field has the keyboard: the screen's, which leaves the bar to the next
     /// out meanwhile.
     var writingOwn: Binding<Bool> = .constant(false)
+    /// What Codealong holds for it meanwhile (`Pending.held`, less what's being discarded), the one
+    /// being used as the answer, and how: `useHeld` only where a message can answer them
+    /// (`Pending.heldAnswers`).
+    let held: [OutboxMessage]
+    let usingHeld: String?
+    let useHeld: ((OutboxMessage) -> Void)?
+    let discardHeld: (OutboxMessage) -> Void
     let answer: ([QuestionAnswer]) -> Void
     let decline: () -> Void
     @Environment(Store.self) private var store
@@ -2403,6 +2556,10 @@ private struct QuestionsCard: View {
                         Image(systemName: "questionmark.bubble.fill").foregroundStyle(.orange)
                         Text(gist).font(.subheadline).lineLimit(1)
                         Spacer(minLength: 8)
+                        // Folded, it says how many messages are held for it, as the Mac's line does.
+                        if !held.isEmpty {
+                            Text("\(held.count) held").font(.caption).foregroundStyle(.secondary).fixedSize()
+                        }
                         Image(systemName: "chevron.up")
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.secondary)
@@ -2411,7 +2568,7 @@ private struct QuestionsCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("It asks: \(String(gist.characters))")
+                .accessibilityLabel("It asks: \(String(gist.characters))\(held.isEmpty ? "" : ", \(held.count) held")")
                 .accessibilityHint("Opens it, to answer")
             }
         }
@@ -2519,6 +2676,7 @@ private struct QuestionsCard: View {
                 .focused($ownFocused)
                 .disabled(!canAct || answering != nil)
             }
+            HeldMessages(held: held, canAct: canAct && answering == nil, busy: usingHeld, use: useHeld, discard: discardHeld)
         }
         // Its buttons say what they do in their hints, not in a line under them.
         if canAct {
@@ -4226,9 +4384,9 @@ struct SessionGlance: View {
         return VStack(spacing: 8) {
             if let pending {
                 if pending.questions.isEmpty || pending.cannot != nil {
-                    ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: why, answering: nil) { _ in }
+                    ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: why, answering: nil, held: pending.held, discardHeld: { _ in }) { _ in }
                 } else {
-                    QuestionsCard(key: key, pending: pending, canAct: canAct, why: why, answering: nil, open: .constant(false)) { _ in } decline: {}
+                    QuestionsCard(key: key, pending: pending, canAct: canAct, why: why, answering: nil, open: .constant(false), held: pending.held, usingHeld: nil, useHeld: nil, discardHeld: { _ in }) { _ in } decline: {}
                 }
             }
             if let asked = row?.inputAsked {

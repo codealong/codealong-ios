@@ -669,14 +669,20 @@ struct QuickView: View {
 
     /// The orchestrators' sessions, leading By project and Recent above everything, as they lead
     /// the Mac's Sessions: each keeps watch over the sessions of a project, or of every project
-    /// without one of its own, and is never listed among them.
+    /// without one of its own, and is never listed among them. The sessions bots keep going lead
+    /// them, and the heading says Bots once one is there, as the Mac's does.
     @ViewBuilder
     private func orchestratorSection(_ rows: [SessionRow]) -> some View {
         if !rows.isEmpty {
+            let bots = rows.contains { $0.bot != nil }
             Section {
                 ForEach(rows, id: \.key) { sessionRow($0) }
             } header: {
-                GroupHeading(title: rows.count == 1 ? "Orchestrator" : "Orchestrators", count: rows.count, symbol: "safari")
+                if bots {
+                    GroupHeading(title: rows.count == 1 ? "Bot" : "Bots", count: rows.count, symbol: QuickGroup.bots.symbol)
+                } else {
+                    GroupHeading(title: rows.count == 1 ? "Orchestrator" : "Orchestrators", count: rows.count, symbol: "safari")
+                }
             }
         }
     }
@@ -1450,6 +1456,7 @@ extension QuickGroup {
         case .yourTurn: "Your turn"
         case .reviews: "Review requested"
         case .working: "Working"
+        case .bots: "Bots"
         case .sessions: "Sessions"
         case .prs: "PRs"
         case .recent: "Last 24 hours"
@@ -1462,6 +1469,7 @@ extension QuickGroup {
         case .listening: "mic.fill"
         case .pinned: "pin.fill"
         case .top: "arrow.up"
+        case .bots: "cpu"
         default: nil
         }
     }

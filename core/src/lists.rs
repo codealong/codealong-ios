@@ -284,10 +284,24 @@ pub(crate) fn listening_of<'a>(rows: &[&'a SessionRow]) -> Vec<&'a SessionRow> {
     out
 }
 
-/// It leads the list apart from the rest: an orchestrator's (`orchestrator_sessions`), hearing a
-/// meeting (`listening_of`) or pinned (`pinned_of`).
+/// It leads the list apart from the rest: an orchestrator's or a bot's now
+/// (`orchestrator_sessions`), hearing a meeting (`listening_of`) or pinned (`pinned_of`).
 pub(crate) fn leads(r: &SessionRow) -> bool {
-    r.orchestrator.is_some() || r.listening || r.pinned.is_some()
+    keeps_watch(r) || r.listening || r.pinned.is_some()
+}
+
+/// It's the session a bot keeps going now (`SessionRow::bot`), which leads the lists under Bots,
+/// as the Mac's Sessions has it (bots.ts `botRows`); an earlier one of a bot's, archived, is
+/// listed as any.
+pub(crate) fn bots_now(r: &SessionRow) -> bool {
+    r.bot.as_ref().is_some_and(|b| b.current) && !r.archived
+}
+
+/// It's an orchestrator's session or the one a bot keeps going, which lead the lists apart from
+/// the rest (`orchestrator_sessions`) and are never among them, the pinned or the ones hearing a
+/// meeting; archived, they're in none of them, as the Mac's Sessions leaves them out of both.
+fn keeps_watch(r: &SessionRow) -> bool {
+    r.orchestrator.is_some() || r.bot.as_ref().is_some_and(|b| b.current)
 }
 
 /// The orchestrators' sessions By project and Recent lead with in `project` (empty for all),
@@ -296,13 +310,19 @@ pub(crate) fn leads(r: &SessionRow) -> bool {
 /// case; under all, every one, All projects' first, then by project. From any worktree, however
 /// long since it was prompted, since an orchestrator's session lives among Codealong's chats, in
 /// no project, and keeps watch for as long as it's on. Never among the rest, the pinned or the
-/// ones hearing a meeting.
+/// ones hearing a meeting. The sessions bots keep going lead them, as the Mac's Sessions has them
+/// first under Bots (bots.ts `botsIn`, `botRows`): under a project, those in it; under all, every
+/// one; by the bot's name.
 pub(crate) fn orchestrator_sessions(rows: &[SessionRow], project: &str) -> Vec<SessionRow> {
+    let mut bots: Vec<SessionRow> = rows.iter().filter(|r| bots_now(r) && (project.is_empty() || r.project.eq_ignore_ascii_case(project))).cloned().collect();
+    let name = |r: &SessionRow| r.bot.as_ref().map(|b| b.name.to_lowercase());
+    bots.sort_by(|a, b| name(a).cmp(&name(b)).then_with(|| a.device_name.cmp(&b.device_name)).then_with(|| a.key.cmp(&b.key)));
     let scope = |r: &SessionRow| r.orchestrator.as_ref().map(|o| o.project.clone().unwrap_or_default());
-    let mut out: Vec<SessionRow> = rows.iter().filter(|r| !r.archived && scope(r).is_some_and(|p| project.is_empty() || p.eq_ignore_ascii_case(project))).cloned().collect();
+    let mut out: Vec<SessionRow> = rows.iter().filter(|r| !r.archived && !bots_now(r) && scope(r).is_some_and(|p| project.is_empty() || p.eq_ignore_ascii_case(project))).cloned().collect();
     let by = |r: &SessionRow| scope(r).map(|p| p.to_lowercase());
     out.sort_by(|a, b| by(a).cmp(&by(b)).then_with(|| a.device_name.cmp(&b.device_name)).then_with(|| a.key.cmp(&b.key)));
-    out
+    bots.extend(out);
+    bots
 }
 
 /// The pinned ones among `rows`, in their Macs' order: by place, two Macs' firsts by Mac. One
@@ -316,14 +336,14 @@ pub(crate) fn pinned_of<'a>(rows: &[&'a SessionRow]) -> Vec<&'a SessionRow> {
 /// The list's sessions in `project` (empty for all) hearing a meeting now, which lead every order
 /// above the pinned ones (`listening_of`): helpers too, as the pinned ones.
 pub(crate) fn listening_sessions(rows: &[SessionRow], project: &str, now: i64) -> Vec<SessionRow> {
-    let these: Vec<&SessionRow> = rows.iter().filter(|r| in_inbox(r, now) && r.orchestrator.is_none() && (project.is_empty() || r.project == project)).collect();
+    let these: Vec<&SessionRow> = rows.iter().filter(|r| in_inbox(r, now) && !keeps_watch(r) && (project.is_empty() || r.project == project)).collect();
     listening_of(&these).into_iter().cloned().collect()
 }
 
 /// The list's pinned sessions in `project` (empty for all), which lead every order: helpers too,
 /// whom the rest of the list leaves out, since a pin is yours to make.
 pub(crate) fn pinned_sessions(rows: &[SessionRow], project: &str, now: i64) -> Vec<SessionRow> {
-    let these: Vec<&SessionRow> = rows.iter().filter(|r| in_inbox(r, now) && r.orchestrator.is_none() && (project.is_empty() || r.project == project)).collect();
+    let these: Vec<&SessionRow> = rows.iter().filter(|r| in_inbox(r, now) && !keeps_watch(r) && (project.is_empty() || r.project == project)).collect();
     pinned_of(&these).into_iter().cloned().collect()
 }
 
@@ -700,6 +720,35 @@ mod tests {
         assert_eq!(keys(recent_sessions(&rows, "", NOW)), vec!["c", "d"]);
         let by = project_groups(&rows, &HashMap::new(), &HashMap::new(), "", NOW);
         assert_eq!(by.iter().flat_map(|p| p.worktrees.iter().flat_map(|w| w.sessions.iter().map(|s| s.key.clone()))).collect::<Vec<_>>(), vec!["c", "d"]);
+    }
+
+    /// The session a bot keeps going leads with the orchestrators', first, as the Mac's Sessions
+    /// has it under Bots, and only there; its earlier ones are listed as any.
+    #[test]
+    fn a_bots_session_leads_with_the_orchestrators() {
+        let bot = |key: &str, project: &str, name: &str, n: u32, current: bool| {
+            let mut s = in_worktree(key, project, "app-1", Status::Idle, NOW - HOUR);
+            s.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: name.into(), slug: name.to_lowercase(), name: name.into(), emoji: None, n, current, paused: false }));
+            s
+        };
+        let mut watching = in_worktree("all", crate::ELSEWHERE, "chats", Status::Idle, NOW - HOUR);
+        watching.orchestrator = Some(crate::OrchestratorOf { project: None, words: String::new(), header: String::new() });
+        let mut security = bot("security", "App", "Security", 3, true);
+        security.pinned = Some(0);
+        let triage = bot("triage", "Site", "triage", 1, true);
+        let before = bot("before", "App", "Security", 2, false);
+        let mut archived = bot("gone", "App", "Docs", 1, true);
+        archived.archived = true;
+        let plain = in_worktree("d", "App", "app-1", Status::Idle, NOW - 3 * HOUR);
+        let rows = [plain, before, archived, triage, watching, security];
+        let keys = |rows: Vec<SessionRow>| rows.into_iter().map(|r| r.key).collect::<Vec<_>>();
+        assert_eq!(keys(orchestrator_sessions(&rows, "")), vec!["security", "triage", "all"]);
+        assert_eq!(keys(orchestrator_sessions(&rows, "app")), vec!["security"]);
+        assert_eq!(keys(pinned_sessions(&rows, "", NOW)), Vec::<String>::new());
+        assert_eq!(keys(recent_sessions(&rows, "", NOW)), vec!["before", "d"]);
+        let b = rows[1].bot.as_ref().unwrap();
+        assert_eq!((b.handle.as_str(), b.session.as_str()), ("bot:security", "session 2, taken over from"));
+        assert_eq!(rows[5].bot.as_ref().unwrap().session, "session 3");
     }
 
     #[test]

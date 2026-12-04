@@ -188,6 +188,10 @@ struct TitleBlock: View {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     placeLine([String(Clock.text(o.header, now: context.date).characters), store.devices.count > 1 ? Names.short(row.deviceName) : nil].compactMap { $0 }.joined(separator: " · "), row: row, pr: pr, opens: opens)
                 }
+            } else if let bot = row.bot {
+                // A bot's session says whose it is and which of its sessions, as the Mac's header
+                // does over its title, then where it is.
+                placeLine("\(bot.handle), \(bot.session) · \(Names.short(row.deviceName)) · \(row.project)\(row.archived ? " · Archived" : "")", row: row, pr: pr, opens: opens)
             } else {
                 placeLine("\(Names.short(row.deviceName)) · \(row.project)\(row.archived ? " · Archived" : "")", row: row, pr: pr, opens: opens)
             }

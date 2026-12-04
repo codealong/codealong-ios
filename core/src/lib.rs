@@ -466,6 +466,89 @@ pub struct SessionRow {
     /// lists of what it keeps watch over rather than going among them (lists.rs
     /// `orchestrator_sessions`). None for every other session, and from Macs before 2026-11-16.
     pub orchestrator: Option<OrchestratorOf>,
+    /// The bot whose session it is, now or before (`Session::bot`): an agent its Mac keeps going
+    /// under a name of its own, one session at a time, whose session now leads the lists with the
+    /// orchestrators' (lists.rs `orchestrator_sessions`), as the Mac's Sessions has it under Bots.
+    /// None for every other session, and from Macs before 0.41.
+    pub bot: Option<BotOf>,
+    /// Changes whenever what Codealong holds for it while it waits on you does
+    /// (`Session::held_stamp`), so its page reads what it waits on again (`Pending::held`).
+    pub held_stamp: Option<String>,
+    /// The browser tabs it works in or opened, through Claude in Chrome (`Session::browser_tabs`),
+    /// as the Mac's header has them on chips. None from Macs before 0.41.
+    pub browser_tabs: Vec<BrowserTab>,
+}
+
+/// The bot a session is a session of (`SessionRow::bot`). Waking it, pausing it, starting it
+/// afresh and what it's told to do are its Mac's.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotOf {
+    /// What it's named by, as a command takes it: `bot:security`.
+    pub handle: String,
+    pub name: String,
+    /// It's the session the bot keeps going now; an earlier one was taken over from.
+    pub current: bool,
+    /// Which of its sessions this is, as the Mac's header says it beside its name (BotFace.tsx
+    /// `BotLine`): "session 3", or "session 2, taken over from" for an earlier one.
+    pub session: String,
+}
+
+impl From<&codealong_peer::model::SessionBot> for BotOf {
+    fn from(b: &codealong_peer::model::SessionBot) -> Self {
+        let session = if b.current { format!("session {}", b.n) } else { format!("session {}, taken over from", b.n) };
+        BotOf { handle: format!("bot:{}", b.slug), name: b.name.clone(), current: b.current, session }
+    }
+}
+
+/// A browser tab a session works in or opened (`SessionRow::browser_tabs`), as the Mac's chip
+/// shows it on another device than the session's (BrowserTabBits.tsx): it opens here, unless its
+/// page is on the session's Mac itself.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BrowserTab {
+    /// Its page's title, else its address (`tabLabel`).
+    pub label: String,
+    pub url: String,
+    /// A web page that isn't on the session's Mac (`localhost`, `127.…`), so it opens here; the
+    /// Mac's chip on another device leaves one that is to read.
+    pub opens: bool,
+    /// Where and when, as the chip's tooltip says it (`tabWords`), with a live time
+    /// (`{ago:<ms>}`): "Last reported open in Chrome (Work) · {ago:…}", "Closed · Chrome", "Local to
+    /// its Mac · Chrome".
+    pub says: String,
+}
+
+impl From<&codealong_peer::model::BrowserTab> for BrowserTab {
+    fn from(t: &codealong_peer::model::BrowserTab) -> Self {
+        let url = t.url.trim().to_string();
+        let title = t.title.trim();
+        let label = if !title.is_empty() && title != "New Tab" {
+            title.to_string()
+        } else {
+            let bare = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
+            let bare = bare.strip_prefix("www.").unwrap_or(bare).trim_end_matches('/');
+            [bare, title].into_iter().find(|s| !s.is_empty()).unwrap_or("Browser tab").to_string()
+        };
+        let web = url.starts_with("https://") || url.starts_with("http://");
+        let local = loopback(&url);
+        let browser = match t.browser {
+            codealong_peer::model::TabBrowser::Chrome => "Chrome",
+        };
+        let place = t.profile.as_deref().filter(|p| !p.trim().is_empty()).map_or(browser.to_string(), |p| format!("{browser} ({p})"));
+        let state = if local { format!("Local to its Mac · {place}") } else if t.open { format!("Last reported open in {place}") } else { format!("Closed · {place}") };
+        let says = if t.at > 0 { format!("{state} · {{ago:{}}}", t.at) } else { state };
+        BrowserTab { label, opens: web && !local, url, says }
+    }
+}
+
+/// A page on the session's Mac itself, which another device can't open (BrowserTabBits.tsx
+/// `isLoopbackUrl`): `localhost` and under it, `127.…`, `[::1]`, `0.0.0.0`.
+fn loopback(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = if authority.starts_with('[') { authority.split_once(']').map_or(authority, |(h, _)| h).trim_start_matches('[') } else { authority.split(':').next().unwrap_or("") };
+    let host = host.to_lowercase();
+    host == "localhost" || host.ends_with(".localhost") || host == "::1" || host == "0.0.0.0" || host.starts_with("127.")
 }
 
 /// An orchestrator a session is the session of: a schedule on its Mac that keeps one session
@@ -2147,6 +2230,9 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 input_asked: input_note(s),
                 helper_waits: start_note(s),
                 orchestrator: s.orchestrator.as_ref().map(|o| orchestrator_of(o, |p| projects.orchestrated(&replica.lanes, p))),
+                bot: s.bot.as_ref().map(BotOf::from),
+                held_stamp: s.held_stamp.clone(),
+                browser_tabs: s.browser_tabs.iter().map(BrowserTab::from).collect(),
             };
             if listed { sessions.push(row) } else { unlisted.push(row) }
         }
@@ -2909,6 +2995,45 @@ pub struct Pending {
     /// it, and Deny keeps it where it is. Only you allow it, at its Mac or from a phone. A phone
     /// older than this shows it as a call to allow, which comes to the same.
     pub move_to: Option<MoveAsk>,
+    /// Messages Codealong holds for it while it waits on you (`api::Pending::held`, Macs from
+    /// 0.41): another session's, its side conversation's or Codealong's, which would answer what
+    /// it asks if typed into it now. They go once it's answered, as they'd have gone then; until
+    /// then each can be discarded (`Conversation::discard_held`), or used as the answer where
+    /// `held_answers` says so, as the Mac's card has them (HeldMessages.tsx).
+    pub held: Vec<OutboxMessage>,
+    /// A held message can answer what it asks (`Conversation::use_held`): questions answered here
+    /// that take words of your own, not what an exit or a dialog of its harness's asks, nor a
+    /// form's field that takes only its choices, hides what's typed or says what words it takes,
+    /// nor one its Mac says no message answers (`api::Pending::no_message_answer`), as the Mac's
+    /// SessionApproval.tsx offers Use as answer.
+    pub held_answers: bool,
+    /// Which asking of it this is, where its Mac stamps one (`api::Pending::instance`: a form a
+    /// session Codealong runs asks again under the same id), sent with a held message used as its
+    /// answer so an asking that replaced it isn't answered instead.
+    pub instance: Option<i64>,
+}
+
+/// A message Codealong holds for a session while it waits on you (`Pending::held`), in its
+/// outbox on the session's Mac: not one its harness holds until a turn ends (`HeldMessage`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct OutboxMessage {
+    pub id: String,
+    /// Who it's from and when, as inline Markdown with a live time (`{ago:<ms>}`), as the Mac's
+    /// card heads it: "Held from [Fix the build](…) · {ago:…}", the sending session a link to it
+    /// where its Mac named it and this phone lists it.
+    pub from: String,
+    /// What it says, in Markdown.
+    pub text: String,
+}
+
+/// A held message as its card heads it (`OutboxMessage::from`).
+fn held_of(m: &api::HeldMessage, named: Named) -> OutboxMessage {
+    let who = match m.from_key.as_deref().filter(|key| named(key).is_some()) {
+        Some(key) => format!("[{}]({})", md::escaped(&m.from), session_link(key)),
+        None => md::escaped(&m.from),
+    };
+    let when = if m.at > 0 { format!(" · {{ago:{}}}", m.at) } else { String::new() };
+    OutboxMessage { id: m.id.clone(), from: format!("Held from {who}{when}"), text: m.text.clone() }
 }
 
 /// Where a session's agent asks to move it (`Pending::move_to`), as the Mac's approval box says it
@@ -2945,7 +3070,12 @@ fn move_ask(m: &api::MoveAsk) -> MoveAsk {
 /// `form` goes by `Session::hosted`.
 fn pending_of(p: api::Pending, hosted: bool, named: Named) -> Pending {
     let form = !p.questions.is_empty() && (hosted || p.questions.iter().any(|q| q.form.is_some()));
+    let takes_words = |q: &api::Question| q.form.as_ref().is_none_or(|f| !f.choices_only && !f.secret && f.hint.as_deref().is_none_or(|h| h.trim().is_empty()));
+    let held_answers = !p.questions.is_empty() && p.cannot.is_none() && !p.exiting && !p.dialog && !p.no_message_answer && p.questions.iter().all(takes_words);
     Pending {
+        held: p.held.iter().map(|m| held_of(m, named)).collect(),
+        held_answers,
+        instance: p.instance,
         // What an exit or a dialog of its harness's asks takes only its choices, as a form's field
         // can say of itself.
         questions: p.questions.iter().map(|q| Question { only_choices: p.exiting || p.dialog || q.form.as_ref().is_some_and(|f| f.choices_only), ..question_of(q, None) }).collect(),
@@ -3822,6 +3952,24 @@ impl Conversation {
         Ok(done.into())
     }
 
+    /// Discards a message Codealong holds for it while it waits on you (`id`, one of
+    /// `Pending::held`), so it isn't sent once it's answered. Says what came of it. Only Macs that
+    /// hold them (0.41 on) list any.
+    pub fn discard_held(&self, id: String) -> Result<String, CoreError> {
+        let params = serde_json::to_value(api::params::DiscardHeld { key: self.key.clone(), id }).map_err(|e| CoreError::Failed(e.to_string()))?;
+        let said = self.client.ask(&self.device, api::SESSION_DISCARD_HELD, params, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "discard a held message from here"))?;
+        Ok(said.as_str().map(str::to_string).unwrap_or_else(|| "Discarded the held message.".into()))
+    }
+
+    /// Answers the questions `pending` asks (`Pending::id`, its `instance`) with a message
+    /// Codealong holds for it (`held`, one of `Pending::held`), which then isn't sent again once
+    /// they're answered. Says what came of it.
+    pub fn use_held(&self, pending: String, instance: Option<i64>, held: String) -> Result<String, CoreError> {
+        let params = serde_json::to_value(api::params::UseHeld { key: self.key.clone(), pending_id: pending, pending_instance: instance, held_id: held }).map_err(|e| CoreError::Failed(e.to_string()))?;
+        let said = self.client.ask(&self.device, api::SESSION_USE_HELD, params, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "answer with a held message from here"))?;
+        Ok(said.as_str().map(str::to_string).unwrap_or_else(|| "Answered with the held message.".into()))
+    }
+
     /// The last of what a command it left running in the background printed (`id`, one of its
     /// row's `background`), as its Mac reads it: the last 40 lines, as the Mac's list shows them
     /// (BackgroundBits.tsx `OUTPUT_LINES`), without the blank ones it ends on. None when it hasn't
@@ -4324,6 +4472,58 @@ mod tests {
         assert_eq!(pending_label(&held("From “Fix ~~old~~ markup”", None), &listed), "From “Fix \\~\\~old\\~\\~ markup”");
     }
 
+    /// What Codealong holds for a session while it waits on you says who sent it and when, the
+    /// sender a link where this phone lists it, and is offered as the answer only to questions
+    /// that take words of your own, as the Mac's card offers it.
+    #[test]
+    fn messages_held_while_it_waits_say_who_and_answer_only_what_takes_words() {
+        let listed = |key: &str| (key != "claude:work:gone").then(|| "Fix".to_string());
+        let held = |from: &str, key: Option<&str>, at: i64| api::HeldMessage { id: "h1".into(), from: from.into(), from_key: key.map(String::from), from_side: None, text: "Use the *staging* region.".into(), at };
+        let of = |m: api::HeldMessage| held_of(&m, &listed);
+        assert_eq!(of(held("Fix the [build]", Some("claude:work:k2"), 1_650_000)).from, "Held from [Fix the \\[build\\]](codealong://session/claude:work:k2) · {ago:1650000}");
+        assert_eq!(of(held("Side conversation", None, 0)).from, "Held from Side conversation");
+        assert_eq!(of(held("Gone", Some("claude:work:gone"), 5)).from, "Held from Gone · {ago:5}");
+        assert_eq!(of(held("Codealong", None, 5)).text, "Use the *staging* region.");
+
+        let question = |form: Option<api::FormField>| api::Question { question: "Where?".into(), header: None, options: vec![], multi_select: false, form };
+        let asks = |qs: Vec<api::Question>| api::Pending { id: "q".into(), label: "Asks you".into(), questions: qs, instance: Some(7), held: vec![held("Fix", Some("claude:work:k2"), 5)], ..Default::default() };
+        let answers = |p: api::Pending| pending_of(p, false, &listed).held_answers;
+        let p = pending_of(asks(vec![question(None)]), false, &listed);
+        assert_eq!((p.held.len(), p.held_answers, p.instance), (1, true, Some(7)));
+        // Not where what it asks takes only choices, hidden or particular words, or can't be
+        // answered here; nor a call to allow.
+        for field in [api::FormField { choices_only: true, ..Default::default() }, api::FormField { secret: true, ..Default::default() }, api::FormField { hint: Some("A whole number".into()), ..Default::default() }] {
+            assert!(!answers(asks(vec![question(None), question(Some(field))])));
+        }
+        assert!(answers(asks(vec![question(Some(api::FormField { hint: Some(" ".into()), ..Default::default() }))])));
+        assert!(!answers(api::Pending { exiting: true, ..asks(vec![question(None)]) }));
+        assert!(!answers(api::Pending { dialog: true, ..asks(vec![question(None)]) }));
+        assert!(!answers(api::Pending { no_message_answer: true, ..asks(vec![question(None)]) }));
+        assert!(!answers(api::Pending { cannot: Some("Answer it in its terminal.".into()), ..asks(vec![question(None)]) }));
+        let call = pending_of(asks(vec![]), false, &listed);
+        assert!(!call.held_answers && call.held.len() == 1);
+    }
+
+    /// A browser tab a session works in says what its chip says, and opens here unless its page
+    /// is on the session's Mac itself, as the Mac's chip on another device does.
+    #[test]
+    fn browser_tabs_open_here_unless_their_page_is_on_its_mac() {
+        use codealong_peer::model::{BrowserTab as Tab, TabBrowser};
+        let tab = |url: &str, title: &str, open: bool, profile: Option<&str>| BrowserTab::from(&Tab { browser: TabBrowser::Chrome, tab_id: Some("12".into()), window_id: None, url: url.into(), title: title.into(), profile: profile.map(String::from), profile_dir: None, open, at: 5_000 });
+        let docs = tab("https://docs.northwind.dev/deploys", "Deploys · Northwind", true, Some("Work"));
+        assert_eq!((docs.label.as_str(), docs.opens, docs.says.as_str()), ("Deploys · Northwind", true, "Last reported open in Chrome (Work) · {ago:5000}"));
+        let closed = tab("https://www.atlas.example/reports/", "New Tab", false, None);
+        assert_eq!((closed.label.as_str(), closed.says.as_str()), ("atlas.example/reports", "Closed · Chrome · {ago:5000}"));
+        for local in ["http://localhost:5173/", "http://app.localhost/", "http://127.0.0.1:8080/x", "http://[::1]:3000/", "http://0.0.0.0/"] {
+            let t = tab(local, "Preview", true, None);
+            assert!(!t.opens && t.says.starts_with("Local to its Mac · Chrome"), "{local}");
+        }
+        // Not a web page, or a host that only starts like one: as it is.
+        assert!(!tab("chrome://settings", "Settings", true, None).opens);
+        assert!(tab("https://localhost.northwind.dev/", "Site", true, None).opens);
+        assert!(tab("https://user@docs.northwind.dev/", "Site", true, None).opens);
+    }
+
     #[test]
     fn files_an_agent_sent_are_named_with_their_folder() {
         assert_eq!(SentFile::of("/Users/me/app/shots/before.png"), SentFile { name: "before.png".into(), folder: "~/app/shots".into() });
@@ -4442,6 +4642,9 @@ mod tests {
             form: false,
             says: None,
             move_to: None,
+            held: vec![],
+            held_answers: false,
+            instance: None,
         };
         let line = |qs: &[api::Question], result: Option<api::Item>| {
             let mut call = item("tool", 20, Some("call-2"), None);
@@ -4486,6 +4689,9 @@ mod tests {
             form: false,
             says: None,
             move_to: None,
+            held: vec![],
+            held_answers: false,
+            instance: None,
         };
         let line = |label: &str, input: Option<&str>, result: Option<api::Item>| {
             let mut call = item("tool", 20, Some("call-2"), None);
@@ -6033,6 +6239,9 @@ mod order_tests {
             input_asked: None,
             helper_waits: None,
             orchestrator: None,
+            bot: None,
+            held_stamp: None,
+            browser_tabs: vec![],
             aside: false,
             finished: None,
             waits_finished: false,

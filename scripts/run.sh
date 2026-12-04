@@ -22,7 +22,8 @@
 # its sessions), PRESS=box opens its reply box as a tap on it does, and PRESS=mode:<id> picks
 # that mode (`acceptEdits`, say) in the menu beside Send; PRESS=turn opens the newest finished turn's
 # "Worked for …" line, as a tap on it does; PRESS=autosnooze presses Auto snooze, first in its Snooze
-# menu. NEW_WORKTREE=1 turns the start capsule's
+# menu; PRESS=useheld presses Use as answer, and PRESS=discardheld Discard, on the first message
+# Codealong holds for it while it waits on you. NEW_WORKTREE=1 turns the start capsule's
 # New worktree on, where the account and place picked (`start.account`, `start.place`) take one.
 set -euo pipefail
 cd "$(dirname "$0")/.."

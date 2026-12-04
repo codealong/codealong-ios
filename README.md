@@ -52,7 +52,10 @@ worktree by worktree (tap a worktree to fold it away, or its ✎ to start a sess
 *Recent*, the last active first. Both lead with your orchestrators' sessions (*Orchestrator*), as
 the Mac's Sessions does: the one that keeps watch over the project picked, or under All every one,
 each saying what it keeps watch over where another session says its worktree, and never among the
-sessions it watches. Its page says under its title when it last looked, or that it's off, and folds
+sessions it watches. The sessions your bots keep going (a Mac of 0.41 or later) lead them, under
+*Bots*, by the bot's name: its page says whose it is and which of its sessions (*bot:security,
+session 3*), and a search finds it by the bot's name or `bot:security`, first. A bot's earlier
+sessions are archived, and waking, pausing or starting a bot afresh is its Mac's. Its page says under its title when it last looked, or that it's off, and folds
 each look that found nothing into a line (*Looked 3 times: nothing new*); it isn't marked done,
 archived, pinned or snoozed, since its next look would only start another, and it's turned off on
 its Mac. The pills under the box narrow the list to one project; a
@@ -163,7 +166,11 @@ need you, as on the Mac.
   handed off, and warns where that account skips the permission prompts this one asks), and answer its
   questions (what its Mac can't answer for you says where to go: "Answer in Ghostty on MacBook
   Pro", and why), folded to a line over the box while you read and brought up from that line: the card
-  over the box stands in for the call's line in the conversation until it's answered. A dialog of
+  over the box stands in for the call's line in the conversation until it's answered. Messages
+  Codealong holds for it meanwhile (another session's, its side conversation's; a Mac of 0.41 or
+  later), which would answer what it asks if they went now, show on that card with who sent them
+  and when, to *Discard* without sending, or, on questions that take words of your own, *Use as
+  answer*; the rest go once it's answered. A dialog of
   Claude Code's own (its offer to make auto mode the default, a command's list of choices), which
   a Mac of 0.26 or later reads off a session's terminal where it can read it (Rex, tmux or
   Codealong's own terminal; in another terminal app it's answered there), is a card of its choices
@@ -198,7 +205,10 @@ need you, as on the Mac.
   same copy until you close it, and the earlier ones are there to read, go on with or delete. One
   that finishes brings its session back to what waits on you, and comes up as you open it.
 
-A running Claude Code session with Remote Control on opens in the Claude app from its menu.
+A running Claude Code session with Remote Control on opens in the Claude app from its menu. Its
+menu also lists the browser tabs it works in or opened through Claude in Chrome (a Mac of 0.41 or
+later), saying where and when: a web page opens here, and one on its Mac itself (`localhost`) is
+only named.
 
 Renaming, archiving, marking seen, *Mark as unread*, *Move to top* (first in every queue, on every
 device, and listed under *Moved to top*, until you send it something or see its finished turn;
