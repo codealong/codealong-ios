@@ -555,7 +555,31 @@ fn loopback(url: &str) -> bool {
         return ip.parse::<Ipv6Addr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(local4));
     }
     let host = authority.split(':').next().unwrap_or("").trim_end_matches('.').to_lowercase();
-    host == "localhost" || host.ends_with(".localhost") || host.parse::<Ipv4Addr>().is_ok_and(local4)
+    host == "localhost" || host.ends_with(".localhost") || web_ipv4(&host).is_some_and(local4)
+}
+
+/// A host as a web browser reads an IPv4 address in it (the URL standard's IPv4 parser): one to
+/// four numbers, each decimal, `0x` hex or `0` octal, the last filling the bytes left, so `127.1`
+/// and `2130706433` are 127.0.0.1. None for a name, `127.northwind.dev` among them.
+fn web_ipv4(host: &str) -> Option<std::net::Ipv4Addr> {
+    let number = |part: &str| {
+        let (digits, radix) = match part.strip_prefix("0x") {
+            Some(hex) => (hex, 16),
+            None if part.len() > 1 && part.starts_with('0') => (&part[1..], 8),
+            None => (part, 10),
+        };
+        if digits.is_empty() {
+            return (radix == 16).then_some(0);
+        }
+        digits.chars().all(|c| c.is_digit(radix)).then(|| u64::from_str_radix(digits, radix).ok()).flatten()
+    };
+    let parts = host.split('.').map(number).collect::<Option<Vec<u64>>>()?;
+    let (&last, first) = parts.split_last()?;
+    if parts.len() > 4 || first.iter().any(|&n| n > 255) || last >= 1u64 << (8 * (5 - parts.len())) {
+        return None;
+    }
+    let ip = first.iter().enumerate().fold(last, |ip, (i, &n)| ip | n << (8 * (3 - i)));
+    Some(std::net::Ipv4Addr::from(ip as u32))
 }
 
 /// An orchestrator a session is the session of: a schedule on its Mac that keeps one session
@@ -4534,6 +4558,13 @@ mod tests {
         assert!(!tab("chrome://settings", "Settings", true, None).opens);
         assert!(tab("https://localhost.northwind.dev/", "Site", true, None).opens);
         assert!(tab("https://127.northwind.dev/", "Site", true, None).opens);
+        // An IPv4 address as a browser reads it, however short.
+        for local in ["http://127.1/", "http://2130706433/", "http://0x7f.0.0.1/", "http://0177.0.0.1/", "http://0/"] {
+            assert!(!tab(local, "Preview", true, None).opens, "{local}");
+        }
+        for web in ["http://128.1/", "http://8.8.8.8/", "http://1.2.3.4.5/", "http://256.0.0.1/", "http://127.0.0.1.northwind.dev/"] {
+            assert!(tab(web, "Site", true, None).opens, "{web}");
+        }
         assert!(tab("http://[2001:db8::1]/", "Site", true, None).opens);
         assert!(tab("https://user@docs.northwind.dev/", "Site", true, None).opens);
     }

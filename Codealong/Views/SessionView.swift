@@ -104,6 +104,8 @@ struct SessionView: View {
     /// Held messages discarded here whose Mac hasn't answered yet: they're out of the card
     /// meanwhile, and back if it refuses.
     @State private var discarded: Set<String> = []
+    /// How many discards its Mac refused here: an answer waiting on one that was doesn't go.
+    @State private var discardsRefused = 0
     /// The held message being used as the answer, while it is.
     @State private var usingHeld: String?
     /// The latest read of what it waits on you for (`readPending`).
@@ -1385,10 +1387,29 @@ struct SessionView: View {
         "\(p.id) \(p.instance.map(String.init) ?? "")"
     }
 
-    /// Waits for the discards on their way to its Mac to be done, so an answer, which lets
-    /// Codealong send what it holds, can't send one you discarded just before.
-    private func discardsLanded() async {
+    /// Waits for the discards on their way to its Mac to be done, so an answer to `p`, which lets
+    /// Codealong send what it holds, can't send one you discarded just before. Says whether the
+    /// answer can still go: not when its Mac refused one (it's held again, and the note says
+    /// why), nor when what it waits on changed meanwhile.
+    private func discardsLanded(for p: Pending) async -> Bool {
+        guard !discarded.isEmpty else { return true }
+        let refused = discardsRefused
         while !discarded.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+        guard discardsRefused == refused else { return false }
+        guard pending.map(asking) == asking(p) else {
+            said = "What it waits on changed meanwhile: look at it again."
+            return false
+        }
+        return true
+    }
+
+    /// `p` was answered here: it isn't offered again, and its card and the answers drafted for
+    /// it go, unless the card already shows another asking, read while the answer was on its way.
+    private func answeredHere(_ p: Pending) {
+        answered = asking(p)
+        guard pending.map(asking) ?? asking(p) == asking(p) else { return }
+        pending = nil
+        store.forgetAnswers(key)
     }
 
     /// The scroll view moved, or what's in it changed size.
@@ -1702,14 +1723,22 @@ struct SessionView: View {
             return
         }
         // A deny with your words answers the call the card shows, so it waits for the Mac.
+        // It's answering too, so nothing else answers it, or discards what it holds, meanwhile.
         guard let p = pending else { return }
+        guard answering == nil else {
+            said = "It’s still answering the last one."
+            return
+        }
         sending = true
-        defer { sending = false }
-        await discardsLanded()
+        answering = .deny
+        defer {
+            sending = false
+            answering = nil
+        }
+        guard await discardsLanded(for: p) else { return }
         do {
             let result = try await Task.detached { try conv.denySaying(id: p.id, message: text) }.value
-            answered = asking(p)
-            pending = nil
+            answeredHere(p)
             clear()
             typing = false
             done(result, outcome: "\(p.questions.isEmpty ? "Denied" : "Declined") “\(title)”, saying what to do instead.", thenNext: thenNext)
@@ -1779,15 +1808,13 @@ struct SessionView: View {
         guard let conv = conversation, answering == nil else { return }
         answering = choice
         defer { answering = nil }
-        await discardsLanded()
+        guard await discardsLanded(for: p) else { return }
         do {
             let result = try await Task.detached {
                 if let questions { return try conv.answerQuestions(id: p.id, answers: questions) }
                 return try conv.answer(id: p.id, choice: choice)
             }.value
-            answered = asking(p)
-            pending = nil
-            store.forgetAnswers(key)
+            answeredHere(p)
             let outcome = questions != nil ? "Answered “\(title)”." : choice == .deny ? "Denied “\(title)”." : "Allowed “\(title)” to go on."
             done(result, outcome: outcome)
         } catch {
@@ -1815,12 +1842,10 @@ struct SessionView: View {
             answering = nil
             usingHeld = nil
         }
-        await discardsLanded()
+        guard await discardsLanded(for: p) else { return }
         do {
             let result = try await Task.detached { try conv.useHeld(pending: p.id, instance: p.instance, held: m.id) }.value
-            answered = asking(p)
-            pending = nil
-            store.forgetAnswers(key)
+            answeredHere(p)
             done(result, outcome: "Answered “\(title)”.")
         } catch {
             said = words(error)
@@ -1832,13 +1857,14 @@ struct SessionView: View {
     /// of the card at once, and back with why if its Mac refuses. Not while it's being answered,
     /// which may be sending it.
     private func discardHeld(_ m: OutboxMessage) async {
-        guard let conv = conversation, !discarded.contains(m.id), answering == nil, !sending else { return }
+        guard let conv = conversation, !discarded.contains(m.id), answering == nil else { return }
         discarded.insert(m.id)
         defer { discarded.remove(m.id) }
         do {
             _ = try await Task.detached { try conv.discardHeld(id: m.id) }.value
             pending?.held.removeAll { $0.id == m.id }
         } catch {
+            discardsRefused += 1
             said = words(error)
         }
     }
