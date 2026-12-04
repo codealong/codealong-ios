@@ -543,12 +543,19 @@ impl From<&codealong_peer::model::BrowserTab> for BrowserTab {
 /// A page on the session's Mac itself, which another device can't open (BrowserTabBits.tsx
 /// `isLoopbackUrl`): `localhost` and under it, `127.…`, `[::1]`, `0.0.0.0`.
 fn loopback(url: &str) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
     let Some((_, rest)) = url.split_once("://") else { return false };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    let host = if authority.starts_with('[') { authority.split_once(']').map_or(authority, |(h, _)| h).trim_start_matches('[') } else { authority.split(':').next().unwrap_or("") };
-    let host = host.to_lowercase();
-    host == "localhost" || host.ends_with(".localhost") || host == "::1" || host == "0.0.0.0" || host.starts_with("127.")
+    // An address is read as one, so any way of writing it (`[0:0:0:0:0:0:0:1]`, an IPv4 one
+    // mapped into IPv6) is the address the Mac's URL parser would make of it.
+    let local4 = |ip: Ipv4Addr| ip.is_loopback() || ip.is_unspecified();
+    if let Some(v6) = authority.strip_prefix('[') {
+        let ip = v6.split_once(']').map_or(v6, |(h, _)| h);
+        return ip.parse::<Ipv6Addr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(local4));
+    }
+    let host = authority.split(':').next().unwrap_or("").trim_end_matches('.').to_lowercase();
+    host == "localhost" || host.ends_with(".localhost") || host.parse::<Ipv4Addr>().is_ok_and(local4)
 }
 
 /// An orchestrator a session is the session of: a schedule on its Mac that keeps one session
@@ -3070,8 +3077,10 @@ fn move_ask(m: &api::MoveAsk) -> MoveAsk {
 /// `form` goes by `Session::hosted`.
 fn pending_of(p: api::Pending, hosted: bool, named: Named) -> Pending {
     let form = !p.questions.is_empty() && (hosted || p.questions.iter().any(|q| q.form.is_some()));
-    let takes_words = |q: &api::Question| q.form.as_ref().is_none_or(|f| !f.choices_only && !f.secret && f.hint.as_deref().is_none_or(|h| h.trim().is_empty()));
-    let held_answers = !p.questions.is_empty() && p.cannot.is_none() && !p.exiting && !p.dialog && !p.no_message_answer && p.questions.iter().all(takes_words);
+    // As the Mac's engine takes it (actions/prompts.rs `is_answerable_question`), which refuses
+    // any other: a form field with a hint at all, even a blank one, wants particular words.
+    let takes_words = |q: &api::Question| q.form.as_ref().is_none_or(|f| !f.choices_only && !f.secret && f.hint.is_none());
+    let held_answers = !p.questions.is_empty() && p.cannot.is_none() && !p.exiting && !p.dialog && !p.no_message_answer && p.terminal.is_none() && p.move_to.is_none() && !p.plan && !p.message && p.questions.iter().all(takes_words);
     Pending {
         held: p.held.iter().map(|m| held_of(m, named)).collect(),
         held_answers,
@@ -4495,7 +4504,10 @@ mod tests {
         for field in [api::FormField { choices_only: true, ..Default::default() }, api::FormField { secret: true, ..Default::default() }, api::FormField { hint: Some("A whole number".into()), ..Default::default() }] {
             assert!(!answers(asks(vec![question(None), question(Some(field))])));
         }
-        assert!(answers(asks(vec![question(Some(api::FormField { hint: Some(" ".into()), ..Default::default() }))])));
+        assert!(!answers(asks(vec![question(Some(api::FormField { hint: Some(" ".into()), ..Default::default() }))])));
+        assert!(answers(asks(vec![question(Some(api::FormField::default()))])));
+        assert!(!answers(api::Pending { plan: true, ..asks(vec![question(None)]) }));
+        assert!(!answers(api::Pending { message: true, ..asks(vec![question(None)]) }));
         assert!(!answers(api::Pending { exiting: true, ..asks(vec![question(None)]) }));
         assert!(!answers(api::Pending { dialog: true, ..asks(vec![question(None)]) }));
         assert!(!answers(api::Pending { no_message_answer: true, ..asks(vec![question(None)]) }));
@@ -4514,13 +4526,15 @@ mod tests {
         assert_eq!((docs.label.as_str(), docs.opens, docs.says.as_str()), ("Deploys · Northwind", true, "Last reported open in Chrome (Work) · {ago:5000}"));
         let closed = tab("https://www.atlas.example/reports/", "New Tab", false, None);
         assert_eq!((closed.label.as_str(), closed.says.as_str()), ("atlas.example/reports", "Closed · Chrome · {ago:5000}"));
-        for local in ["http://localhost:5173/", "http://app.localhost/", "http://127.0.0.1:8080/x", "http://[::1]:3000/", "http://0.0.0.0/"] {
+        for local in ["http://localhost:5173/", "http://app.localhost/", "http://127.0.0.1:8080/x", "http://127.4.0.9/", "http://[::1]:3000/", "http://[0:0:0:0:0:0:0:1]/", "http://[::ffff:127.0.0.1]:80/", "http://[::]/", "http://0.0.0.0/", "http://LocalHost./"] {
             let t = tab(local, "Preview", true, None);
             assert!(!t.opens && t.says.starts_with("Local to its Mac · Chrome"), "{local}");
         }
         // Not a web page, or a host that only starts like one: as it is.
         assert!(!tab("chrome://settings", "Settings", true, None).opens);
         assert!(tab("https://localhost.northwind.dev/", "Site", true, None).opens);
+        assert!(tab("https://127.northwind.dev/", "Site", true, None).opens);
+        assert!(tab("http://[2001:db8::1]/", "Site", true, None).opens);
         assert!(tab("https://user@docs.northwind.dev/", "Site", true, None).opens);
     }
 

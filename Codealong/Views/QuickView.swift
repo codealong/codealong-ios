@@ -584,7 +584,7 @@ struct QuickView: View {
                 Note(text: "Couldn’t suggest where this goes: \(routeProblem)")
             }
             // Archived sessions match where no other session does: a tap lists them.
-            if case let .quick(quick) = content, !query.isEmpty, !withArchived, quick.archivedFound > 0, !quick.sections.contains(where: { $0.group == .sessions }) {
+            if case let .quick(quick) = content, !query.isEmpty, !withArchived, quick.archivedFound > 0, !quick.sections.contains(where: { $0.group == .sessions || $0.group == .bots }) {
                 let n = Int(quick.archivedFound)
                 Button { listArchived(true) } label: {
                     let archived = n == 1 ? "1 archived \(content.isEmpty ? "session does" : "one does")" : "\(n) archived \(content.isEmpty ? "sessions do" : "ones do")"
@@ -617,7 +617,8 @@ struct QuickView: View {
             } header: {
                 HStack {
                     GroupHeading(title: section.group.title, count: Int(section.count), symbol: section.group.symbol)
-                    if section.group == .sessions && (withArchived || quick.archivedFound > 0) {
+                    // On the last of the sessions found: a bot's, when it's the only one.
+                    if section.group == quick.sections.last(where: { $0.group == .sessions || $0.group == .bots })?.group && (withArchived || quick.archivedFound > 0) {
                         Spacer()
                         archivedToggle(found: Int(quick.archivedFound))
                     }

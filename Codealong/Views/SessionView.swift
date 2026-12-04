@@ -98,8 +98,8 @@ struct SessionView: View {
     /// An answer on its way to the Mac: the card takes no other until it's there, so a second tap
     /// can't send another whose failure hides how the first went.
     @State private var answering: Choice?
-    /// The call last answered here. The Mac can still say it waits on it for a moment after, and
-    /// it isn't offered again.
+    /// The call last answered here (`asking`). The Mac can still say it waits on it for a moment
+    /// after, and it isn't offered again.
     @State private var answered: String?
     /// Held messages discarded here whose Mac hasn't answered yet: they're out of the card
     /// meanwhile, and back if it refuses.
@@ -1376,7 +1376,19 @@ struct SessionView: View {
         }
         let now = try? await Task.detached { try conv.pending() }.value
         guard read == pendingRead else { return }
-        pending = now?.id == answered ? nil : now
+        pending = now.map(asking) == answered ? nil : now
+    }
+
+    /// What a call answered here is known by: its id and, where its Mac stamps one, which asking
+    /// it was (`Pending.instance`), so a new asking that comes with the same id is offered.
+    private func asking(_ p: Pending) -> String {
+        "\(p.id) \(p.instance.map(String.init) ?? "")"
+    }
+
+    /// Waits for the discards on their way to its Mac to be done, so an answer, which lets
+    /// Codealong send what it holds, can't send one you discarded just before.
+    private func discardsLanded() async {
+        while !discarded.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     /// The scroll view moved, or what's in it changed size.
@@ -1693,9 +1705,10 @@ struct SessionView: View {
         guard let p = pending else { return }
         sending = true
         defer { sending = false }
+        await discardsLanded()
         do {
             let result = try await Task.detached { try conv.denySaying(id: p.id, message: text) }.value
-            answered = p.id
+            answered = asking(p)
             pending = nil
             clear()
             typing = false
@@ -1766,12 +1779,13 @@ struct SessionView: View {
         guard let conv = conversation, answering == nil else { return }
         answering = choice
         defer { answering = nil }
+        await discardsLanded()
         do {
             let result = try await Task.detached {
                 if let questions { return try conv.answerQuestions(id: p.id, answers: questions) }
                 return try conv.answer(id: p.id, choice: choice)
             }.value
-            answered = p.id
+            answered = asking(p)
             pending = nil
             store.forgetAnswers(key)
             let outcome = questions != nil ? "Answered “\(title)”." : choice == .deny ? "Denied “\(title)”." : "Allowed “\(title)” to go on."
@@ -1801,9 +1815,10 @@ struct SessionView: View {
             answering = nil
             usingHeld = nil
         }
+        await discardsLanded()
         do {
             let result = try await Task.detached { try conv.useHeld(pending: p.id, instance: p.instance, held: m.id) }.value
-            answered = p.id
+            answered = asking(p)
             pending = nil
             store.forgetAnswers(key)
             done(result, outcome: "Answered “\(title)”.")
@@ -1814,9 +1829,10 @@ struct SessionView: View {
     }
 
     /// Drops a message Codealong holds for it without sending it, as the Mac's Discard does: out
-    /// of the card at once, and back with why if its Mac refuses.
+    /// of the card at once, and back with why if its Mac refuses. Not while it's being answered,
+    /// which may be sending it.
     private func discardHeld(_ m: OutboxMessage) async {
-        guard let conv = conversation, !discarded.contains(m.id) else { return }
+        guard let conv = conversation, !discarded.contains(m.id), answering == nil, !sending else { return }
         discarded.insert(m.id)
         defer { discarded.remove(m.id) }
         do {
@@ -2290,7 +2306,19 @@ private struct HeldMessages: View {
 
     var body: some View {
         if !held.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
+            // As tall as they are, up to a point, and they scroll past that, so several can't
+            // push what it asks and its buttons off the screen.
+            UpTo(most: 240) {
+                ScrollView {
+                    list
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+        }
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 8) {
                 ForEach(held, id: \.id) { m in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -2313,13 +2341,7 @@ private struct HeldMessages: View {
                                 .accessibilityHint("Drops it without sending it")
                             }
                         }
-                        // As tall as it is, up to a point, and it scrolls past that.
-                        UpTo(most: 140) {
-                            ScrollView {
-                                MarkdownText(text: m.text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .scrollBounceBehavior(.basedOnSize)
-                        }
+                        MarkdownText(text: m.text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
                         if canAct || busy == m.id, let use {
                             Button(busy == m.id ? "Answering…" : "Use as answer", systemImage: "arrow.up.message") { use(m) }
                                 .buttonStyle(.bordered)
@@ -2333,7 +2355,6 @@ private struct HeldMessages: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Held message")
                 }
-            }
         }
     }
 }
