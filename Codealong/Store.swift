@@ -656,6 +656,31 @@ final class Store {
         return try await Task.detached { try core.prMergeBox(device: pr.device, repo: pr.slug, number: pr.number) }.value
     }
 
+    /// Starts signing `account` in on `device` (SignInSheet): the Mac runs its sign-in, and says
+    /// the page to sign in on.
+    func signIn(device: String, account: String) async throws -> SignInRun {
+        let core = try running()
+        return try await Task.detached { try core.signIn(device: device, account: account) }.value
+    }
+
+    /// Hands a sign-in on `device` the code its page gave you.
+    func signInCode(device: String, id: String, code: String) async throws -> SignInRun {
+        let core = try running()
+        return try await Task.detached { try core.signInCode(device: device, id: id, code: code) }.value
+    }
+
+    /// Where a sign-in on `device` stands.
+    func signInState(device: String, id: String) async throws -> SignInRun {
+        let core = try running()
+        return try await Task.detached { try core.signInState(device: device, id: id) }.value
+    }
+
+    /// Stops a sign-in on `device` that isn't done, whatever comes of asking.
+    func signInCancel(device: String, id: String) {
+        guard let core = try? running() else { return }
+        Task.detached { try? core.signInCancel(device: device, id: id) }
+    }
+
     /// Reviews a PR as you on GitHub, through its Mac. `draft` is the stamp of the draft review
     /// shown with it: the Mac refuses to submit another, or one changed since.
     func prReview(_ pr: PrRow, verdict: PrVerdict, body: String, draft: String?) async throws -> UInt64? {
@@ -1110,7 +1135,7 @@ final class Store {
             if case .sent(_, _, message.id) = o.state { true } else { false }
         }
         let before = mine.flatMap { outgoing[key]?[$0] }
-        let o = Outgoing(id: before?.id ?? UUID().uuidString, text: message.text, at: .now, how: .steer(message.id), state: .sending)
+        let o = Outgoing(id: before?.id ?? UUID().uuidString, text: message.text, at: .now, how: .steer(message.id), state: .sending, agents: message.fromAgent)
         if let mine { outgoing[key]?[mine] = o } else { outgoing[key, default: []].append(o) }
         do {
             let said = try await Task.detached { try core.conversation(key: key).steer(id: message.id) }.value
@@ -1285,6 +1310,9 @@ struct Outgoing: Identifiable, Equatable {
     /// It went to a session that wasn't working, so it starts a turn: what's written next may be
     /// a reply to it, whatever the conversation ends on before it.
     var starts = false
+    /// Another session's message its harness held, sent into the turn from here (`steer`): it
+    /// shows on its way as that session's card, not as yours (the Mac's ThreadRows.tsx).
+    var agents: AgentHeld?
 
     enum How: Equatable {
         /// A message, into the running turn at once with `now`.

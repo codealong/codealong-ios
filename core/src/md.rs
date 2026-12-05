@@ -852,6 +852,82 @@ fn emphasis_at(rest: &str, before: Option<char>) -> Option<(&'static str, &str, 
     None
 }
 
+/// Longer than any card's line shows (the Mac's MessageCard.tsx `LINE_MAX`).
+const LINE_MAX: usize = 400;
+
+/// A message on one line, as it reads laid out (the Mac's MessageCard.tsx `peerLine`): its marks
+/// and its links' targets left out, its blocks and lines run together, and no longer than a line
+/// could show; and whether it has a link (a page or a session), which works only in the message
+/// itself, drawn whole.
+pub(crate) fn one_line(text: &str) -> (String, bool) {
+    let mut words = Vec::new();
+    let mut links = false;
+    for (_, b) in parts(text) {
+        block_words(b, &mut words, &mut links);
+    }
+    let line = words.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= LINE_MAX {
+        return (line, links);
+    }
+    (format!("{}…", line.chars().take(LINE_MAX - 1).collect::<String>()), links)
+}
+
+/// A block's words as it reads (`one_line`), each slide's in turn.
+fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool) {
+    match b {
+        MdBlock::Heading { text, .. } | MdBlock::Paragraph { text } | MdBlock::Quote { text } => words.push(plain(&inline(&text), links)),
+        MdBlock::List { items, .. } => words.extend(items.iter().map(|i| plain(&inline(i), links))),
+        MdBlock::Table { head, rows, .. } => words.extend(head.iter().chain(rows.iter().flatten()).map(|c| plain(&inline(c), links))),
+        MdBlock::Code { text, .. } => words.push(text),
+        MdBlock::Rule => {}
+        MdBlock::Carousel { slides } => {
+            for slide in slides {
+                for (_, b) in parts(&slide) {
+                    block_words(b, words, links);
+                }
+            }
+        }
+    }
+}
+
+/// Inline Markdown with its links settled (`inline`) as it reads: what's escaped as itself, code
+/// as its text, a link as its words, and no marks; `links` set where it has a link.
+fn plain(md: &str, links: &mut bool) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut i = 0;
+    while i < md.len() {
+        let rest = &md[i..];
+        let c = rest.chars().next().expect("not at the end");
+        if c == '\\' {
+            if let Some(n) = rest[1..].chars().next().filter(|n| n.is_ascii_punctuation()) {
+                out.push(n);
+                i += 1 + n.len_utf8();
+                continue;
+            }
+        } else if c == '`' {
+            if let Some(end) = rest[1..].find('`') {
+                out.push_str(&rest[1..end + 1]);
+                i += end + 2;
+                continue;
+            }
+        } else if c == '[' {
+            if let Some((words, _, len)) = link_at(rest, false) {
+                *links = true;
+                out.push_str(&plain(words, links));
+                i += len;
+                continue;
+            }
+        } else if c == '*' || c == '_' {
+            // Settled, any `*` or `_` left unescaped is bold's or italics' mark.
+            i += 1;
+            continue;
+        }
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
 /// Inline Markdown with its links settled, as the Mac's `inline` draws them: code spans as they
 /// are; a link to the web kept, and its words not made links again; a link to anything else as
 /// its words; `<https://…>` and bare web links as links. An image (`![alt](…)`), which the phone
@@ -958,6 +1034,21 @@ mod tests {
 
     fn para(s: &str) -> MdBlock {
         MdBlock::Paragraph { text: s.into() }
+    }
+
+    #[test]
+    fn a_message_on_a_line_reads_as_it_is_laid_out() {
+        assert_eq!(one_line("Use the **staging** region, not `prod_eu`."), ("Use the staging region, not prod_eu.".into(), false));
+        assert_eq!(one_line("# Done\n\n- one\n- two\n\n```\ncargo test\n```"), ("Done one two cargo test".into(), false));
+        // Its links are their words, and it says it has one.
+        assert_eq!(one_line("PR is up: https://github.com/acme/web/pull/12"), ("PR is up: web#12".into(), true));
+        assert_eq!(one_line("See [the run](https://ci.example.com/1) and codealong://session/claude:work:k2"), ("See the run and codealong://session/claude:work:k2".into(), true));
+        // A mark it doesn't draw reads as written.
+        assert_eq!(one_line("2*3*4 and snake_case_name"), ("2*3*4 and snake_case_name".into(), false));
+        // No longer than a line could show.
+        let (long, _) = one_line(&"word ".repeat(200));
+        assert_eq!(long.chars().count(), LINE_MAX);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

@@ -52,7 +52,8 @@ worktree by worktree (tap a worktree to fold it away, or its ✎ to start a sess
 *Recent*, the last active first. Both lead with your orchestrators' sessions (*Orchestrator*), as
 the Mac's Sessions does: the one that keeps watch over the project picked, or under All every one,
 each saying what it keeps watch over where another session says its worktree, and never among the
-sessions it watches. The sessions your bots keep going (a Mac of 0.41 or later) lead them, under
+sessions it watches (an orchestrator that's a bot, on a Mac of 0.42 or later, is listed once, with
+the bots where they're listed, and its session archives as any bot's). The sessions your bots keep going (a Mac of 0.41 or later) lead them, under
 *Bots*, by the bot's name: its page says whose it is and which of its sessions (*bot:security,
 session 3*), and a search finds it by the bot's name or `bot:security`, first. A bot's earlier
 sessions are archived, and waking, pausing or starting a bot afresh is its Mac's. Its page says under its title when it last looked, or that it's off, and folds
@@ -83,8 +84,9 @@ call that made a page, handed you files or asked you questions stay in view. Wha
 session by itself (a PR's news, a helper's, a schedule's run, a review handed back) is a card that
 says it in a line ("ana asked for changes on #397", the PR and each helper it names a link), and a
 tap opens it to the whole message;
-another session's message is a card that names who sent it, as a link to that session, over its
-first lines (one its own side conversation sent links to that side conversation). A session moved
+another session's message is a card on one line: who sent it, as a link to that session (one its
+own side conversation sent links to that side conversation), *FYI* where it was sent as one, and as
+much of the message as fits, which a tap opens to the whole where there's more, or a link in it. A session moved
 to another account on its Mac, or handed off to another provider's, says *Moved to* and the
 account on its row (from a Mac of 0.35 or later, only where that Mac says it moved, so not one
 handed off with the original kept open), and at the end of its
@@ -117,8 +119,8 @@ there, with *Snooze until it lifts* beside it; and once a limit has lifted,
 *Carry on* beside it tells it to carry on in one tap, without waiting for its Mac to (where it
 does) or typing it; one its
 account's sign-in was turned down for says so too, and whether Codealong carries it on once the
-account is signed in again on its Mac (`/login` in its box signs in nothing from the phone, and
-says so).
+account is signed in again on its Mac, with *Sign in* beside it where its Mac can do that for you
+here (`/login` in its box signs in nothing from the phone, and says so).
 
 **Work through what's waiting.** Sessions that need you, PRs waiting on your review and finished
 turns come one after another, in the Mac's order: the ones moved to the top first, then each kind
@@ -157,7 +159,13 @@ need you, as on the Mac.
   now* to put it in the turn at once, *Edit* to take it out into the box, and *Remove* so it's never
   sent (where Codealong runs the session and holds them itself, *Edit* and *Remove* whether or not
   the turn could take one sooner, and what it held goes back in the box, once, when the turn it
-  waited for is stopped or ends on an error);
+  waited for is stopped or ends on an error); another session's message it holds shows as its card,
+  saying *Queued*, with *Send now* and *Remove* but no *Edit*, since its words are its agent's;
+- sign in one of a Mac's accounts that wants it (Claude Code's and Codex's, a Mac of 0.42 or
+  later): its Mac, in the Macs sheet, lists its accounts and how each stands there; *Sign in…* has
+  that Mac run the account's own sign-in, and you sign in on the provider's page, which opens here,
+  entering the code it shows or pasting back the one the page gives. The sign-in is made and kept on
+  that Mac;
 - *Carry on* a session Codealong runs whose last turn was cut off (a Mac of 0.41 or later): its Mac
   takes it up again and tells it to carry on;
 - allow or deny what it wants to run (or deny it and say what to do instead), deliver or drop

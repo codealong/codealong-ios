@@ -157,6 +157,8 @@ struct SessionView: View {
     @State private var editing: Item?
     /// Pick a time… in its Snooze menu, asking for the time.
     @State private var snoozing: SnoozePick?
+    /// Its account being signed in on its Mac from beside its signed-out note (`SignInSheet`).
+    @State private var signingIn: MacAccount?
     /// Its side conversations are up, with a question to ask as they open.
     @State private var aside: SideAsk?
     /// What its agent left running in the background is listed (`BackgroundSheet`); with the
@@ -326,6 +328,11 @@ struct SessionView: View {
         }
         .sheet(item: $snoozing) { SnoozePicker(pick: $0) }
         .sheet(item: $aside) { sideSheet($0) }
+        .sheet(item: $signingIn) { account in
+            if let macRow {
+                SignInSheet(device: macRow, account: account)
+            }
+        }
         .sheet(item: $background) { BackgroundSheet(key: key, showFirst: $0.showFirst) }
         .alert("Rename", isPresented: $renaming) {
             TextField("Name", text: $newName)
@@ -756,13 +763,19 @@ struct SessionView: View {
             // Back in the lists, here and on its Mac; a message sent to it brings it back too.
             Button("Unarchive", systemImage: "tray.and.arrow.up") { Task { await unarchive() } }
                 .disabled(!online)
-        } else if !orchestrating {
-            // Pinned on its Mac, which lists it first there and here.
-            Button(row?.pinned == nil ? "Pin" : "Unpin", systemImage: row?.pinned == nil ? "pin" : "pin.slash") { Task { await pin() } }
-                .disabled(!online)
-            Button("Archive", systemImage: "archivebox") {
-                store.archive(key)
-                dismiss()
+        } else {
+            if !orchestrating {
+                // Pinned on its Mac, which lists it first there and here.
+                Button(row?.pinned == nil ? "Pin" : "Unpin", systemImage: row?.pinned == nil ? "pin" : "pin.slash") { Task { await pin() } }
+                    .disabled(!online)
+            }
+            // An orchestrator's bot's session is archived as any bot's: its next look starts
+            // another from its notes. One an orchestrator keeps going itself isn't.
+            if row?.keptByOrchestrator != true {
+                Button("Archive", systemImage: "archivebox") {
+                    store.archive(key)
+                    dismiss()
+                }
             }
         }
         if let id = row?.id, !id.isEmpty {
@@ -837,9 +850,14 @@ struct SessionView: View {
                 // would take it, as the Mac's goes on where Carry on would.
                 ApiErrorLine(note: error, tryAgain: canAct && pending == nil && !movedOn ? { Task { await send(text: error.message) } } : nil, sending: !(store.outgoing[key] ?? []).isEmpty)
             }
-            // Its account signs in on its Mac: nothing here signs it in.
+            // Its account signs in on its Mac, which does it for you here where it can (`signIn`).
             if let out = row?.signedOut {
                 SessionNote(words: out, symbol: "person.crop.circle.badge.exclamationmark", tint: .orange)
+                if let account = row?.signIn, macRow != nil {
+                    Button("Sign in \(account.name)…", systemImage: "person.badge.key") { signingIn = account }
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             if let cut = row?.cutOff {
                 CutOffLine(words: cut, carryOn: row?.carriesOn == true && canAct && pending == nil && !movedOn ? { Task { await carryOnCut() } } : nil, sending: sending)
@@ -1045,6 +1063,9 @@ struct SessionView: View {
     /// Only a Mac with remote control on takes a reply or an answer from here.
     private var canAct: Bool { whyNot == nil }
 
+    /// The Mac it's on, as the list of Macs has it.
+    private var macRow: DeviceRow? { store.devices.first { $0.key == row?.device } }
+
     /// Its Mac says it moved and goes on as a copy (`SessionRow.goesOnAs`), which it sends to in
     /// its place: nothing here sends to it.
     private var movedOn: Bool { row?.goesOnAs != nil }
@@ -1205,7 +1226,8 @@ struct SessionView: View {
         }
         guard row?.unqueues == true else { return view }
         view.remove = { Task { await removeHeld(m) } }
-        if let words = store.heldWords(key, m) {
+        // Another session's words are its agent's, not yours to rewrite.
+        if m.fromAgent == nil, let words = store.heldWords(key, m) {
             view.edit = { Task { await editHeld(m, words: words) } }
         }
         return view
@@ -3703,25 +3725,53 @@ private struct ItemView: View {
 /// A message that's neither yours nor the agent's (Codealong's own, or another session's) as a
 /// quiet card, as the Mac's conversation draws one (MessageCard.tsx). Its head is one line: its
 /// icon, what it is and who it's from (the core's `Card`, whose links open as the conversation's
-/// do), when, and a chevron where there's more to show. Under it the message: Codealong's with its
-/// line hidden until it's opened, the rest by their first ten lines, a long one fading out until
-/// it's opened. A tap on the head opens and closes it, as the chevron does; one on a link goes
+/// do), when (or `side` in its place), and a chevron where there's more to show. Under it the
+/// message: Codealong's with its line hidden until it's opened, one from a Mac before that line by
+/// its first ten lines, a long one fading out until it's opened. Another session's is its line
+/// alone: its sender, FYI where it was sent as one, and as much of the message as fits, which
+/// opens to the whole where the line doesn't say all of it, or the message has a link that works
+/// only there. A tap on the head opens and closes it, as the chevron does; one on a link goes
 /// where the link goes. One the session took back shows whole, saying so, and can go back in the
 /// box, as a prompt of yours it took back can.
 private struct MessageCard: View {
-    let item: Item
+    let text: String
+    let at: Int64
+    var taken = false
     let card: Card
     var putBack: ((String) -> Void)?
+    /// What the head says in place of when: a held message's state, and what can be done to it.
+    var side: AnyView?
     @State private var opened = false
     /// Its message is longer than its first lines.
     @State private var long = false
+    /// How wide another session's line is whole, and how wide the head lets it be.
+    @State private var lineWidth: CGFloat = 0
+    @State private var lineRoom: CGFloat = 0
     /// A line of the message's text, which it's cut to ten of.
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
 
+    init(item: Item, card: Card, putBack: ((String) -> Void)?) {
+        self.init(text: item.text, at: item.at, taken: item.withdrawn, card: card, putBack: putBack)
+    }
+
+    init(text: String, at: Int64, taken: Bool = false, card: Card, putBack: ((String) -> Void)? = nil, side: AnyView? = nil) {
+        self.text = text
+        self.at = at
+        self.taken = taken
+        self.card = card
+        self.putBack = putBack
+        self.side = side
+    }
+
     private var cut: CGFloat { lineHeight * 10 }
-    private var taken: Bool { item.withdrawn }
-    /// There's more to show than it does closed.
-    private var opens: Bool { !taken && (card.headOnly || long) }
+    /// There's more to show than it does closed: for another session's, more than its line says,
+    /// a link that works only in the message, or a line the head's width cuts. Once open, it
+    /// closes again.
+    private var opens: Bool {
+        guard !taken else { return false }
+        if card.line != nil { return opened || !card.whole || card.links || lineWidth > lineRoom + 1 }
+        return card.headOnly || long
+    }
     private var open: Bool { opened || taken }
 
     var body: some View {
@@ -3738,7 +3788,7 @@ private struct MessageCard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if let putBack {
-                        Button("Put back in the box", systemImage: "arrow.uturn.backward") { putBack(item.text) }
+                        Button("Put back in the box", systemImage: "arrow.uturn.backward") { putBack(text) }
                             .font(.caption)
                     }
                 }
@@ -3755,20 +3805,26 @@ private struct MessageCard: View {
             Image(systemName: card.icon.symbol)
                 .foregroundStyle(.tertiary)
                 .accessibilityLabel(card.icon == .peer ? "Another session sent this" : "Codealong sent this by itself")
-            Text(MarkdownText.inline(card.title))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            // How long ago, briefly, as the list's rows say it: the head is narrow on a phone, and
-            // what the message says needs the room.
-            if item.at > 0 {
-                let at = Date(ms: item.at)
+            if let line = card.line {
+                peerLine(line)
+            } else {
+                Text(MarkdownText.inline(card.title))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let side {
+                side
+            } else if at > 0 {
+                // How long ago, briefly, as the list's rows say it: the head is narrow on a phone,
+                // and what the message says needs the room.
+                let date = Date(ms: at)
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    Text(Clock.ago(item.at, now: context.date))
+                    Text(Clock.ago(at, now: context.date))
                         .monospacedDigit()
                 }
-                .accessibilityLabel(at.formatted(date: .abbreviated, time: .shortened))
-                .help(at.formatted(date: .abbreviated, time: .shortened))
+                .accessibilityLabel(date.formatted(date: .abbreviated, time: .shortened))
+                .help(date.formatted(date: .abbreviated, time: .shortened))
             }
             if opens {
                 Button(opened ? "Show less" : "Show the whole message", systemImage: opened ? "chevron.up" : "chevron.down", action: toggle)
@@ -3786,9 +3842,34 @@ private struct MessageCard: View {
         .onTapGesture { if opens { toggle() } }
     }
 
+    /// Another session's head, on one line cut where it ends (the Mac's `PeerCard`): its sender,
+    /// FYI where it was sent as one, and, while it's closed, as much of the message as fits, quieter.
+    /// Open, the whole message under it says it instead.
+    private func peerLine(_ line: String) -> some View {
+        let name = Text(MarkdownText.inline(card.title))
+        let fyi = Text(card.fyi ? "  FYI" : "").font(.caption2.weight(.semibold)).foregroundStyle(.blue)
+        let said = Text("\(name)\(fyi)")
+        let whole = Text("\(said)\(Text("  " + line).foregroundStyle(.tertiary))")
+        return (opened ? said : whole)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { lineRoom = $0 }
+            // The line as wide as it would be, to tell whether the head cuts it.
+            .background(alignment: .leading) {
+                whole
+                    .lineLimit(1)
+                    .fixedSize()
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { lineWidth = $0 }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(card.fyi ? "Sent as an FYI: it doesn't wait on an answer" : "")
+    }
+
     /// The message, whole, or cut to its first lines and fading out while it's closed.
     private var message: some View {
-        MarkdownText(text: item.text)
+        MarkdownText(text: text)
             .fixedSize(horizontal: false, vertical: true)
             // The size is read off the main actor, so it gets the cut as a value.
             .onGeometryChange(for: Bool.self) { [cut = cut] in $0.size.height > cut + 1 } action: { long = $0 }
@@ -3835,17 +3916,22 @@ private struct OutgoingView: View {
         TimelineView(.periodic(from: .now, by: 5)) { context in
             let unconfirmed = isUnconfirmed(at: context.date)
             VStack(alignment: .trailing, spacing: 4) {
-                HStack {
-                    Spacer(minLength: 40)
-                    PromptText(text: outgoing.text)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.accentColor.opacity(sent ? 0.15 : 0.08), in: .rect(cornerRadius: 16))
-                        .foregroundStyle(sent ? .primary : .secondary)
+                if let agents = outgoing.agents {
+                    // Another session's, as its card, saying how it goes in place of when.
+                    MessageCard(text: agents.said, at: Int64(outgoing.at.timeIntervalSince1970 * 1000), card: agents.card, side: AnyView(Text(unconfirmed ? "Not in the session yet" : state)))
+                } else {
+                    HStack {
+                        Spacer(minLength: 40)
+                        PromptText(text: outgoing.text)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.accentColor.opacity(sent ? 0.15 : 0.08), in: .rect(cornerRadius: 16))
+                            .foregroundStyle(sent ? .primary : .secondary)
+                    }
+                    Text(unconfirmed ? "Not in the session yet" : state)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
-                Text(unconfirmed ? "Not in the session yet" : state)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
                 if unconfirmed {
                     Text("It went, but the session hasn’t shown it. It may not have reached it.")
                         .font(.caption)
@@ -3898,6 +3984,51 @@ private struct HeldView: View {
     static let words = "Queued until this turn ends"
 
     var body: some View {
+        if let agents = message.fromAgent {
+            agentsCard(agents)
+        } else {
+            yours
+        }
+    }
+
+    /// Another session's shows as it will once it goes in (the core's `AgentHeld`), saying it's
+    /// queued where it would say when, with Send now and Remove but no Edit: what it says is its
+    /// agent's, not yours to rewrite (the Mac's SessionThread.tsx `heldFromAgent`).
+    private func agentsCard(_ agents: AgentHeld) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            MessageCard(text: agents.said, at: message.at, card: agents.card, side: AnyView(queued))
+            if let why {
+                Text(why)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Queued, and what can be done to it from here, in place of when on its card's head.
+    private var queued: some View {
+        HStack(spacing: 2) {
+            Text("Queued")
+                .accessibilityHint(Self.words)
+            Group {
+                if let sendNow {
+                    Button("Send now", systemImage: "bolt", action: sendNow)
+                        .accessibilityHint("Into the turn it's taking, rather than once the turn ends")
+                }
+                if let remove {
+                    Button("Remove", systemImage: "trash", action: remove)
+                        .accessibilityHint("So it's never sent")
+                }
+            }
+            .labelStyle(.iconOnly)
+            .frame(minWidth: 28, minHeight: 28)
+            .contentShape(.rect)
+            .disabled(busy)
+        }
+    }
+
+    private var yours: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack {
                 Spacer(minLength: 40)

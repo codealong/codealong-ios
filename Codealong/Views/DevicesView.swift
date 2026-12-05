@@ -8,6 +8,9 @@ struct DevicesView: View {
     @State private var code = ""
     @AppStorage(Sounds.needsYouKey) private var needsYouSound = true
     @AppStorage(Sounds.yourTurnKey) private var yourTurnSound = true
+    /// A Mac (its short id) whose accounts it opens to, for a check of them (`OPEN=macs:<short>`).
+    var opening: String?
+    @State private var opened: String?
 
     var body: some View {
         NavigationStack {
@@ -15,7 +18,7 @@ struct DevicesView: View {
                 if !store.devices.isEmpty {
                     Section("Macs") {
                         ForEach(store.devices, id: \.key) { device in
-                            DeviceRowView(device: device)
+                            macRow(device)
                                 .swipeActions {
                                     Button("Unlink", role: .destructive) { store.unlink(device) }
                                 }
@@ -68,6 +71,12 @@ struct DevicesView: View {
             }
             .navigationTitle("Macs")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(item: $opened) { short in
+                if let device = store.devices.first(where: { $0.short == short }) {
+                    MacAccountsView(device: device)
+                }
+            }
+            .task { opened = opening }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     ImproveButton()
@@ -75,6 +84,22 @@ struct DevicesView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+        }
+    }
+}
+
+extension DevicesView {
+    /// A Mac, with its accounts, and signing one in there, a tap away where its feed lists some.
+    @ViewBuilder
+    func macRow(_ device: DeviceRow) -> some View {
+        if device.accounts.isEmpty {
+            DeviceRowView(device: device)
+        } else {
+            NavigationLink {
+                MacAccountsView(device: device)
+            } label: {
+                DeviceRowView(device: device)
             }
         }
     }
@@ -114,6 +139,9 @@ private struct DeviceRowView: View {
         // How busy it is, as its card in the Mac's Settings › Devices says it.
         if let load = device.load { parts.append(load.word.lowercased()) }
         if !device.linkedBack { parts.append("it forgot this phone") }
+        // Accounts that want signing in there, which its accounts' page signs in.
+        let out = device.accounts.filter(\.signedOut).count
+        if out > 0 { parts.append(out == 1 ? "1 account not signed in" : "\(out) accounts not signed in") }
         return parts.joined(separator: " · ")
     }
 }

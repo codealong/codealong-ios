@@ -312,13 +312,16 @@ fn keeps_watch(r: &SessionRow) -> bool {
 /// no project, and keeps watch for as long as it's on. Never among the rest, the pinned or the
 /// ones hearing a meeting. The sessions bots keep going lead them, as the Mac's Sessions has them
 /// first under Bots (bots.ts `botsIn`, `botRows`): under a project, those in it; under all, every
-/// one; by the bot's name.
+/// one; by the bot's name. An orchestrator is a bot on Macs since 2026-12-04, whose session lives
+/// among Codealong's chats: listed once, with the bots where they list it, else with the
+/// orchestrators for the project it keeps watch over (orchestrators.ts `leadRows`).
 pub(crate) fn orchestrator_sessions(rows: &[SessionRow], project: &str) -> Vec<SessionRow> {
     let mut bots: Vec<SessionRow> = rows.iter().filter(|r| bots_now(r) && (project.is_empty() || r.project.eq_ignore_ascii_case(project))).cloned().collect();
     let name = |r: &SessionRow| r.bot.as_ref().map(|b| b.name.to_lowercase());
     bots.sort_by(|a, b| name(a).cmp(&name(b)).then_with(|| a.device_name.cmp(&b.device_name)).then_with(|| a.key.cmp(&b.key)));
     let scope = |r: &SessionRow| r.orchestrator.as_ref().map(|o| o.project.clone().unwrap_or_default());
-    let mut out: Vec<SessionRow> = rows.iter().filter(|r| !r.archived && !bots_now(r) && scope(r).is_some_and(|p| project.is_empty() || p.eq_ignore_ascii_case(project))).cloned().collect();
+    let listed = |r: &SessionRow| bots.iter().any(|b| b.key == r.key);
+    let mut out: Vec<SessionRow> = rows.iter().filter(|r| !r.archived && !listed(r) && scope(r).is_some_and(|p| project.is_empty() || p.eq_ignore_ascii_case(project))).cloned().collect();
     let by = |r: &SessionRow| scope(r).map(|p| p.to_lowercase());
     out.sort_by(|a, b| by(a).cmp(&by(b)).then_with(|| a.device_name.cmp(&b.device_name)).then_with(|| a.key.cmp(&b.key)));
     bots.extend(out);
@@ -749,6 +752,23 @@ mod tests {
         let b = rows[1].bot.as_ref().unwrap();
         assert_eq!((b.handle.as_str(), b.session.as_str()), ("bot:security", "session 2, taken over from"));
         assert_eq!(rows[5].bot.as_ref().unwrap().session, "session 3");
+    }
+
+    /// An orchestrator that's a bot (Macs since 2026-12-04) keeps its session among Codealong's
+    /// chats: under all, it's with the bots, once; under the project it keeps watch over, it's
+    /// still there, as an orchestrator.
+    #[test]
+    fn an_orchestrator_thats_a_bot_leads_where_it_keeps_watch_once() {
+        let mut nw = in_worktree("nw", crate::ELSEWHERE, "chats", Status::Idle, NOW - HOUR);
+        nw.orchestrator = Some(crate::OrchestratorOf { project: Some("Northwind".into()), words: String::new(), header: String::new() });
+        nw.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "b-nw".into(), slug: "northwind-orchestrator".into(), name: "Northwind orchestrator".into(), emoji: None, n: 1, current: true, paused: false }));
+        let mut triage = in_worktree("triage", "Northwind", "app-1", Status::Idle, NOW - HOUR);
+        triage.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "b-t".into(), slug: "triage".into(), name: "Triage".into(), emoji: None, n: 1, current: true, paused: false }));
+        let rows = [triage, nw];
+        let keys = |rows: Vec<SessionRow>| rows.into_iter().map(|r| r.key).collect::<Vec<_>>();
+        assert_eq!(keys(orchestrator_sessions(&rows, "")), vec!["nw", "triage"]);
+        assert_eq!(keys(orchestrator_sessions(&rows, "northwind")), vec!["triage", "nw"]);
+        assert_eq!(keys(orchestrator_sessions(&rows, crate::ELSEWHERE)), vec!["nw"]);
     }
 
     #[test]

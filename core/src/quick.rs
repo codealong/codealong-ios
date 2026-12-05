@@ -182,12 +182,13 @@ pub enum PrAgentWork {
 /// Mac's PRs view counts one (PrsView.tsx `prSessionsNow`, `prAgentWork`): listed in the PR's own
 /// worktree rather than visiting it from another (one agent that made many worktrees would
 /// otherwise put all of their PRs at work), not archived, and working, or set aside until its side
-/// conversation answers, which is listed with what's working. Not a session of Codealong's own
+/// conversation answers, or its reply waiting a moment to be read, which are listed with what's
+/// working (lanes.ts `listedStatus`). Not a session of Codealong's own
 /// review of it while it works for that review: Agent reviewing is that one's. One you're talking
 /// to works for you.
 fn works_on_pr(s: &codealong_peer::model::Session) -> bool {
     use codealong_peer::model::Status as S;
-    let working = s.status == S::Working || (s.aside.is_some() && s.status == S::Needs);
+    let working = s.status == S::Working || (s.aside.is_some() && s.status == S::Needs) || (s.reading.is_some() && s.status == S::Unread);
     let reviewing = s.helper.as_ref().is_some_and(|h| h.pr.is_some()) && s.helps_an_agent();
     s.visitor.is_none() && !s.archived && working && !reviewing
 }
@@ -1483,6 +1484,7 @@ pub(crate) mod tests {
             limit: None,
             api_error: None,
             signed_out: None,
+            sign_in: None,
             quiet: false,
             unattended: false,
             headless: false,
@@ -1497,6 +1499,7 @@ pub(crate) mod tests {
             side_answer: None,
             waits_on: None,
             aside: false,
+            reading: false,
             finished: None,
             waits_finished: false,
             listening: false,
@@ -1507,6 +1510,7 @@ pub(crate) mod tests {
             input_asked: None,
             helper_waits: None,
             orchestrator: None,
+            kept_by_orchestrator: false,
             bot: None,
             held_stamp: None,
             browser_tabs: vec![],

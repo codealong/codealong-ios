@@ -136,7 +136,7 @@ mod tests {
     use super::*;
 
     fn held(id: &str, text: &str) -> HeldMessage {
-        HeldMessage { id: id.into(), at: 1, text: text.into(), words: Some(text.into()) }
+        HeldMessage { id: id.into(), at: 1, text: text.into(), words: Some(text.into()), from_agent: None }
     }
 
     #[test]

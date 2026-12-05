@@ -29,6 +29,7 @@ mod quick;
 mod returned;
 mod review;
 mod run;
+mod signin;
 mod snooze;
 mod sounds;
 mod turns;
@@ -37,6 +38,7 @@ pub use lists::*;
 pub use md::*;
 pub use quick::*;
 pub use run::{bang_command, CodeRun};
+pub use signin::{MacAccount, SignInRun, SignInStep};
 pub use snooze::{snooze_ends, AutoSnooze, SnoozeClock, SnoozeWake};
 pub use sounds::Sound;
 pub use turns::*;
@@ -124,6 +126,11 @@ pub struct DeviceRow {
     /// How busy it is, while it's connected (`machine_load`). None from Macs before 2026-11-17,
     /// and from one that measured nothing.
     pub load: Option<MachineLoad>,
+    /// Its accounts, and how each stands there, as its usage says (`signin::accounts_of`).
+    pub accounts: Vec<MacAccount>,
+    /// Why its accounts can't be signed in from here now, where they can't (`signin`): away,
+    /// remote control off, or a Codealong from before it could.
+    pub sign_in_blocked: Option<String>,
 }
 
 /// How busy a Mac is, as it reads itself every half a minute (the main repo's load.rs), for
@@ -376,9 +383,12 @@ pub struct SessionRow {
     pub api_error: Option<ApiErrorNote>,
     /// Its last turn ended because its account's sign-in was turned down (expired, revoked or
     /// signed out) and nothing has been said since: what that comes to, in its harness's words,
-    /// and who carries it on (`signed_out_words`). A sign-in is its Mac's. None from Macs before
-    /// 2026-11-17, which show such a turn as finished.
+    /// and who carries it on (`signed_out_words`). None from Macs before 2026-11-17, which show
+    /// such a turn as finished.
     pub signed_out: Option<String>,
+    /// Its account, to sign in on its Mac from here beside that (`signin`), where it wants
+    /// signing in there and its Mac can do that for the phone now.
+    pub sign_in: Option<MacAccount>,
     /// Quiet, from its Mac: a turn it ends doesn't wait on you, and it comes to you only when it
     /// needs you (its Mac has already left its turns out of Your turn).
     pub quiet: bool,
@@ -431,6 +441,11 @@ pub struct SessionRow {
     /// still needs you, but is listed with what's working, out of what waits on you, until the
     /// side conversation is done. False from Macs before 2026-11-10, which show it as needing you.
     pub aside: bool,
+    /// Its turn just ended on a reply its Mac waits a moment for Jev to read (`Session::reading`,
+    /// lanes.ts `readingReply`): Your turn still, but listed with what's working, out of what
+    /// waits on you, so it goes straight to where the read puts it rather than to Your turn and
+    /// then Needs you. A few seconds at most. False from Macs before 2026-12-04.
+    pub reading: bool,
     /// That its work is done with nothing left for you, and why, while its turn is over
     /// (`Session::finished`, insights.ts `finishedLabel`). None from Macs before 2026-11-10.
     pub finished: Option<FinishedWords>,
@@ -466,6 +481,11 @@ pub struct SessionRow {
     /// lists of what it keeps watch over rather than going among them (lists.rs
     /// `orchestrator_sessions`). None for every other session, and from Macs before 2026-11-16.
     pub orchestrator: Option<OrchestratorOf>,
+    /// An orchestrator keeps it going itself (orchestrators.ts `keptByOrchestrator`): one from
+    /// before orchestrators woke a bot, on a Mac before 2026-12-04, which isn't archived, as its
+    /// next look would only start another. An orchestrator's bot's session is archived as any
+    /// bot's is.
+    pub kept_by_orchestrator: bool,
     /// The bot whose session it is, now or before (`Session::bot`): an agent its Mac keeps going
     /// under a name of its own, one session at a time, whose session now leads the lists with the
     /// orchestrators' (lists.rs `orchestrator_sessions`), as the Mac's Sessions has it under Bots.
@@ -918,8 +938,9 @@ pub enum Mark {
 }
 
 /// What a session's status mark draws (`Mark`). A snoozed one waits apart, unmarked, as on the
-/// Mac's list, and one set aside is drawn as it's listed: waiting, with what's working.
-fn mark_of(s: &Session, status: Status, snoozed: bool, aside: bool) -> Mark {
+/// Mac's list, and one set aside is drawn as it's listed: waiting, with what's working. One whose
+/// reply its Mac waits to have read (`reading`) is drawn working, as it's listed (glyphs.tsx).
+fn mark_of(s: &Session, status: Status, snoozed: bool, aside: bool, reading: bool) -> Mark {
     let hears = s.listening && !matches!(status, Status::Needs | Status::Error);
     let archived = s.archived && matches!(status, Status::Idle | Status::Stopped | Status::Unread);
     match status {
@@ -928,6 +949,7 @@ fn mark_of(s: &Session, status: Status, snoozed: bool, aside: bool) -> Mark {
         _ if snoozed => Mark::Quiet,
         _ if s.stalled_since.is_some() => Mark::Stuck,
         _ if aside || s.waits_in_background() => Mark::Waiting,
+        _ if reading => Mark::Working,
         Status::Needs => Mark::Needs,
         Status::Error => Mark::Error,
         Status::Working => Mark::Working,
@@ -1452,8 +1474,34 @@ pub struct HeldMessage {
     /// What it says, each image in it as `[Image #n]`.
     pub text: String,
     /// Its words to write again (Edit), where they can be had: none where what its harness lists
-    /// only names part of it, a long paste or an image, which would be lost as it came out.
+    /// only names part of it, a long paste or an image, which would be lost as it came out, and
+    /// none for another session's, whose words are its agent's, not yours to rewrite.
     pub words: Option<String>,
+    /// Another session's message (`codealong session send`), as the conversation shows it once
+    /// it goes in: its card on one line (`Card`), saying it's queued where it would say when, and
+    /// what its agent wrote, without the byline written for the agent that gets it (`said`). None
+    /// for anything else, and from Macs before 2026-12-04, which list it as written.
+    pub from_agent: Option<AgentHeld>,
+}
+
+/// Another session's message a session's harness holds (`HeldMessage::from_agent`), as the Mac's
+/// thread shows one (SessionThread.tsx `heldFromAgent`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct AgentHeld {
+    pub card: Card,
+    /// What its agent wrote, whole, for the card opened.
+    pub said: String,
+}
+
+impl HeldMessage {
+    /// A message `m` its harness holds, `named` naming the sessions this phone lists on its Mac.
+    fn of(m: &codealong_peer::model::QueuedMessage, named: Named) -> HeldMessage {
+        let from_agent = m.said.as_ref().map(|said| AgentHeld {
+            card: Card::peer(said, Sender { from: m.from.as_deref(), from_key: m.from_key.as_deref(), from_side: m.from_side.as_deref() }, m.at, m.fyi, named),
+            said: said.clone(),
+        });
+        HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text).filter(|_| from_agent.is_none()), from_agent }
+    }
 }
 
 /// A held message's words as its harness lists it, unless that only names part of it (the Mac's
@@ -1844,6 +1892,8 @@ impl Core {
                     loading: d.loading,
                     sessions: all.iter().filter(|s| s.device == d.key && in_inbox(s, now) && !s.unattended).count() as u32,
                     load: machine_load(replica.device.load.as_ref(), fed_since_connected(d)),
+                    accounts: signin::accounts_of(replica),
+                    sign_in_blocked: signin::sign_in_blocked(d),
                 });
             }
             let mut sessions: Vec<SessionRow> = all.into_iter().filter(|s| in_inbox(s, now)).collect();
@@ -2127,6 +2177,11 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
         // of moves.
         let said = builds_since(&replica.device.app, MOVED_TO_SINCE) && replica.reads >= MOVED_TO_READS;
         let moved = moved_targets(&by_key, said);
+        // The sessions a held message from another names, as its card links them: this Mac's.
+        let named = |key: &str| by_key.get(key).map(|s| s.title.clone());
+        // Its accounts, and whether one can be signed in there from here now (`signin`).
+        let accounts = signin::accounts_of(replica);
+        let signs_in_here = signin::sign_in_blocked(d).is_none();
         let mut account_limits = limits::Board::new(&replica.lanes, &replica.usage, now);
         let mut seen = std::collections::HashSet::new();
         // A session shows under every lane it worked in; its own lane lists it without a
@@ -2149,9 +2204,12 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
             let snoozed_now = s.snoozed_until.is_some_and(|t| t > now);
             let snoozed_until = s.snoozed_until.filter(|_| snoozed_now && status != Status::Working);
             let aside = s.aside.is_some() && status == Status::Needs;
+            let reading = s.reading.is_some() && status == Status::Unread;
+            // Signed out, its account is signed in from beside that, where its Mac can for the phone.
+            let sign_in = s.signed_out.as_ref().filter(|_| status != Status::Working && signs_in_here).and_then(|_| accounts.iter().find(|a| a.name == s.account && a.signs_in)).cloned();
             // Listed with what's working (lanes.ts `listedStatus`), its time is how long it has
             // worked on what you last asked, which its detail no longer leads with.
-            let working_since = s.status_since.map(|t| t.max(s.last_prompt_at)).filter(|_| status == Status::Working || aside);
+            let working_since = s.status_since.map(|t| t.max(s.last_prompt_at)).filter(|_| status == Status::Working || aside || reading);
             let (place, place_across) = place_words(lane, project.as_deref().unwrap_or(&lane.project));
             let talk = peer_talk(&s.peers, &d.short, |k| by_key.get(k).map(|f| f.title.clone()));
             // The end of any chain of moves, as the row's chip has it, so both go to one copy.
@@ -2184,7 +2242,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 since: working_since.or(s.status_since).unwrap_or(s.last_activity),
                 at_work: working_since.is_some(),
                 hosted: s.hosted,
-                section: section(status, snoozed_until, aside),
+                section: section(status, snoozed_until, aside || reading),
                 snoozed_until,
                 snoozed_for_room: s.snoozed_for_room && snoozed_until.is_some(),
                 snoozed: snoozed_now,
@@ -2207,9 +2265,9 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 effort: s.effort.clone(),
                 mode: s.mode.as_ref().map(ModeChoice::from),
                 modes: s.modes.iter().map(ModeChoice::from).collect(),
-                queued: s.queued.iter().map(|m| HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text) }).collect(),
+                queued: s.queued.iter().map(|m| HeldMessage::of(m, &named)).collect(),
                 unqueues: s.steerable || s.hosted,
-                returned: s.returned_queued.iter().map(|m| HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text) }).collect(),
+                returned: s.returned_queued.iter().map(|m| HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text), from_agent: None }).collect(),
                 queued_at: s.queued_at,
                 flagged: s.flagged,
                 cut_off: s.cut_off.filter(|_| status != Status::Working).map(|_| CUT_OFF.to_string()),
@@ -2235,7 +2293,8 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 switches_stopped: s.hosted && builds_since(&d.app, SWITCHES_STOPPED_SINCE),
                 limit: limit_note(s, status, matches!(s.harness, Harness::Claude) || builds_since(&d.app, MOVES_ANY_SINCE), now),
                 api_error: api_error_note(s, status),
-                signed_out: signed_out_words(s, status),
+                signed_out: signed_out_words(s, status, sign_in.is_some()),
+                sign_in,
                 quiet: s.quiet,
                 unattended: s.unattended(),
                 headless: s.headless,
@@ -2250,17 +2309,19 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 side_answer: s.side_answer.as_ref().map(|a| SideAnswer { id: a.id.clone(), open: a.open, at: a.at }),
                 waits_on: waits_on(s),
                 aside,
+                reading,
                 finished: finished_words(s, status),
                 waits_finished: s.waits_finished(),
                 listening: s.listening,
                 at_a_prompt: s.waits_at_a_prompt(),
-                mark: mark_of(s, status, snoozed_until.is_some(), aside),
+                mark: mark_of(s, status, snoozed_until.is_some(), aside, reading),
                 // Snoozed, working or not, as its Mac has it.
                 suggested_snooze: suggested_snooze(s, status == Status::Working, s.snoozed_until.is_some_and(|t| t > now), now, builds_since(&d.app, ROOM_SNOOZE_SINCE)),
                 background: background_commands(s),
                 input_asked: input_note(s),
                 helper_waits: start_note(s),
                 orchestrator: s.orchestrator.as_ref().map(|o| orchestrator_of(o, |p| projects.orchestrated(&replica.lanes, p))),
+                kept_by_orchestrator: s.orchestrator.is_some() && s.bot.is_none(),
                 bot: s.bot.as_ref().map(BotOf::from),
                 held_stamp: s.held_stamp.clone(),
                 browser_tabs: s.browser_tabs.iter().map(BrowserTab::from).collect(),
@@ -2427,9 +2488,9 @@ fn api_error_note(s: &Session, status: Status) -> Option<ApiErrorNote> {
 /// What a turn its account's sign-in was turned down for comes to, while it isn't working, as the
 /// Mac's session header says it of a session on another Mac (lanes.ts `endedSignedOut`,
 /// `signedOutWords`): in its harness's words, and that Codealong carries it on once the account is
-/// signed in again where its Mac will, else that it signs in on its Mac. The phone signs nothing
-/// in, so there's no button.
-fn signed_out_words(s: &Session, status: Status) -> Option<String> {
+/// signed in again where its Mac will, else that it signs in on its Mac, or, `offered` a Sign in…
+/// beside it (`SessionRow::sign_in`), that it's sent something once it is.
+fn signed_out_words(s: &Session, status: Status, offered: bool) -> Option<String> {
     let out = s.signed_out.as_ref().filter(|_| status != Status::Working)?;
     let said = out.said.trim().trim_end_matches(|c: char| c.is_whitespace() || c == '.');
     let what = if said.is_empty() {
@@ -2439,6 +2500,8 @@ fn signed_out_words(s: &Session, status: Status) -> Option<String> {
     };
     let then = if out.continues {
         " Codealong tells it to carry on once the account is signed in again, which often comes right by itself in a minute or two."
+    } else if offered {
+        " Once you\u{2019}ve signed in, send it something to go on."
     } else {
         " Sign in to it on the Mac it runs on, then send it something to go on."
     };
@@ -2598,13 +2661,14 @@ fn slugs(lane: &Lane) -> Vec<String> {
 }
 
 /// The inbox section a session goes in: a snoozed one waits apart unless it's running, as on the
-/// Mac (SessionsView.tsx `snoozedApart`), and one set aside for its side conversation is listed
-/// with what's working until that's done (lanes.ts `listedStatus`).
-fn section(status: Status, snoozed_until: Option<i64>, aside: bool) -> InboxSection {
+/// Mac (SessionsView.tsx `snoozedApart`), and one set aside for its side conversation, or whose
+/// reply its Mac waits to have read, is listed with what's working until that's done (lanes.ts
+/// `listedStatus`): `held` says it's either (`SessionRow::aside`, `SessionRow::reading`).
+fn section(status: Status, snoozed_until: Option<i64>, held: bool) -> InboxSection {
     match (status, snoozed_until) {
         (Status::Working, _) => InboxSection::Working,
         (_, Some(_)) => InboxSection::Snoozed,
-        (Status::Needs, None) if aside => InboxSection::Working,
+        (Status::Needs | Status::Unread, None) if held => InboxSection::Working,
         (Status::Needs | Status::Error, None) => InboxSection::NeedsYou,
         (Status::Unread, None) => InboxSection::YourTurn,
         (Status::Idle | Status::Stopped, None) => InboxSection::Recent,
@@ -2698,17 +2762,31 @@ pub struct Item {
 /// (MessageCard.tsx): a quiet card whose head is one line, an icon, `title` and when, and under
 /// it the message. Codealong's own with the line its Mac wrote for it (`api::Item::glance`) is
 /// its head alone until it's opened, the message being written for the agent; one from a Mac
-/// before that line, and another session's, show the message's first lines under the head, a
-/// long one cut until it's opened.
+/// before that line shows the message's first lines under the head, a long one cut until it's
+/// opened. Another session's is one line (asked 2026-12-04): who it's from, FYI where it was sent
+/// as one, and as much of the message as fits (`line`), until it's opened to the whole.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct Card {
     pub icon: CardIcon,
     /// What it is and who it's from, as one line of inline Markdown, with what it names as links:
     /// the PR (its page on GitHub), and each session it names and the one it's from
-    /// (`codealong://session/<key>`, the key as the session's Mac writes it).
+    /// (`codealong://session/<key>`, the key as the session's Mac writes it). Another session's
+    /// is its sender's name alone.
     pub title: String,
     /// It shows its head alone until it's opened, not the message's first lines under it.
     pub head_only: bool,
+    /// Another session's message on a line, after its sender, as it reads laid out (md.rs
+    /// `one_line`): what its head shows of it until it's opened. None for Codealong's.
+    pub line: Option<String>,
+    /// `line` is the message as written, so it opens only where the head's width cuts the line,
+    /// or it has a link (`links`).
+    pub whole: bool,
+    /// The message has a link (a page, a session), which works only in the message itself: it
+    /// opens to it, however short its line.
+    pub links: bool,
+    /// Its sender sent it as an FYI (`codealong session send --fyi`): it waits on no answer.
+    /// False from Macs before 2026-12-04.
+    pub fyi: bool,
 }
 
 /// What a card's icon shows: what Codealong's message is about, or that another session sent it.
@@ -2742,13 +2820,27 @@ impl Card {
             // A line that says nothing (a Mac's build that wrote it otherwise, for a while) is
             // none: the card shows the message's first lines.
             "codealong" => Some(match i.glance.as_ref().filter(|g| g.pr.is_some() || !g.parts.is_empty()) {
-                Some(g) => Card { icon: CardIcon::of(g.about), title: glance_title(g, named), head_only: true },
-                None => Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false },
+                Some(g) => Card { icon: CardIcon::of(g.about), title: glance_title(g, named), head_only: true, line: None, whole: false, links: false, fyi: false },
+                None => Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, line: None, whole: false, links: false, fyi: false },
             }),
-            "peer" => Some(Card { icon: CardIcon::Peer, title: peer_title(i, at, named), head_only: false }),
+            "peer" => Some(Card::peer(&i.text, Sender { from: i.from.as_deref(), from_key: i.from_key.as_deref(), from_side: i.from_side.as_deref() }, at, i.fyi, named)),
             _ => None,
         }
     }
+
+    /// Another session's message, `text`, on one line (the Mac's MessageCard.tsx `PeerCard`).
+    fn peer(text: &str, from: Sender, at: i64, fyi: bool, named: Named) -> Card {
+        let (line, links) = md::one_line(text);
+        Card { icon: CardIcon::Peer, title: peer_title(from, at, named), head_only: true, whole: line == text.trim(), line: Some(line), links, fyi }
+    }
+}
+
+/// Who another session's message says it's from (`api::Item::from`, `from_key`, `from_side`).
+#[derive(Clone, Copy)]
+struct Sender<'a> {
+    from: Option<&'a str>,
+    from_key: Option<&'a str>,
+    from_side: Option<&'a str>,
 }
 
 impl CardIcon {
@@ -2853,23 +2945,23 @@ fn place_pr(line: &str) -> (String, String) {
 }
 
 /// Who another session's message is from, as its card's head reads (the Mac's MessageCard.tsx
-/// `PeerLabel`): the sender a link to its session where the message said which one sent it and
-/// this phone lists it; or, for one from this session's side conversation, a link to that side
-/// conversation (`md::side_link`), by its id where the message gave one (Macs since 2026-11-20),
-/// else by when it came (`at`), which the side sheet goes by (`side_for_message`).
-fn peer_title(i: &api::Item, at: i64, named: Named) -> String {
-    if i.from_key.is_none() && (i.from_side.is_some() || i.from.as_deref() == Some(SIDE_SENDER)) {
-        let name = i.from.as_deref().map_or_else(|| SIDE_SENDER.to_string(), |f| format!("“{}”", md::escaped(f)));
-        let link = match i.from_side.as_deref() {
+/// `PeerLabel`), by the name it goes by: a link to its session where the message said which one
+/// sent it and this phone lists it; or, for one from this session's side conversation, a link to
+/// that side conversation (`md::side_link`), by its id where the message gave one (Macs since
+/// 2026-11-20), else by when it came (`at`), which the side sheet goes by (`side_for_message`).
+fn peer_title(i: Sender, at: i64, named: Named) -> String {
+    if i.from_key.is_none() && (i.from_side.is_some() || i.from == Some(SIDE_SENDER)) {
+        let name = md::escaped(i.from.filter(|f| !f.is_empty()).unwrap_or(SIDE_SENDER));
+        let link = match i.from_side {
             Some(id) => md::side_link_to(id),
             None => md::side_link_at(at),
         };
-        return format!("From [{name}]({link})");
+        return format!("[{name}]({link})");
     }
-    let name = i.from.as_deref().map_or_else(|| "another session".to_string(), |f| format!("“{}”", md::escaped(f)));
-    match i.from_key.as_deref().filter(|key| named(key).is_some()) {
-        Some(key) => format!("From [{name}]({})", session_link(key)),
-        None => format!("From {name}"),
+    let name = md::escaped(i.from.filter(|f| !f.is_empty()).unwrap_or("Another session"));
+    match i.from_key.filter(|key| named(key).is_some()) {
+        Some(key) => format!("[{name}]({})", session_link(key)),
+        None => name,
     }
 }
 
@@ -4360,7 +4452,7 @@ mod tests {
     }
 
     fn item(kind: &str, cursor: u64, id: Option<&str>, output: Option<&str>) -> api::Item {
-        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, glance: None, id: id.map(String::from), input: None, output: output.map(String::from), failed: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, cursor, n: 0 }
+        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, output: output.map(String::from), failed: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, cursor, n: 0 }
     }
 
     #[test]
@@ -4458,31 +4550,40 @@ mod tests {
         assert_eq!(shown(api::Item { glance: Some(helper), ..item("codealong", 1, None, None) }).unwrap().icon, CardIcon::Helper);
         // One from a Mac before the line is Codealong's by its first lines, as is one whose line
         // says nothing.
-        let first_lines = Some(Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false });
+        let first_lines = Some(Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, line: None, whole: false, links: false, fyi: false });
         assert_eq!(shown(item("codealong", 1, None, None)), first_lines);
         let empty: Glance = serde_json::from_value(serde_json::json!({ "about": "helper", "line": "ended its turn" })).unwrap();
         assert_eq!(shown(api::Item { glance: Some(empty), ..item("codealong", 1, None, None) }), first_lines);
-        // Another session's names its sender, as a link where the message said which session.
+        // Another session's names its sender, as a link where the message said which session,
+        // then the message on its line.
         let from = |from: Option<&str>, key: Option<&str>| shown(api::Item { from: from.map(String::from), from_key: key.map(String::from), ..item("peer", 1, None, None) }).unwrap();
-        assert_eq!(from(Some("Review the parser"), Some("@4f2a:claude:work:k2")), Card { icon: CardIcon::Peer, title: "From [“Review the parser”](codealong://session/@4f2a:claude:work:k2)".into(), head_only: false });
-        assert_eq!(from(Some("Review the parser"), None).title, "From “Review the parser”");
-        assert_eq!(from(None, Some("claude:work:k2")).title, "From [another session](codealong://session/claude:work:k2)");
-        assert_eq!(from(None, None).title, "From another session");
-        assert_eq!(from(Some("Gone"), Some("claude:work:gone")).title, "From “Gone”");
+        assert_eq!(from(Some("Review the parser"), Some("@4f2a:claude:work:k2")), Card { icon: CardIcon::Peer, title: "[Review the parser](codealong://session/@4f2a:claude:work:k2)".into(), head_only: true, line: Some("peer 1".into()), whole: true, links: false, fyi: false });
+        assert_eq!(from(Some("Review the parser"), None).title, "Review the parser");
+        assert_eq!(from(None, Some("claude:work:k2")).title, "[Another session](codealong://session/claude:work:k2)");
+        assert_eq!(from(None, None).title, "Another session");
+        assert_eq!(from(Some("Gone"), Some("claude:work:gone")).title, "Gone");
+        assert_eq!(from(Some("Fix *it*"), None).title, "Fix \\*it\\*");
+        // Sent as an FYI, it says so; written with marks or links, it opens to them.
+        let said = |text: &str, fyi: bool| shown(api::Item { text: text.into(), fyi, ..item("peer", 1, None, None) }).unwrap();
+        assert!(said("Done.", true).fyi);
+        let marked = said("Use the **staging** region.", false);
+        assert_eq!((marked.line.as_deref(), marked.whole, marked.links), (Some("Use the staging region."), false, false));
+        let linked = said("PR is up: https://example.com/acme/web/pull/12", false);
+        assert!(linked.links);
         // The session's side conversation's links to it: by its id where the message gave one,
         // else by when it came; one from another session that says the same is that session's.
         let side = |from: Option<&str>, side: Option<&str>, at: i64| shown(api::Item { at, from: from.map(String::from), from_side: side.map(String::from), ..item("peer", 1, None, None) }).unwrap().title;
-        assert_eq!(side(Some("Side conversation"), Some("s-7f3a"), 5), "From [“Side conversation”](codealong://side/s-7f3a)");
-        assert_eq!(side(None, Some("s-7f3a"), 5), "From [Side conversation](codealong://side/s-7f3a)");
-        assert_eq!(side(Some("Side conversation"), None, 1_700_000), "From [“Side conversation”](codealong://side/?at=1700000)");
-        assert_eq!(side(Some("Side conversation"), None, 0), "From [“Side conversation”](codealong://side/?at=0)");
+        assert_eq!(side(Some("Side conversation"), Some("s-7f3a"), 5), "[Side conversation](codealong://side/s-7f3a)");
+        assert_eq!(side(None, Some("s-7f3a"), 5), "[Side conversation](codealong://side/s-7f3a)");
+        assert_eq!(side(Some("Side conversation"), None, 1_700_000), "[Side conversation](codealong://side/?at=1700000)");
+        assert_eq!(side(Some("Side conversation"), None, 0), "[Side conversation](codealong://side/?at=0)");
         // One that doesn't say when goes by the item before it.
         let mut t = Thread::default();
         let said = api::Item { at: 1_650_000, ..item("agent", 1, None, None) };
         let undated = api::Item { at: 0, from: Some("Side conversation".into()), ..item("peer", 2, None, None) };
         t.take(api::Page { items: vec![said, undated], before: None, after: 10 }, false);
-        assert_eq!(t.shown(&listed).pop().unwrap().card.unwrap().title, "From [“Side conversation”](codealong://side/?at=1650000)");
-        assert_eq!(shown(api::Item { from: Some("Side conversation".into()), from_key: Some("claude:work:k2".into()), ..item("peer", 1, None, None) }).unwrap().title, "From [“Side conversation”](codealong://session/claude:work:k2)");
+        assert_eq!(t.shown(&listed).pop().unwrap().card.unwrap().title, "[Side conversation](codealong://side/?at=1650000)");
+        assert_eq!(shown(api::Item { from: Some("Side conversation".into()), from_key: Some("claude:work:k2".into()), ..item("peer", 1, None, None) }).unwrap().title, "[Side conversation](codealong://session/claude:work:k2)");
         // One the session took back is still its card, which shows it whole, saying so.
         assert_eq!(shown(api::Item { withdrawn: true, ..item("peer", 1, None, None) }).map(|c| c.icon), Some(CardIcon::Peer));
         // What else the conversation has isn't a card.
@@ -6267,6 +6368,7 @@ mod order_tests {
             limit: None,
             api_error: None,
             signed_out: None,
+            sign_in: None,
             quiet: false,
             unattended: false,
             headless: false,
@@ -6284,10 +6386,12 @@ mod order_tests {
             input_asked: None,
             helper_waits: None,
             orchestrator: None,
+            kept_by_orchestrator: false,
             bot: None,
             held_stamp: None,
             browser_tabs: vec![],
             aside: false,
+            reading: false,
             finished: None,
             waits_finished: false,
             listening: false,
@@ -6536,11 +6640,11 @@ mod order_tests {
         };
         // Drawn waiting, as on what its turn left running: no turn runs, so nothing to stop, and a
         // prompt starts one.
-        assert_eq!(mark_of(&yours, Status::Working, false, false), Mark::Waiting);
+        assert_eq!(mark_of(&yours, Status::Working, false, false, false), Mark::Waiting);
         assert!(!turn_running(&yours));
         // One you allowed for its agent is its turn's.
         let allowed = Session { running: Some(RunningIn { yours: false, ..yours.running.clone().unwrap() }), ..yours.clone() };
-        assert_eq!(mark_of(&allowed, Status::Working, false, false), Mark::Working);
+        assert_eq!(mark_of(&allowed, Status::Working, false, false, false), Mark::Working);
         assert!(turn_running(&allowed));
     }
 
@@ -6690,17 +6794,22 @@ mod order_tests {
         let base = Session::new(Harness::Claude, "claude2", "out");
         let out = |continues: bool, said: &str| Session { signed_out: Some(SignedOut { at: 5, said: said.into(), continues }), ..base.clone() };
         assert_eq!(
-            signed_out_words(&out(true, "OAuth token revoked · Please run /login. "), Status::Unread).as_deref(),
+            signed_out_words(&out(true, "OAuth token revoked · Please run /login. "), Status::Unread, false).as_deref(),
             Some("Its last turn ended because claude2\u{2019}s sign-in was turned down: OAuth token revoked · Please run /login. Codealong tells it to carry on once the account is signed in again, which often comes right by itself in a minute or two.")
         );
         // Where its Mac won't carry it on, it's signed in there, and sent something.
         assert_eq!(
-            signed_out_words(&out(false, " "), Status::Idle).as_deref(),
+            signed_out_words(&out(false, " "), Status::Idle, false).as_deref(),
             Some("Its last turn ended because claude2\u{2019}s sign-in was turned down. Sign in to it on the Mac it runs on, then send it something to go on.")
         );
+        // With Sign in… beside it, the sign-in goes without saying where.
+        assert_eq!(
+            signed_out_words(&out(false, " "), Status::Idle, true).as_deref(),
+            Some("Its last turn ended because claude2\u{2019}s sign-in was turned down. Once you\u{2019}ve signed in, send it something to go on.")
+        );
         // At work again it's past it; without one, there's nothing to say.
-        assert_eq!(signed_out_words(&out(true, "Login expired"), Status::Working), None);
-        assert_eq!(signed_out_words(&base, Status::Unread), None);
+        assert_eq!(signed_out_words(&out(true, "Login expired"), Status::Working, false), None);
+        assert_eq!(signed_out_words(&base, Status::Unread, false), None);
     }
 
     #[test]
@@ -6918,6 +7027,8 @@ mod order_tests {
             Session { aside: Some(5), excerpt: Some("Bash · `make`".into()), ..s("aside", PeerStatus::Needs) },
             // Set aside once, but its side conversation's done and it's Your turn: as it is.
             Session { aside: Some(5), ..s("over", PeerStatus::Unread) },
+            Session { reading: Some(5), ..s("reading", PeerStatus::Unread) },
+            Session { reading: Some(5), ..s("read-needs", PeerStatus::Needs) },
             Session { finished: Some(Finished { sure: true, why: vec!["#12 merged".into(), "todo done".into()] }), ..s("done", PeerStatus::Unread) },
             Session { finished: Some(Finished { sure: false, why: vec!["its reply reads as done".into()] }), ..s("looks", PeerStatus::Idle) },
             // Sent a prompt since: working, and no longer finished.
@@ -6942,6 +7053,14 @@ mod order_tests {
         let over = by("over");
         assert!(!over.aside);
         assert_eq!((over.section, over.mark), (InboxSection::YourTurn, Mark::Unread));
+        // Its reply waits a moment to be read: with what's working, and drawn so.
+        let read = by("reading");
+        assert!(read.reading && !read.aside);
+        assert_eq!((read.status, read.section, read.mark), (Status::Unread, InboxSection::Working, Mark::Working));
+        // Read, it's anything but Your turn: as it is.
+        let read_needs = by("read-needs");
+        assert!(!read_needs.reading);
+        assert_eq!((read_needs.section, read_needs.mark), (InboxSection::NeedsYou, Mark::Needs));
 
         let done = by("done");
         assert!(done.waits_finished);
@@ -7106,7 +7225,7 @@ mod order_tests {
         use codealong_peer::feed::Replica;
         use codealong_peer::model::QueuedMessage;
         let mac = |app: &str| Device { key: app.into(), short: app.into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: app.into(), loading: false, linked_back: true };
-        let held = |id: &str| QueuedMessage { id: id.into(), at: 1, text: format!("Message {id}") };
+        let held = |id: &str| QueuedMessage::new(id, 1, format!("Message {id}"));
         let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
         lane.sessions = vec![
             Session { hosted: true, live: true, status: codealong_peer::model::Status::Working, queued: vec![held("q-1")], ..Session::new(Harness::Codex, "codex", "hosted") },
@@ -7130,6 +7249,61 @@ mod order_tests {
         assert!(row(&old, "cut").cut_off.is_some());
         // A message to one working or stuck mid-turn waits on that turn; to one idle, it starts one.
         assert!(row(&new, "hosted").mid_turn && row(&new, "stuck").mid_turn && !row(&new, "cut").mid_turn);
+        // One of yours is yours to edit; another session's is its card, with nothing to edit.
+        let plain = &row(&new, "hosted").queued[0];
+        assert!(plain.from_agent.is_none() && plain.words.as_deref() == Some("Message q-1"));
+    }
+
+    /// A session whose account's sign-in was turned down is offered Sign in… beside that, where
+    /// its Mac lists the account as wanting it and can sign it in for the phone now.
+    #[test]
+    fn a_signed_out_session_offers_its_accounts_sign_in_where_its_mac_can() {
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::{SignedOut, Usage};
+        let usage = Usage { account: "claude".into(), harness: Harness::Claude, plan: None, meters: Vec::new(), as_of: None, error: None, needs_sign_in: true, loading: false, no_limits: false, preferred: false, rate_limited: false, extra_usable: None, signed_in_as: None };
+        let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![Session { status: PeerStatus::Idle, signed_out: Some(SignedOut { at: 5, said: String::new(), continues: false }), ..Session::new(Harness::Claude, "claude", "out") }];
+        let replica = Replica { lanes: vec![lane], usage: vec![usage], ..Replica::default() };
+        let mac = |app: &str, remote_control: bool| codealong_peer::client::Device { key: "m".into(), short: "m".into(), name: "Studio".into(), online: true, since: None, last_seen: None, remote_control, app: app.into(), loading: false, linked_back: true };
+        let row = |app: &str, remote_control: bool| session_rows(&[(mac(app, remote_control), &replica)], true).pop().unwrap();
+        let here = row("0.42.0", true);
+        assert_eq!(here.sign_in.map(|a| a.name), Some("claude".to_string()));
+        assert!(here.signed_out.unwrap().ends_with("Once you\u{2019}ve signed in, send it something to go on."));
+        // Where it doesn't let the phone act, it's signed in on the Mac itself.
+        let there = row("0.42.0", false);
+        assert!(there.sign_in.is_none());
+        assert!(there.signed_out.unwrap().contains("Sign in to it on the Mac it runs on"));
+    }
+
+    /// Another session's message a session holds shows as its card will once it goes in: the
+    /// sender (a link where this phone lists it on that Mac), FYI, and its words without the byline
+    /// written for the agent that gets it; never offered to edit.
+    #[test]
+    fn another_sessions_held_message_is_its_card() {
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::QueuedMessage;
+        let agents = |from: &str, key: Option<&str>, fyi: bool| QueuedMessage {
+            said: Some("Merged **#12**; rebase onto main.".into()),
+            from: Some(from.into()),
+            from_key: key.map(String::from),
+            fyi,
+            ..QueuedMessage::new("q-1", 5, "Message from session “Fix” (claude:claude:fix):\n\nMerged **#12**; rebase onto main.")
+        };
+        let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![
+            Session { live: true, status: codealong_peer::model::Status::Working, steerable: true, queued: vec![agents("Fix", Some("claude:claude:fix"), true)], ..Session::new(Harness::Claude, "claude", "app") },
+            Session { title: "Fix it".into(), ..Session::new(Harness::Claude, "claude", "fix") },
+            Session { live: true, status: codealong_peer::model::Status::Working, queued: vec![agents("Gone", Some("claude:claude:gone"), false)], ..Session::new(Harness::Claude, "claude", "other") },
+        ];
+        let replica = Replica { lanes: vec![lane], ..Replica::default() };
+        let rows = session_rows(&[(codealong_peer::client::Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.42.0".into(), loading: false, linked_back: true }, &replica)], true);
+        let held = |id: &str| rows.iter().find(|r| r.key.ends_with(&format!(":{id}"))).unwrap().queued[0].clone();
+        let app = held("app");
+        let card = app.from_agent.clone().unwrap();
+        assert_eq!(card.said, "Merged **#12**; rebase onto main.");
+        assert_eq!((card.card.title.as_str(), card.card.line.as_deref(), card.card.fyi, card.card.whole), ("[Fix](codealong://session/claude:claude:fix)", Some("Merged #12; rebase onto main."), true, false));
+        assert_eq!(app.words, None);
+        assert_eq!(held("other").from_agent.unwrap().card.title, "Gone");
     }
 
     #[test]

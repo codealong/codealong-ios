@@ -13,6 +13,8 @@ struct QuickView: View {
     @Environment(Store.self) private var store
     @Environment(\.openURL) private var openURL
     @State private var showingMacs = false
+    /// The Mac whose accounts the Macs sheet opens to (`OPEN=macs:<short>`), for a check of them.
+    @State private var macsOpening: String?
     /// Pick a time… in a row's Snooze menu, asking for the time.
     @State private var snoozing: SnoozePick?
     @State private var path: [String] = []
@@ -147,7 +149,7 @@ struct QuickView: View {
             .navigationDestination(for: String.self) { key in destination(key) }
             .sheet(item: $snoozing) { SnoozePicker(pick: $0) }
             .sheet(isPresented: $showingMacs) {
-                DevicesView()
+                DevicesView(opening: macsOpening)
             }
             // A session started here, or a link to one, opens once its Mac lists it: at any change
             // the Macs send, since one that isn't in the list (an older or archived session)
@@ -871,8 +873,9 @@ struct QuickView: View {
             if r.archived {
                 Button("Unarchive", systemImage: "tray.and.arrow.up") { act { try await store.unarchive(r.key) } }
                     .tint(.gray)
-            } else if r.orchestrator == nil {
-                // An orchestrator's session isn't archived: its next look would start another.
+            } else if !r.keptByOrchestrator {
+                // A session an orchestrator keeps going itself isn't archived: its next look would
+                // start another. Its bot's is, as any bot's.
                 Button("Archive", systemImage: "archivebox") { store.archive(r.key) }
                     .tint(.gray)
             }
@@ -993,7 +996,7 @@ struct QuickView: View {
             if r.archived {
                 Button("Unarchive", systemImage: "tray.and.arrow.up") { act { try await store.unarchive(r.key) } }
                     .disabled(!online)
-            } else if !orchestrating {
+            } else if !r.keptByOrchestrator {
                 Button("Archive", systemImage: "archivebox") { store.archive(r.key) }
             }
         }
@@ -1410,9 +1413,11 @@ struct QuickView: View {
 
     private func openListed() {
         guard let wanted = store.openWhenListed else { return }
-        // The Macs sheet, for a check of it (`OPEN=macs scripts/run.sh`).
-        if wanted == "macs" {
+        // The Macs sheet, for a check of it (`OPEN=macs scripts/run.sh`), or a Mac's accounts
+        // there (`OPEN=macs:<short>`).
+        if wanted == "macs" || wanted.hasPrefix("macs:") {
             store.openWhenListed = nil
+            macsOpening = wanted.hasPrefix("macs:") ? String(wanted.dropFirst("macs:".count)) : nil
             showingMacs = true
             return
         }

@@ -235,7 +235,7 @@ mod tests {
     }
 
     fn usage(account: &str, meters: Vec<Meter>, as_of: Option<i64>, extra: Option<bool>) -> Usage {
-        Usage { account: account.into(), harness: Harness::Claude, plan: None, meters, as_of, error: None, needs_sign_in: false, loading: false, no_limits: false, preferred: false, rate_limited: false, extra_usable: extra }
+        Usage { account: account.into(), harness: Harness::Claude, plan: None, meters, as_of, error: None, needs_sign_in: false, loading: false, no_limits: false, preferred: false, rate_limited: false, extra_usable: extra, signed_in_as: None }
     }
 
     fn lanes(sessions: Vec<Session>) -> Vec<Lane> {
