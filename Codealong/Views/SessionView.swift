@@ -1972,7 +1972,6 @@ struct SessionView: View {
         }
     }
 
-    /// Quiets it, or makes it heard again, as the Mac's Quiet does.
     /// What a test asked to press: `raise` is Move to top or Back in line, `remove` and `edit` press
     /// those beside the first message it holds, `tryagain` is Try again beside an API error that
     /// ended its last turn, `send:<words>` sends those, `type:<words>` writes them in the box and
@@ -2099,6 +2098,7 @@ struct SessionView: View {
         }
     }
 
+    /// Quiets it, or makes it heard again, as the Mac's Quiet does.
     private func setQuiet(_ on: Bool) async {
         do {
             try await store.quiet(key, on)
