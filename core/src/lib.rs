@@ -386,8 +386,10 @@ pub struct SessionRow {
     /// and who carries it on (`signed_out_words`). None from Macs before 2026-11-17, which show
     /// such a turn as finished.
     pub signed_out: Option<String>,
-    /// Its account, to sign in on its Mac from here beside that (`signin`), where it wants
-    /// signing in there and its Mac can do that for the phone now.
+    /// Its account, to sign in on its Mac from here beside that (`signin`), where its Mac can
+    /// sign that account in for the phone now: whether or not it reads signed in again, as the
+    /// Mac's Sign in stays beside the note (menus.ts `endedSignedOut`), since the note stays
+    /// until something's sent.
     pub sign_in: Option<MacAccount>,
     /// Quiet, from its Mac: a turn it ends doesn't wait on you, and it comes to you only when it
     /// needs you (its Mac has already left its turns out of Your turn).
@@ -2179,8 +2181,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
         let moved = moved_targets(&by_key, said);
         // The sessions a held message from another names, as its card links them: this Mac's.
         let named = |key: &str| by_key.get(key).map(|s| s.title.clone());
-        // Its accounts, and whether one can be signed in there from here now (`signin`).
-        let accounts = signin::accounts_of(replica);
+        // Whether its accounts can be signed in there from here now (`signin`).
         let signs_in_here = signin::sign_in_blocked(d).is_none();
         let mut account_limits = limits::Board::new(&replica.lanes, &replica.usage, now);
         let mut seen = std::collections::HashSet::new();
@@ -2206,7 +2207,12 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
             let aside = s.aside.is_some() && status == Status::Needs;
             let reading = s.reading.is_some() && status == Status::Unread;
             // Signed out, its account is signed in from beside that, where its Mac can for the phone.
-            let sign_in = s.signed_out.as_ref().filter(|_| status != Status::Working && signs_in_here).and_then(|_| accounts.iter().find(|a| a.name == s.account && a.signs_in)).cloned();
+            let sign_in = s
+                .signed_out
+                .as_ref()
+                .filter(|_| status != Status::Working && signs_in_here)
+                .and_then(|_| replica.usage.iter().find(|u| u.account == s.account && signin::signs_in_elsewhere(u.harness)))
+                .map(signin::account_of);
             // Listed with what's working (lanes.ts `listedStatus`), its time is how long it has
             // worked on what you last asked, which its detail no longer leads with.
             let working_since = s.status_since.map(|t| t.max(s.last_prompt_at)).filter(|_| status == Status::Working || aside || reading);
@@ -7269,6 +7275,12 @@ mod order_tests {
         let here = row("0.42.0", true);
         assert_eq!(here.sign_in.map(|a| a.name), Some("claude".to_string()));
         assert!(here.signed_out.unwrap().ends_with("Once you\u{2019}ve signed in, send it something to go on."));
+        // Signed in again, it still says to send it something, beside Sign in, until something is.
+        let mut again = replica.clone();
+        again.usage[0].needs_sign_in = false;
+        let row_again = session_rows(&[(mac("0.42.0", true), &again)], true).pop().unwrap();
+        assert!(row_again.sign_in.is_some_and(|a| !a.signed_out));
+        assert!(row_again.signed_out.unwrap().ends_with("Once you\u{2019}ve signed in, send it something to go on."));
         // Where it doesn't let the phone act, it's signed in on the Mac itself.
         let there = row("0.42.0", false);
         assert!(there.sign_in.is_none());

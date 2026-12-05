@@ -921,11 +921,42 @@ fn plain(md: &str, links: &mut bool) -> String {
             // Settled, any `*` or `_` left unescaped is bold's or italics' mark.
             i += 1;
             continue;
+        } else if c == '&' {
+            // An entity reads as the character it stands for, as the message draws it.
+            if let Some((ch, len)) = entity_at(rest) {
+                out.push(ch);
+                i += len;
+                continue;
+            }
         }
         out.push(c);
         i += c.len_utf8();
     }
     out
+}
+
+/// The character an HTML entity at the start of `s` stands for, and its length: the few named
+/// ones agents write (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;`) and any numbered one.
+fn entity_at(s: &str) -> Option<(char, usize)> {
+    let end = s.get(1..)?.find(';').filter(|&e| e > 0 && e <= 10)? + 1;
+    let name = &s[1..end];
+    let ch = match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => '\u{a0}',
+        _ => {
+            let n = name.strip_prefix('#')?;
+            let code = match n.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => n.parse().ok()?,
+            };
+            char::from_u32(code).filter(|&c| c != '\0')?
+        }
+    };
+    Some((ch, end + 1))
 }
 
 /// Inline Markdown with its links settled, as the Mac's `inline` draws them: code spans as they
@@ -1045,6 +1076,8 @@ mod tests {
         assert_eq!(one_line("See [the run](https://ci.example.com/1) and codealong://session/claude:work:k2"), ("See the run and codealong://session/claude:work:k2".into(), true));
         // A mark it doesn't draw reads as written.
         assert_eq!(one_line("2*3*4 and snake_case_name"), ("2*3*4 and snake_case_name".into(), false));
+        // An entity reads as what it stands for, so the line isn't the message's text, and opens.
+        assert_eq!(one_line("A &amp; B &#8594; C &#x2014; &lt;div&gt; &bogus; &"), ("A & B \u{2192} C \u{2014} <div> &bogus; &".into(), false));
         // No longer than a line could show.
         let (long, _) = one_line(&"word ".repeat(200));
         assert_eq!(long.chars().count(), LINE_MAX);

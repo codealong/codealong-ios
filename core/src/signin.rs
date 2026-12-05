@@ -40,7 +40,7 @@ pub(crate) fn accounts_of(replica: &Replica) -> Vec<MacAccount> {
     replica.usage.iter().map(account_of).collect()
 }
 
-fn account_of(u: &Usage) -> MacAccount {
+pub(crate) fn account_of(u: &Usage) -> MacAccount {
     let kind = [Some(u.harness.word().to_string()), u.plan.clone().filter(|p| !p.trim().is_empty())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let who = u.signed_in_as.as_ref().and_then(|w| w.email.clone().or_else(|| w.organization_name.clone()));
     let signed = u.signed_in();
@@ -55,7 +55,7 @@ fn account_of(u: &Usage) -> MacAccount {
 
 /// Whether a harness's accounts sign in for another device (the Mac's harness caps
 /// `signsInElsewhere`).
-fn signs_in_elsewhere(h: Harness) -> bool {
+pub(crate) fn signs_in_elsewhere(h: Harness) -> bool {
     matches!(h, Harness::Claude | Harness::Codex)
 }
 

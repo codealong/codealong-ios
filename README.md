@@ -53,7 +53,7 @@ worktree by worktree (tap a worktree to fold it away, or its ✎ to start a sess
 the Mac's Sessions does: the one that keeps watch over the project picked, or under All every one,
 each saying what it keeps watch over where another session says its worktree, and never among the
 sessions it watches (an orchestrator that's a bot, on a Mac of 0.42 or later, is listed once, with
-the bots where they're listed, and its session archives as any bot's). The sessions your bots keep going (a Mac of 0.41 or later) lead them, under
+the bots where they're listed, and can be archived as any bot's session can; one that isn't can't). The sessions your bots keep going (a Mac of 0.41 or later) lead them, under
 *Bots*, by the bot's name: its page says whose it is and which of its sessions (*bot:security,
 session 3*), and a search finds it by the bot's name or `bot:security`, first. A bot's earlier
 sessions are archived, and waking, pausing or starting a bot afresh is its Mac's. Its page says under its title when it last looked, or that it's off, and folds
@@ -86,7 +86,8 @@ says it in a line ("ana asked for changes on #397", the PR and each helper it na
 tap opens it to the whole message;
 another session's message is a card on one line: who sent it, as a link to that session (one its
 own side conversation sent links to that side conversation), *FYI* where it was sent as one, and as
-much of the message as fits, which a tap opens to the whole where there's more, or a link in it. A session moved
+much of the message as fits, which a tap opens to the whole where there's more, or a link in it,
+and a long press copies. A session moved
 to another account on its Mac, or handed off to another provider's, says *Moved to* and the
 account on its row (from a Mac of 0.35 or later, only where that Mac says it moved, so not one
 handed off with the original kept open), and at the end of its
@@ -120,7 +121,7 @@ there, with *Snooze until it lifts* beside it; and once a limit has lifted,
 does) or typing it; one its
 account's sign-in was turned down for says so too, and whether Codealong carries it on once the
 account is signed in again on its Mac, with *Sign in* beside it where its Mac can do that for you
-here (`/login` in its box signs in nothing from the phone, and says so).
+here, on a Mac of 0.42 or later (`/login` in its box signs in nothing from the phone, and says so).
 
 **Work through what's waiting.** Sessions that need you, PRs waiting on your review and finished
 turns come one after another, in the Mac's order: the ones moved to the top first, then each kind

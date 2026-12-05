@@ -3806,7 +3806,12 @@ private struct MessageCard: View {
                 .foregroundStyle(.tertiary)
                 .accessibilityLabel(card.icon == .peer ? "Another session sent this" : "Codealong sent this by itself")
             if let line = card.line {
+                // Its line has no text to select, so the message is copied from its menu, as the
+                // Mac's Copy message.
                 peerLine(line)
+                    .contextMenu {
+                        Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+                    }
             } else {
                 Text(MarkdownText.inline(card.title))
                     .lineLimit(1)

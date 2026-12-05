@@ -69,6 +69,9 @@ struct SignInSheet: View {
     @Environment(\.openURL) private var openURL
     @State private var run: SignInRun?
     @State private var error: String?
+    /// Why the code handed back didn't reach the Mac: said under its box, which stays, so it can
+    /// go again once the phone's back in touch, in the same sign-in.
+    @State private var sendError: String?
     @State private var code = ""
     @State private var busy = false
     /// Counts the starts, so Try again starts afresh.
@@ -187,7 +190,7 @@ struct SignInSheet: View {
                     .autocorrectionDisabled()
                     .submitLabel(.go)
                     .onSubmit { Task { await send() } }
-                if let said = run.said {
+                if let said = sendError ?? run.said {
                     Text(said).font(.caption).foregroundStyle(.red)
                 }
             }
@@ -196,13 +199,24 @@ struct SignInSheet: View {
 
     /// Starts the sign-in, then asks how it stands while it waits on you or its harness.
     private func follow() async {
+        // Try again starts afresh: one still going on the Mac is stopped first.
+        if let old = run, old.step != .done, old.step != .failed {
+            store.signInCancel(device: device.key, id: old.id)
+        }
         run = nil
         error = nil
+        sendError = nil
         code = ""
         do {
-            run = try await store.signIn(device: device.key, account: account.name)
+            let started = try await store.signIn(device: device.key, account: account.name)
+            // Closed while the Mac was starting it, it's stopped there, as one closed after is.
+            if Task.isCancelled {
+                store.signInCancel(device: device.key, id: started.id)
+                return
+            }
+            run = started
         } catch {
-            self.error = words(error)
+            if !Task.isCancelled { self.error = words(error) }
             return
         }
         // Asking can fail for a while after the browser had you away, until the phone's connection
@@ -229,12 +243,12 @@ struct SignInSheet: View {
     private func send() async {
         guard let id = run?.id, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !busy else { return }
         busy = true
-        error = nil
+        sendError = nil
         defer { busy = false }
         do {
             run = try await store.signInCode(device: device.key, id: id, code: code)
         } catch {
-            self.error = words(error)
+            sendError = words(error)
         }
     }
 }
