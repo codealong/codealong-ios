@@ -2837,7 +2837,7 @@ impl Card {
     /// Another session's message, `text`, on one line (the Mac's MessageCard.tsx `PeerCard`).
     fn peer(text: &str, from: Sender, at: i64, fyi: bool, named: Named) -> Card {
         let (line, links) = md::one_line(text);
-        Card { icon: CardIcon::Peer, title: peer_title(from, at, named), head_only: true, whole: line == text.trim(), line: Some(line), links, fyi }
+        Card { icon: CardIcon::Peer, title: peer_title(from, at, named), head_only: true, whole: line == text.trim() && !md::keeps_entity(&line), line: Some(line), links, fyi }
     }
 }
 
@@ -7278,6 +7278,8 @@ mod order_tests {
         // Signed in again, it still says to send it something, beside Sign in, until something is.
         let mut again = replica.clone();
         again.usage[0].needs_sign_in = false;
+        again.usage[0].signed_in_as = Some(codealong_peer::model::SignedInAs { email: Some("me@example.com".into()), ..Default::default() });
+        assert_eq!(again.usage[0].signed_in(), Some(true));
         let row_again = session_rows(&[(mac("0.42.0", true), &again)], true).pop().unwrap();
         assert!(row_again.sign_in.is_some_and(|a| !a.signed_out));
         assert!(row_again.signed_out.unwrap().ends_with("Once you\u{2019}ve signed in, send it something to go on."));

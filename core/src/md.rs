@@ -935,11 +935,14 @@ fn plain(md: &str, links: &mut bool) -> String {
     out
 }
 
-/// The character an HTML entity at the start of `s` stands for, and its length: the few named
-/// ones agents write (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;`) and any numbered one.
+/// The longest an entity's name is (HTML's longest named one has 31 letters).
+const ENTITY_MAX: usize = 32;
+
+/// The character an HTML entity at the start of `s` stands for, and its length: the named ones
+/// agents write and any numbered one. One it doesn't know stays as written (`keeps_entity`).
 fn entity_at(s: &str) -> Option<(char, usize)> {
-    let end = s.get(1..)?.find(';').filter(|&e| e > 0 && e <= 10)? + 1;
-    let name = &s[1..end];
+    let semi = s.bytes().skip(1).take(ENTITY_MAX + 1).position(|b| b == b';')? + 1;
+    let name = s.get(1..semi)?;
     let ch = match name {
         "amp" => '&',
         "lt" => '<',
@@ -947,16 +950,48 @@ fn entity_at(s: &str) -> Option<(char, usize)> {
         "quot" => '"',
         "apos" => '\'',
         "nbsp" => '\u{a0}',
+        "copy" => '\u{a9}',
+        "reg" => '\u{ae}',
+        "trade" => '\u{2122}',
+        "deg" => '\u{b0}',
+        "times" => '\u{d7}',
+        "middot" => '\u{b7}',
+        "bull" => '\u{2022}',
+        "hellip" => '\u{2026}',
+        "ndash" => '\u{2013}',
+        "mdash" => '\u{2014}',
+        "lsquo" => '\u{2018}',
+        "rsquo" => '\u{2019}',
+        "ldquo" => '\u{201c}',
+        "rdquo" => '\u{201d}',
+        "larr" => '\u{2190}',
+        "rarr" => '\u{2192}',
+        "harr" => '\u{2194}',
+        "minus" => '\u{2212}',
+        "le" => '\u{2264}',
+        "ge" => '\u{2265}',
+        "ne" => '\u{2260}',
         _ => {
             let n = name.strip_prefix('#')?;
             let code = match n.strip_prefix(['x', 'X']) {
-                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                None => n.parse().ok()?,
+                Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => u32::from_str_radix(hex, 16).ok()?,
+                None if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => n.parse().ok()?,
+                _ => return None,
             };
             char::from_u32(code).filter(|&c| c != '\0')?
         }
     };
-    Some((ch, end + 1))
+    Some((ch, semi + 1))
+}
+
+/// Whether `line` still has what reads as a named entity `entity_at` doesn't know, which the
+/// message itself may draw as its character: its card opens to that.
+pub(crate) fn keeps_entity(line: &str) -> bool {
+    line.match_indices('&').any(|(i, _)| {
+        let rest = &line.as_bytes()[i + 1..];
+        let name = rest.iter().take(ENTITY_MAX).take_while(|b| b.is_ascii_alphanumeric()).count();
+        name > 0 && rest[0].is_ascii_alphabetic() && rest.get(name) == Some(&b';')
+    })
 }
 
 /// Inline Markdown with its links settled, as the Mac's `inline` draws them: code spans as they
@@ -1077,7 +1112,12 @@ mod tests {
         // A mark it doesn't draw reads as written.
         assert_eq!(one_line("2*3*4 and snake_case_name"), ("2*3*4 and snake_case_name".into(), false));
         // An entity reads as what it stands for, so the line isn't the message's text, and opens.
-        assert_eq!(one_line("A &amp; B &#8594; C &#x2014; &lt;div&gt; &bogus; &"), ("A & B \u{2192} C \u{2014} <div> &bogus; &".into(), false));
+        assert_eq!(one_line("A &amp; B &#8594; C &#x2014; &lt;div&gt; &copy; &rarr; &bogus; &#+65; &"), ("A & B \u{2192} C \u{2014} <div> \u{a9} \u{2192} &bogus; &#+65; &".into(), false));
+        // One it doesn't know stays, and says the message may draw it otherwise.
+        assert!(keeps_entity("Pay &euro;5") && !keeps_entity("A & B; C &#+65; &1x;"));
+        // Many `&` and no `;` read in a line's time.
+        let (amps, _) = one_line(&"a & ".repeat(50_000));
+        assert!(amps.ends_with('\u{2026}'));
         // No longer than a line could show.
         let (long, _) = one_line(&"word ".repeat(200));
         assert_eq!(long.chars().count(), LINE_MAX);

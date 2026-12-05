@@ -72,6 +72,9 @@ struct SignInSheet: View {
     /// Why the code handed back didn't reach the Mac: said under its box, which stays, so it can
     /// go again once the phone's back in touch, in the same sign-in.
     @State private var sendError: String?
+    /// Why the last ask how it stands didn't reach the Mac, while it keeps asking: the phone is out
+    /// of touch for a while after the browser had you away (`Store.leave`).
+    @State private var outOfTouch: String?
     @State private var code = ""
     @State private var busy = false
     /// Counts the starts, so Try again starts afresh.
@@ -79,14 +82,17 @@ struct SignInSheet: View {
 
     /// How often a sign-in that's waiting is asked how it stands.
     private static let every: Duration = .seconds(2)
-    /// How many asks in a row may fail before it says why and stops: about 20 seconds' worth.
-    private static let failures = 10
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     steps
+                    if let outOfTouch, error == nil {
+                        Label(outOfTouch, systemImage: "wifi.exclamationmark")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                 } footer: {
                     Text("\(device.name) runs \(account.harness)’s own sign-in. You sign in on the provider’s page in your browser here, and the sign-in is made and kept on \(device.name).")
                 }
@@ -206,6 +212,7 @@ struct SignInSheet: View {
         run = nil
         error = nil
         sendError = nil
+        outOfTouch = nil
         code = ""
         do {
             let started = try await store.signIn(device: device.key, account: account.name)
@@ -220,22 +227,22 @@ struct SignInSheet: View {
             return
         }
         // Asking can fail for a while after the browser had you away, until the phone's connection
-        // to the Mac is back (`Store.leave`): only so many failures in a row end it.
-        var failed = 0
+        // to the Mac is back (`Store.leave`): it keeps asking, in the same sign-in, and says so,
+        // until the Mac answers or you cancel.
         while !Task.isCancelled {
             try? await Task.sleep(for: Self.every)
             guard let id = run?.id, let step = run?.step, step != .done, step != .failed, !Task.isCancelled else { return }
             do {
                 let now = try await store.signInState(device: device.key, id: id)
-                failed = 0
+                outOfTouch = nil
                 // A code handed back meanwhile has its own answer.
-                if !busy { run = now }
-            } catch {
-                failed += 1
-                if failed >= Self.failures {
-                    self.error = words(error)
-                    return
+                if !busy {
+                    // What the Mac says now is newer than a code's failure to reach it.
+                    if now.said != run?.said { sendError = nil }
+                    run = now
                 }
+            } catch {
+                if !Task.isCancelled { outOfTouch = words(error) }
             }
         }
     }
