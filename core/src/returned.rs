@@ -67,7 +67,7 @@ impl PutBack {
         (words, changed)
     }
 
-    /// Only the latest `SESSIONS` sessions' are kept.
+    /// Only the latest `SESSIONS` sessions' are kept, trimmed to that before each save.
     fn keep_latest(&mut self) {
         if self.seen.len() > SESSIONS {
             let mut ats: Vec<i64> = self.seen.values().map(|s| s.at).collect();
@@ -77,8 +77,7 @@ impl PutBack {
         }
     }
 
-    fn to_save(&mut self) -> Option<(PathBuf, Vec<u8>)> {
-        self.keep_latest();
+    fn to_save(&self) -> Option<(PathBuf, Vec<u8>)> {
         let path = self.path.clone()?;
         serde_json::to_vec(&self.seen).ok().map(|b| (path, b))
     }
@@ -108,7 +107,11 @@ pub(crate) fn save_soon(put_back: &Shared) {
     std::thread::spawn(move || {
         static SAVING: Mutex<()> = Mutex::new(());
         let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-        let saving = put_back.lock().unwrap_or_else(|e| e.into_inner()).to_save();
+        let saving = {
+            let mut put_back = put_back.lock().unwrap_or_else(|e| e.into_inner());
+            put_back.keep_latest();
+            put_back.to_save()
+        };
         if let Some(s) = saving {
             save(s);
         }
