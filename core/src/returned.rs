@@ -67,7 +67,9 @@ impl PutBack {
         (words, changed)
     }
 
-    /// Only the latest `SESSIONS` sessions' are kept, trimmed to that before each save.
+    /// Only the latest `SESSIONS` sessions' are kept, trimmed to that before each save, and any
+    /// changed in the same second as the last of those: `at` counts whole seconds, and none of
+    /// them is the one to drop.
     fn keep_latest(&mut self) {
         if self.seen.len() > SESSIONS {
             let mut ats: Vec<i64> = self.seen.values().map(|s| s.at).collect();
@@ -207,6 +209,13 @@ mod tests {
         many.keep_latest();
         assert_eq!(many.seen.len(), SESSIONS);
         assert!(!many.seen.contains_key("@atlas:claude:claude:0"));
+        // Those changed in the same second as the last kept are kept with it.
+        let mut tied = PutBack::default();
+        for i in 0..=SESSIONS {
+            tied.seen.insert(format!("@atlas:claude:claude:{i}"), Seen { ids: vec!["q-1".into()], at: 10 });
+        }
+        tied.keep_latest();
+        assert_eq!(tied.seen.len(), SESSIONS + 1);
         let _ = std::fs::remove_file(&path);
     }
 }
