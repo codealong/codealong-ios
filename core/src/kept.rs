@@ -173,7 +173,7 @@ mod tests {
     use super::*;
 
     fn item(cursor: u64, n: u32) -> api::Item {
-        api::Item { at: cursor as i64, kind: "agent".into(), text: format!("{cursor}.{n}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: None, input: None, output: None, failed: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, cursor, n }
+        api::Item { at: cursor as i64, kind: "agent".into(), text: format!("{cursor}.{n}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: None, input: None, output: None, failed: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, earlier: false, cursor, n }
     }
 
     #[test]

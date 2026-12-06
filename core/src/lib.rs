@@ -2765,7 +2765,9 @@ pub struct Item {
     /// A prompt of yours that Edit from here can go back to (`Conversation::edit`), as the Mac's
     /// thread has them (SessionThread.tsx `editablePrompts`): one you wrote, not a command you
     /// ran nor one the session took back, with something of the agent's before it, which there
-    /// may be above a page that doesn't begin at the session's start.
+    /// may be above a page that doesn't begin at the session's start. Not one said in the session
+    /// this one was copied from, read on back past where the copy starts (`api::Item::earlier`):
+    /// its place is in that session's record, not this one's.
     pub editable: bool,
     /// The card a message that's neither yours nor the agent's shows as (`Card`): Codealong's own
     /// and another session's. One the session took back (`withdrawn`) shows whole, saying so.
@@ -3627,7 +3629,7 @@ impl Thread {
                 if i.at > 0 {
                     last_at = i.at;
                 }
-                let editable = i.kind == "you" && answered && !i.withdrawn && i.input.is_none() && !i.text.trim().is_empty();
+                let editable = i.kind == "you" && answered && !i.withdrawn && !i.earlier && i.input.is_none() && !i.text.trim().is_empty();
                 let kind = item_kind(&i.kind)?;
                 // A call's output is its result's; so is what a command you ran in the session's
                 // shell (`!`) printed, which comes as a result of your prompt.
@@ -4530,7 +4532,7 @@ mod tests {
     }
 
     fn item(kind: &str, cursor: u64, id: Option<&str>, output: Option<&str>) -> api::Item {
-        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, output: output.map(String::from), failed: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, cursor, n: 0 }
+        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, output: output.map(String::from), failed: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, earlier: false, cursor, n: 0 }
     }
 
     #[test]
@@ -4792,6 +4794,15 @@ mod tests {
         let mut later = Thread::default();
         later.take(api::Page { items: vec![item("you", 10, None, None)], before: Some(5), after: 20 }, false);
         assert!(later.shown(&|_| None)[0].editable);
+        // A copy's conversation read on back into the session it was copied from: what you said
+        // there has its place in that session's record, so only the copy's own prompts go back.
+        const EARLIER: u64 = 1 << 44;
+        let back = |kind: &str, at: u64| api::Item { earlier: true, ..item(kind, EARLIER + at, None, None) };
+        let mut copy = Thread::default();
+        copy.take(api::Page { items: vec![item("note", 10, None, None), item("agent", 20, None, None), item("you", 30, None, None)], before: Some(EARLIER + 50), after: 40 }, false);
+        copy.take(api::Page { items: vec![back("you", 10), back("agent", 20), back("you", 30)], before: None, after: 0 }, true);
+        let editable: Vec<String> = copy.shown(&|_| None).into_iter().filter(|i| i.editable).map(|i| i.id).collect();
+        assert_eq!(editable, ["30:0"]);
     }
 
     #[test]

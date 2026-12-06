@@ -18,7 +18,7 @@ crate-type = ["staticlib"]
 [dependencies]
 # The main repo's crate, pinned to a commit in its origin/main; move the pin to take a newer one
 # (CLAUDE.md, "The main repo is the source of the protocol").
-codealong-peer = { git = "https://github.com/codealong/codealong.git", rev = "99a319159de2df1884b9bb687f14e8a0e3ad7d79" }
+codealong-peer = { git = "https://github.com/codealong/codealong.git", rev = "15b79ccb7a8e3afcca398c28882649a42b69c5da" }
 iroh = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
