@@ -52,8 +52,9 @@ pub(crate) struct Saved {
 
 /// What of a conversation's items this build reads, as a number that goes up with what it adds:
 /// 1, the line a Codealong message's card shows and the key of the session another session's
-/// message came from (`api::Item::glance`, `from_key`).
-const READS: u32 = 1;
+/// message came from (`api::Item::glance`, `from_key`); 2, which messages were said in the
+/// session a copy was copied from (`api::Item::earlier`), not to be edited from here.
+const READS: u32 = 2;
 
 impl Saved {
     /// What's saved of a conversation: its newest items, from where a record's line starts, so
@@ -216,6 +217,12 @@ mod tests {
         let mut before_cards = serde_json::to_value(Saved::of("@abc:claude:claude:1", Some("r1"), "0.26.0", &[item(1, 0)], None, 2)).unwrap();
         before_cards.as_object_mut().unwrap().remove("reads");
         std::fs::write(&path, serde_json::to_vec(&before_cards).unwrap()).unwrap();
+        assert!(load(&path, "@abc:claude:claude:1", Some("r1"), "0.26.0").is_none());
+        // Nor one saved before items said which were said in the session a copy was copied
+        // from: those it kept read as the copy's own, to edit from.
+        let mut before_earlier = serde_json::to_value(Saved::of("@abc:claude:claude:1", Some("r1"), "0.26.0", &[item(1, 0)], None, 2)).unwrap();
+        before_earlier["reads"] = 1.into();
+        std::fs::write(&path, serde_json::to_vec(&before_earlier).unwrap()).unwrap();
         assert!(load(&path, "@abc:claude:claude:1", Some("r1"), "0.26.0").is_none());
         // And one read from its Mac on another build, which may write its items otherwise; a Mac
         // not heard from yet takes the saved one's word.
