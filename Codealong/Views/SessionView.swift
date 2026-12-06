@@ -1524,8 +1524,8 @@ struct SessionView: View {
         let grew = all.last?.id != items.last?.id
         items = all
         hasOlder = conv.hasOlder()
-        // Messages sent from here that the conversation shows now are in it: their bubbles go.
-        store.shown(key, items: all)
+        // Messages sent from here that the conversation has now are in it: their bubbles go.
+        if let conversation { Task { await store.shown(key, conv: conversation) } }
         // What it ends on now may be the reply being written, which isn't then shown twice, or a
         // message before it, after which it's a reply of its own.
         if grew, watching { live = liveNow(conv) }

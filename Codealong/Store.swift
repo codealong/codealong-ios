@@ -1095,16 +1095,21 @@ final class Store {
         }
     }
 
-    /// The session's conversation shows these now (`sends_in_record`): they go. One its harness
-    /// still holds can't be in the record yet, however long the turn it waits on goes on.
-    func shown(_ key: String, items: [Item]) {
+    /// The session's conversation, `conv`, has these now (`Conversation::sends_in_record`): they
+    /// go. One its harness still holds can't be in the record yet, however long the turn it waits
+    /// on goes on.
+    func shown(_ key: String, conv: Conversation) async {
         guard let list = outgoing[key], !list.isEmpty else { return }
+        let going = list.filter { $0.state != .queued && !$0.held(in: self.row(key)) }.map { o in
+            SentAt(id: o.id, at: Int64(o.at.timeIntervalSince1970 * 1000), text: o.text, held: o.steered)
+        }
+        let found = going.isEmpty ? [] : Set(await Task.detached { conv.sendsInRecord(sends: going) }.value)
+        // As it is now: more may have gone on its way while the conversation was read.
+        guard let now = outgoing[key] else { return }
         let row = self.row(key)
-        let going = list.filter { $0.state != .queued && !$0.held(in: row) }.map { SentAt(id: $0.id, at: Int64($0.at.timeIntervalSince1970 * 1000), text: $0.text) }
-        let found = Set(sendsInRecord(sends: going, items: items))
         // A message goes after a while whatever the record says: its bubble has said what it knows.
-        let kept = list.filter { !found.contains($0.id) && !givenBack($0, in: row) && ($0.held(in: row) || Date.now.timeIntervalSince($0.at) < Outgoing.longest) }
-        if kept != list { outgoing[key] = kept }
+        let kept = now.filter { !found.contains($0.id) && !givenBack($0, in: row) && ($0.held(in: row) || Date.now.timeIntervalSince($0.at) < Outgoing.longest) }
+        if kept != now { outgoing[key] = kept }
     }
 
     /// One Codealong held and gave back to the box, as the turn it waited for was stopped or ended
@@ -1331,6 +1336,11 @@ struct Outgoing: Identifiable, Equatable {
         /// Its Mac took it, and said this; `held` is the id the session's harness holds it under
         /// until its turn ends, where its send said one (the Codex app's queue).
         case sent(String, at: Date, held: String? = nil)
+    }
+
+    /// It's a message its harness held, sent into the turn from here (Send now).
+    var steered: Bool {
+        if case .steer = how { true } else { false }
     }
 
     /// The id the session's harness holds it under, where its send said one.

@@ -3689,13 +3689,15 @@ pub struct ModeSwitch {
     pub mode: String,
 }
 
-/// A message sent from here, by when it went (this phone's clock), and what it said, which tells
-/// one of Codealong's own that its harness held, sent into the turn (Send now), from yours.
+/// A message sent from here, by when it went (this phone's clock), with what it said and whether
+/// it's one its harness held, sent into the turn (Send now): one of Codealong's own can only be
+/// that, and its text says it is.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct SentAt {
     pub id: String,
     pub at: i64,
     pub text: String,
+    pub held: bool,
 }
 
 /// A prompt a little before the send still counts as it: the Mac's clock may be behind this one's.
@@ -3707,16 +3709,17 @@ const SENT_SLACK_MS: i64 = 3_000;
 /// didn't take; one of Codealong's own, held and sent into the turn (Send now), takes the first
 /// message of Codealong's instead, as its record has it, and a prompt of yours never stands for it.
 /// The text isn't compared: a harness can record a message otherwise than it was sent (a message
-/// from Codealong comes as one from another session).
-#[uniffi::export]
-pub fn sends_in_record(sends: Vec<SentAt>, items: Vec<Item>) -> Vec<String> {
+/// from Codealong comes as one from another session). A prompt you wrote is never Codealong's,
+/// whatever it starts with: a Mac before 2026-12-05 records one that starts as Codealong's line
+/// does now as yours. `items` are as read, not folded (`Conversation::sends_in_record`).
+fn sends_in_record(sends: Vec<SentAt>, items: Vec<Item>) -> Vec<String> {
     let said: Vec<&Item> = items.iter().filter(|i| matches!(i.kind, ItemKind::You | ItemKind::Peer | ItemKind::Codealong) || (i.kind == ItemKind::Note && i.text.starts_with("From another session"))).collect();
     let mut used = vec![false; said.len()];
     let mut sends = sends;
     sends.sort_by_key(|s| s.at);
     let mut found = Vec::new();
     for s in sends {
-        let ours = from_codealong(&s.text);
+        let ours = s.held && from_codealong(&s.text);
         if let Some(j) = (0..said.len()).find(|&j| !used[j] && (said[j].kind == ItemKind::Codealong) == ours && said[j].at >= s.at - SENT_SLACK_MS) {
             used[j] = true;
             found.push(s.id);
@@ -3946,6 +3949,19 @@ impl Conversation {
             self.save(&st);
         }
         Ok(self.shown(&st, fold))
+    }
+
+    /// Which of the messages sent from here what's read of the conversation has now (the free
+    /// `sends_in_record`), by the items as read: an orchestrator's run that found nothing folds
+    /// Codealong's message into a line (`fold_quiet_runs`), and one sent from here (Send now) is
+    /// in it all the same, as the Mac's ahead.ts `inRecord` finds it in what it read.
+    pub fn sends_in_record(&self, sends: Vec<SentAt>) -> Vec<String> {
+        let st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.loaded {
+            return Vec::new();
+        }
+        // What a card names doesn't matter here: no feed is read for it.
+        sends_in_record(sends, st.shown(&|_: &str| None))
     }
 
     /// What's been read so far, without asking its Mac: what was kept from before shows at once.
@@ -5169,6 +5185,13 @@ mod tests {
                 ("11".into(), ItemKind::Tool, "codealong sessions".into()),
             ]
         );
+        // A run's message of Codealong's sent from here (Send now) is in what was read, folded or
+        // not: it's found in the items as read (`Conversation::sends_in_record`), as the fold
+        // takes it out of what's shown (Codex's review).
+        let quiet = vec![said(ItemKind::You, 1_000, "Keep an eye on the PRs."), said(ItemKind::Agent, 2_000, "On it."), said(ItemKind::Codealong, 60_000, "Look again."), said(ItemKind::Agent, 61_000, "-")];
+        let sent = SentAt { id: "run".into(), at: 59_000, text: "[Codealong \u{b7} schedule \u{b7} not from your user; reply here]\nLook again.".into(), held: true };
+        assert_eq!(sends_in_record(vec![sent.clone()], quiet.clone()), ["run"]);
+        assert!(sends_in_record(vec![sent], fold_quiet_runs(quiet, false)).is_empty());
         // Read from partway, the first prompt on the page isn't a run's.
         assert_eq!(lines(fold_quiet_runs(items[..3].to_vec(), false)).len(), 3);
         // A run that asked you something stays, its questions in view.
@@ -5213,7 +5236,7 @@ mod tests {
     }
 
     fn sent_at(id: &str, at: i64) -> SentAt {
-        SentAt { id: id.into(), at, text: "Fix it".into() }
+        SentAt { id: id.into(), at, text: "Fix it".into(), held: false }
     }
 
     #[test]
@@ -5243,13 +5266,17 @@ mod tests {
     fn codealongs_own_message_sent_now_is_found_as_codealongs() {
         let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None };
         let news = "On your PR #7: ken approved it.";
-        let ours = |id: &str, at: i64, first: &str| SentAt { id: id.into(), at, text: format!("{first}\n{news}") };
+        let ours = |id: &str, at: i64, first: &str| SentAt { id: id.into(), at, text: format!("{first}\n{news}"), held: true };
         let items = vec![said(ItemKind::Agent, 5_000, "reply"), said(ItemKind::Codealong, 10_500, news)];
         for first in ["[Codealong \u{b7} PR news \u{b7} not from your user; reply here]", "Codealong sent this by itself, as your user set it up to; it isn't something your user wrote. No session sent it either."] {
             let yours = sent_at("yours", 10_100);
             assert_eq!(sends_in_record(vec![ours("news", 10_000, first), yours.clone()], items.clone()), ["news"]);
             assert!(sends_in_record(vec![ours("news", 10_000, first)], vec![said(ItemKind::You, 10_500, "Fix it")]).is_empty());
         }
+        // A prompt you wrote that starts as the line does is yours, as a Mac before 2026-12-05
+        // records it (Codex's review).
+        let typed = SentAt { held: false, ..ours("typed", 10_000, "[Codealong \u{b7} PR news \u{b7} not from your user; reply here]") };
+        assert_eq!(sends_in_record(vec![typed.clone()], vec![said(ItemKind::You, 10_500, &typed.text)]), ["typed"]);
         // A prompt of yours that only starts as the line does is yours.
         assert!(!from_codealong("[Codealong \u{b7} draft] notes for the PR"));
         assert!(!from_codealong("[Codealong \u{b7} draft] notes\nnot from your user; reply here]"));
