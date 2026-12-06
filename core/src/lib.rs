@@ -1495,9 +1495,6 @@ pub struct HeldCard {
     /// What it says, whole, for the card opened: without the line Codealong's own starts with, or
     /// the byline written for the agent that gets another session's.
     pub said: String,
-    /// It's Codealong's own, so the conversation records it as Codealong's once it goes in, not
-    /// as a prompt of yours (`sends_in_record`).
-    pub codealongs: bool,
 }
 
 impl HeldMessage {
@@ -1506,11 +1503,10 @@ impl HeldMessage {
     /// a Mac before 2026-12-05 would read as another session's message.
     fn of(m: &codealong_peer::model::QueuedMessage, named: Named) -> HeldMessage {
         let not_yours = match (&m.own, &m.said) {
-            (Some(own), _) => Some(HeldCard { card: Card::codealong(Some(&own.glance), named), said: own.said.clone(), codealongs: true }),
+            (Some(own), _) => Some(HeldCard { card: Card::codealong(Some(&own.glance), named), said: own.said.clone() }),
             (None, Some(said)) => Some(HeldCard {
                 card: Card::peer(said, Sender { from: m.from.as_deref(), from_key: m.from_key.as_deref(), from_side: m.from_side.as_deref() }, m.at, m.fyi, named),
                 said: said.clone(),
-                codealongs: false,
             }),
             (None, None) => None,
         };
@@ -3569,22 +3565,23 @@ struct Thread {
 }
 
 impl Thread {
-    /// Takes a page in: older pages go in front, newer ones after, and anything already here
-    /// (a page can overlap the last) isn't taken twice, but for a message the session has taken
-    /// back since, which says so. Only that is taken: two reads can answer out of order, and once
-    /// taken back, a message stays so.
-    /// Which of the messages sent from here it has now (`sends_in_record`), by its items as read:
+    /// Which of the messages sent from here it has now (`sends_found`), by its items as read:
     /// an orchestrator's run that found nothing folds Codealong's message into a line
     /// (`fold_quiet_runs`), and one sent from here (Send now) is in it all the same, as the Mac's
-    /// ahead.ts `inRecord` finds it in what it read. `header` as `sends_in_record` has it.
+    /// ahead.ts `inRecord` finds it in what it read. Read off the items themselves, not the list
+    /// they make (`shown`), which it would build again each time it's asked. `header` as
+    /// `sends_found` has it.
     fn sends_in_record(&self, sends: Vec<SentAt>, header: bool) -> Vec<String> {
         if !self.loaded {
             return Vec::new();
         }
-        // What a card names doesn't matter here: no feed is read for it.
-        sends_in_record(sends, self.shown(&|_: &str| None), header)
+        sends_found(sends, self.items.iter().filter_map(|i| Some((item_kind(&i.kind)?, i.at, i.text.as_str()))), header)
     }
 
+    /// Takes a page in: older pages go in front, newer ones after, and anything already here
+    /// (a page can overlap the last) isn't taken twice, but for a message the session has taken
+    /// back since, which says so. Only that is taken: two reads can answer out of order, and once
+    /// taken back, a message stays so.
     fn take(&mut self, page: api::Page, older: bool) {
         let have: std::collections::HashMap<(u64, u32), usize> = self.items.iter().enumerate().map(|(at, i)| ((i.cursor, i.n), at)).collect();
         let mut fresh: Vec<api::Item> = Vec::new();
@@ -3631,17 +3628,7 @@ impl Thread {
                     last_at = i.at;
                 }
                 let editable = i.kind == "you" && answered && !i.withdrawn && i.input.is_none() && !i.text.trim().is_empty();
-                let kind = match i.kind.as_str() {
-                    "you" => ItemKind::You,
-                    "agent" => ItemKind::Agent,
-                    "tool" => ItemKind::Tool,
-                    "note" => ItemKind::Note,
-                    "peer" => ItemKind::Peer,
-                    "codealong" => ItemKind::Codealong,
-                    // A result shows with its call, and one whose call is further back waits for it.
-                    "result" => return None,
-                    _ => ItemKind::Note,
-                };
+                let kind = item_kind(&i.kind)?;
                 // A call's output is its result's; so is what a command you ran in the session's
                 // shell (`!`) printed, which comes as a result of your prompt.
                 let result = matches!(kind, ItemKind::Tool | ItemKind::You).then(|| i.id.as_deref().and_then(|id| results.get(id))).flatten();
@@ -3701,6 +3688,21 @@ pub struct ModeSwitch {
     pub mode: String,
 }
 
+/// What a conversation's item of `kind` (`api::Item::kind`) shows as; none for a result, which
+/// shows with its call, and one whose call is further back waits for it.
+fn item_kind(kind: &str) -> Option<ItemKind> {
+    Some(match kind {
+        "you" => ItemKind::You,
+        "agent" => ItemKind::Agent,
+        "tool" => ItemKind::Tool,
+        "note" => ItemKind::Note,
+        "peer" => ItemKind::Peer,
+        "codealong" => ItemKind::Codealong,
+        "result" => return None,
+        _ => ItemKind::Note,
+    })
+}
+
 /// A message sent from here, by when it went (this phone's clock), and what it said, which tells
 /// whether its Mac records it as Codealong's message (`from_codealong`).
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -3722,16 +3724,17 @@ const SENT_SLACK_MS: i64 = 3_000;
 /// (transcript.rs, `from_codealong`), however it was sent; `header`: its Mac reads the line
 /// Codealong's messages start with now. Beyond that the text isn't compared: a harness can record
 /// a message otherwise than it was sent (a message from Codealong comes as one from another
-/// session). `items` are as read, not folded (`Thread::sends_in_record`).
-fn sends_in_record(sends: Vec<SentAt>, items: Vec<Item>, header: bool) -> Vec<String> {
-    let said: Vec<&Item> = items.iter().filter(|i| matches!(i.kind, ItemKind::You | ItemKind::Peer | ItemKind::Codealong) || (i.kind == ItemKind::Note && i.text.starts_with("From another session"))).collect();
+/// session). `items` are each one's kind, when it came and its text, as read, not folded
+/// (`Thread::sends_in_record`).
+fn sends_found<'a>(sends: Vec<SentAt>, items: impl IntoIterator<Item = (ItemKind, i64, &'a str)>, header: bool) -> Vec<String> {
+    let said: Vec<(ItemKind, i64)> = items.into_iter().filter(|(kind, _, text)| matches!(kind, ItemKind::You | ItemKind::Peer | ItemKind::Codealong) || (*kind == ItemKind::Note && text.starts_with("From another session"))).map(|(kind, at, _)| (kind, at)).collect();
     let mut used = vec![false; said.len()];
     let mut sends = sends;
     sends.sort_by_key(|s| s.at);
     let mut found = Vec::new();
     for s in sends {
         let ours = from_codealong(&s.text, header);
-        if let Some(j) = (0..said.len()).find(|&j| !used[j] && (said[j].kind == ItemKind::Codealong) == ours && said[j].at >= s.at - SENT_SLACK_MS) {
+        if let Some(j) = (0..said.len()).find(|&j| !used[j] && (said[j].0 == ItemKind::Codealong) == ours && said[j].1 >= s.at - SENT_SLACK_MS) {
             used[j] = true;
             found.push(s.id);
         }
@@ -5236,6 +5239,11 @@ mod tests {
         assert!(!builds_since("0.24.9", (0, 25, 0)));
         assert!(!builds_since("", (0, 25, 0)));
         assert!(!builds_since("dev", (0, 25, 0)));
+    }
+
+    /// `sends_found` over a conversation's items as the list shows them.
+    fn sends_in_record(sends: Vec<SentAt>, items: Vec<Item>, header: bool) -> Vec<String> {
+        sends_found(sends, items.iter().map(|i| (i.kind, i.at, i.text.as_str())), header)
     }
 
     fn sent_at(id: &str, at: i64) -> SentAt {
@@ -7431,7 +7439,6 @@ mod order_tests {
         let app = held("app");
         let card = app.not_yours.clone().unwrap();
         assert_eq!(card.said, "Merged **#12**; rebase onto main.");
-        assert!(!card.codealongs);
         assert_eq!((card.card.title.as_str(), card.card.line.as_deref(), card.card.fyi, card.card.whole), ("[Fix](codealong://session/claude:claude:fix)", Some("Merged #12; rebase onto main."), true, false));
         assert_eq!(app.words, None);
         assert_eq!(held("other").not_yours.unwrap().card.title, "Gone");
@@ -7460,7 +7467,7 @@ mod order_tests {
         let held = |id: &str| rows.iter().find(|r| r.key.ends_with(&format!(":{id}"))).unwrap().queued[0].clone();
         let app = held("app");
         let card = app.not_yours.clone().unwrap();
-        assert_eq!((card.said.as_str(), card.codealongs), (said, true));
+        assert_eq!(card.said, said);
         assert_eq!((card.card.icon, card.card.title.as_str(), card.card.head_only, card.card.line.clone()), (CardIcon::Pr, "ken approved [#7](https://github.com/o/r/pull/7)", true, None));
         assert_eq!(app.words, None);
         // From a Mac that doesn't mark it, it's listed as written, as that Mac's windows list it.
