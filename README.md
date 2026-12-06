@@ -161,7 +161,8 @@ need you, as on the Mac.
   sent (where Codealong runs the session and holds them itself, *Edit* and *Remove* whether or not
   the turn could take one sooner, and what it held goes back in the box, once, when the turn it
   waited for is stopped or ends on an error); another session's message it holds shows as its card,
-  saying *Queued*, with *Send now* and *Remove* but no *Edit*, since its words are its agent's;
+  and so does one of Codealong's own (a PR's news, a helper's, from a Mac of 0.44 or later), saying
+  *Queued*, with *Send now* and *Remove* but no *Edit*, since their words aren't yours;
 - sign in one of a Mac's accounts that wants it (Claude Code's and Codex's, a Mac of 0.42 or
   later): its Mac, in the Macs sheet, lists its accounts and how each stands there; *Sign in…* has
   that Mac run the account's own sign-in, and you sign in on the provider's page, which opens here,

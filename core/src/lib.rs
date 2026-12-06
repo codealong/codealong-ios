@@ -1477,32 +1477,44 @@ pub struct HeldMessage {
     pub text: String,
     /// Its words to write again (Edit), where they can be had: none where what its harness lists
     /// only names part of it, a long paste or an image, which would be lost as it came out, and
-    /// none for another session's, whose words are its agent's, not yours to rewrite.
+    /// none for one that isn't yours (`not_yours`), whose words aren't yours to rewrite.
     pub words: Option<String>,
-    /// Another session's message (`codealong session send`), as the conversation shows it once
-    /// it goes in: its card on one line (`Card`), saying it's queued where it would say when, and
-    /// what its agent wrote, without the byline written for the agent that gets it (`said`). None
-    /// for anything else, and from Macs before 2026-12-04, which list it as written.
-    pub from_agent: Option<AgentHeld>,
+    /// A message that isn't yours, as the conversation shows it once it goes in, saying it's
+    /// queued where it would say when: Codealong's own (a PR's news, a helper's), its card with the
+    /// line its Mac wrote for it, or another session's (`codealong session send`), its card on one
+    /// line. None for one of yours, and from Macs before these were told apart (2026-12-04 for
+    /// another session's, 2026-12-05 for Codealong's), which list it as written.
+    pub not_yours: Option<HeldCard>,
 }
 
-/// Another session's message a session's harness holds (`HeldMessage::from_agent`), as the Mac's
-/// thread shows one (SessionThread.tsx `heldFromAgent`).
+/// A message a session's harness holds that isn't yours (`HeldMessage::not_yours`), as the Mac's
+/// thread shows one (ThreadRows.tsx `heldItem`, `HeldCard`).
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
-pub struct AgentHeld {
+pub struct HeldCard {
     pub card: Card,
-    /// What its agent wrote, whole, for the card opened.
+    /// What it says, whole, for the card opened: without the line Codealong's own starts with, or
+    /// the byline written for the agent that gets another session's.
     pub said: String,
+    /// It's Codealong's own, so the conversation records it as Codealong's once it goes in, not
+    /// as a prompt of yours (`sends_in_record`).
+    pub codealongs: bool,
 }
 
 impl HeldMessage {
     /// A message `m` its harness holds, `named` naming the sessions this phone lists on its Mac.
+    /// Codealong's own (`own`) comes first: a Mac that marks it so doesn't put it in `said`, which
+    /// a Mac before 2026-12-05 would read as another session's message.
     fn of(m: &codealong_peer::model::QueuedMessage, named: Named) -> HeldMessage {
-        let from_agent = m.said.as_ref().map(|said| AgentHeld {
-            card: Card::peer(said, Sender { from: m.from.as_deref(), from_key: m.from_key.as_deref(), from_side: m.from_side.as_deref() }, m.at, m.fyi, named),
-            said: said.clone(),
-        });
-        HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text).filter(|_| from_agent.is_none()), from_agent }
+        let not_yours = match (&m.own, &m.said) {
+            (Some(own), _) => Some(HeldCard { card: Card::codealong(Some(&own.glance), named), said: own.said.clone(), codealongs: true }),
+            (None, Some(said)) => Some(HeldCard {
+                card: Card::peer(said, Sender { from: m.from.as_deref(), from_key: m.from_key.as_deref(), from_side: m.from_side.as_deref() }, m.at, m.fyi, named),
+                said: said.clone(),
+                codealongs: false,
+            }),
+            (None, None) => None,
+        };
+        HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text).filter(|_| not_yours.is_none()), not_yours }
     }
 }
 
@@ -2273,7 +2285,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 modes: s.modes.iter().map(ModeChoice::from).collect(),
                 queued: s.queued.iter().map(|m| HeldMessage::of(m, &named)).collect(),
                 unqueues: s.steerable || s.hosted,
-                returned: s.returned_queued.iter().map(|m| HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text), from_agent: None }).collect(),
+                returned: s.returned_queued.iter().map(|m| HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text), not_yours: None }).collect(),
                 queued_at: s.queued_at,
                 flagged: s.flagged,
                 cut_off: s.cut_off.filter(|_| status != Status::Working).map(|_| CUT_OFF.to_string()),
@@ -2825,12 +2837,20 @@ impl Card {
         match i.kind.as_str() {
             // A line that says nothing (a Mac's build that wrote it otherwise, for a while) is
             // none: the card shows the message's first lines.
-            "codealong" => Some(match i.glance.as_ref().filter(|g| g.pr.is_some() || !g.parts.is_empty()) {
-                Some(g) => Card { icon: CardIcon::of(g.about), title: glance_title(g, named), head_only: true, line: None, whole: false, links: false, fyi: false },
-                None => Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, line: None, whole: false, links: false, fyi: false },
-            }),
+            "codealong" => Some(Card::codealong(i.glance.as_ref(), named)),
             "peer" => Some(Card::peer(&i.text, Sender { from: i.from.as_deref(), from_key: i.from_key.as_deref(), from_side: i.from_side.as_deref() }, at, i.fyi, named)),
             _ => None,
+        }
+    }
+
+    /// Codealong's own message, by the line its Mac wrote for it, `glance` (the Mac's
+    /// MessageCard.tsx `CodealongCard`): its head alone until it's opened. A line that says
+    /// nothing (a Mac's build that wrote it otherwise, for a while), or none, is a card that shows
+    /// the message's first lines.
+    fn codealong(glance: Option<&codealong_peer::glance::Glance>, named: Named) -> Card {
+        match glance.filter(|g| g.pr.is_some() || !g.parts.is_empty()) {
+            Some(g) => Card { icon: CardIcon::of(g.about), title: glance_title(g, named), head_only: true, line: None, whole: false, links: false, fyi: false },
+            None => Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, line: None, whole: false, links: false, fyi: false },
         }
     }
 
@@ -3669,11 +3689,13 @@ pub struct ModeSwitch {
     pub mode: String,
 }
 
-/// A message sent from here, by when it went (this phone's clock).
+/// A message sent from here, by when it went (this phone's clock), and what it said, which tells
+/// one of Codealong's own that its harness held, sent into the turn (Send now), from yours.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct SentAt {
     pub id: String,
     pub at: i64,
+    pub text: String,
 }
 
 /// A prompt a little before the send still counts as it: the Mac's clock may be behind this one's.
@@ -3682,22 +3704,43 @@ const SENT_SLACK_MS: i64 = 3_000;
 /// Which messages sent from here the conversation shows now, as the Mac's ahead.ts `inRecord`
 /// tells: oldest first, each takes the first prompt of yours (or message from another session,
 /// whole or as the note Macs before 2026-10-14 sent) at or after it went that an earlier one
-/// didn't take. The text isn't compared: a harness can record a message otherwise than it was
-/// sent (a message from Codealong comes as one from another session).
+/// didn't take; one of Codealong's own, held and sent into the turn (Send now), takes the first
+/// message of Codealong's instead, as its record has it, and a prompt of yours never stands for it.
+/// The text isn't compared: a harness can record a message otherwise than it was sent (a message
+/// from Codealong comes as one from another session).
 #[uniffi::export]
 pub fn sends_in_record(sends: Vec<SentAt>, items: Vec<Item>) -> Vec<String> {
-    let said: Vec<&Item> = items.iter().filter(|i| matches!(i.kind, ItemKind::You | ItemKind::Peer) || (i.kind == ItemKind::Note && i.text.starts_with("From another session"))).collect();
+    let said: Vec<&Item> = items.iter().filter(|i| matches!(i.kind, ItemKind::You | ItemKind::Peer | ItemKind::Codealong) || (i.kind == ItemKind::Note && i.text.starts_with("From another session"))).collect();
     let mut used = vec![false; said.len()];
     let mut sends = sends;
     sends.sort_by_key(|s| s.at);
     let mut found = Vec::new();
     for s in sends {
-        if let Some(j) = (0..said.len()).find(|&j| !used[j] && said[j].at >= s.at - SENT_SLACK_MS) {
+        let ours = from_codealong(&s.text);
+        if let Some(j) = (0..said.len()).find(|&j| !used[j] && (said[j].kind == ItemKind::Codealong) == ours && said[j].at >= s.at - SENT_SLACK_MS) {
             used[j] = true;
             found.push(s.id);
         }
     }
     found
+}
+
+/// How the line Codealong's own messages start with begins and ends, as its Mac words it (the
+/// engine's glance.rs `header`: `[Codealong · PR news · not from your user; reply here]`).
+const CODEALONG_HEADER_OPENS: &str = "[Codealong \u{b7} ";
+const CODEALONG_HEADER_ENDS: &str = "not from your user; reply here]";
+
+/// How that line was worded before 2026-12-05 (glance.rs `FROM_CODEALONG_ITSELF_BEFORE`, which
+/// both its wordings start with), which a message held from before may still start with.
+const BY_CODEALONG: &str = "Codealong sent this by itself, as your user set it up to; it isn't something your user wrote.";
+
+/// Whether `text` starts with the line Codealong's own messages start with, as worded now or
+/// before (the Mac's aheadModel.ts `fromCodealong`): a prompt of yours that only starts as it does
+/// is yours.
+fn from_codealong(text: &str) -> bool {
+    let t = text.trim_start();
+    let line = t.split('\n').next().unwrap_or("").trim_end();
+    (line.starts_with(CODEALONG_HEADER_OPENS) && line.ends_with(CODEALONG_HEADER_ENDS)) || t.starts_with(BY_CODEALONG)
 }
 
 /// An item's id, the same whichever page it was read in.
@@ -5170,7 +5213,7 @@ mod tests {
     }
 
     fn sent_at(id: &str, at: i64) -> SentAt {
-        SentAt { id: id.into(), at }
+        SentAt { id: id.into(), at, text: "Fix it".into() }
     }
 
     #[test]
@@ -5191,6 +5234,25 @@ mod tests {
         // The Mac's clock a little behind this one's still counts.
         assert_eq!(sends_in_record(vec![sent("a", 12_500)], items.clone()), ["a"]);
         assert!(sends_in_record(vec![sent("a", 20_000)], items).is_empty());
+    }
+
+    /// A message of Codealong's own that its harness held, sent into the turn from here (Send now),
+    /// is found as Codealong's message in the record, as worded now or before 2026-12-05, and a
+    /// prompt of yours doesn't stand for it, nor it for one of yours (the Mac's ahead.ts `inRecord`).
+    #[test]
+    fn codealongs_own_message_sent_now_is_found_as_codealongs() {
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None };
+        let news = "On your PR #7: ken approved it.";
+        let ours = |id: &str, at: i64, first: &str| SentAt { id: id.into(), at, text: format!("{first}\n{news}") };
+        let items = vec![said(ItemKind::Agent, 5_000, "reply"), said(ItemKind::Codealong, 10_500, news)];
+        for first in ["[Codealong \u{b7} PR news \u{b7} not from your user; reply here]", "Codealong sent this by itself, as your user set it up to; it isn't something your user wrote. No session sent it either."] {
+            let yours = sent_at("yours", 10_100);
+            assert_eq!(sends_in_record(vec![ours("news", 10_000, first), yours.clone()], items.clone()), ["news"]);
+            assert!(sends_in_record(vec![ours("news", 10_000, first)], vec![said(ItemKind::You, 10_500, "Fix it")]).is_empty());
+        }
+        // A prompt of yours that only starts as the line does is yours.
+        assert!(!from_codealong("[Codealong \u{b7} draft] notes for the PR"));
+        assert!(!from_codealong("[Codealong \u{b7} draft] notes\nnot from your user; reply here]"));
     }
 
     #[test]
@@ -7257,7 +7319,7 @@ mod order_tests {
         assert!(row(&new, "hosted").mid_turn && row(&new, "stuck").mid_turn && !row(&new, "cut").mid_turn);
         // One of yours is yours to edit; another session's is its card, with nothing to edit.
         let plain = &row(&new, "hosted").queued[0];
-        assert!(plain.from_agent.is_none() && plain.words.as_deref() == Some("Message q-1"));
+        assert!(plain.not_yours.is_none() && plain.words.as_deref() == Some("Message q-1"));
     }
 
     /// A session whose account's sign-in was turned down is offered Sign in… beside that, where
@@ -7313,11 +7375,43 @@ mod order_tests {
         let rows = session_rows(&[(codealong_peer::client::Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.42.0".into(), loading: false, linked_back: true }, &replica)], true);
         let held = |id: &str| rows.iter().find(|r| r.key.ends_with(&format!(":{id}"))).unwrap().queued[0].clone();
         let app = held("app");
-        let card = app.from_agent.clone().unwrap();
+        let card = app.not_yours.clone().unwrap();
         assert_eq!(card.said, "Merged **#12**; rebase onto main.");
+        assert!(!card.codealongs);
         assert_eq!((card.card.title.as_str(), card.card.line.as_deref(), card.card.fyi, card.card.whole), ("[Fix](codealong://session/claude:claude:fix)", Some("Merged #12; rebase onto main."), true, false));
         assert_eq!(app.words, None);
-        assert_eq!(held("other").from_agent.unwrap().card.title, "Gone");
+        assert_eq!(held("other").not_yours.unwrap().card.title, "Gone");
+    }
+
+    /// Codealong's own message a session holds (a PR's news waiting for its turn to end) shows as
+    /// Codealong's card will once it goes in, by the line its Mac wrote for it, never offered to
+    /// edit (the Mac's ThreadRows.tsx `heldItem`); one listed by its header alone, and one from a
+    /// Mac before 2026-12-05, which doesn't say, shows as listed.
+    #[test]
+    fn codealongs_own_held_message_is_its_card() {
+        use codealong_peer::feed::Replica;
+        use codealong_peer::glance::{About, Glance, Part, Pr};
+        use codealong_peer::model::{OwnMessage, QueuedMessage};
+        let text = "[Codealong \u{b7} PR news \u{b7} not from your user; reply here]\nOn your PR #7 \u{201c}Fix it\u{201d} (https://github.com/o/r/pull/7):\n- ken approved it.";
+        let said = "On your PR #7 \u{201c}Fix it\u{201d} (https://github.com/o/r/pull/7):\n- ken approved it.";
+        let glance = Glance { about: About::Pr, pr: Some(Pr { number: 7, title: "Fix it".into(), url: Some("https://github.com/o/r/pull/7".into()) }), parts: vec![Part { session: None, line: "ken approved it".into() }] };
+        let own = QueuedMessage { own: Some(OwnMessage { glance, said: said.into() }), ..QueuedMessage::new("q-1", 5, text) };
+        let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![
+            Session { live: true, status: codealong_peer::model::Status::Working, steerable: true, queued: vec![own], ..Session::new(Harness::Claude, "claude", "app") },
+            Session { live: true, status: codealong_peer::model::Status::Working, queued: vec![QueuedMessage::new("q-2", 6, text)], ..Session::new(Harness::Claude, "claude", "older") },
+        ];
+        let replica = Replica { lanes: vec![lane], ..Replica::default() };
+        let rows = session_rows(&[(codealong_peer::client::Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.43.0".into(), loading: false, linked_back: true }, &replica)], true);
+        let held = |id: &str| rows.iter().find(|r| r.key.ends_with(&format!(":{id}"))).unwrap().queued[0].clone();
+        let app = held("app");
+        let card = app.not_yours.clone().unwrap();
+        assert_eq!((card.said.as_str(), card.codealongs), (said, true));
+        assert_eq!((card.card.icon, card.card.title.as_str(), card.card.head_only, card.card.line.clone()), (CardIcon::Pr, "ken approved [#7](https://github.com/o/r/pull/7)", true, None));
+        assert_eq!(app.words, None);
+        // From a Mac that doesn't mark it, it's listed as written, as that Mac's windows list it.
+        let older = held("older");
+        assert!(older.not_yours.is_none() && older.text == text);
     }
 
     #[test]

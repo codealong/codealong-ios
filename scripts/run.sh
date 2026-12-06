@@ -8,7 +8,8 @@
 # goes through in place of what waits on you, IMPROVE=1 presses Improve Codealong a few
 # seconds in, once the Macs have answered, SIDE='/side [question]' types that into the box of
 # the session OPEN opens and sends it, opening its side conversations, and PRESS=raise|remove|edit
-# presses Move to top (or Back in line) there, or Remove or Edit beside the first message it holds;
+# presses Move to top (or Back in line) there, or Remove or Edit beside the first message it holds
+# (PRESS=sendnow its Send now);
 # PRESS=send:<words> sends those to it, as the box does, PRESS=type:<words> writes them in its box
 # and presses Send (a command led by `!` runs on its Mac), PRESS=tryagain presses Try again beside an
 # API error that ended its last turn, PRESS=carryon presses Carry on beside a usage limit that

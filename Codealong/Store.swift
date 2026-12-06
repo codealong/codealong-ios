@@ -1100,7 +1100,7 @@ final class Store {
     func shown(_ key: String, items: [Item]) {
         guard let list = outgoing[key], !list.isEmpty else { return }
         let row = self.row(key)
-        let going = list.filter { $0.state != .queued && !$0.held(in: row) }.map { SentAt(id: $0.id, at: Int64($0.at.timeIntervalSince1970 * 1000)) }
+        let going = list.filter { $0.state != .queued && !$0.held(in: row) }.map { SentAt(id: $0.id, at: Int64($0.at.timeIntervalSince1970 * 1000), text: $0.text) }
         let found = Set(sendsInRecord(sends: going, items: items))
         // A message goes after a while whatever the record says: its bubble has said what it knows.
         let kept = list.filter { !found.contains($0.id) && !givenBack($0, in: row) && ($0.held(in: row) || Date.now.timeIntervalSince($0.at) < Outgoing.longest) }
@@ -1135,7 +1135,7 @@ final class Store {
             if case .sent(_, _, message.id) = o.state { true } else { false }
         }
         let before = mine.flatMap { outgoing[key]?[$0] }
-        let o = Outgoing(id: before?.id ?? UUID().uuidString, text: message.text, at: .now, how: .steer(message.id), state: .sending, agents: message.fromAgent)
+        let o = Outgoing(id: before?.id ?? UUID().uuidString, text: message.text, at: .now, how: .steer(message.id), state: .sending, card: message.notYours)
         if let mine { outgoing[key]?[mine] = o } else { outgoing[key, default: []].append(o) }
         do {
             let said = try await Task.detached { try core.conversation(key: key).steer(id: message.id) }.value
@@ -1310,9 +1310,10 @@ struct Outgoing: Identifiable, Equatable {
     /// It went to a session that wasn't working, so it starts a turn: what's written next may be
     /// a reply to it, whatever the conversation ends on before it.
     var starts = false
-    /// Another session's message its harness held, sent into the turn from here (`steer`): it
-    /// shows on its way as that session's card, not as yours (the Mac's ThreadRows.tsx).
-    var agents: AgentHeld?
+    /// A message its harness held that isn't yours, Codealong's own or another session's, sent
+    /// into the turn from here (`steer`): it shows on its way as its card, not as yours (the Mac's
+    /// ThreadRows.tsx `Unsaid`).
+    var card: HeldCard?
 
     enum How: Equatable {
         /// A message, into the running turn at once with `now`.

@@ -1226,8 +1226,8 @@ struct SessionView: View {
         }
         guard row?.unqueues == true else { return view }
         view.remove = { Task { await removeHeld(m) } }
-        // Another session's words are its agent's, not yours to rewrite.
-        if m.fromAgent == nil, let words = store.heldWords(key, m) {
+        // Codealong's own words, and another session's, aren't yours to rewrite.
+        if m.notYours == nil, let words = store.heldWords(key, m) {
             view.edit = { Task { await editHeld(m, words: words) } }
         }
         return view
@@ -1994,8 +1994,8 @@ struct SessionView: View {
         }
     }
 
-    /// What a test asked to press: `raise` is Move to top or Back in line, `remove` and `edit` press
-    /// those beside the first message it holds, `tryagain` is Try again beside an API error that
+    /// What a test asked to press: `raise` is Move to top or Back in line, `remove`, `edit` and
+    /// `sendnow` press those beside the first message it holds, `tryagain` is Try again beside an API error that
     /// ended its last turn, `send:<words>` sends those, `type:<words>` writes them in the box and
     /// presses Send (a command led by `!` runs on its Mac), and `label:<name>` puts
     /// that label on, or takes it off where it wears it, as Labels › and New label… do. `box`
@@ -2045,6 +2045,9 @@ struct SessionView: View {
             if let limit = row?.limit, limit.button != nil, canAct, pending == nil, store.carriedOn[key] != limit.at, (store.outgoing[key] ?? []).isEmpty { carryOn(limit) }
         case "remove":
             if let held { await removeHeld(held) }
+        // Send now beside the first message it holds, where the turn would take it sooner.
+        case "sendnow":
+            if let held, canAct, row?.steerable == true { await steer(held) }
         // Use as answer, or Discard, on the first message Codealong holds for it while it waits on
         // you (`Pending.held`), once its Mac has connected and said what it waits on.
         case "useheld", "discardheld":
@@ -3921,9 +3924,10 @@ private struct OutgoingView: View {
         TimelineView(.periodic(from: .now, by: 5)) { context in
             let unconfirmed = isUnconfirmed(at: context.date)
             VStack(alignment: .trailing, spacing: 4) {
-                if let agents = outgoing.agents {
-                    // Another session's, as its card, saying how it goes in place of when.
-                    MessageCard(text: agents.said, at: Int64(outgoing.at.timeIntervalSince1970 * 1000), card: agents.card, side: AnyView(Text(unconfirmed ? "Not in the session yet" : state)))
+                if let card = outgoing.card {
+                    // Codealong's own, or another session's, as its card, saying how it goes in
+                    // place of when.
+                    MessageCard(text: card.said, at: Int64(outgoing.at.timeIntervalSince1970 * 1000), card: card.card, side: AnyView(Text(unconfirmed ? "Not in the session yet" : state)))
                 } else {
                     HStack {
                         Spacer(minLength: 40)
@@ -3989,19 +3993,19 @@ private struct HeldView: View {
     static let words = "Queued until this turn ends"
 
     var body: some View {
-        if let agents = message.fromAgent {
-            agentsCard(agents)
+        if let card = message.notYours {
+            notYours(card)
         } else {
             yours
         }
     }
 
-    /// Another session's shows as it will once it goes in (the core's `AgentHeld`), saying it's
-    /// queued where it would say when, with Send now and Remove but no Edit: what it says is its
-    /// agent's, not yours to rewrite (the Mac's SessionThread.tsx `heldFromAgent`).
-    private func agentsCard(_ agents: AgentHeld) -> some View {
+    /// Codealong's own, or another session's, shows as it will once it goes in (the core's
+    /// `HeldCard`), saying it's queued where it would say when, with Send now and Remove but no
+    /// Edit: what it says isn't yours to rewrite (the Mac's ThreadRows.tsx `HeldCard`).
+    private func notYours(_ card: HeldCard) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            MessageCard(text: agents.said, at: message.at, card: agents.card, side: AnyView(queued))
+            MessageCard(text: card.said, at: message.at, card: card.card, side: AnyView(queued))
             if let why {
                 Text(why)
                     .font(.caption)
