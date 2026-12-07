@@ -74,7 +74,8 @@ your Macs is listening to a meeting).
 
 **Read any conversation.** Each session's conversation shows as it does on the Mac: replies as
 formatted text with tables, nested lists, code you can copy and slides to go through (an
-Antigravity artifact's carousel), your prompts with their images
+Antigravity artifact's carousel) and the sessions and bots an agent names as links that open them
+(a bot's, the session it keeps going on that Mac), your prompts with their images
 and their Markdown drawn too (kept as you typed them), the commands that ran and
 what they printed, and the questions an agent asked with what you picked. Calls in a row are one
 line that says what they did ("Edited 2 files and ran 3 commands"), and each finished turn's work
@@ -82,8 +83,8 @@ folds into one "Worked for 2m · Ran 19 commands" line above the reply that ende
 draws them by default: a tap opens either, and a turn still going, one where a call failed, and a
 call that made a page, handed you files or asked you questions stay in view. What Codealong sent a
 session by itself (a PR's news, a helper's, a schedule's run, a review handed back) is a card that
-says it in a line ("ana asked for changes on #397", the PR and each helper it names a link), and a
-tap opens it to the whole message;
+says it in a line ("ana requested changes on #397", "Main CI · new output", "2 reviews: #7, #8",
+the PR and each helper it names a link), and a tap opens it to the whole message;
 another session's message is a card on one line: who sent it, as a link to that session (one its
 own side conversation sent links to that side conversation), *FYI* where it was sent as one, and as
 much of the message as fits, which a tap opens to the whole where there's more, or a link in it,
@@ -272,7 +273,8 @@ which says where it starts: its menu picks the Mac (each saying how busy it is, 
 *Strained*, as its machine menu and the Macs sheet say it), the repo (a sheet of the Mac's repos under
 their projects, each saying where a session would start in it) and the worktree in it (the main
 checkout first, then *New worktree* and the ones ready for new work), or *General chat*, in a folder of its own and
-no repo, and the account, model, effort and place, each place saying what it is as the Mac's Runs
+no repo, and the account, model, effort (its *Default* saying what it comes to, from a Mac of 0.44
+or later) and place, each place saying what it is as the Mac's Runs
 in row does (a start in the Codex app goes on the model picked, as its Mac makes the thread on it). A new worktree is made by the harness on its
 command line where it can (Claude Code's and Cursor's `--worktree`), and by Codealong otherwise, in the repo's
 `.codealong/worktrees` from its default branch: for Codex, OpenCode and Antigravity from a
