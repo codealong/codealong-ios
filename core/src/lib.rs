@@ -2844,9 +2844,9 @@ impl Card {
     /// Codealong's own message, by the line its Mac wrote for it, `glance` (the Mac's
     /// MessageCard.tsx `CodealongCard`): its head alone until it's opened. A line that says
     /// nothing (a Mac's build that wrote it otherwise, for a while), or none, is a card that shows
-    /// the message's first lines.
+    /// the message's first lines. One that names only the schedule it came from says its name.
     fn codealong(glance: Option<&codealong_peer::glance::Glance>, named: Named) -> Card {
-        match glance.filter(|g| g.pr.is_some() || !g.parts.is_empty()) {
+        match glance.filter(|g| g.pr.is_some() || g.schedule.is_some() || !g.parts.is_empty()) {
             Some(g) => Card { icon: CardIcon::of(g.about), title: glance_title(g, named), head_only: true, line: None, whole: false, links: false, fyi: false },
             None => Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, line: None, whole: false, links: false, fyi: false },
         }
@@ -2888,81 +2888,184 @@ fn session_link(key: &str) -> String {
 }
 
 /// What Codealong's message comes to, as its card's head reads (the Mac's MessageCard.tsx
-/// `GlanceLine`, since 2026-11-23): about a PR, `#<number>` (a link to it where its address is a
-/// PR's; the card's icon already says it's a PR, and its page has the title) woven into the first
-/// happening ("ken approved #430", "#430 conflicts with main"), each happening said short
-/// (`concise_pr_part`), then the rest; otherwise each part, the session it's about before its
-/// words. Parts are apart by " · ". A session listed here is a link under its title now (a helper
-/// renamed since reads as it's called now); one that isn't is the title the message gave it, as
-/// words.
+/// `GlanceLine`, since 2026-11-23; its schedules and batches since 2026-12-06): about a PR,
+/// `#<number>` (a link to it where its address is a PR's; the card's icon already says it's a PR,
+/// and its page has the title) woven into the first happening ("ken approved #430", "#430
+/// conflicts with main"), each happening said short (`concise_pr_part`), then the rest; reviews
+/// asked of several PRs at once, "2 reviews: #7, #8"; otherwise the schedule it came from, where
+/// it names one, then each part, what it names before its words: a schedule by its name, a PR by
+/// its number (with its repo where two in it share one), a session by its title. Parts are apart
+/// by " · ". A session listed here is a link under its title now (a helper renamed since reads as
+/// it's called now); one that isn't is the title the message gave it, as words. A schedule is its
+/// name as words: the phone shows no schedules.
 fn glance_title(g: &codealong_peer::glance::Glance, named: Named) -> String {
-    let part = |p: &codealong_peer::glance::Part, line: &str| match &p.session {
-        Some(n) => match named(&n.key) {
-            Some(now) => format!("[“{}”]({}) {}", md::escaped(&now), session_link(&n.key), md::escaped(line)),
-            None => format!("“{}” {}", md::escaped(&n.title), md::escaped(line)),
-        },
-        None => md::escaped(line),
-    };
-    let Some(pr) = &g.pr else {
-        return g.parts.iter().map(|p| part(p, &p.line)).collect::<Vec<_>>().join(" · ");
-    };
-    let number = format!("#{}", pr.number);
-    let pr_said = match pr.url.as_deref().filter(|u| md::pr_label(u).is_some()) {
-        Some(url) => format!("[{number}]({url})"),
-        None => number,
-    };
-    match g.parts.split_first() {
-        None => pr_said,
-        Some((first, rest)) if first.session.is_none() => {
-            let (before, after) = place_pr(&concise_pr_part(&first.line));
-            let mut out = format!("{}{pr_said}{}", md::escaped(&before), md::escaped(&after));
-            for p in rest {
-                out.push_str(" · ");
-                out.push_str(&part(p, &concise_pr_part(&p.line)));
-            }
-            out
+    use codealong_peer::glance::{pr_label, strip_pr_lead, strip_schedule_lead, About, Part, Pr};
+    let g = legacy_schedule(g);
+    let batch: Vec<&Pr> = g.parts.iter().filter_map(|p| p.pr.as_ref()).collect();
+    if g.about == About::Review && g.pr.is_none() && g.parts.len() > 1 && batch.len() == g.parts.len() && g.parts.iter().all(|p| is_review_batch_part(p, &batch)) {
+        let prs: Vec<String> = batch.iter().map(|pr| pr_said(pr, &pr_label(pr, &batch))).collect();
+        return format!("{} reviews: {}", batch.len(), prs.join(", "));
+    }
+    let part = |p: &Part, concise: bool| {
+        if let Some(s) = &p.schedule {
+            return match strip_schedule_lead(&p.line, &s.title) {
+                "" => md::escaped(&s.title),
+                tail => format!("{} · {}", md::escaped(&s.title), md::escaped(tail)),
+            };
         }
-        Some(_) => format!("{pr_said} · {}", g.parts.iter().map(|p| part(p, &p.line)).collect::<Vec<_>>().join(" · ")),
+        if let Some(pr) = &p.pr {
+            let label = pr_label(pr, &batch);
+            return match concise_pr_part(strip_pr_lead(&p.line, &label)) {
+                text if text.is_empty() => pr_said(pr, &label),
+                text => format!("{} {}", pr_said(pr, &label), md::escaped(&text)),
+            };
+        }
+        let line = if concise { concise_pr_part(&p.line) } else { p.line.clone() };
+        match &p.session {
+            Some(n) => match named(&n.key) {
+                Some(now) => format!("[“{}”]({}) {}", md::escaped(&now), session_link(&n.key), md::escaped(&line)),
+                None => format!("“{}” {}", md::escaped(&n.title), md::escaped(&line)),
+            },
+            None => md::escaped(&line),
+        }
+    };
+    if let Some(pr) = &g.pr {
+        let said = pr_said(pr, &format!("#{}", pr.number));
+        match g.parts.split_first() {
+            None => return said,
+            Some((first, rest)) if first.session.is_none() => {
+                let (before, after) = place_pr(&concise_pr_part(&first.line));
+                let mut out = format!("{}{said}{}", md::escaped(&before), md::escaped(&after));
+                for p in rest {
+                    out.push_str(" · ");
+                    out.push_str(&part(p, true));
+                }
+                return out;
+            }
+            Some(_) => {}
+        }
+    }
+    let head = g.pr.as_ref().map(|pr| pr_said(pr, &format!("#{}", pr.number))).or_else(|| g.schedule.as_ref().map(|s| md::escaped(&s.title)));
+    // A schedule's first part says why it ran, after its name, which a Mac of 0.43 or earlier
+    // reads it by and a newer one leaves out where it names the schedule.
+    let mut parts: Vec<Part> = g.parts.clone();
+    if let (Some(s), Some(first)) = (&g.schedule, g.parts.first()) {
+        if first.session.is_none() && first.schedule.is_none() && first.pr.is_none() {
+            match strip_schedule_lead(&first.line, &s.title) {
+                "" => {
+                    parts.remove(0);
+                }
+                tail => parts[0].line = tail.to_string(),
+            }
+        }
+    }
+    let said: Vec<String> = parts.iter().map(|p| part(p, false)).collect();
+    match head {
+        Some(head) if said.is_empty() => head,
+        Some(head) => format!("{head} · {}", said.join(" · ")),
+        None => said.join(" · "),
+    }
+}
+
+/// A PR named on a card, `label` its words: a link to it where its address is a PR's.
+fn pr_said(pr: &codealong_peer::glance::Pr, label: &str) -> String {
+    match pr.url.as_deref().filter(|u| md::pr_label(u).is_some()) {
+        Some(url) => format!("[{}]({url})", md::escaped(label)),
+        None => md::escaped(label),
+    }
+}
+
+/// A part of a batch of reviews asked for at once, which the card counts (MessageCard.tsx
+/// `isReviewBatchPart`): a PR, its line saying no more than which.
+fn is_review_batch_part(p: &codealong_peer::glance::Part, all: &[&codealong_peer::glance::Pr]) -> bool {
+    let Some(pr) = &p.pr else { return false };
+    let label = codealong_peer::glance::pr_label(pr, all);
+    p.line.is_empty() || p.line == label || p.line == format!("Review {label}")
+}
+
+/// A schedule's message as a Mac before its glance named the schedule wrote it (MessageCard.tsx
+/// `legacySchedule`): its one part `“Main CI” ran` or `“Main CI”: new output`, read as the schedule
+/// and why it ran.
+fn legacy_schedule(g: &codealong_peer::glance::Glance) -> std::borrow::Cow<'_, codealong_peer::glance::Glance> {
+    use codealong_peer::glance::{About, Glance, Named, Part};
+    use std::borrow::Cow;
+    if g.about != About::Schedule || g.schedule.is_some() || g.parts.len() != 1 {
+        return Cow::Borrowed(g);
+    }
+    let named = |title: &str| Some(Named { key: String::new(), title: title.to_string() });
+    let line = &g.parts[0].line;
+    let Some(rest) = line.strip_prefix('“') else { return Cow::Borrowed(g) };
+    if let Some(title) = rest.strip_suffix("” ran").filter(|t| !t.is_empty()) {
+        return Cow::Owned(Glance { schedule: named(title), parts: vec![], ..g.clone() });
+    }
+    // The name runs to the last `”: ` with words after it, as the Mac's greedy match takes it.
+    match rest.rfind("”: ").filter(|&at| at > 0 && at + "”: ".len() < rest.len()) {
+        Some(at) => Cow::Owned(Glance { schedule: named(&rest[..at]), parts: vec![Part { line: rest[at + "”: ".len()..].to_string(), ..Part::default() }], ..g.clone() }),
+        None => Cow::Borrowed(g),
     }
 }
 
 /// A PR's happening as its card's head says it, short (MessageCard.tsx `concisePrPart`, which the
 /// Mac's nudges.rs `glance` writes so since 2026-11-23): what a Mac before that wrote in full
-/// ("Its branch now conflicts with main, its base", "It was merged") reads as a newer one's.
+/// ("Its branch now conflicts with main, its base", "It was merged") reads as a newer one's, and
+/// since 2026-12-06 a review says what came with it after a dot ("ana reviewed it · 2 comments").
 fn concise_pr_part(line: &str) -> String {
     if let Some(base) = line.strip_prefix("Its branch now conflicts with ").and_then(|r| r.strip_suffix(", its base")).filter(|b| !b.is_empty()) {
         return format!("conflicts with {base}");
     }
+    if line == "Its branch now conflicts with its base" || line == "conflicts with its base" {
+        return "conflicts".into();
+    }
+    if let Some(rest) = ["Its branch now ", "Its "].iter().find_map(|p| line.strip_prefix(p)) {
+        return rest.to_string();
+    }
     if line == "It was closed without being merged" {
         return "closed".into();
     }
-    if line == "Changes were asked for" {
-        return "changes asked for".into();
+    if let Some(rest) = line.strip_prefix("It was ") {
+        return rest.to_string();
     }
-    ["Its branch now ", "Its ", "It was "].iter().find_map(|p| line.strip_prefix(p)).unwrap_or(line).to_string()
+    if line == "Changes were asked for" || line == "changes asked for" {
+        return "changes requested".into();
+    }
+    if let Some(who) = line.strip_suffix(" asked for changes") {
+        return format!("{who} requested changes");
+    }
+    if let Some(who) = line.strip_suffix(" had a review dismissed") {
+        return format!("{who}'s review dismissed");
+    }
+    if let Some(who) = line.strip_suffix(", with a comment on a line").filter(|w| w.ends_with(" reviewed it")) {
+        return format!("{who} · 1 comment");
+    }
+    if let Some((who, n)) = line.strip_suffix(" comments on lines").and_then(|r| r.rsplit_once(", with ")).filter(|(w, n)| w.len() > " reviewed it".len() && w.ends_with(" reviewed it") && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+        return format!("{who} · {n} comments");
+    }
+    line.to_string()
 }
 
 /// Where `#<number>` goes in a PR card's first happening (MessageCard.tsx `placePr`), as the words
-/// before it and after it: in place of "it" ("ken approved #430"), after an action ("ana asked
-/// for changes on #430", "ana commented on src/a.ts in #430"), ahead of a state ("#430 conflicts
-/// with main", "#430 merged"), or ahead of the rest, apart by " · ".
+/// before it and after it: in place of "it" ("ken approved #430"), after an action ("ana
+/// requested changes on #430", "ana commented on src/a.ts in #430"), ahead of a state ("#430
+/// conflicts with main", "#430 merged"), or ahead of the rest, apart by " · ".
 fn place_pr(line: &str) -> (String, String) {
     if let Some(who) = line.strip_suffix(" approved it").map(|w| format!("{w} approved ")).or_else(|| line.strip_suffix(" reviewed it").map(|w| format!("{w} reviewed "))) {
         return (who, String::new());
     }
-    if let Some(at) = line.find(" reviewed it,") {
-        return (line[..at + " reviewed ".len()].to_string(), line[at + " reviewed it".len()..].to_string());
+    for mark in [" reviewed it · ", " reviewed it,"] {
+        if let Some(at) = line.find(mark) {
+            return (line[..at + " reviewed ".len()].to_string(), line[at + " reviewed it".len()..].to_string());
+        }
     }
-    if [" asked for changes", " commented", " had a review dismissed"].iter().any(|end| line.ends_with(end)) {
+    if [" requested changes", " asked for changes", " commented", "'s review dismissed", " had a review dismissed"].iter().any(|end| line.ends_with(end)) {
         return (format!("{line} on "), String::new());
     }
     if line.contains(" commented on ") {
         return (format!("{line} in "), String::new());
     }
-    if line == "changes asked for" {
-        return ("Changes asked for on ".into(), String::new());
+    if line == "changes requested" || line == "changes asked for" {
+        return ("Changes requested on ".into(), String::new());
     }
-    if matches!(line, "approved" | "merged" | "closed") || line.starts_with("conflicts with ") || line.starts_with("checks failed") {
+    if matches!(line, "approved" | "merged" | "closed" | "conflicts") || line.starts_with("conflicts with ") || line.starts_with("checks failed") {
         return (String::new(), format!(" {line}"));
     }
     (String::new(), format!(" · {line}"))
@@ -4557,30 +4660,34 @@ mod tests {
         let none = |_: &str| None;
         let said = |parts: &[&str], number: u64, about: About| {
             let url = format!("https://github.com/o/r/pull/{number}");
-            let g = Glance { about, pr: Some(Pr { number, title: "Fix the parser".into(), url: Some(url.clone()) }), parts: parts.iter().map(|l| Part { session: None, line: l.to_string() }).collect() };
+            let g = Glance { about, pr: Some(Pr { number, title: "Fix the parser".into(), url: Some(url.clone()) }), parts: parts.iter().map(|l| Part { line: l.to_string(), ..Part::default() }).collect(), ..Glance::default() };
             glance_title(&g, &none).replace(&format!("[#{number}]({url})"), &format!("#{number}"))
         };
         let cases: &[(&[&str], &str)] = &[
             (&["ken approved it", "conflicts with main"], "ken approved #430 · conflicts with main"),
             (&["ken approved it", "Its branch now conflicts with main, its base"], "ken approved #430 · conflicts with main"),
-            (&["ana asked for changes"], "ana asked for changes on #430"),
-            (&["ana asked for changes", "ana commented on src/a.ts"], "ana asked for changes on #430 · ana commented on src/a.ts"),
+            (&["ana asked for changes"], "ana requested changes on #430"),
+            (&["ana requested changes"], "ana requested changes on #430"),
+            (&["ana asked for changes", "ana commented on src/a.ts"], "ana requested changes on #430 · ana commented on src/a.ts"),
             (&["ana commented"], "ana commented on #430"),
             (&["ana commented on src/a.ts"], "ana commented on src/a.ts in #430"),
             (&["ana reviewed it"], "ana reviewed #430"),
-            (&["ana had a review dismissed"], "ana had a review dismissed on #430"),
+            (&["ana had a review dismissed"], "ana's review dismissed on #430"),
+            (&["ana's review dismissed"], "ana's review dismissed on #430"),
             (&["approved"], "#430 approved"),
             (&["It was approved"], "#430 approved"),
             (&["merged"], "#430 merged"),
             (&["It was merged"], "#430 merged"),
             (&["closed"], "#430 closed"),
             (&["It was closed without being merged"], "#430 closed"),
-            (&["changes asked for"], "Changes asked for on #430"),
-            (&["Changes were asked for"], "Changes asked for on #430"),
+            (&["changes asked for"], "Changes requested on #430"),
+            (&["changes requested"], "Changes requested on #430"),
+            (&["Changes were asked for"], "Changes requested on #430"),
             (&["checks failed: lint, test"], "#430 checks failed: lint, test"),
             (&["Its checks failed: lint, test"], "#430 checks failed: lint, test"),
             (&["conflicts with main"], "#430 conflicts with main"),
-            (&["Its branch now conflicts with its base"], "#430 conflicts with its base"),
+            (&["Its branch now conflicts with its base"], "#430 conflicts"),
+            (&["conflicts"], "#430 conflicts"),
             (&["something unexpected"], "#430 · something unexpected"),
             (&[], "#430"),
         ];
@@ -4588,7 +4695,58 @@ mod tests {
             assert_eq!(said(parts, 430, About::Pr), *want, "{parts:?}");
         }
         assert_eq!(said(&["Codex, gpt-5.5 reviewed it"], 7, About::Review), "Codex, gpt-5.5 reviewed #7");
-        assert_eq!(said(&["Codex, gpt-5.5 reviewed it, with 2 comments on lines"], 7, About::Review), "Codex, gpt-5.5 reviewed #7, with 2 comments on lines");
+        assert_eq!(said(&["Codex, gpt-5.5 reviewed it, with 2 comments on lines"], 7, About::Review), "Codex, gpt-5.5 reviewed #7 · 2 comments");
+        assert_eq!(said(&["Codex, gpt-5.5 reviewed it, with a comment on a line"], 7, About::Review), "Codex, gpt-5.5 reviewed #7 · 1 comment");
+        assert_eq!(said(&["Codex, gpt-5.5 reviewed it · 3 comments"], 7, About::Review), "Codex, gpt-5.5 reviewed #7 · 3 comments");
+        // Not a review's comments: as it was written.
+        assert_eq!(said(&["reviewed it, with 2 comments on lines"], 7, About::Review), "#7 · reviewed it, with 2 comments on lines");
+    }
+
+    /// A card names the schedule it came from and each PR of a batch, as the Mac's MessageCard.tsx
+    /// `GlanceLine` does since 2026-12-06: the schedule by its name (words: the phone shows no
+    /// schedules), each PR a link by its number, with its repo where two share one; reviews asked
+    /// of several PRs at once are counted. What a Mac of 0.43 or earlier wrote reads the same.
+    #[test]
+    fn a_card_names_its_schedule_and_the_prs_of_a_batch() {
+        use codealong_peer::glance::{About, Glance, Named, Part, Pr};
+        let none = |_: &str| None;
+        let title = |g: Glance| Card::codealong(Some(&g), &none).title;
+        let ci = || Some(Named { key: "s-ops12345".into(), title: "Main *CI*".into() });
+        let line = |l: &str| Part { line: l.into(), ..Part::default() };
+        // As a Mac of 0.44 writes a schedule's run: its line still leads with the name, for older
+        // Macs, which the card says once.
+        assert_eq!(title(Glance { about: About::Schedule, schedule: ci(), parts: vec![line("Main *CI* · new output")], ..Glance::default() }), "Main \\*CI\\* · new output");
+        assert_eq!(title(Glance { about: About::Schedule, schedule: ci(), parts: vec![line("Main *CI*: manual")], ..Glance::default() }), "Main \\*CI\\* · manual");
+        assert_eq!(title(Glance { about: About::Schedule, schedule: ci(), parts: vec![line("Main *CI*")], ..Glance::default() }), "Main \\*CI\\*");
+        let bare = Card::codealong(Some(&Glance { about: About::Schedule, schedule: ci(), ..Glance::default() }), &none);
+        assert_eq!((bare.icon, bare.title.as_str(), bare.head_only), (CardIcon::Schedule, "Main \\*CI\\*", true));
+        // As a Mac before the schedule was named wrote it.
+        assert_eq!(title(Glance { about: About::Schedule, parts: vec![line("“Main CI” ran")], ..Glance::default() }), "Main CI");
+        assert_eq!(title(Glance { about: About::Schedule, parts: vec![line("“Main CI”: new output")], ..Glance::default() }), "Main CI · new output");
+        assert_eq!(title(Glance { about: About::Schedule, parts: vec![line("Main CI ran")], ..Glance::default() }), "Main CI ran");
+        // Reviews asked of several PRs at once, two of them #7 in different repos.
+        let pr = |repo: &str, n: u64| Some(Pr { number: n, title: "A".into(), url: Some(format!("https://github.com/acme/{repo}/pull/{n}")) });
+        let review = |repo: &str, n: u64, l: &str| Part { pr: pr(repo, n), line: l.into(), ..Part::default() };
+        assert_eq!(
+            title(Glance { about: About::Review, parts: vec![review("api", 7, "Review acme/api#7"), review("web", 7, "Review acme/web#7")], ..Glance::default() }),
+            "2 reviews: [acme/api#7](https://github.com/acme/api/pull/7), [acme/web#7](https://github.com/acme/web/pull/7)"
+        );
+        assert_eq!(title(Glance { about: About::Review, parts: vec![review("api", 7, "Review #7"), review("api", 8, "")], ..Glance::default() }), "2 reviews: [#7](https://github.com/acme/api/pull/7), [#8](https://github.com/acme/api/pull/8)");
+        // A batch of other news: each part what it names, then its words, said short.
+        let batch = Glance {
+            about: About::Other,
+            parts: vec![
+                Part { schedule: ci(), line: "Main *CI* · fired".into(), ..Part::default() },
+                review("web", 9, "#9 ken approved it"),
+                review("web", 10, "#10 Its branch now conflicts with main, its base"),
+                Part { session: Some(Named { key: "claude:work:h".into(), title: "Audit".into() }), line: "finished".into(), ..Part::default() },
+            ],
+            ..Glance::default()
+        };
+        assert_eq!(title(batch), "Main \\*CI\\* · fired · [#9](https://github.com/acme/web/pull/9) ken approved it · [#10](https://github.com/acme/web/pull/10) conflicts with main · “Audit” finished");
+        // A PR's news whose first part names a helper: the PR, then each part.
+        let helper = Glance { about: About::Pr, pr: pr("web", 4), parts: vec![Part { session: Some(Named { key: "claude:work:h".into(), title: "Audit".into() }), line: "finished".into(), ..Part::default() }], ..Glance::default() };
+        assert_eq!(title(helper), "[#4](https://github.com/acme/web/pull/4) · “Audit” finished");
     }
 
     /// What's neither yours nor the agent's is a card, as the Mac's MessageCard.tsx draws it:
@@ -4612,21 +4770,22 @@ mod tests {
             about: About::Pr,
             pr: Some(Pr { number: 397, title: "Cursor *file* tools".into(), url: Some("https://github.com/acme/web/pull/397".into()) }),
             parts: vec![
-                Part { session: None, line: "ana asked for changes".into() },
-                Part { session: Some(Named { key: "claude:work:k1".into(), title: "Check staging".into() }), line: "ended its turn".into() },
+                Part { line: "ana asked for changes".into(), ..Part::default() },
+                Part { session: Some(Named { key: "claude:work:k1".into(), title: "Check staging".into() }), line: "ended its turn".into(), ..Part::default() },
             ],
+            ..Glance::default()
         };
         let card = shown(api::Item { glance: Some(news.clone()), ..item("codealong", 1, None, None) }).unwrap();
         assert_eq!(card.icon, CardIcon::Pr);
-        assert_eq!(card.title, "ana asked for changes on [#397](https://github.com/acme/web/pull/397) · [“Check staging again”](codealong://session/claude:work:k1) ended its turn");
+        assert_eq!(card.title, "ana requested changes on [#397](https://github.com/acme/web/pull/397) · [“Check staging again”](codealong://session/claude:work:k1) ended its turn");
         assert!(card.head_only);
         // A session not listed here is the title the message gave it, as words.
-        let gone = Glance { about: About::Helper, pr: None, parts: vec![Part { session: Some(Named { key: "claude:work:gone".into(), title: "Old *helper*".into() }), line: "ended its turn".into() }] };
+        let gone = Glance { about: About::Helper, parts: vec![Part { session: Some(Named { key: "claude:work:gone".into(), title: "Old *helper*".into() }), line: "ended its turn".into(), ..Part::default() }], ..Glance::default() };
         assert_eq!(shown(api::Item { glance: Some(gone), ..item("codealong", 1, None, None) }).unwrap().title, "“Old \\*helper\\*” ended its turn");
         // A PR whose address isn't a PR's is named without a link; one with no parts is its name.
         let unlinked = Glance { pr: Some(Pr { number: 4, title: "Fix it".into(), url: None }), parts: vec![], ..news.clone() };
         assert_eq!(shown(api::Item { glance: Some(unlinked), ..item("codealong", 1, None, None) }).unwrap().title, "#4");
-        let helper = Glance { about: About::Helper, pr: None, parts: news.parts[1..].to_vec() };
+        let helper = Glance { about: About::Helper, parts: news.parts[1..].to_vec(), ..Glance::default() };
         assert_eq!(shown(api::Item { glance: Some(helper), ..item("codealong", 1, None, None) }).unwrap().icon, CardIcon::Helper);
         // One from a Mac before the line is Codealong's by its first lines, as is one whose line
         // says nothing.
@@ -7466,7 +7625,7 @@ mod order_tests {
         use codealong_peer::model::{OwnMessage, QueuedMessage};
         let text = "[Codealong \u{b7} PR news \u{b7} not from your user; reply here]\nOn your PR #7 \u{201c}Fix it\u{201d} (https://github.com/o/r/pull/7):\n- ken approved it.";
         let said = "On your PR #7 \u{201c}Fix it\u{201d} (https://github.com/o/r/pull/7):\n- ken approved it.";
-        let glance = Glance { about: About::Pr, pr: Some(Pr { number: 7, title: "Fix it".into(), url: Some("https://github.com/o/r/pull/7".into()) }), parts: vec![Part { session: None, line: "ken approved it".into() }] };
+        let glance = Glance { about: About::Pr, pr: Some(Pr { number: 7, title: "Fix it".into(), url: Some("https://github.com/o/r/pull/7".into()) }), parts: vec![Part { line: "ken approved it".into(), ..Part::default() }], ..Glance::default() };
         let own = QueuedMessage { own: Some(OwnMessage { glance, said: said.into() }), ..QueuedMessage::new("q-1", 5, text) };
         let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
         lane.sessions = vec![
@@ -7820,6 +7979,8 @@ mod start_tests {
             chosen,
             unavailable: None,
             default_model: None,
+            default_effort: None,
+            default_effort_from: None,
             preferred: false,
             models: vec![],
             efforts: vec![],
