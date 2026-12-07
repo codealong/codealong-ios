@@ -479,16 +479,22 @@ final class Store {
 
     /// What the phone keeps of a session's conversation, for a swipe to slide in; with `read`, read
     /// from its Mac first when it hasn't been lately. With it, what its screen shows over the reply
-    /// box: what it waits on you for, which its Mac is asked (not without `pending`), and how a
-    /// message gets there.
-    func kept(_ key: String, read: Bool, pending: Bool = true) async -> Kept? {
+    /// box: what it waits on you for, and how a message gets there, both its Mac's to say.
+    func kept(_ key: String, read: Bool) async -> Kept? {
         guard let core, let conv = conversation(key) else { return nil }
-        let waits = pending && row(key)?.status == .needs
+        let waits = row(key)?.status == .needs
         return await Task.detached(priority: .utility) {
             if read { core.prefetch(key: key) }
             let pending = waits ? try? conv.pending() : nil
             return Kept(items: conv.kept(), hasOlder: conv.hasOlder(), pending: pending, way: conv.way())
         }.value
+    }
+
+    /// What the phone keeps of a session's conversation, as `kept` has it, with nothing asked of its
+    /// Mac: a slide to it can't wait on one that's slow to answer.
+    func keptHere(_ key: String) async -> Kept? {
+        guard let conv = conversation(key) else { return nil }
+        return await Task.detached(priority: .userInitiated) { Kept(items: conv.kept(), hasOlder: conv.hasOlder()) }.value
     }
 
     /// Why a reply or an answer can't go to a session from here, or nil when it can: only a

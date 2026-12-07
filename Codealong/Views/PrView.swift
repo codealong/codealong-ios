@@ -311,9 +311,8 @@ struct PrView: View {
 
     /// Goes to one picked under the title, past any before it: this one comes round again.
     private func jump(to picked: Waiting) {
-        guard swipe.to == nil, swipe.aimed == nil else { return }
         Task {
-            await swipe.aim(at: picked, store: store)
+            guard await swipe.aim(at: picked, from: page, store: store) else { return }
             moveOn(to: .to(picked))
         }
     }

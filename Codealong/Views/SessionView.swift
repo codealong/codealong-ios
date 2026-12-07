@@ -2298,10 +2298,8 @@ struct SessionView: View {
     /// Goes to one picked under the title, past any before it. A step by hand, as going back is:
     /// nothing is done to this one for it, so it's where it was and comes round again.
     private func jump(to picked: Waiting) {
-        guard swipe.to == nil, swipe.aimed == nil else { return }
-        doing = .keep
         Task {
-            await swipe.aim(at: picked, store: store)
+            guard await swipe.aim(at: picked, from: key, store: store) else { return }
             moveOn(to: .to(picked), seen: false)
         }
     }

@@ -345,16 +345,21 @@ private struct WaitingMenu: View {
     /// One picked under the title, drawn in the next one's place for the slide to it.
     var aimed: String?
 
-    /// Draws `target`, picked under the title, where the next one is, from what the phone keeps of
-    /// it, so the slide that follows brings it in as it is. What it waits on you for is its page's
-    /// to ask its Mac, unless it was the next and so read already: the slide doesn't wait on a Mac.
-    func aim(at target: Waiting, store: Store) async {
+    /// Draws `target`, picked under the title of `page`, where the next one is, from what the phone
+    /// keeps of it, so the slide that follows brings it in as it is. What it waits on you for is its
+    /// own page's to ask its Mac, unless it was the next and so read already. False when you've left
+    /// `page` meanwhile, which there's then nothing to slide from.
+    func aim(at target: Waiting, from page: String, store: Store) async -> Bool {
+        guard to == nil, aimed == nil else { return false }
         aimed = target.key
         if case .session(let row) = target, kept[row.key] == nil {
-            kept[row.key] = await store.kept(row.key, read: false, pending: false)
+            kept[row.key] = await store.keptHere(row.key)
         }
         // Drawn before it moves: changed as the slide began, it would fade in on the way.
         try? await Task.sleep(for: .milliseconds(40))
+        if store.showing == page { return true }
+        aimed = nil
+        return false
     }
 
     /// The finger moved, this far from where the swipe began.
