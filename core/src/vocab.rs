@@ -61,6 +61,10 @@ struct Word {
     order: usize,
     /// It's a name on the boards.
     name: bool,
+    /// Its letters in lower case, and which there are (`which`), to pass over most words without
+    /// comparing them: a key waits on it.
+    letters: Vec<char>,
+    which: u64,
 }
 
 impl Word {
@@ -82,7 +86,9 @@ impl Vocabulary {
         for (text, name) in said.iter().map(|t| (t, false)).chain(names.iter().map(|t| (t, true))) {
             for w in words_in(text) {
                 let order = words.len();
-                let word = words.entry(w.to_lowercase()).or_insert_with(|| Word { forms: Vec::new(), order, name });
+                let lower = w.to_lowercase();
+                let letters: Vec<char> = lower.chars().collect();
+                let word = words.entry(lower).or_insert_with(|| Word { forms: Vec::new(), order, name, which: which(&letters), letters });
                 word.name |= name;
                 match word.forms.iter_mut().find(|(f, _)| f == w) {
                     Some((_, n)) => *n += 1,
@@ -114,15 +120,17 @@ impl Vocabulary {
         }
         let theirs = slips(&typed, &letters(offered));
         let most = if typed.len() >= LONG { 2 } else { 1 };
+        let there = which(&typed);
         let mut found: Vec<(usize, &Word)> = self
             .words
-            .iter()
-            .filter_map(|(w, word)| {
-                let w: Vec<char> = w.chars().collect();
-                if w.len() < SHORTEST_NEAR || w.len().abs_diff(typed.len()) > most {
+            .values()
+            .filter_map(|word| {
+                let w = &word.letters;
+                // A slip changes two letters at most.
+                if w.len() < SHORTEST_NEAR || w.len().abs_diff(typed.len()) > most || (word.which ^ there).count_ones() as usize > most * 2 {
                     return None;
                 }
-                let n = slips(&typed, &w);
+                let n = slips(&typed, w);
                 let ours = n < theirs || (!sure && n == theirs);
                 (n > 0 && n <= most && ours && (n == 1 || w[0] == typed[0])).then_some((n, word))
             })
@@ -143,16 +151,19 @@ impl Vocabulary {
             return vec![Instead { word: lower, text: typed }];
         }
         // "ios" into "iOS" and "wont" into "won't": only its capitals and apostrophes, not the word.
-        if plain(&lower) == plain(&offered.trim().to_lowercase()) {
+        // Nor what it finishes: "build" into "building", picked over the keyboard.
+        if plain(&offered.trim().to_lowercase()).starts_with(&plain(&lower)) {
             return Vec::new();
         }
         let parts: Vec<&str> = words_in(&lower).collect();
         let (stem, possessive) = possessive(typed.trim());
-        // Several at once, where iOS thinks again about the word before: it stands as typed if
-        // one of them is known and would go.
+        // Several at once, where iOS thinks again about the word before: each known one that
+        // would go stays, and so does what joins them (kestrel-cli).
         if words_in(stem).count() != 1 || words_in(stem).next() != Some(stem) {
             let stay: HashSet<String> = words_in(&offered.to_lowercase()).map(str::to_string).collect();
-            return parts.into_iter().filter(|w| self.known(w).is_some_and(|said| said >= SAID) && !stay.contains(*w)).map(|w| Instead { word: w.to_string(), text: typed.clone() }).collect();
+            let apart = typed.chars().any(|c| matches!(c, '-' | '_' | '.' | '/') && !offered.contains(c));
+            let known: Vec<&str> = parts.into_iter().filter(|w| self.known(w).is_some_and(|said| said >= SAID) && (apart || !stay.contains(*w))).collect();
+            return known.into_iter().map(|w| Instead { word: w.to_string(), text: if apart { None } else { rejoined(&typed, &offered, w) }.unwrap_or_else(|| typed.clone()) }).collect();
         }
         let word = stem.to_lowercase();
         let (theirs, _) = self::possessive(offered.trim());
@@ -185,6 +196,22 @@ fn possessive(word: &str) -> (&str, &str) {
         Some(stem) => word.split_at(stem.len()),
         None => (word, ""),
     }
+}
+
+/// iOS's `offered` with `word` as it was `typed`, where iOS only split it: the rest of what it
+/// corrected stands. None where it did anything else to it.
+fn rejoined(typed: &str, offered: &str, word: &str) -> Option<String> {
+    let as_typed = words_in(typed).find(|w| w.to_lowercase() == word)?;
+    let parts: Vec<&str> = offered.split_whitespace().collect();
+    (0..parts.len()).find_map(|from| {
+        let to = (from + 2..=parts.len()).find(|to| parts[from..*to].concat().to_lowercase() == word)?;
+        Some([&parts[..from], &[as_typed], &parts[to..]].concat().join(" "))
+    })
+}
+
+/// Which letters are in a word, a bit for each (some share one).
+fn which(letters: &[char]) -> u64 {
+    letters.iter().fold(0, |bits, c| bits | 1 << (*c as u32 % 64))
 }
 
 /// Without apostrophes.
@@ -337,6 +364,9 @@ mod tests {
     #[test]
     fn leaves_the_rest_to_ios() {
         let v = vocabulary(&["ios wont devloop uniffi iroh xattrs"]);
+        // A word picked over the keyboard to finish what was typed.
+        assert_eq!(first(&vocabulary(&["buildx buildx buildx"]), "build", "building"), None);
+        assert_eq!(first(&v, "couldn", "couldn't"), None);
         // Only its capitals or apostrophe.
         assert_eq!(first(&v, "ios", "iOS"), None);
         assert_eq!(first(&v, "wont", "won't"), None);
@@ -355,7 +385,11 @@ mod tests {
     #[test]
     fn keeps_several_as_typed_when_a_known_one_would_go() {
         let v = vocabulary(&["worktree worktree worktree"]);
-        assert_eq!(first(&v, "worktree an", "work tree and").as_deref(), Some("worktree an"));
+        // What else it corrected stands, where it only split the word.
+        assert_eq!(first(&v, "worktree teh", "work tree the").as_deref(), Some("worktree the"));
+        assert_eq!(first(&v, "worktree teh", "work tee the").as_deref(), Some("worktree teh"));
+        // A name keeps what joins it.
+        assert_eq!(first(&v, "kestrel-app", "kestrel app").as_deref(), Some("kestrel-app"));
         assert_eq!(first(&v, "worktree teh", "worktree the"), None);
         assert_eq!(v.instead("worktree an".into(), "work tree and".into(), true)[0].word, "worktree");
     }

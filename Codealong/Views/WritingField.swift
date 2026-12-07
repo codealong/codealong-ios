@@ -118,7 +118,7 @@ private struct Words: UIViewRepresentable {
         func textViewDidChange(_ view: UITextView) {
             let written = (view as? FieldView)?.written ?? view.text ?? ""
             field.text = written
-            corrections.changed(written, language: view.textInputMode?.primaryLanguage)
+            corrections.changed(written, undoing: view.undoManager?.isUndoing == true, language: view.textInputMode?.primaryLanguage)
             readWords()
         }
 

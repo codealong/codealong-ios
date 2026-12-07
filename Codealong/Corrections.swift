@@ -18,6 +18,8 @@ final class Corrections {
         let put: String
         /// Where it starts.
         let at: Int
+        /// More was written after it.
+        var wroteOn = false
     }
 
     /// What goes in place of `offered`, with which iOS is about to replace `typed`; nil when what
@@ -36,6 +38,8 @@ final class Corrections {
             // Gone back over and written the same again.
             if typed == last.typed, yours(typed, language: language) { return typed + space }
         }
+        // An ordinary word is changed for what's around it, or by you, picking another.
+        if ordinary(typed, language: language) { return nil }
         let found = vocabulary?.instead(typed: typed, offered: word, ordinary: ordinary(word, language: language))
             .first { !ordinary($0.word, language: language) }
         let put = found?.text ?? word
@@ -46,15 +50,19 @@ final class Corrections {
     /// What's written from here on is something else: the same slip again isn't one you meant.
     func startAgain() { last = nil }
 
-    /// The text changed: undoing a change puts the word back as it was typed.
-    func changed(_ text: String, language: String?) {
-        if text.isEmpty { startAgain() }
+    /// The text changed: `undoing`, a change may have gone back to the word as it was typed.
+    func changed(_ text: String, undoing: Bool, language: String?) {
         guard let last else { return }
-        let text = text as NSString, end = last.at + (last.typed as NSString).length
-        // With something after it: deleting back over "worktree" passes "worktre" on the way.
-        guard end < text.length, text.substring(with: NSRange(location: last.at, length: end - last.at)) == last.typed,
-              let next = text.substring(from: end).first, !next.isLetter, !next.isNumber else { return }
-        yours(last.typed, language: language)
+        let text = text as NSString
+        guard text.length > last.at else {
+            // Deleted with what came after it, what's written next is something else; deleted by
+            // itself, the same word again is one you meant.
+            if last.wroteOn { startAgain() }
+            return
+        }
+        if text.length > last.at + (last.put as NSString).length + 1 { self.last?.wroteOn = true }
+        let here = text.substring(from: last.at)
+        if undoing, here.hasPrefix(last.typed), !here.hasPrefix(last.put) { yours(last.typed, language: language) }
     }
 
     /// Keeps a word you put back, unless it's an ordinary one: "its" put back once is right there,
