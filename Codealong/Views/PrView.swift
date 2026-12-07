@@ -81,9 +81,24 @@ struct PrView: View {
         return nil
     }
 
+    /// A link tapped on the page: one to a bot (an agent's draft names one, say) opens the session
+    /// that bot keeps going on the PR's Mac, as a conversation's does (the core's `sessionNamed`),
+    /// or says at once that it names none; the rest open as they would anywhere, a session's
+    /// through the app's own link handling.
+    private func openLink(_ url: URL) -> OpenURLAction.Result {
+        guard url.scheme?.lowercased() == "codealong", url.host()?.lowercased() == "bot" else { return .systemAction }
+        if let device = pr?.device, let named = store.sessionNamed(url, on: device) {
+            store.openWhenListed = named
+        } else {
+            let mac = store.devices.first { $0.key == pr?.device }.map { "on \(Names.short($0.name))" } ?? "here"
+            store.notice = "That link names no bot with a session \(mac)."
+        }
+        return .handled
+    }
+
     var body: some View {
         Paged(swipe: swipe, key: page, next: onward, back: before, leaves: false, ready: detail != nil || problem != nil) {
-            content
+            content.environment(\.openURL, OpenURLAction { openLink($0) })
         }
         // What's next is in the menu and a swipe away; on a keyboard, ⌘] as on the Mac.
         .background {

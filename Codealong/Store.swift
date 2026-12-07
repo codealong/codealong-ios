@@ -381,9 +381,8 @@ final class Store {
         case "link": offeredLink = url.absoluteString
         // A link to a session, from elsewhere: by its key here, or as a Mac writes one, which any
         // Mac's session it alone names answers to. Kept as the link, and named once the session
-        // it names is listed (`listedKey`), which can be after the Macs answer. A link to a bot (on
-        // a PR's page, say) opens the session it keeps going, where only one bot fits.
-        case "session", "bot": openWhenListed = url.absoluteString
+        // it names is listed (`listedKey`), which can be after the Macs answer.
+        case "session": openWhenListed = url.absoluteString
         default: break
         }
     }

@@ -1942,9 +1942,9 @@ impl Core {
     /// its feed and doesn't list it, has that Mac asked for it: Swift is told when it answers.
     ///
     /// A link to a bot (`codealong://bot/<slug>`) names the session it keeps going now on that Mac
-    /// (`bot_session_in`), none where that Mac isn't linked, and on any Mac without `on` (a PR's
-    /// page, a link opened from elsewhere) where only one bot fits. One in a conversation goes by
-    /// `bot_named`, which takes the Mac from the conversation's own session.
+    /// (`bot_session_in`), none where that Mac isn't linked, and on any Mac without `on` where only
+    /// one bot fits. One on a PR's page goes by the PR's Mac; one in a conversation by `bot_named`,
+    /// which takes the Mac from the conversation's own session.
     pub fn session_named(&self, url: String, on: Option<String>) -> Option<String> {
         if let Some(bot) = md::bot_link_name(&url) {
             return self.client.with_feeds(|feeds| match on {
@@ -5776,10 +5776,6 @@ pub struct StartAccount {
     /// in Codealong, else its harness's, else what the harness's own settings say. None from Macs
     /// before 2026-12-06, and where nothing sets one. `default_effort_for` says it for a model.
     pub default_effort: Option<String>,
-    /// `default_effort` is what the harness's own settings say for the model it starts on unless
-    /// you pick one (`default_model`), which can differ for another (Claude Code's
-    /// `modelSettings`), where Codealong's own level goes for any.
-    pub default_effort_by_model: bool,
     pub preferred: bool,
     /// The models a start on its command line can ask for; none when it takes none.
     pub models: Vec<StartModel>,
@@ -6546,15 +6542,14 @@ fn done_anyway(title: &str, live: bool, mac: &str, why: &str) -> DoneOutcome {
 
 /// The effort a start on `account` goes on unless one's picked, named as its level is
 /// (`StartAccount::default_effort`), with `model` picked (None for the one it starts on unless you
-/// pick one): None where it isn't known for that model, the harness's own settings being able to
-/// say another for it (`default_effort_by_model`).
+/// pick one): only for the model it starts on unless you pick one. Another can go on another:
+/// what the harness's own settings say can differ by model (Claude Code's `modelSettings`), and a
+/// model that doesn't take a level starts on the nearest it does (the Mac's `effort_for`: Codex's
+/// Ultra is Max on a model whose highest is Max).
 #[uniffi::export]
 pub fn default_effort_for(account: StartAccount, model: Option<String>) -> Option<String> {
     let other = model.is_some_and(|m| account.default_model.as_deref() != Some(m.as_str()));
-    if account.default_effort_by_model && other {
-        return None;
-    }
-    account.default_effort
+    (!other).then_some(account.default_effort).flatten()
 }
 
 /// An effort level as it's named among `efforts` ("xhigh" is "Extra"), else as written (the Mac's
@@ -6596,7 +6591,6 @@ fn start_choices(o: api::StartOptions) -> StartChoices {
                 unavailable: a.unavailable.clone(),
                 default_model: a.default_model.clone(),
                 default_effort: effort_label(&efforts, a.default_effort.as_deref()),
-                default_effort_by_model: a.default_effort_from.as_deref() == Some("native"),
                 preferred: a.preferred,
                 models: if older { claude.clone() } else { listed(&a.models) },
                 efforts,
@@ -8188,21 +8182,15 @@ mod start_tests {
         assert_eq!(with(Some("turbo")).as_deref(), Some("turbo"));
         assert_eq!(with(Some(" ")), None);
         assert_eq!(with(None), None);
-        // What the harness's own settings say goes for the model it starts on: with another
-        // picked, it isn't known. Codealong's own level goes for any.
+        // It's said for the model a start goes on unless one's picked: another can go on
+        // another, by the harness's own settings or by what that model takes.
         let mut a = account(&[api::Place::Terminal], None);
-        (a.default_model, a.default_effort) = (Some("opus".into()), Some("xhigh".into()));
-        let choices = |from: &str| {
-            let a = api::StartAccount { default_effort_from: Some(from.into()), ..a.clone() };
-            start_choices(api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![level("xhigh", "Extra")], groups: vec![], auto_group: String::new(), project_defaults: Default::default() }).accounts.remove(0)
-        };
-        let native = choices("native");
-        assert_eq!(default_effort_for(native.clone(), None).as_deref(), Some("Extra"));
-        assert_eq!(default_effort_for(native.clone(), Some("opus".into())).as_deref(), Some("Extra"));
-        assert_eq!(default_effort_for(native.clone(), Some("sonnet".into())), None);
-        for from in ["account", "harness"] {
-            assert_eq!(default_effort_for(choices(from), Some("sonnet".into())).as_deref(), Some("Extra"));
-        }
+        (a.default_model, a.default_effort, a.default_effort_from) = (Some("opus".into()), Some("xhigh".into()), Some("account".into()));
+        let o = api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![level("xhigh", "Extra")], groups: vec![], auto_group: String::new(), project_defaults: Default::default() };
+        let a = start_choices(o).accounts.remove(0);
+        assert_eq!(default_effort_for(a.clone(), None).as_deref(), Some("Extra"));
+        assert_eq!(default_effort_for(a.clone(), Some("opus".into())).as_deref(), Some("Extra"));
+        assert_eq!(default_effort_for(a, Some("sonnet".into())), None);
     }
 
     #[test]
