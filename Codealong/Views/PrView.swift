@@ -207,7 +207,7 @@ struct PrView: View {
     @ToolbarContentBuilder
     private var menu: some ToolbarContent {
         ToolbarItem(placement: .principal) {
-            TitleBlock(key: swipe.to?.key ?? page)
+            TitleBlock(key: swipe.to?.key ?? page, after: after, jump: jump)
         }
         ToolbarItem(placement: .topBarTrailing) {
             ImproveButton()
@@ -306,6 +306,15 @@ struct PrView: View {
             snooze(until: choice.until, goingOn: next, speed: speed)
         } else {
             moveOn(to: next, speed: speed)
+        }
+    }
+
+    /// Goes to one picked under the title, past any before it: this one comes round again.
+    private func jump(to picked: Waiting) {
+        guard swipe.to == nil, swipe.aimed == nil else { return }
+        Task {
+            await swipe.aim(at: picked, store: store)
+            moveOn(to: .to(picked))
         }
     }
 

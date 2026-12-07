@@ -483,15 +483,17 @@ struct StatusMark: View {
         default:
             Image(systemName: "circle.fill")
                 .font(.system(size: 9))
-                .foregroundStyle(color)
+                .foregroundStyle(mark.color)
                 .symbolEffect(.pulse, options: .repeating, isActive: mark == .working)
                 .frame(width: 10)
-                .accessibilityLabel(label)
+                .accessibilityLabel(mark.words)
         }
     }
+}
 
-    private var color: Color {
-        switch mark {
+extension Mark {
+    var color: Color {
+        switch self {
         case .needs, .stuck: .orange
         case .error: .red
         case .working, .waiting: .blue
@@ -501,8 +503,8 @@ struct StatusMark: View {
         }
     }
 
-    private var label: String {
-        switch mark {
+    var words: String {
+        switch self {
         case .needs: "Needs you"
         case .stuck: "Stuck"
         case .error: "Error"

@@ -36,7 +36,7 @@ struct Paged<Page: View>: View {
     /// The pages a swipe goes to; once it's sliding, the one it slides to on its side. The other
     /// stays as it was: one going away as the slide began moved the page's own slide onto the one
     /// coming in.
-    private var nextKey: String? { swipe.to.flatMap { $0.back ? nil : $0.key } ?? next?.key }
+    private var nextKey: String? { swipe.to.flatMap { $0.back ? nil : $0.key } ?? swipe.aimed ?? next?.key }
     private var backKey: String? { swipe.to.flatMap { $0.back ? $0.key : nil } ?? back?.key }
 
     @ViewBuilder
@@ -44,7 +44,10 @@ struct Paged<Page: View>: View {
         let next = nextKey, back = backKey
         ZStack {
             if let next {
-                Glance(key: next, kept: swipe.kept[next], outcome: swipe.to?.key == next ? store.outcome : nil, from: (key, leaves: leaves))
+                // One picked under the title can be past others, which come round before this page
+                // or after it as they stand, as its own page will have them.
+                let from: (key: String, leaves: Bool)? = swipe.aimed == nil ? (key: key, leaves: leaves) : nil
+                Glance(key: next, kept: swipe.kept[next], outcome: swipe.to?.key == next ? store.outcome : nil, from: from)
                     .modifier(FollowsSwipe(swipe: swipe, next: true, back: back != nil, at: 1))
             }
             if let back {
@@ -72,8 +75,8 @@ struct Paged<Page: View>: View {
             case nil: break
             }
         }
-        // Not while it slides: the one sliding in stays as it was drawn.
-        guard swipe.to == nil, !Task.isCancelled else { return }
+        // Not while it slides, or is about to: the one sliding in stays as it was drawn.
+        guard swipe.to == nil, swipe.aimed == nil, !Task.isCancelled else { return }
         swipe.kept = kept
     }
 }
@@ -140,12 +143,15 @@ enum Onward: Equatable {
 }
 
 /// What a page is called in its bar: a session's title with its emblem, and its Mac, project, its
-/// worktree's PR and labels under it, a tap opening the PR where `openPr` is given; a PR's number;
-/// nothing for the end of what waits. Sliding to another, the page names that one: its own takes a
-/// moment to draw once the slide is over.
+/// worktree's PR and labels under it; a PR's number; nothing for the end of what waits. A tap on it
+/// drops down what else waits on you, where `jump` is given (`WaitingMenu`). Sliding to another, the
+/// page names that one: its own takes a moment to draw once the slide is over.
 struct TitleBlock: View {
     let key: String
-    /// Opens a session's PR, from a tap on its title.
+    /// What waits on you after the page, the next first, and what going to one picked does.
+    var after: [Waiting] = []
+    var jump: ((Waiting) -> Void)? = nil
+    /// Opens a session's PR, under what waits.
     var openPr: ((PrRow) -> Void)? = nil
     @Environment(Store.self) private var store
 
@@ -153,17 +159,16 @@ struct TitleBlock: View {
         // A session opened from a search that found it outside the list too.
         switch store.waiting(key) ?? store.row(key).map(Waiting.session) {
         case .pr(let pr):
-            // Verbatim: a localized number would be written #1,244.
-            Text(verbatim: "#\(pr.number)").font(.headline)
+            dropping(pr: nil) {
+                HStack(spacing: 5) {
+                    // Verbatim: a localized number would be written #1,244.
+                    Text(verbatim: "#\(pr.number)").font(.headline)
+                    chevron
+                }
+            }
         case .session(let row):
             let pr = row.worktreePr.flatMap { store.pr($0.key) }
-            if let pr, let openPr {
-                Button { openPr(pr) } label: { sessionTitle(row, pr: pr, opens: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens PR \(pr.number)")
-            } else {
-                sessionTitle(row, pr: pr, opens: false)
-            }
+            dropping(pr: pr) { sessionTitle(row, pr: pr) }
         case nil where key == EndView.key:
             EmptyView()
         case nil:
@@ -171,48 +176,83 @@ struct TitleBlock: View {
         }
     }
 
-    /// A session's title, and under it where it is, its PR (`opens`: with a chevron, as a tap opens
-    /// it) and its labels.
-    private func sessionTitle(_ row: SessionRow, pr: PrRow?, opens: Bool) -> some View {
+    /// The title, a tap on which drops down what waits, or on its own with nowhere to go from it
+    /// (the end of what waits, naming the page it slides to). The menu lies over the title rather
+    /// than around it: a menu's label takes the width it would like, and a long title went under
+    /// the bar's buttons.
+    @ViewBuilder
+    private func dropping(pr: PrRow?, @ViewBuilder title: () -> some View) -> some View {
+        if let jump {
+            let shown = title()
+            shown
+                .accessibilityHidden(true)
+                .overlay {
+                    GeometryReader { over in
+                        Menu {
+                            WaitingMenu(after: after, jump: jump)
+                            if let pr, let openPr {
+                                Divider()
+                                Button("Open PR #\(String(pr.number))", systemImage: "arrow.triangle.pull") { openPr(pr) }
+                            }
+                        } label: {
+                            // As big as the title: left to itself, it's 10 points wide to a tap.
+                            Color.clear
+                                .frame(width: over.size.width, height: over.size.height)
+                                .contentShape(.rect)
+                        }
+                        // The next at the top, wherever it opens.
+                        .menuOrder(.fixed)
+                        .accessibilityLabel { _ in shown }
+                        .accessibilityHint("Shows what else waits on you")
+                    }
+                }
+        } else {
+            title()
+        }
+    }
+
+    /// Says a tap drops something down, as iOS marks a title with a menu.
+    private var chevron: some View {
+        Image(systemName: "chevron.down")
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+    }
+
+    /// A session's title, and under it where it is, its PR and its labels.
+    private func sessionTitle(_ row: SessionRow, pr: PrRow?) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if let emblem = row.emblem {
                     EmblemView(emblem: emblem, mac: row.device, size: 18)
                 }
                 Text(row.title).font(.headline).lineLimit(1)
+                chevron
             }
             // An orchestrator's session keeps watch from a chat of its own: it says when it last
             // looked and what over, as the Mac's header does, its Mac only where there are several.
             // The time is read again every half a minute, so it doesn't stand still between feeds.
             if let o = row.orchestrator {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    placeLine([String(Clock.text(o.header, now: context.date).characters), store.devices.count > 1 ? Names.short(row.deviceName) : nil].compactMap { $0 }.joined(separator: " · "), row: row, pr: pr, opens: opens)
+                    placeLine([String(Clock.text(o.header, now: context.date).characters), store.devices.count > 1 ? Names.short(row.deviceName) : nil].compactMap { $0 }.joined(separator: " · "), row: row, pr: pr)
                 }
             } else if let bot = row.bot {
                 // A bot's session says whose it is and which of its sessions, as the Mac's header
                 // does over its title, then where it is.
-                placeLine("\(bot.handle), \(bot.session) · \(Names.short(row.deviceName)) · \(row.project)\(row.archived ? " · Archived" : "")", row: row, pr: pr, opens: opens)
+                placeLine("\(bot.handle), \(bot.session) · \(Names.short(row.deviceName)) · \(row.project)\(row.archived ? " · Archived" : "")", row: row, pr: pr)
             } else {
-                placeLine("\(Names.short(row.deviceName)) · \(row.project)\(row.archived ? " · Archived" : "")", row: row, pr: pr, opens: opens)
+                placeLine("\(Names.short(row.deviceName)) · \(row.project)\(row.archived ? " · Archived" : "")", row: row, pr: pr)
             }
         }
     }
 
-    /// The line under a session's title: where it is, then its labels and its PR (`opens`: with a
-    /// chevron, as a tap opens it).
-    private func placeLine(_ place: String, row: SessionRow, pr: PrRow?, opens: Bool) -> some View {
+    /// The line under a session's title: where it is, then its labels and its PR.
+    private func placeLine(_ place: String, row: SessionRow, pr: PrRow?) -> some View {
         // The PR stays whole: where it is and its labels give way to it, as on a session's row.
         HStack(spacing: 0) {
             withLabels(Text(place), row.labels).lineLimit(1)
             if let pr {
                 Text("\(Text(verbatim: " · "))\(prText(pr))").fixedSize()
-                if opens {
-                    Image(systemName: "chevron.right")
-                        .imageScale(.small)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, 3)
-                }
             }
         }
         .font(.caption2)
@@ -230,6 +270,64 @@ struct TitleBlock: View {
     }
 }
 
+/// What else waits on you, dropped down from a page's title: the sessions and PRs a swipe goes
+/// through, in its order, the next first, each with its state, project and how long it has waited.
+/// Picking one goes straight to it.
+private struct WaitingMenu: View {
+    let after: [Waiting]
+    let jump: (Waiting) -> Void
+    /// The inbox's project: with one picked, all of them are in it.
+    @AppStorage("project") private var project = ""
+
+    var body: some View {
+        if after.isEmpty {
+            Text("Nothing else waits on you")
+        } else {
+            Section(after.count == 1 ? "1 more waits on you" : "\(after.count) more wait on you") {
+                ForEach(after, id: \.key) { waiting in
+                    Button { jump(waiting) } label: {
+                        Label {
+                            Text(verbatim: name(waiting))
+                        } icon: {
+                            icon(waiting)
+                        }
+                        Text(verbatim: standing(waiting))
+                    }
+                }
+            }
+        }
+    }
+
+    /// A session's title after its emoji, as its row has its emblem (a menu draws no picture an
+    /// account drew); a PR's after its number.
+    private func name(_ waiting: Waiting) -> String {
+        switch waiting {
+        case .session(let row): [row.emblem?.emoji, row.title].compactMap { $0 }.joined(separator: " ")
+        case .pr(let pr): "#\(pr.number) \(pr.title)"
+        }
+    }
+
+    /// Its state, its project where the inbox has them all, and how long it has waited.
+    private func standing(_ waiting: Waiting) -> String {
+        let (state, of) = switch waiting {
+        case .session(let row): (row.mark.words, row.project)
+        case .pr(let pr): (QuickGroup.reviews.title, pr.project)
+        }
+        return [state, project.isEmpty ? of : "", Clock.ago(waiting.since, now: .now)].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// A menu draws its icons in its own color: its state's mark, kept in its own.
+    private func icon(_ waiting: Waiting) -> Image {
+        let (symbol, color) = switch waiting {
+        case .session(let row): ("circle.fill", row.mark.color)
+        case .pr(let pr): (pr.mark.symbol, pr.mark.color)
+        }
+        let size = UIImage.SymbolConfiguration(scale: symbol == "circle.fill" ? .small : .medium)
+        let drawn = UIImage(systemName: symbol, withConfiguration: size)?.withTintColor(UIColor(color), renderingMode: .alwaysOriginal)
+        return drawn.map { Image(uiImage: $0) } ?? Image(systemName: symbol)
+    }
+}
+
 /// A swipe across a page, kept apart from what's drawn: it changes every frame, and only where the
 /// page and the pages beside it sit should redraw, not what's on them.
 @MainActor @Observable final class Swipe {
@@ -244,6 +342,20 @@ struct TitleBlock: View {
     var to: Slide?
     /// What the phone keeps of the sessions beside the page, by key, read once the page is open.
     var kept: [String: Kept] = [:]
+    /// One picked under the title, drawn in the next one's place for the slide to it.
+    var aimed: String?
+
+    /// Draws `target`, picked under the title, where the next one is, from what the phone keeps of
+    /// it, so the slide that follows brings it in as it is. What it waits on you for is its page's
+    /// to ask its Mac, unless it was the next and so read already: the slide doesn't wait on a Mac.
+    func aim(at target: Waiting, store: Store) async {
+        aimed = target.key
+        if case .session(let row) = target, kept[row.key] == nil {
+            kept[row.key] = await store.kept(row.key, read: false, pending: false)
+        }
+        // Drawn before it moves: changed as the slide began, it would fade in on the way.
+        try? await Task.sleep(for: .milliseconds(40))
+    }
 
     /// The finger moved, this far from where the swipe began.
     func moved(_ distance: CGFloat) {

@@ -479,10 +479,11 @@ final class Store {
 
     /// What the phone keeps of a session's conversation, for a swipe to slide in; with `read`, read
     /// from its Mac first when it hasn't been lately. With it, what its screen shows over the reply
-    /// box: what it waits on you for, and how a message gets there.
-    func kept(_ key: String, read: Bool) async -> Kept? {
+    /// box: what it waits on you for, which its Mac is asked (not without `pending`), and how a
+    /// message gets there.
+    func kept(_ key: String, read: Bool, pending: Bool = true) async -> Kept? {
         guard let core, let conv = conversation(key) else { return nil }
-        let waits = row(key)?.status == .needs
+        let waits = pending && row(key)?.status == .needs
         return await Task.detached(priority: .utility) {
             if read { core.prefetch(key: key) }
             let pending = waits ? try? conv.pending() : nil

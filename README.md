@@ -137,7 +137,9 @@ it shows all its Mac said, such as what Mark as done stopped and cleaned up, and
 go as asked stays until you dismiss it. Mark as done from a menu (a session's, a row's or the bar's) first asks about its
 helpers whose work isn't over, as the Mac does: make them sessions of your own, or end them too
 (a swipe makes them yours). Swipe
-right to go back to the one you came from, leaving this one as it is. One you replied to, one
+right to go back to the one you came from, leaving this one as it is. Tap the title to see
+everything else that waits, the next first, and go straight to any of it, which leaves this one as
+it is too. One you replied to, one
 still working, and one waiting on you to allow something are left as they are, and holding *Send* sends and goes straight
 on. A PR's page has the same bar over its review box: swiping on from a review you haven't given
 brings it round again later, a tap on the bar snoozes it instead, and a review you give goes on by
@@ -244,7 +246,7 @@ found by name in the search. A turn its own agent marked seen says so rather tha
 turn ended (*Review requested*), longest waiting first, and the *Sessions* menu at the top counts
 them. A session whose worktree has a PR ends the line that says where it is with its number, its
 icon and a mark for where it stands (checks passed or failing, approved, your move), and so does
-the line under its title, a tap on which opens the PR. The menu's *PRs* page lists every PR your
+the line under its title; a tap on the title offers *Open PR*. The menu's *PRs* page lists every PR your
 Macs know, under tabs for all of them, yours and others', each counting the PRs in it that are
 your move, as the Mac's PRs view does: pinned ones first, then what needs you by what it needs
 (*Review requested*, your own *Ready to merge*, which leaves out one approved only before its

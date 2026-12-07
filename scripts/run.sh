@@ -16,8 +16,9 @@
 # stopped it once the limit has lifted, PRESS=questions opens the questions card below, as a tap
 # on its folded head does, PRESS=tasks opens the list of what
 # its agent left running in the background with the first one's output shown, PRESS=taskstop
-# presses Stop on the first of those still running, PRESS=pr taps the title, which opens the
-# session's PR, PRESS=label:<name> puts that
+# presses Stop on the first of those still running, PRESS=pr presses Open PR under the title,
+# PRESS=jump:<n> picks the nth of what waits there,
+# PRESS=label:<name> puts that
 # label on it, or takes it off where it wears it, PRESS=link:<url> opens that link as a tap on
 # it in the conversation does (a `codealong://session/…` one, named as that session's Mac names
 # its sessions), PRESS=box opens its reply box as a tap on it does, and PRESS=mode:<id> picks

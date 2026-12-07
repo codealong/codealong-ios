@@ -302,7 +302,7 @@ struct SessionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                TitleBlock(key: swipe.to?.key ?? key, openPr: swipe.to == nil ? { openPr($0) } : nil)
+                TitleBlock(key: swipe.to?.key ?? key, after: after, jump: jump) { if swipe.to == nil { openPr($0) } }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 ImproveButton()
@@ -2022,6 +2022,13 @@ struct SessionView: View {
             if let url = URL(string: String(what.dropFirst("link:".count))) { _ = openLink(url) }
             return
         }
+        // One picked under the title, by its place there from 1, once what's beside the page is
+        // read, as a tap would find it.
+        if what.hasPrefix("jump:") {
+            try? await Task.sleep(for: .seconds(3))
+            if let n = Int(what.dropFirst("jump:".count)), after.indices.contains(n - 1) { jump(to: after[n - 1]) }
+            return
+        }
         if what.hasPrefix("label:") {
             let name = String(what.dropFirst("label:".count))
             if let worn = store.labelChoices(key).first(where: { $0.worn && $0.label.name == name }) {
@@ -2073,7 +2080,7 @@ struct SessionView: View {
         // The background line, and the first command's Output on its list.
         case "tasks":
             if row?.background != nil { background = BackgroundShown(showFirst: true) }
-        // A tap on the title, which opens its worktree's PR.
+        // Open PR under the title, which opens its worktree's.
         case "pr":
             if let pr = row?.worktreePr.flatMap({ store.pr($0.key) }) { openPr(pr) }
         // Stop on the first command still running, said under the notes as the list says it.
@@ -2285,6 +2292,17 @@ struct SessionView: View {
         case .seen, .on, .working, .later:
             // Left as it is, it isn't marked seen as it slides either.
             moveOn(to: next, speed: speed, seen: pick != .keep)
+        }
+    }
+
+    /// Goes to one picked under the title, past any before it. A step by hand, as going back is:
+    /// nothing is done to this one for it, so it's where it was and comes round again.
+    private func jump(to picked: Waiting) {
+        guard swipe.to == nil, swipe.aimed == nil else { return }
+        doing = .keep
+        Task {
+            await swipe.aim(at: picked, store: store)
+            moveOn(to: .to(picked), seen: false)
         }
     }
 
