@@ -234,7 +234,8 @@ struct SessionView: View {
     /// A link tapped in the conversation, or in a side conversation's answer (`fromSide`), whose
     /// sheet goes away for it: one to a session an agent named (`codealong://session/…`) opens it,
     /// named as this session's Mac names its sessions (the core's `sessionNamed`, the Mac's
-    /// codealongLinks.ts); one to a PR this phone lists (on its host) opens its page here, as the
+    /// codealongLinks.ts), and one to a bot (`codealong://bot/…`) the session it keeps going on
+    /// that Mac, as a Mac opens one in another Mac's conversation; one to a PR this phone lists (on its host) opens its page here, as the
     /// Mac shows one it lists (PrLink.tsx); one to its side conversation (a message one sent's
     /// head, the core's `side_link`) shows it, as the Mac shows it above the box; the web's open as
     /// they would anywhere.
@@ -248,7 +249,7 @@ struct SessionView: View {
             openPr(pr)
             return .handled
         }
-        guard url.scheme?.lowercased() == "codealong", url.host()?.lowercased() == "session" else { return .systemAction }
+        guard url.scheme?.lowercased() == "codealong", ["session", "bot"].contains(url.host()?.lowercased()) else { return .systemAction }
         followNamed(url, fromSide: fromSide)
         return .handled
     }
@@ -270,9 +271,10 @@ struct SessionView: View {
             }
         }
         linkAsked = nil
+        let mac = row.map { "on \(Names.short($0.deviceName))" } ?? "here"
         store.notice = store.sessionNamedFailed(url, on: row?.device)
             ? "The Mac with the session that link names didn't answer. Try it again in a moment."
-            : "That link names no session \(row.map { "on \(Names.short($0.deviceName))" } ?? "here")."
+            : url.host()?.lowercased() == "bot" ? "That link names no bot with a session \(mac)." : "That link names no session \(mac)."
     }
 
     /// The link waiting on its Mac's answer, read again with each change the core reports.

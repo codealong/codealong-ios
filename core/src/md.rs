@@ -712,6 +712,10 @@ pub(crate) fn escaped(s: &str) -> String {
 /// How a link to a session starts (the Mac's codealongLinks.ts `sessionLink`).
 pub(crate) const SESSION_LINK: &str = "codealong://session/";
 
+/// How a link to a bot starts (the Mac's codealongLinks.ts `botLink`, since 2026-12-06): it names
+/// the bot by its slug or its id, and opens the session it keeps going now (`Core::session_named`).
+pub(crate) const BOT_LINK: &str = "codealong://bot/";
+
 /// How a link to one of the shown session's side conversations starts: the phone's own, for the
 /// head of a message one sent (`peer_title`), which the session's page opens as its side sheet.
 const SIDE_LINK: &str = "codealong://side/";
@@ -752,22 +756,58 @@ pub fn side_link(url: String) -> Option<SideLink> {
 
 /// How long the link to a session at the start of `s` is, as the Mac's `BARE_SOURCE` takes one:
 /// up to a space, angle bracket, parenthesis or backtick, less the punctuation that ends a
-/// sentence around it. None when it names nothing. A todo's link isn't one: the phone shows no
-/// todos, so it stays words.
+/// sentence around it. None when it names nothing. A todo's link isn't one, nor a schedule's: the
+/// phone shows neither, so they stay words.
 pub(crate) fn session_link_len(s: &str) -> Option<usize> {
-    let head = s.get(..SESSION_LINK.len()).filter(|h| h.eq_ignore_ascii_case(SESSION_LINK))?;
+    own_link_len(s, SESSION_LINK)
+}
+
+/// `session_link_len`, for a link to a bot.
+pub(crate) fn bot_link_len(s: &str) -> Option<usize> {
+    own_link_len(s, BOT_LINK)
+}
+
+/// How long the link that starts as `head` at the start of `s` is (`session_link_len`).
+fn own_link_len(s: &str, head: &str) -> Option<usize> {
+    let head = s.get(..head.len()).filter(|h| h.eq_ignore_ascii_case(head))?;
     let rest = &s[head.len()..];
     let end = rest.find(|c: char| c.is_whitespace() || "<>()`".contains(c)).unwrap_or(rest.len());
     let named = rest[..end].trim_end_matches(|c: char| ".,;:!?'\"*_".contains(c));
     (!named.trim_end_matches('/').is_empty()).then_some(head.len() + named.len())
 }
 
+/// A link to a session or a bot, the whole of `target`: one the conversation opens.
+fn own_link(target: &str) -> bool {
+    [session_link_len(target), bot_link_len(target)].into_iter().flatten().any(|l| l == target.len())
+}
+
 /// What a link to a session names, after its scheme, without a slash it ends on; None for any
 /// other link.
 pub(crate) fn session_link_name(url: &str) -> Option<String> {
-    let head = url.trim().get(..SESSION_LINK.len()).filter(|h| h.eq_ignore_ascii_case(SESSION_LINK))?;
+    own_link_name(url, SESSION_LINK)
+}
+
+/// What a link to a bot names (its slug or id), as `session_link_name` reads a session's.
+pub(crate) fn bot_link_name(url: &str) -> Option<String> {
+    own_link_name(url, BOT_LINK)
+}
+
+fn own_link_name(url: &str, head: &str) -> Option<String> {
+    let head = url.trim().get(..head.len()).filter(|h| h.eq_ignore_ascii_case(head))?;
     let named = url.trim()[head.len()..].split(['?', '#']).next()?.trim_end_matches('/');
     (!named.is_empty()).then(|| named.to_string())
+}
+
+/// What code names when it's a bot's handle (`bot:security`) or id (`b-…`) and nothing else, as
+/// the command writes them (the Mac's codealongLinks.ts `codealongNameOf`): what a link to it
+/// names it by.
+pub(crate) fn bot_named_by(code: &str) -> Option<&str> {
+    if let Some(slug) = code.strip_prefix("bot:") {
+        let ok = slug.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit()) && slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        return ok.then_some(slug);
+    }
+    let id = code.strip_prefix("b-")?;
+    (id.len() >= 8 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())).then_some(code)
 }
 
 /// Whether code is a session's key as Codealong writes one, alone (the Mac's codealongLinks.ts
@@ -1028,6 +1068,8 @@ fn inline_as(text: &str, links: bool) -> String {
                 let code = &rest[1..end + 1];
                 if links && is_session_key(code) {
                     out.push_str(&format!("[{}]({SESSION_LINK}{code})", &rest[..end + 2]));
+                } else if let Some(bot) = bot_named_by(code).filter(|_| links) {
+                    out.push_str(&format!("[{}]({BOT_LINK}{bot})", &rest[..end + 2]));
                 } else {
                     out.push_str(&rest[..end + 2]);
                 }
@@ -1046,9 +1088,9 @@ fn inline_as(text: &str, links: bool) -> String {
             if let Some((words, target, len)) = link_at(rest, false) {
                 if is_web(target) {
                     out.push_str(&rest[..len]);
-                } else if links && session_link_len(target).is_some_and(|l| l == target.len()) {
-                    // A session an agent names, as the codealong skill has it written:
-                    // `[its title](codealong://session/<key>)`.
+                } else if links && own_link(target) {
+                    // A session or bot an agent names, as the codealong skill has it written:
+                    // `[its title](codealong://session/<key>)`, `[its name](codealong://bot/<slug>)`.
                     out.push_str(&format!("[{}]({target})", inline_as(words, false)));
                 } else {
                     out.push_str(&inline_as(words, links));
@@ -1065,9 +1107,8 @@ fn inline_as(text: &str, links: bool) -> String {
                     continue;
                 }
             }
-        } else if links && (c == 'c' || c == 'C') && (i == 0 || !(b[i - 1] as char).is_alphanumeric()) && session_link_len(rest).is_some() {
-            // A session's link written bare: its words are the link.
-            let len = session_link_len(rest).expect("checked");
+        } else if let Some(len) = (links && (c == 'c' || c == 'C') && (i == 0 || !(b[i - 1] as char).is_alphanumeric())).then(|| session_link_len(rest).or_else(|| bot_link_len(rest))).flatten() {
+            // A session's or bot's link written bare: its words are the link.
             out.push_str(&format!("[{}]({})", escaped(&rest[..len]), &rest[..len]));
             i += len;
             continue;
@@ -1289,6 +1330,21 @@ mod tests {
         assert_eq!(side_link("codealong://side/".into()), Some(SideLink { id: None, at: 0 }));
         assert_eq!(side_link(side_link_to("a/b?c")), Some(SideLink { id: Some("abc".into()), at: 0 }));
         assert_eq!(side_link("codealong://session/claude:work:k".into()), None);
+    }
+
+    /// A bot an agent names, as the codealong skill has it written since 2026-12-06: a link to it,
+    /// bare, or its handle or id alone in code. A schedule's link stays words, as a todo's does.
+    #[test]
+    fn a_bot_an_agent_names_is_a_link_to_it() {
+        assert_eq!(inline("Ask [Ops watch](codealong://bot/ops-watch)."), "Ask [Ops watch](codealong://bot/ops-watch).");
+        assert_eq!(inline("Ask codealong://bot/ops-watch."), "Ask [codealong://bot/ops-watch](codealong://bot/ops-watch).");
+        assert_eq!(inline("`bot:ops-watch` or `b-0a1b2c3d`"), "[`bot:ops-watch`](codealong://bot/ops-watch) or [`b-0a1b2c3d`](codealong://bot/b-0a1b2c3d)");
+        assert_eq!(inline("`bot:Ops` `bot:` `b-short` `bot:a b`"), "`bot:Ops` `bot:` `b-short` `bot:a b`");
+        assert_eq!(inline("[Main CI](codealong://schedule/s-0a1b2c3d) `s-0a1b2c3d`"), "Main CI `s-0a1b2c3d`");
+        assert_eq!(inline("codealong://bot/ alone"), "codealong://bot/ alone");
+        assert_eq!(bot_link_name("codealong://bot/ops-watch/"), Some("ops-watch".into()));
+        assert_eq!(bot_link_name("codealong://session/claude:work:k"), None);
+        assert!(one_line("Ask codealong://bot/ops-watch").1);
     }
 
     #[test]

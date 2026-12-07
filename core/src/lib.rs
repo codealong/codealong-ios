@@ -1940,7 +1940,16 @@ impl Core {
     ///
     /// A link that names a session by its whole key, on a Mac that keeps its archived sessions off
     /// its feed and doesn't list it, has that Mac asked for it: Swift is told when it answers.
+    ///
+    /// A link to a bot (`codealong://bot/<slug>`) names the session it keeps going now on that Mac
+    /// (`bot_session_in`).
     pub fn session_named(&self, url: String, on: Option<String>) -> Option<String> {
+        if let Some(bot) = md::bot_link_name(&url) {
+            return self.client.with_feeds(|feeds| {
+                let short = on.and_then(|key| feeds.iter().find(|(d, _)| d.key == key).map(|(d, _)| d.short.clone()));
+                bot_session_in(feeds, &bot, short.as_deref())
+            });
+        }
         let name = md::session_link_name(&url)?;
         let (named, wanted) = self.client.with_feeds(|feeds| {
             let short = on.and_then(|key| feeds.iter().find(|(d, _)| d.key == key).map(|(d, _)| d.short.clone()));
@@ -2059,6 +2068,39 @@ pub(crate) fn session_named_in(rows: &[SessionRow], name: &str, on: Option<&str>
     let mut hits = mine.iter().filter(|r| r.id.starts_with(name) || own(&r.key).starts_with(name));
     let hit = hits.next()?;
     hits.next().is_none().then(|| hit.key.clone())
+}
+
+/// The session the bot `name` names keeps going, by its key here (the Mac's codealongLinks.ts
+/// `remoteBotSession`, which reads a link to a bot in a conversation from another Mac so): among
+/// the sessions on the Mac `on` (a short id), or every Mac's without one, that are a bot's and
+/// aren't archived, those of the bot whose id or slug it is, else whose id or slug starts with it,
+/// else whose name it is, ignoring case. Of those, the one it keeps going now, where it has one; a
+/// name that fits more than one bot names none.
+pub(crate) fn bot_session_in(feeds: &Feeds, name: &str, on: Option<&str>) -> Option<String> {
+    let raw = name.trim();
+    let stripped = match raw.get(..4) {
+        Some(head) if head.eq_ignore_ascii_case("bot:") => &raw[4..],
+        _ => raw,
+    };
+    if stripped.is_empty() {
+        return None;
+    }
+    let low = stripped.to_lowercase();
+    let bots: Vec<(String, &codealong_peer::model::SessionBot)> = feeds
+        .iter()
+        .filter(|(d, _)| on.is_none_or(|s| s == d.short))
+        .flat_map(|(d, r)| r.lanes.iter().flat_map(|l| l.sessions.iter()).filter(|s| !s.archived && s.visitor.is_none()).filter_map(|s| s.bot.as_ref().map(|b| (remote_key(&d.short, &s.key), b))))
+        .collect();
+    let pick = |fits: &dyn Fn(&codealong_peer::model::SessionBot) -> bool| -> Option<String> {
+        let all: Vec<&(String, &codealong_peer::model::SessionBot)> = bots.iter().filter(|(_, b)| fits(b)).collect();
+        let current: Vec<_> = all.iter().filter(|(_, b)| b.current).copied().collect();
+        let pool = if current.is_empty() { all } else { current };
+        let ids: std::collections::HashSet<&str> = pool.iter().map(|(_, b)| b.id.as_str()).collect();
+        (ids.len() == 1).then(|| pool[0].0.clone())
+    };
+    pick(&|b| b.id == raw || b.id == stripped || b.slug.to_lowercase() == low)
+        .or_else(|| pick(&|b| b.id.starts_with(stripped) || b.slug.to_lowercase().starts_with(&low)))
+        .or_else(|| pick(&|b| b.name.trim().to_lowercase() == low))
 }
 
 /// Whether the inbox lists a session: what wants you or is running, what's pinned on its Mac, and
@@ -7456,6 +7498,47 @@ mod order_tests {
         assert_eq!(named("xyz", None).as_deref(), Some("@bbb:claude:claude:xyz"));
         assert_eq!(named("claude:claude:abc", None), None);
         assert_eq!(named("", Some("aaa")), None);
+    }
+
+    /// A link to a bot opens the session it keeps going on the Mac whose conversation has the link,
+    /// as the Mac's codealongLinks.ts `remoteBotSession` reads one from another Mac's: by its slug
+    /// or id, the start of only one bot's, or its name; never an archived session or another
+    /// Mac's bot of the same slug.
+    #[test]
+    fn a_link_to_a_bot_names_the_session_it_keeps_going() {
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::SessionBot;
+        let mac = |short: &str| Device { key: format!("key-{short}"), short: short.into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
+        let bot = |id: &str, slug: &str, name: &str, n: u32, current: bool| Some(SessionBot { id: id.into(), slug: slug.into(), name: name.into(), emoji: None, n, current, paused: false });
+        let session = |id: &str, b| Session { bot: b, ..Session::new(Harness::Claude, "claude", id) };
+        let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![
+            session("one", bot("b-0a1b2c3d", "ops-watch", "Ops watch", 1, false)),
+            session("two", bot("b-0a1b2c3d", "ops-watch", "Ops watch", 2, true)),
+            session("old", bot("b-9f8e7d6c", "triage", "Triage", 1, true)),
+            session("plain", None),
+        ];
+        lane.sessions[2].archived = true;
+        let mut other = codealong_peer::model::Lane::new("/src/web", "Web", "web");
+        other.sessions = vec![session("elsewhere", bot("b-5a5a5a5a", "ops-watch", "Ops watch", 1, true)), session("orch", bot("b-11112222", "opsy", "Opsy", 1, true))];
+        let (a, b) = (Replica { lanes: vec![lane], ..Replica::default() }, Replica { lanes: vec![other], ..Replica::default() });
+        let feeds = [(mac("aaa"), &a), (mac("bbb"), &b)];
+        let named = |name: &str, on: Option<&str>| bot_session_in(&feeds, name, on);
+        // Its current session, by slug, handle, id or name, on the Mac the link was written on.
+        for name in ["ops-watch", "bot:ops-watch", "BOT:Ops-Watch", "b-0a1b2c3d", "Ops Watch"] {
+            assert_eq!(named(name, Some("aaa")).as_deref(), Some("@aaa:claude:claude:two"), "{name}");
+        }
+        assert_eq!(named("ops", Some("aaa")).as_deref(), Some("@aaa:claude:claude:two"));
+        // Not an archived one's, nor one that isn't a bot's.
+        assert_eq!(named("triage", Some("aaa")), None);
+        assert_eq!(named("plain", Some("aaa")), None);
+        // On another Mac, its own bot of that slug; from elsewhere, none where two bots fit.
+        assert_eq!(named("ops-watch", Some("bbb")).as_deref(), Some("@bbb:claude:claude:elsewhere"));
+        assert_eq!(named("ops", Some("bbb")), None);
+        assert_eq!(named("ops-watch", None), None);
+        assert_eq!(named("opsy", None).as_deref(), Some("@bbb:claude:claude:orch"));
+        assert_eq!(named("bot:", Some("aaa")), None);
     }
 
     #[test]
