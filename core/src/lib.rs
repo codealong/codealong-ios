@@ -5717,6 +5717,11 @@ pub struct StartAccount {
     pub unavailable: Option<String>,
     /// The model it starts on unless you pick one.
     pub default_model: Option<String>,
+    /// The effort it starts on unless you pick one, as its level is named among `efforts`
+    /// ("Extra"), where its Mac says (the Mac's start.ts `effortDefaultLabel`): the account's own
+    /// in Codealong, else its harness's, else what the harness's own settings say. None from Macs
+    /// before 2026-12-06, and where nothing sets one.
+    pub default_effort: Option<String>,
     pub preferred: bool,
     /// The models a start on its command line can ask for; none when it takes none.
     pub models: Vec<StartModel>,
@@ -6481,6 +6486,13 @@ fn done_anyway(title: &str, live: bool, mac: &str, why: &str) -> DoneOutcome {
     DoneOutcome { done: true, message: format!("Done with \u{201c}{title}\u{201d}: it\u{2019}s archived, but still open on {mac}. {why}"), noted: true }
 }
 
+/// An effort level as it's named among `efforts` ("xhigh" is "Extra"), else as written (the Mac's
+/// start.ts `effortLabel`); None for none.
+fn effort_label(efforts: &[StartModel], id: Option<&str>) -> Option<String> {
+    let id = id.map(str::trim).filter(|l| !l.is_empty())?;
+    Some(efforts.iter().find(|e| e.id == id).map_or_else(|| id.to_string(), |e| e.label.clone()))
+}
+
 /// What a Mac can start, as the phone offers it.
 fn start_choices(o: api::StartOptions) -> StartChoices {
     let listed = |m: &[api::ModelOption]| -> Vec<StartModel> { m.iter().map(|m| StartModel { id: m.id.clone(), label: m.label.clone() }).collect() };
@@ -6504,6 +6516,7 @@ fn start_choices(o: api::StartOptions) -> StartChoices {
                     note: place_note(p, o.behind, !starts),
                 })
             };
+            let efforts = if a.efforts.is_empty() && a.harness == Harness::Claude { claude_efforts.clone() } else { listed(&a.efforts) };
             StartAccount {
                 name: a.name.clone(),
                 harness: a.harness.word().to_string(),
@@ -6511,9 +6524,10 @@ fn start_choices(o: api::StartOptions) -> StartChoices {
                 place: start_place(a, &a.places.iter().map(|o| o.place).collect::<Vec<_>>()),
                 unavailable: a.unavailable.clone(),
                 default_model: a.default_model.clone(),
+                default_effort: effort_label(&efforts, a.default_effort.as_deref()),
                 preferred: a.preferred,
                 models: if older { claude.clone() } else { listed(&a.models) },
-                efforts: if a.efforts.is_empty() && a.harness == Harness::Claude { claude_efforts.clone() } else { listed(&a.efforts) },
+                efforts,
                 resumes: a.resumes.iter().filter_map(|p| place(*p, false)).collect(),
                 resume: resume_place(a),
                 switches_model: a.switches_model,
@@ -8041,6 +8055,24 @@ mod start_tests {
             [row("background", true, "No window; a terminal can attach any time"), row("claude-app", false, "On the app\u{2019}s own model")]
         );
         assert_eq!(of(&c.accounts[1].places)[1], row("claude-app", false, "On the app\u{2019}s own model"));
+    }
+
+    /// The effort a start goes on unless one's picked, named as its level is (the Mac's start.ts
+    /// `effortDefaultLabel`, since 2026-12-06): as written where its Mac names a level it doesn't
+    /// list, and none from a Mac before, or where nothing sets one.
+    #[test]
+    fn a_start_says_the_effort_it_goes_on_by_default() {
+        let level = |id: &str, label: &str| api::ModelOption { id: id.into(), label: label.into() };
+        let with = |default: Option<&str>| {
+            let mut a = account(&[api::Place::Terminal], None);
+            a.default_effort = default.map(String::from);
+            let o = api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![level("high", "High"), level("xhigh", "Extra")], groups: vec![], auto_group: String::new(), project_defaults: Default::default() };
+            start_choices(o).accounts[0].default_effort.clone()
+        };
+        assert_eq!(with(Some("xhigh")).as_deref(), Some("Extra"));
+        assert_eq!(with(Some("turbo")).as_deref(), Some("turbo"));
+        assert_eq!(with(Some(" ")), None);
+        assert_eq!(with(None), None);
     }
 
     #[test]
