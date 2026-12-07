@@ -119,14 +119,28 @@ private struct Words: UIViewRepresentable {
         /// Whether it should have the keyboard, kept for when it's in a window to take it.
         var wantsFocus = false
 
+        /// The marked text is what iOS predicts you'll write next, not what you're composing.
+        private var predicting = false
+
         /// The words iOS predicts you'll write next, while they show: it puts them in the text
-        /// itself, in grey, as marked text, before you take them with a space. They come after
-        /// the cursor. Text being composed (Japanese, say) is marked too, but it's yours, and the
-        /// cursor is after it or a part of it is selected.
-        private var predicted: UITextRange? {
-            guard let marked = markedTextRange, !marked.isEmpty, let cursor = selectedTextRange, cursor.isEmpty,
-                  compare(cursor.start, to: marked.start) == .orderedSame else { return nil }
-            return marked
+        /// itself, after the cursor, as marked text, before you take them with a space.
+        private var predicted: UITextRange? { predicting ? markedTextRange : nil }
+
+        /// iOS gives a prediction here in its grey, with the cursor before it. Text being composed
+        /// (Japanese, say) is marked too, and the cursor can be before that as well, but it's
+        /// yours and not grey: taking it for a prediction would lose what you wrote.
+        override func setAttributedMarkedText(_ marked: NSAttributedString?, selectedRange: NSRange) {
+            predicting = if let marked, marked.length > 0, selectedRange == NSRange(location: 0, length: 0) {
+                marked.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor == .systemGray
+            } else {
+                false
+            }
+            super.setAttributedMarkedText(marked, selectedRange: selectedRange)
+        }
+
+        override func setMarkedText(_ marked: String?, selectedRange: NSRange) {
+            predicting = false
+            super.setMarkedText(marked, selectedRange: selectedRange)
         }
 
         /// What's been written in it, without what's predicted: sending that too would send words
