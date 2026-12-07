@@ -259,7 +259,9 @@ struct SessionView: View {
     private func followNamed(_ url: URL, fromSide: Bool) {
         // Read again once the asking's over: the answer may have come between the two reads.
         for _ in 0..<2 {
-            if let named = store.sessionNamed(url, on: row?.device) {
+            // A bot's goes by this session's Mac, whether or not the list has it now.
+            let bot = url.host()?.lowercased() == "bot"
+            if let named = bot ? store.botNamed(url, from: key) : store.sessionNamed(url, on: row?.device) {
                 linkAsked = nil
                 if fromSide { aside = nil }
                 if named != key { follow(named) }

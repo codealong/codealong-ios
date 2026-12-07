@@ -212,8 +212,8 @@ struct StartBar: View {
                     if let a = composer.chosenAccount, composer.takesModel, !a.efforts.isEmpty {
                         Picker(selection: $composer.effort) {
                             // What the default comes to, where its Mac says, as the Mac's
-                            // effort row has it.
-                            Text(a.defaultEffort.map { "Default (\($0))" } ?? "Default effort").tag(String?.none)
+                            // effort row has it, for the model picked.
+                            Text(defaultEffortFor(account: a, model: composer.model).map { "Default (\($0))" } ?? "Default effort").tag(String?.none)
                             ForEach(a.efforts, id: \.id) { e in
                                 Text(e.label).tag(Optional(e.id))
                             }

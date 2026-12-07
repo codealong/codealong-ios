@@ -198,6 +198,12 @@ final class Store {
         core?.sessionNamed(url: url.absoluteString, on: mac)
     }
 
+    /// The session a link to a bot (`codealong://bot/<slug>`) in the conversation of `page` names:
+    /// the one that bot keeps going on that session's Mac (the core's `botNamed`).
+    func botNamed(_ url: URL, from page: String) -> String? {
+        core?.botNamed(url: url.absoluteString, page: page)
+    }
+
     /// Whether a Mac is being asked for the session a link names, an archived one it keeps off
     /// its feed (the core's `sessionNamedAsked`): it's named once that Mac answers.
     func sessionNamedAsked(_ url: URL, on mac: String?) -> Bool {
@@ -375,8 +381,9 @@ final class Store {
         case "link": offeredLink = url.absoluteString
         // A link to a session, from elsewhere: by its key here, or as a Mac writes one, which any
         // Mac's session it alone names answers to. Kept as the link, and named once the session
-        // it names is listed (`listedKey`), which can be after the Macs answer.
-        case "session": openWhenListed = url.absoluteString
+        // it names is listed (`listedKey`), which can be after the Macs answer. A link to a bot (on
+        // a PR's page, say) opens the session it keeps going, where only one bot fits.
+        case "session", "bot": openWhenListed = url.absoluteString
         default: break
         }
     }

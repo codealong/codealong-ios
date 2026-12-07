@@ -1942,12 +1942,14 @@ impl Core {
     /// its feed and doesn't list it, has that Mac asked for it: Swift is told when it answers.
     ///
     /// A link to a bot (`codealong://bot/<slug>`) names the session it keeps going now on that Mac
-    /// (`bot_session_in`).
+    /// (`bot_session_in`), none where that Mac isn't linked, and on any Mac without `on` (a PR's
+    /// page, a link opened from elsewhere) where only one bot fits. One in a conversation goes by
+    /// `bot_named`, which takes the Mac from the conversation's own session.
     pub fn session_named(&self, url: String, on: Option<String>) -> Option<String> {
         if let Some(bot) = md::bot_link_name(&url) {
-            return self.client.with_feeds(|feeds| {
-                let short = on.and_then(|key| feeds.iter().find(|(d, _)| d.key == key).map(|(d, _)| d.short.clone()));
-                bot_session_in(feeds, &bot, short.as_deref())
+            return self.client.with_feeds(|feeds| match on {
+                Some(key) => feeds.iter().find(|(d, _)| d.key == key).and_then(|(d, _)| bot_session_in(feeds, &bot, Some(&d.short))),
+                None => bot_session_in(feeds, &bot, None),
             });
         }
         let name = md::session_link_name(&url)?;
@@ -1960,6 +1962,16 @@ impl Core {
             self.ask_archived(&wanted);
         }
         named
+    }
+
+    /// The session a link to a bot (`codealong://bot/<slug>`) in the conversation of `page` (a
+    /// session's key here) names: the one that bot keeps going on that session's Mac, as the Mac
+    /// reads a link to a bot in another Mac's conversation (`bot_session_in`), never another Mac's,
+    /// whether or not the list has `page` now. None for any other link, and when it names none.
+    pub fn bot_named(&self, url: String, page: String) -> Option<String> {
+        let bot = md::bot_link_name(&url)?;
+        let (short, _) = split_remote(&page)?;
+        self.client.with_feeds(|feeds| bot_session_in(feeds, &bot, Some(short)))
     }
 
     /// Asks the Macs that keep archived sessions off their feeds for the ones the pages `keys`
@@ -5762,8 +5774,12 @@ pub struct StartAccount {
     /// The effort it starts on unless you pick one, as its level is named among `efforts`
     /// ("Extra"), where its Mac says (the Mac's start.ts `effortDefaultLabel`): the account's own
     /// in Codealong, else its harness's, else what the harness's own settings say. None from Macs
-    /// before 2026-12-06, and where nothing sets one.
+    /// before 2026-12-06, and where nothing sets one. `default_effort_for` says it for a model.
     pub default_effort: Option<String>,
+    /// `default_effort` is what the harness's own settings say for the model it starts on unless
+    /// you pick one (`default_model`), which can differ for another (Claude Code's
+    /// `modelSettings`), where Codealong's own level goes for any.
+    pub default_effort_by_model: bool,
     pub preferred: bool,
     /// The models a start on its command line can ask for; none when it takes none.
     pub models: Vec<StartModel>,
@@ -6528,6 +6544,19 @@ fn done_anyway(title: &str, live: bool, mac: &str, why: &str) -> DoneOutcome {
     DoneOutcome { done: true, message: format!("Done with \u{201c}{title}\u{201d}: it\u{2019}s archived, but still open on {mac}. {why}"), noted: true }
 }
 
+/// The effort a start on `account` goes on unless one's picked, named as its level is
+/// (`StartAccount::default_effort`), with `model` picked (None for the one it starts on unless you
+/// pick one): None where it isn't known for that model, the harness's own settings being able to
+/// say another for it (`default_effort_by_model`).
+#[uniffi::export]
+pub fn default_effort_for(account: StartAccount, model: Option<String>) -> Option<String> {
+    let other = model.is_some_and(|m| account.default_model.as_deref() != Some(m.as_str()));
+    if account.default_effort_by_model && other {
+        return None;
+    }
+    account.default_effort
+}
+
 /// An effort level as it's named among `efforts` ("xhigh" is "Extra"), else as written (the Mac's
 /// start.ts `effortLabel`); None for none.
 fn effort_label(efforts: &[StartModel], id: Option<&str>) -> Option<String> {
@@ -6567,6 +6596,7 @@ fn start_choices(o: api::StartOptions) -> StartChoices {
                 unavailable: a.unavailable.clone(),
                 default_model: a.default_model.clone(),
                 default_effort: effort_label(&efforts, a.default_effort.as_deref()),
+                default_effort_by_model: a.default_effort_from.as_deref() == Some("native"),
                 preferred: a.preferred,
                 models: if older { claude.clone() } else { listed(&a.models) },
                 efforts,
@@ -7539,6 +7569,8 @@ mod order_tests {
         assert_eq!(named("ops-watch", None), None);
         assert_eq!(named("opsy", None).as_deref(), Some("@bbb:claude:claude:orch"));
         assert_eq!(named("bot:", Some("aaa")), None);
+        // A Mac that isn't linked has none.
+        assert_eq!(named("ops-watch", Some("zzz")), None);
     }
 
     #[test]
@@ -8156,6 +8188,21 @@ mod start_tests {
         assert_eq!(with(Some("turbo")).as_deref(), Some("turbo"));
         assert_eq!(with(Some(" ")), None);
         assert_eq!(with(None), None);
+        // What the harness's own settings say goes for the model it starts on: with another
+        // picked, it isn't known. Codealong's own level goes for any.
+        let mut a = account(&[api::Place::Terminal], None);
+        (a.default_model, a.default_effort) = (Some("opus".into()), Some("xhigh".into()));
+        let choices = |from: &str| {
+            let a = api::StartAccount { default_effort_from: Some(from.into()), ..a.clone() };
+            start_choices(api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![level("xhigh", "Extra")], groups: vec![], auto_group: String::new(), project_defaults: Default::default() }).accounts.remove(0)
+        };
+        let native = choices("native");
+        assert_eq!(default_effort_for(native.clone(), None).as_deref(), Some("Extra"));
+        assert_eq!(default_effort_for(native.clone(), Some("opus".into())).as_deref(), Some("Extra"));
+        assert_eq!(default_effort_for(native.clone(), Some("sonnet".into())), None);
+        for from in ["account", "harness"] {
+            assert_eq!(default_effort_for(choices(from), Some("sonnet".into())).as_deref(), Some("Extra"));
+        }
     }
 
     #[test]
