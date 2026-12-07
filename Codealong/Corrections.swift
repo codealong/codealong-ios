@@ -62,7 +62,10 @@ final class Corrections {
         }
         if text.length > last.at + (last.put as NSString).length + 1 { self.last?.wroteOn = true }
         let here = text.substring(from: last.at)
-        if undoing, here.hasPrefix(last.typed), !here.hasPrefix(last.put) { yours(last.typed, language: language) }
+        // Either can begin the other: "worktre" into "worktree", "kubectll" into "kubectl".
+        if undoing, here.hasPrefix(last.typed), last.typed.hasPrefix(last.put) || !here.hasPrefix(last.put) {
+            yours(last.typed, language: language)
+        }
     }
 
     /// Keeps a word you put back, unless it's an ordinary one: "its" put back once is right there,

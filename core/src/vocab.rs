@@ -157,13 +157,12 @@ impl Vocabulary {
         }
         let parts: Vec<&str> = words_in(&lower).collect();
         let (stem, possessive) = possessive(typed.trim());
-        // Several at once, where iOS thinks again about the word before: each known one that
-        // would go stays, and so does what joins them (kestrel-cli).
+        // Several at once, where iOS thinks again about the word before: they stand as typed if
+        // a known one would go.
         if words_in(stem).count() != 1 || words_in(stem).next() != Some(stem) {
             let stay: HashSet<String> = words_in(&offered.to_lowercase()).map(str::to_string).collect();
-            let apart = typed.chars().any(|c| matches!(c, '-' | '_' | '.' | '/') && !offered.contains(c));
-            let known: Vec<&str> = parts.into_iter().filter(|w| self.known(w).is_some_and(|said| said >= SAID) && (apart || !stay.contains(*w))).collect();
-            return known.into_iter().map(|w| Instead { word: w.to_string(), text: if apart { None } else { rejoined(&typed, &offered, w) }.unwrap_or_else(|| typed.clone()) }).collect();
+            let goes = |w: &&str| self.known(w).is_some_and(|said| said >= SAID) && !stay.contains(*w);
+            return parts.into_iter().filter(goes).map(|w| Instead { word: w.to_string(), text: typed.clone() }).collect();
         }
         let word = stem.to_lowercase();
         let (theirs, _) = self::possessive(offered.trim());
@@ -196,17 +195,6 @@ fn possessive(word: &str) -> (&str, &str) {
         Some(stem) => word.split_at(stem.len()),
         None => (word, ""),
     }
-}
-
-/// iOS's `offered` with `word` as it was `typed`, where iOS only split it: the rest of what it
-/// corrected stands. None where it did anything else to it.
-fn rejoined(typed: &str, offered: &str, word: &str) -> Option<String> {
-    let as_typed = words_in(typed).find(|w| w.to_lowercase() == word)?;
-    let parts: Vec<&str> = offered.split_whitespace().collect();
-    (0..parts.len()).find_map(|from| {
-        let to = (from + 2..=parts.len()).find(|to| parts[from..*to].concat().to_lowercase() == word)?;
-        Some([&parts[..from], &[as_typed], &parts[to..]].concat().join(" "))
-    })
 }
 
 /// Which letters are in a word, a bit for each (some share one).
@@ -385,11 +373,7 @@ mod tests {
     #[test]
     fn keeps_several_as_typed_when_a_known_one_would_go() {
         let v = vocabulary(&["worktree worktree worktree"]);
-        // What else it corrected stands, where it only split the word.
-        assert_eq!(first(&v, "worktree teh", "work tree the").as_deref(), Some("worktree the"));
-        assert_eq!(first(&v, "worktree teh", "work tee the").as_deref(), Some("worktree teh"));
-        // A name keeps what joins it.
-        assert_eq!(first(&v, "kestrel-app", "kestrel app").as_deref(), Some("kestrel-app"));
+        assert_eq!(first(&v, "worktree teh", "work tree the").as_deref(), Some("worktree teh"));
         assert_eq!(first(&v, "worktree teh", "worktree the"), None);
         assert_eq!(v.instead("worktree an".into(), "work tree and".into(), true)[0].word, "worktree");
     }
