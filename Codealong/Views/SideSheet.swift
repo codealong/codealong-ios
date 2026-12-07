@@ -270,7 +270,7 @@ struct SideSheet: View {
                         .accessibilityHidden(true)
                 }
                 // ⌘⏎ on a keyboard asks, as on the Mac.
-                WritingField(text: $text, focused: $typing, label: placeholder, editable: whyNot == nil && !asking, commandReturn: {
+                WritingField(text: $text, focused: $typing, label: placeholder, editable: whyNot == nil && !asking, session: key, commandReturn: {
                     Task { await send() }
                 })
             }

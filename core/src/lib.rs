@@ -33,6 +33,7 @@ mod signin;
 mod snooze;
 mod sounds;
 mod turns;
+mod vocab;
 pub use limits::AccountLimitNote;
 pub use lists::*;
 pub use md::*;
@@ -1611,6 +1612,8 @@ pub struct Core {
     nudge: archive::Nudge,
     /// The messages given back to each session's box that went in it here (`returned`).
     put_back: returned::Shared,
+    /// The words you kept when they were changed as you typed (`vocab`).
+    yours: Mutex<vocab::Yours>,
 }
 
 /// The sessions each Mac is asked to send the replies of as they're written, by the Mac as a
@@ -1654,6 +1657,7 @@ impl Core {
         let github = Mutex::new(github::Github::load(PathBuf::from(&dir).join("github.json")));
         let archive = Arc::new(Mutex::new(archive::Archive::load(PathBuf::from(&dir).join("archived-sessions.json"))));
         let put_back = Arc::new(Mutex::new(returned::PutBack::load(PathBuf::from(&dir).join("returned.json"))));
+        let yours = Mutex::new(vocab::Yours::load(PathBuf::from(&dir).join("words.json")));
         let client = Client::new(
             PathBuf::from(dir),
             secret,
@@ -1681,7 +1685,7 @@ impl Core {
                 std::thread::sleep(COALESCE);
             })
             .map_err(|e| CoreError::Failed(e.to_string()))?;
-        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge, put_back }))
+        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge, put_back, yours }))
     }
 
     /// This phone's device key, as hex.
@@ -1722,6 +1726,25 @@ impl Core {
             }
             Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone(), put_back: self.put_back.clone() })
         }))
+    }
+
+    /// The words to check iOS's corrections against as you type in the box of session `key`, or in
+    /// one that's no session's: those of its conversation, as far as it's been read, and of the
+    /// Macs' boards. It goes through all of them, so not while a key waits on it.
+    pub fn vocabulary(&self, key: Option<String>) -> Arc<vocab::Vocabulary> {
+        let names = self.client.with_feeds(|feeds| vocab::names(feeds));
+        let conv = key.and_then(|k| self.conversation(k).ok());
+        let commands = conv.as_ref().and_then(|c| run::known(&self.commands, &c.device)).map(|(names, _)| names);
+        let yours = self.yours.lock().unwrap_or_else(|e| e.into_inner()).words().to_vec();
+        // A copy, so nothing that shows the conversation waits for this.
+        let said: Vec<String> = conv.map(|c| vocab::said(&c.st.lock().unwrap_or_else(|e| e.into_inner()).items).into_iter().map(str::to_string).collect()).unwrap_or_default();
+        Arc::new(vocab::Vocabulary::new(&said, &names, commands, &yours))
+    }
+
+    /// A word you put back, or wrote again, after it was changed as you typed: it's kept as typed
+    /// from now on.
+    pub fn keep_word(&self, word: String) {
+        self.yours.lock().unwrap_or_else(|e| e.into_inner()).keep(&word);
     }
 
     /// Reads a session's conversation ahead of its being opened (the next that waits on you), so

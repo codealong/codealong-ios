@@ -942,7 +942,7 @@ struct SessionView: View {
                         // A copied image pasted here goes with the reply, as a photo picked with + does.
                         WritingField(text: Binding(get: { draft }, set: { draft = $0 }), focused: $typing, label: placeholder(full: true), editable: canAct && !sending, pasted: canAttach ? { data in
                             if let data { attach(data) } else { said = "The image you copied couldn't be read." }
-                        } : nil, reading: $loadingPhotos) {
+                        } : nil, reading: $loadingPhotos, session: key) {
                             // ⌘⏎ on a keyboard sends and goes on, as on the Mac.
                             guard canSend else { return }
                             Task { await send(thenNext: true) }

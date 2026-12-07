@@ -476,6 +476,19 @@ final class Store {
         try? core?.conversation(key: key)
     }
 
+    /// The words iOS's corrections are checked against in a session's box, or in one that's no
+    /// session's (`Corrections`).
+    func vocabulary(_ key: String?) async -> Vocabulary? {
+        guard let core else { return nil }
+        return await Task.detached(priority: .userInitiated) { core.vocabulary(key: key) }.value
+    }
+
+    /// A word you put back after it was changed as you typed, kept as typed from now on.
+    func keepWord(_ word: String) {
+        guard let core else { return }
+        Task.detached(priority: .utility) { core.keepWord(word: word) }
+    }
+
     /// Reads a session's conversation ahead of its being opened, in the background: the next
     /// that waits on you shows at once when you go on to it.
     func prefetch(_ key: String) {

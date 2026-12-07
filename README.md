@@ -166,6 +166,10 @@ need you, as on the Mac.
   waited for is stopped or ends on an error); another session's message it holds shows as its card,
   and so does one of Codealong's own (a PR's news, a helper's, from a Mac of 0.44 or later), saying
   *Queued*, with *Send now* and *Remove* but no *Edit*, since their words aren't yours;
+- write to it in your project's words: where iOS would correct one it doesn't know ("kubectl" into
+  "June to"), the box keeps it, or puts in the one a slip was for, going by what the session's
+  agents wrote and the names on your Macs' boards. Go back and write a word again, or undo its
+  correction, and it's kept from then on;
 - sign in one of a Mac's accounts that wants it (Claude Code's and Codex's, a Mac of 0.42 or
   later): its Mac, in the Macs sheet, lists its accounts and how each stands there; *Sign in…* has
   that Mac run the account's own sign-in, and you sign in on the provider's page, which opens here,

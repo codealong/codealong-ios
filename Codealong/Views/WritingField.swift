@@ -21,14 +21,17 @@ struct WritingField: View {
     /// Images pasted and still being read, counted in with the caller's photos so what's sent
     /// waits for them: one copied on a Mac comes over the network.
     var reading: Binding<Int> = .constant(0)
+    /// The session it writes to, whose conversation's words iOS isn't to change (`Corrections`).
+    var session: String?
     /// ⌘⏎ on a keyboard.
     var commandReturn: (() -> Void)?
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(Store.self) private var store
 
     var body: some View {
         let font = font
         let baseline = font.ascender
-        Words(field: self, font: font)
+        Words(field: self, font: font, store: store)
             // Its first line's baseline, as a TextField reports it, for what sits beside it.
             .alignmentGuide(.firstTextBaseline) { _ in baseline }
     }
@@ -41,6 +44,7 @@ struct WritingField: View {
 private struct Words: UIViewRepresentable {
     let field: WritingField
     let font: UIFont
+    let store: Store
 
     func makeUIView(context: Context) -> FieldView {
         let view = FieldView()
@@ -75,7 +79,10 @@ private struct Words: UIViewRepresentable {
         view.reading = field.reading
         view.commandReturn = field.commandReturn
         // By what's written, so a prediction showing after it isn't taken away at each update.
-        if view.written != field.text { view.text = field.text }
+        if view.written != field.text {
+            view.text = field.text
+            context.coordinator.corrections.startAgain()
+        }
         view.wantsFocus = field.focused
         // After this update, since giving or taking the keyboard tells the coordinator at once.
         if field.focused != view.isFirstResponder || !field.editable {
@@ -92,19 +99,61 @@ private struct Words: UIViewRepresentable {
         return CGSize(width: width, height: min(fits, most))
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(field: field) }
+    func makeCoordinator() -> Coordinator { Coordinator(field: field, store: store) }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var field: WritingField
 
-        init(field: WritingField) { self.field = field }
+        private let store: Store
+        let corrections = Corrections()
+        /// When the words its corrections go by were last read, and the session they're for.
+        private var read: (at: Date, session: String?)?
+
+        init(field: WritingField, store: Store) {
+            self.field = field
+            self.store = store
+            corrections.keep = { store.keepWord($0) }
+        }
 
         func textViewDidChange(_ view: UITextView) {
-            field.text = (view as? FieldView)?.written ?? view.text
+            let written = (view as? FieldView)?.written ?? view.text ?? ""
+            field.text = written
+            corrections.changed(written, language: view.textInputMode?.primaryLanguage)
+            readWords()
         }
 
         func textViewDidBeginEditing(_ view: UITextView) {
             if !field.focused { field.focused = true }
+            readWords()
+        }
+
+        /// Reads the words its corrections go by, again as you go on writing: the agent may have
+        /// said more since.
+        private func readWords() {
+            if let read, read.session == field.session, read.at.timeIntervalSinceNow > -20 { return }
+            let session = field.session
+            if read?.session != session { corrections.vocabulary = nil }
+            read = (.now, session)
+            Task {
+                let words = await store.vocabulary(session)
+                if field.session == session { corrections.vocabulary = words }
+            }
+        }
+
+        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            let language = view.textInputMode?.primaryLanguage
+            // iOS replacing a word by itself, or with one you picked over the keyboard. What's
+            // selected is replaced by what you type or paste, and dictation, Writing Tools and
+            // text being composed go over their own words as they work them out.
+            guard range.length > 0, !text.isEmpty, view.selectedRange.length == 0, language != "dictation", !view.isWritingToolsActive,
+                  view.markedTextRange == nil || (view as? FieldView)?.written != view.text,
+                  let typed = (view.text as NSString?)?.substring(with: range),
+                  let instead = corrections.instead(of: text, for: typed, at: range.location, language: language) else { return true }
+            if instead != typed, let start = view.position(from: view.beginningOfDocument, offset: range.location),
+               let end = view.position(from: start, offset: range.length), let words = view.textRange(from: start, to: end) {
+                view.replace(words, withText: instead)
+            }
+            return false
         }
 
         func textViewDidEndEditing(_ view: UITextView) {
