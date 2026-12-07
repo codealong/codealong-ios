@@ -51,6 +51,10 @@ private struct Words: UIViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.isScrollEnabled = false
+        // What's written here goes to an agent as it was typed: iOS would make the two dashes of
+        // --force one long one, and curl the quotes in a command.
+        view.smartDashesType = .no
+        view.smartQuotesType = .no
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return view
     }
@@ -70,7 +74,8 @@ private struct Words: UIViewRepresentable {
         view.pasted = field.pasted
         view.reading = field.reading
         view.commandReturn = field.commandReturn
-        if view.text != field.text { view.text = field.text }
+        // By what's written, so a prediction showing after it isn't taken away at each update.
+        if view.written != field.text { view.text = field.text }
         view.wantsFocus = field.focused
         // After this update, since giving or taking the keyboard tells the coordinator at once.
         if field.focused != view.isFirstResponder || !field.editable {
@@ -95,7 +100,7 @@ private struct Words: UIViewRepresentable {
         init(field: WritingField) { self.field = field }
 
         func textViewDidChange(_ view: UITextView) {
-            field.text = view.text
+            field.text = (view as? FieldView)?.written ?? view.text
         }
 
         func textViewDidBeginEditing(_ view: UITextView) {
@@ -114,13 +119,37 @@ private struct Words: UIViewRepresentable {
         /// Whether it should have the keyboard, kept for when it's in a window to take it.
         var wantsFocus = false
 
+        /// The words iOS predicts you'll write next, while they show: it puts them in the text
+        /// itself, in grey, as marked text, before you take them with a space. They come after
+        /// the cursor. Text being composed (Japanese, say) is marked too, but it's yours, and the
+        /// cursor is after it or a part of it is selected.
+        private var predicted: UITextRange? {
+            guard let marked = markedTextRange, !marked.isEmpty, let cursor = selectedTextRange, cursor.isEmpty,
+                  compare(cursor.start, to: marked.start) == .orderedSame else { return nil }
+            return marked
+        }
+
+        /// What's been written in it, without what's predicted: sending that too would send words
+        /// you never wrote.
+        var written: String {
+            guard let predicted else { return text }
+            let range = NSRange(location: offset(from: beginningOfDocument, to: predicted.start), length: offset(from: predicted.start, to: predicted.end))
+            return (text as NSString).replacingCharacters(in: range, with: "")
+        }
+
+        /// Putting the keyboard away would take what's predicted as if you had, so it goes first.
+        override func resignFirstResponder() -> Bool {
+            if predicted != nil { setMarkedText("", selectedRange: NSRange(location: 0, length: 0)) }
+            return super.resignFirstResponder()
+        }
+
         /// Takes the keyboard or puts it away as `wantsFocus` says; one that can't be written in
         /// doesn't keep it, as a disabled TextField doesn't.
         func followFocus() {
             if wantsFocus, isEditable, !isFirstResponder, window != nil {
                 _ = becomeFirstResponder()
             } else if !(wantsFocus && isEditable), isFirstResponder {
-                resignFirstResponder()
+                _ = resignFirstResponder()
             }
         }
 
