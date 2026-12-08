@@ -3505,9 +3505,10 @@ fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pendin
 fn pending_label(p: &api::Pending, named: Named) -> String {
     let Some(at) = p.label.find('“') else { return p.label.clone() };
     // The name ends at its closing quote: a held wake's label goes on after it (" · skips
-    // permission prompts"), which stays words, as the Mac's `PendingLabel` has it since 0.45.
+    // permission prompts"), which stays words, as the Mac's `PendingLabel` has it since 0.45. The
+    // last one, since the Mac quotes a title as it is, and a title can quote something itself.
     let from = at + '“'.len_utf8();
-    let end = p.label[from..].find('”').map_or(p.label.len(), |i| from + i + '”'.len_utf8());
+    let end = p.label[from..].rfind('”').map_or(p.label.len(), |i| from + i + '”'.len_utf8());
     let (head, name, tail) = (&p.label[..at], &p.label[at..end], &p.label[end..]);
     match p.from_key.as_deref().filter(|key| named(key).is_some()) {
         Some(key) => format!("{head}[{}]({}){tail}", md::escaped(name), session_link(key)),
@@ -5004,6 +5005,11 @@ mod tests {
         // Only the name is the link: what a held wake's label says after it stays words.
         assert_eq!(pending_label(&held("Resume & send from “Fix” · skips permission prompts", Some("claude:work:k3")), &listed), "Resume & send from [“Fix”](codealong://session/claude:work:k3) · skips permission prompts");
         assert_eq!(pending_label(&held("Resume & send from “Fix *it*” · skips permission prompts", None), &listed), "Resume & send from “Fix \\*it\\*” · skips permission prompts");
+        // A title that quotes something is the name whole, to its last closing quote.
+        assert_eq!(
+            pending_label(&held("Resume & send from “Fix “Retry” in *parser*” · skips permission prompts", Some("claude:work:k3")), &listed),
+            "Resume & send from [“Fix “Retry” in \\*parser\\*”](codealong://session/claude:work:k3) · skips permission prompts"
+        );
         // A name with no closing quote runs to the end, as before.
         assert_eq!(pending_label(&held("From “Fix", Some("claude:work:k3")), &listed), "From [“Fix](codealong://session/claude:work:k3)");
     }

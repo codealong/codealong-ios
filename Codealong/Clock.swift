@@ -39,10 +39,11 @@ enum Clock {
         return brief(secs)
     }
 
-    /// How long until a time in milliseconds, briefly: `4m`, `3h`, `2d`.
+    /// How long until a time in milliseconds, briefly: `<1m`, `4m`, `3h`, `2d`. Under a minute it's
+    /// `<1m`, as the Mac's format.ts `resetsPhrase` says it, not a minute that's mostly gone.
     static func until(_ ms: Int64, now: Date) -> String {
-        let secs = max(60, Double(ms) / 1000 - now.timeIntervalSince1970)
-        return brief(secs)
+        let secs = Double(ms) / 1000 - now.timeIntervalSince1970
+        return secs < 60 ? "<1m" : brief(secs)
     }
 
     /// How long running work has gone, as briefly as the Mac's list says it beside a working

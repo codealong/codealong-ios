@@ -359,7 +359,9 @@ struct SessionView: View {
         // `lastActivity`: when it began waiting and its line do, as the Mac's own box goes by
         // (SessionReply.tsx `Approval`). So does what Codealong holds for it while it waits on
         // you, as one comes, goes or is replaced (`heldStamp`): its card shows them as they are.
-        .onChange(of: "\(row?.statusSince ?? 0) \(row?.detail ?? "") \(row?.heldStamp ?? "")") { _, _ in Task { await readPending() } }
+        // And as it starts or stops running, which a held wake's card says (Resume & send, or
+        // Deliver once it's running again).
+        .onChange(of: "\(row?.statusSince ?? 0) \(row?.detail ?? "") \(row?.heldStamp ?? "") \(row?.live == true)") { _, _ in Task { await readPending() } }
         // A message its Mac took: read for it at once.
         .task(id: awaitingRecord) { await followSent() }
         // Opened from the feeds saved before its Mac connected, or back after it went away: read
@@ -1105,7 +1107,7 @@ struct SessionView: View {
 
     /// How it takes a reply: where it goes on while it isn't running, its model while it is.
     private var rules: ReplyRules {
-        ReplyRules(row: row, way: way, choices: row.flatMap { store.choices[$0.device] }, resumePlace: resumePlace)
+        ReplyRules(row: row, way: way, choices: row.flatMap { store.choices[$0.device] }, resumePlace: resumePlace, wakes: pending?.wake != nil)
     }
     private var account: StartAccount? { rules.account }
     private var resuming: Bool { rules.resuming }
@@ -2084,7 +2086,8 @@ struct SessionView: View {
                 tries += 1
                 try? await Task.sleep(for: .milliseconds(500))
             }
-            guard let p = pending, canAct, p.cannot == nil, p.questions.isEmpty else { return }
+            // As the card offers them: no Allow where it can't be allowed just this once.
+            guard let p = pending, canAct, p.cannot == nil, p.questions.isEmpty, what == "deny" || !p.noOnce else { return }
             await answer(p, what == "allow" ? .allow : .deny)
         // What a tap on the questions card's folded head does, once the screen has settled as a
         // tap would find it: animated while the bars' insets still come in, the box went below
@@ -4556,7 +4559,7 @@ struct SessionGlance: View {
         return store.devices.contains { $0.key == row.device && $0.online }
     }
     private var rules: ReplyRules {
-        ReplyRules(row: row, way: kept.way, choices: row.flatMap { store.choices[$0.device] }, resumePlace: nil)
+        ReplyRules(row: row, way: kept.way, choices: row.flatMap { store.choices[$0.device] }, resumePlace: nil, wakes: kept.pending?.wake != nil)
     }
     /// What waits on you after it, as its screen will have it once the swipe has gone on.
     private var after: [Waiting] { waitingAfter(key, from: from, store: store, project: project) }
@@ -4878,13 +4881,17 @@ private struct ReplyRules {
     let choices: StartChoices?
     /// Where it goes on, picked: nil for what its Mac offers first.
     let resumePlace: String?
+    /// Another session's message waits on its card for you to resume it with (`Pending.wake`):
+    /// what you write drops that and goes in its place, and its Mac resumes it where it would
+    /// (wakeask.rs `answer`), so there's nowhere to pick.
+    var wakes = false
 
     /// Its account, as its Mac offers it for starts.
     var account: StartAccount? { choices?.accounts.first { $0.name == row?.account } }
 
     /// It isn't running, and its Mac lets you pick where it goes on.
     var resuming: Bool {
-        guard case .resume = way, row?.live != true else { return false }
+        guard case .resume = way, row?.live != true, !wakes else { return false }
         return account?.resumes.isEmpty == false
     }
 
