@@ -119,7 +119,7 @@ limit its model spends (another session's turn was refused at it, or its usage r
 no extra usage to carry a turn past it), says so before you send it a turn that would only stop
 there, with *Snooze until it lifts* beside it; and once a limit has lifted,
 *Carry on* beside it tells it to carry on in one tap, without waiting for its Mac to (where it
-does) or typing it; one its
+does, a few minutes after the lift, which it counts down: *Carry on now* meanwhile) or typing it; one its
 account's sign-in was turned down for says so too, and whether Codealong carries it on once the
 account is signed in again on its Mac, with *Sign in* beside it where its Mac can do that for you
 here, on a Mac of 0.42 or later (`/login` in its box signs in nothing from the phone, and says so).
@@ -178,7 +178,9 @@ need you, as on the Mac.
 - *Carry on* a session Codealong runs whose last turn was cut off (a Mac of 0.41 or later): its Mac
   takes it up again and tells it to carry on;
 - allow or deny what it wants to run (or deny it and say what to do instead), deliver or drop
-  another session's message it holds for you, *Move* a session whose own agent asks to go on under
+  another session's message it holds for you, *Resume & send* or drop another session's message
+  Codealong holds because the session isn't running (a Mac of 0.45 or later: it says where it
+  resumes, and warns where the session skips the permission prompts its sender asks), *Move* a session whose own agent asks to go on under
   another account (a Mac of 0.38 or later: it says whether the conversation carries over or is
   handed off, and warns where that account skips the permission prompts this one asks), and answer its
   questions (what its Mac can't answer for you says where to go: "Answer in Ghostty on MacBook
@@ -232,7 +234,8 @@ device, and listed under *Moved to top*, until you send it something or see its 
 *Back in line* undoes it), *Snooze*
 (off what waits on you until the time you pick, on every device; a session whose last reply says its
 work goes on later is offered a snooze until then, above its box and first in its menu, saying
-who read the reply so (Jev, or the agent that tagged it) and never beside a question it asks you, and one
+who read the reply so (Jev, or the agent that tagged it) and never beside a question it asks you,
+nor for a bot's session, whose reply names when something it watches is due, and one
 stopped at its usage limit a snooze until the limit lifts, beside the limit's note; where its account
 is out of credits too, or the limit says no time, that's *Snooze until it has room*, which its Mac
 ends as soon as the account has room again, the lift (or a month on) at the latest, and its row says

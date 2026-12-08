@@ -832,9 +832,10 @@ struct SessionView: View {
                 // Snoozed from here as from its Snooze menu: it goes on to what's next, if anything.
                 // Carried on as the box sends a message, as Try again is.
                 LimitLine(note: limit, suggested: row?.suggestedSnooze, carryOn: canAct && pending == nil && !movedOn ? { carryOn(limit) } : nil, sending: store.carriedOn[key] == limit.at || !(store.outgoing[key] ?? []).isEmpty, snoozes: online) { s in Task { await snooze(until: Date(ms: s.until), wake: s.why == .room ? .room : nil) } }
-                    // Its row is read again as the limit lifts, which brings Carry on then.
-                    .task(id: limit.liftsAt) {
-                        guard let at = limit.liftsAt else { return }
+                    // Its row is read again as the limit lifts, which brings Carry on then, and as
+                    // its Mac's few minutes before carrying it on by itself are up.
+                    .task(id: limit.changesAt) {
+                        guard let at = limit.changesAt else { return }
                         try? await Task.sleep(for: .seconds(max(0, Date(ms: at).timeIntervalSinceNow) + 1))
                         if !Task.isCancelled { store.refresh() }
                     }
@@ -2075,6 +2076,16 @@ struct SessionView: View {
             }
         case "edit":
             if let held, let words = store.heldWords(key, held) { await editHeld(held, words: words) }
+        // Allow (Deliver, Resume & send, Move…) or Deny on the card of what it waits on, once its
+        // Mac has connected and said what that is; not for questions, which their card answers.
+        case "allow", "deny":
+            var tries = 0
+            while tries < 60, !canAct || pending == nil {
+                tries += 1
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard let p = pending, canAct, p.cannot == nil, p.questions.isEmpty else { return }
+            await answer(p, what == "allow" ? .allow : .deny)
         // What a tap on the questions card's folded head does, once the screen has settled as a
         // tap would find it: animated while the bars' insets still come in, the box went below
         // the screen.
@@ -2448,12 +2459,14 @@ private struct HeldMessages: View {
 /// A tool call the session waits on you to allow, a plan to approve, another session's message
 /// it holds for you to deliver, which names its sender as a link to that session (the core's
 /// `pending_label`) and reads as prose, or its own agent's ask to move it to another account
-/// (`Pending.moveTo`), which says what moving carries and Moves or keeps it where it is. A call its
-/// agent offers no way to allow just this once has no Allow, only Always where it can be allowed
-/// from now on. As on the Mac, its head is only what it wants (a plan's, Plan), and what each
-/// answer does is in that button's hint: the line under them says only what changes how you'd
-/// answer, a call that can't be allowed just once, or what a move carries, as a warning where the
-/// account it goes to skips the prompts this one asks.
+/// (`Pending.moveTo`), which says what moving carries and Moves or keeps it where it is. Another
+/// session's message held because this one isn't running (`Pending.wake`) is a held message whose
+/// Allow is Resume & send (Deliver once it's running again). A call its agent offers no way to
+/// allow just this once has no Allow, only Always where it can be allowed from now on. As on the
+/// Mac, its head is only what it wants (a plan's, Plan), and what each answer does is in that
+/// button's hint: the line under them says only what changes how you'd answer, a call that can't
+/// be allowed just once, what a move carries, or where a held message resumes its session, as a
+/// warning where the account it goes to, or the session, skips the prompts the other asks.
 private struct ApprovalCard: View {
     let pending: Pending
     /// Codealong runs it on its Mac.
@@ -2531,6 +2544,11 @@ private struct ApprovalCard: View {
                     Text(move.says)
                         .font(.footnote)
                         .foregroundStyle(move.escalates ? Color.red : Color.secondary)
+                } else if let wake = pending.wake {
+                    // Red where this session skips the prompts its sender asks, as the Mac's is.
+                    Text(wake.says)
+                        .font(.footnote)
+                        .foregroundStyle(wake.escalates ? Color.red : Color.secondary)
                 } else if pending.noOnce {
                     Text(pending.always ? "Its agent allows calls like this only from now on" : "Its agent offers no way to allow this")
                         .font(.footnote)
@@ -2549,6 +2567,7 @@ private struct ApprovalCard: View {
 
     private var symbol: String {
         if let move = pending.moveTo { return move.escalates ? "exclamationmark.triangle.fill" : "arrow.up.right" }
+        if pending.wake?.escalates == true { return "exclamationmark.triangle.fill" }
         return pending.message ? "bubble.left.fill" : pending.plan ? "list.bullet.clipboard" : "hand.raised.fill"
     }
 
@@ -2556,6 +2575,7 @@ private struct ApprovalCard: View {
     private var denies: String {
         if pending.moveTo != nil { return "Keeps it on this account, or write below what to do instead" }
         if pending.plan { return "Keeps it planning, or write below what to change" }
+        if pending.wake != nil { return "Drops it: its sender is told it was declined, or write below to send your own words instead" }
         if pending.message { return "Drops it: its sender is told it was declined" }
         return hosted || pending.noOnce ? "Tells it no, and it carries on" : "Stops the turn, or write below what to do instead"
     }
@@ -2564,6 +2584,7 @@ private struct ApprovalCard: View {
     private var allows: String {
         if let move = pending.moveTo { return "Moves this session to \(move.account)" }
         if pending.plan { return "Approves the plan" }
+        if let wake = pending.wake { return wake.does }
         if pending.message { return "Gives it to the session as that session’s message" }
         return "Allows this call once"
     }
@@ -2571,6 +2592,7 @@ private struct ApprovalCard: View {
     private var allowLabel: String {
         let busy = answering == .allow
         if pending.moveTo != nil { return busy ? "Moving…" : "Move" }
+        if let wake = pending.wake { return busy ? wake.busy : wake.button }
         if pending.message { return busy ? "Delivering…" : "Deliver" }
         if pending.plan { return busy ? "Approving…" : "Approve" }
         return busy ? "Allowing…" : "Allow"
@@ -4469,8 +4491,11 @@ struct Kept: Sendable {
 private func replyWords(why: String?, pending: Pending?, account: String?, otherwise: () -> String) -> String {
     if let why { return why }
     if pending?.cannot != nil { return "It waits on you where it runs: send once that's answered" }
-    // Questions are declined, as the Mac's box says it; a call is denied.
+    // Questions are declined, as the Mac's box says it; a call is denied; another session's
+    // message held for you to resume it with is dropped, and what you write goes in its place
+    // (the Mac's wakeask.rs `answer`, `saying`).
     if let pending, let account {
+        if pending.wake != nil { return "Drop it and write to \(account) yourself" }
         return pending.questions.isEmpty ? "Deny it and tell \(account) what to do instead" : "Decline it and write to \(account) instead"
     }
     return otherwise()

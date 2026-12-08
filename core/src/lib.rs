@@ -852,6 +852,12 @@ fn suggested_snooze(s: &Session, working: bool, snoozed: bool, now: i64, room: b
             return Some(limit_snooze(limit, until, room && (limit.spend_capped || limit.resets_at.is_none())));
         }
     }
+    // A bot's reply is a turn of its conversation, which goes on as it's woken: a day it names is
+    // when something it watches is due, not when it next has something for you (snooze.ts
+    // `suggestedSnooze`, since 0.45).
+    if s.bot.is_some() {
+        return None;
+    }
     let insight = s.insight.as_ref()?;
     let until = put_off_to(insight)?;
     let offered_till = until - SNOOZE_WORTH_MS;
@@ -2611,15 +2617,19 @@ pub struct LimitNote {
     /// The same where there's no button (this device can't act on it there), which ends telling
     /// you to send it something once the limit has lifted.
     pub says_alone: String,
-    /// "Carry on", once the limit has lifted. None before then, when it would only stop at the
-    /// limit again, where its harness didn't say when it lifts, and for an archived one.
+    /// "Carry on", once the limit has lifted; "Carry on now" for the few minutes its Mac waits
+    /// before carrying it on by itself (`LIMIT_CARRY_ON_GRACE_MS`), as the Mac's card has it. None
+    /// before it lifts, when it would only stop at the limit again, where its harness didn't say
+    /// when it lifts, and for an archived one.
     pub button: Option<String>,
     /// What Carry on sends it, as yours: what its Mac sends it once the limit lifts (reconnect.rs
     /// `Why::Limit`).
     pub message: String,
-    /// When it lifts, while it hasn't yet: its page reads its row again then, so Carry on comes as
-    /// it lifts rather than with whatever its Mac next sends, which may be a while from a quiet one.
-    pub lifts_at: Option<i64>,
+    /// When what it says next changes, while it hasn't yet: as it lifts, and then, where its Mac
+    /// carries it on by itself, as those few minutes are up. Its page reads its row again then, so
+    /// Carry on comes as it lifts rather than with whatever its Mac next sends, which may be a
+    /// while from a quiet one, and the countdown gives way.
+    pub changes_at: Option<i64>,
     /// When its turn stopped at the limit, by its Mac's clock: which stop this is, so Carry on
     /// pressed for one isn't taken as pressed for a later one that reads the same.
     pub at: i64,
@@ -2628,6 +2638,17 @@ pub struct LimitNote {
 /// What Carry on sends a session its usage limit stopped, once the limit has lifted, as yours: what
 /// its Mac tells it then (reconnect.rs `Why::Limit`).
 const CARRY_ON_LIMIT: &str = "Your last turn stopped at your account's usage limit, which has lifted now, so carry on where you left off.";
+
+/// How long after a usage limit lifts its Mac waits before telling a session it stopped to carry on
+/// (reconnect.rs `LIFTED_GRACE_MS`, lanes.ts `LIMIT_CARRY_ON_GRACE_MS`), so Claude Code's own
+/// carrying on goes first.
+const LIMIT_CARRY_ON_GRACE_MS: i64 = 3 * 60_000;
+
+/// When its Mac tells a session a usage limit stopped to carry on, where it will
+/// (`SessionLimit::continues`) and its harness said when the limit lifts.
+fn carries_on_at(limit: &SessionLimit) -> Option<i64> {
+    limit.resets_at.filter(|_| limit.continues).map(|t| t + LIMIT_CARRY_ON_GRACE_MS)
+}
 
 /// What a usage limit that stopped a session comes to (`LimitNote`), while it isn't working.
 /// `moves` says its Mac moves it to another account: any session on a Mac of 0.33 or later, which
@@ -2641,12 +2662,13 @@ fn limit_note(s: &Session, status: Status, moves: bool, now: i64) -> Option<Limi
     let lifted = limit.resets_at.is_some_and(|t| t <= now);
     let moved_on = s.moved_to.is_some();
     let (says, says_alone) = limit_words(&s.account, limit, moves && !moved_on, now);
+    let carries_on = carries_on_at(limit).filter(|t| *t > now);
     Some(LimitNote {
         says_alone: if moved_on { says.clone() } else { says_alone },
         says,
-        button: (lifted && !s.archived && !moved_on).then(|| "Carry on".to_string()),
+        button: (lifted && !s.archived && !moved_on).then(|| if carries_on.is_some() { "Carry on now" } else { "Carry on" }.to_string()),
         message: CARRY_ON_LIMIT.to_string(),
-        lifts_at: limit.resets_at.filter(|t| *t > now),
+        changes_at: limit.resets_at.filter(|t| *t > now).or(carries_on),
         at: limit.at,
     })
 }
@@ -2662,11 +2684,14 @@ fn limit_words(account: &str, limit: &SessionLimit, moves: bool, now: i64) -> (S
     let then = if limit.continues { ", and Codealong tells it to carry on then" } else { "" };
     let stopped = format!("It stopped at {account}\u{2019}s {name}{spent}.");
     if lifted {
-        // Beside Carry on, that's what to do; its Mac tells it to carry on in a few minutes where
-        // it will, which the button doesn't wait for.
-        let alone = if limit.continues { " It has lifted since: Codealong tells it to carry on." } else { " It has lifted since: send it something to go on." };
-        let beside = if limit.continues { alone } else { " It has lifted since." };
-        return (format!("{stopped}{beside}"), format!("{stopped}{alone}"));
+        // Its Mac tells it to carry on a few minutes after it lifts, where it will, which the
+        // button doesn't wait for; past that, it's yours to send it something, and beside Carry on
+        // that's what to do.
+        if let Some(at) = carries_on_at(limit).filter(|t| *t > now) {
+            let words = format!("{stopped} It has lifted since: Codealong carries it on {{in:{at}}}.");
+            return (words.clone(), words);
+        }
+        return (format!("{stopped} It has lifted since."), format!("{stopped} It has lifted since: send it something to go on."));
     }
     let when = limit.resets_at.map(|t| format!(" It lifts {{in:{t}}}{then}.")).unwrap_or_default();
     let room = match &limit.move_to {
@@ -3322,6 +3347,13 @@ pub struct Pending {
     /// it, and Deny keeps it where it is. Only you allow it, at its Mac or from a phone. A phone
     /// older than this shows it as a call to allow, which comes to the same.
     pub move_to: Option<MoveAsk>,
+    /// It's another session's message Codealong holds because this session isn't running, for you
+    /// to resume it with (`api::Pending::wake`, Macs from 0.45): `input` is the message, `message`
+    /// is set too, Allow resumes it and sends the message as that session's words (or delivers it,
+    /// where it's running again), and Deny drops it and tells its sender. Only you allow it, at its
+    /// Mac or from a phone. A phone older than this shows it as a held message to deliver, which
+    /// comes to the same, its label saying it resumes the session.
+    pub wake: Option<WakeAsk>,
     /// Messages Codealong holds for it while it waits on you (`api::Pending::held`, Macs from
     /// 0.41): another session's, its side conversation's or Codealong's, which would answer what
     /// it asks if typed into it now. They go once it's answered, as they'd have gone then; until
@@ -3378,6 +3410,46 @@ pub struct MoveAsk {
     pub escalates: bool,
 }
 
+/// Another session's message held for you to resume a stopped session with (`Pending::wake`), as
+/// the Mac's approval box says it (SessionApproval.tsx `approvalCopy`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct WakeAsk {
+    /// What answering it does, in a sentence, for under the buttons: that it isn't running and
+    /// where Allow resumes it, or that it's running again; first, where it skips the permission
+    /// prompts its sender asks, that.
+    pub says: String,
+    /// Allow's label: "Resume & send", or "Deliver" once it's running again.
+    pub button: String,
+    /// Allow's label while the answer goes: "Resuming…", "Delivering…".
+    pub busy: String,
+    /// What Allow does, for its hint.
+    pub does: String,
+    /// The session skips permission prompts where its sender doesn't: `says` is a warning.
+    pub escalates: bool,
+}
+
+/// What a held wake comes to (`WakeAsk`), for a session that's `live` (running again since it was
+/// held) or not, as the Mac's SessionApproval.tsx `approvalCopy` says it. `place` is the Mac's
+/// phrase for where resuming opens it ("in the background", "in Codealong").
+fn wake_ask(w: &api::WakeAsk, live: bool) -> WakeAsk {
+    let place = w.place.trim();
+    let place = if place.is_empty() { String::new() } else { format!(" {place}") };
+    let skips = if w.escalates { "This session skips permission prompts (its sender doesn\u{2019}t). " } else { "" };
+    let says = match (live, w.escalates) {
+        (true, false) => "It\u{2019}s running again. Deliver to send it as that session\u{2019}s message.".to_string(),
+        (true, true) => format!("{skips}Deliver to send it as that session\u{2019}s message."),
+        (false, false) => format!("It isn\u{2019}t running. Resumes{place} with this message."),
+        (false, true) => format!("{skips}Resumes{place} with this message."),
+    };
+    WakeAsk {
+        says,
+        button: if live { "Deliver" } else { "Resume & send" }.to_string(),
+        busy: if live { "Delivering\u{2026}" } else { "Resuming\u{2026}" }.to_string(),
+        does: if live { "Delivers it to the session as that session\u{2019}s words".to_string() } else { format!("Resumes this session{place} and sends it as that session\u{2019}s words") },
+        escalates: w.escalates,
+    }
+}
+
 /// What an agent's ask to move its session comes to (the Mac's SessionApproval.tsx `says`).
 fn move_ask(m: &api::MoveAsk) -> MoveAsk {
     let carries = if m.native { "Carries the conversation over.".to_string() } else { format!("Hands off to {} with a brief and its transcript.", m.harness) };
@@ -3394,13 +3466,13 @@ fn move_ask(m: &api::MoveAsk) -> MoveAsk {
 /// What a session waits on you for, as the card shows it; `hosted`: Codealong runs the session,
 /// whose agent's questions all come to Codealong (a form, or Codex's asked without waiting), and
 /// declining them tells it you didn't answer, and it goes on, as the Mac's SessionReply.tsx
-/// `form` goes by `Session::hosted`.
-fn pending_of(p: api::Pending, hosted: bool, named: Named) -> Pending {
+/// `form` goes by `Session::hosted`; `live`: it's running, which a held wake says (`WakeAsk`).
+fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pending {
     let form = !p.questions.is_empty() && (hosted || p.questions.iter().any(|q| q.form.is_some()));
     // As the Mac's engine takes it (actions/prompts.rs `is_answerable_question`), which refuses
     // any other: a form field with a hint at all, even a blank one, wants particular words.
     let takes_words = |q: &api::Question| q.form.as_ref().is_none_or(|f| !f.choices_only && !f.secret && f.hint.is_none());
-    let held_answers = !p.questions.is_empty() && p.cannot.is_none() && !p.exiting && !p.dialog && !p.no_message_answer && p.terminal.is_none() && p.move_to.is_none() && !p.plan && !p.message && p.questions.iter().all(takes_words);
+    let held_answers = !p.questions.is_empty() && p.cannot.is_none() && !p.exiting && !p.dialog && !p.no_message_answer && p.terminal.is_none() && p.move_to.is_none() && p.wake.is_none() && !p.plan && !p.message && p.questions.iter().all(takes_words);
     Pending {
         held: p.held.iter().map(|m| held_of(m, named)).collect(),
         held_answers,
@@ -3412,6 +3484,7 @@ fn pending_of(p: api::Pending, hosted: bool, named: Named) -> Pending {
         says: p.input.clone().filter(|says| form && !says.trim().is_empty()),
         label: pending_label(&p, named),
         move_to: p.move_to.as_ref().map(move_ask),
+        wake: p.wake.as_ref().map(|w| wake_ask(w, live)),
         id: p.id,
         input: p.input,
         cannot: p.cannot,
@@ -3430,11 +3503,17 @@ fn pending_of(p: api::Pending, hosted: bool, named: Named) -> Pending {
 /// (`api::Pending::from_key`) and this phone lists it, as the Mac's SessionReply.tsx
 /// `PendingLabel` does.
 fn pending_label(p: &api::Pending, named: Named) -> String {
-    match (p.from_key.as_deref().filter(|key| named(key).is_some()), p.label.find('“')) {
-        (Some(key), Some(at)) => format!("{}[{}]({})", &p.label[..at], md::escaped(&p.label[at..]), session_link(key)),
+    let Some(at) = p.label.find('“') else { return p.label.clone() };
+    // The name ends at its closing quote: a held wake's label goes on after it (" · skips
+    // permission prompts"), which stays words, as the Mac's `PendingLabel` has it since 0.45.
+    let from = at + '“'.len_utf8();
+    let end = p.label[from..].find('”').map_or(p.label.len(), |i| from + i + '”'.len_utf8());
+    let (head, name, tail) = (&p.label[..at], &p.label[at..end], &p.label[end..]);
+    match p.from_key.as_deref().filter(|key| named(key).is_some()) {
+        Some(key) => format!("{head}[{}]({}){tail}", md::escaped(name), session_link(key)),
         // Its sender's name as written, though not a link.
-        (None, Some(at)) if p.message => format!("{}{}", &p.label[..at], md::escaped(&p.label[at..])),
-        _ => p.label.clone(),
+        None if p.message => format!("{head}{}{tail}", md::escaped(name)),
+        None => p.label.clone(),
     }
 }
 
@@ -4092,9 +4171,10 @@ impl Conversation {
     }
 
     /// Codealong runs it (`Session::hosted`), as its Mac's feed last said.
-    fn hosted(&self) -> bool {
+    /// Codealong runs it on its Mac, and it's running there, as its Mac's feed says.
+    fn hosted_and_live(&self) -> (bool, bool) {
         self.client.with_feeds(|feeds| {
-            feeds.iter().filter(|(d, _)| d.short == self.device || d.key == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).any(|s| s.key == self.key && s.hosted)
+            feeds.iter().filter(|(d, _)| d.short == self.device || d.key == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).find(|s| s.key == self.key).map_or((false, false), |s| (s.hosted, s.live))
         })
     }
 
@@ -4212,7 +4292,8 @@ impl Conversation {
 
     pub fn pending(&self) -> Result<Option<Pending>, CoreError> {
         let Some(p) = self.client.pending(&self.device, &self.key)? else { return Ok(None) };
-        Ok(Some(pending_of(p, self.hosted(), &self.named())))
+        let (hosted, live) = self.hosted_and_live();
+        Ok(Some(pending_of(p, hosted, live, &self.named())))
     }
 
     /// Answers the tool call `id`, if it's still the one the session waits on.
@@ -4920,6 +5001,51 @@ mod tests {
         assert_eq!(pending_label(&held("From “Gone”", Some("claude:work:gone")), &listed), "From “Gone”");
         // Its name keeps what Markdown would read as marks, linked or not.
         assert_eq!(pending_label(&held("From “Fix ~~old~~ markup”", None), &listed), "From “Fix \\~\\~old\\~\\~ markup”");
+        // Only the name is the link: what a held wake's label says after it stays words.
+        assert_eq!(pending_label(&held("Resume & send from “Fix” · skips permission prompts", Some("claude:work:k3")), &listed), "Resume & send from [“Fix”](codealong://session/claude:work:k3) · skips permission prompts");
+        assert_eq!(pending_label(&held("Resume & send from “Fix *it*” · skips permission prompts", None), &listed), "Resume & send from “Fix \\*it\\*” · skips permission prompts");
+        // A name with no closing quote runs to the end, as before.
+        assert_eq!(pending_label(&held("From “Fix", Some("claude:work:k3")), &listed), "From [“Fix](codealong://session/claude:work:k3)");
+    }
+
+    /// Another session's message held for a session that isn't running says it resumes it, and
+    /// where, with Resume & send; once it's running again, Deliver; a warning first where the
+    /// session skips the prompts its sender asks. It's a message too, for a phone that doesn't know
+    /// it, and no held message answers it.
+    #[test]
+    fn a_held_wake_says_it_resumes_the_session_and_where() {
+        let wake = |escalates: bool| api::Pending {
+            id: "wake-1".into(),
+            label: "Resume & send from “Fix”".into(),
+            input: Some("Rebuild the launcher.".into()),
+            message: true,
+            from_key: Some("claude:work:k3".into()),
+            wake: Some(api::WakeAsk { place: "in the background".into(), escalates }),
+            ..Default::default()
+        };
+        let none: Named = &|_| None;
+        let asked = |escalates, live| pending_of(wake(escalates), false, live, none).wake.unwrap();
+        let stopped = asked(false, false);
+        assert_eq!((stopped.button.as_str(), stopped.busy.as_str()), ("Resume & send", "Resuming…"));
+        assert_eq!(stopped.says, "It isn’t running. Resumes in the background with this message.");
+        assert_eq!(stopped.does, "Resumes this session in the background and sends it as that session’s words");
+        assert!(!stopped.escalates);
+        let running = asked(false, true);
+        assert_eq!((running.button.as_str(), running.busy.as_str()), ("Deliver", "Delivering…"));
+        assert_eq!(running.says, "It’s running again. Deliver to send it as that session’s message.");
+        assert_eq!(running.does, "Delivers it to the session as that session’s words");
+        let warns = asked(true, false);
+        assert!(warns.escalates);
+        assert_eq!(warns.says, "This session skips permission prompts (its sender doesn’t). Resumes in the background with this message.");
+        assert_eq!(asked(true, true).says, "This session skips permission prompts (its sender doesn’t). Deliver to send it as that session’s message.");
+        // A Mac that names no place: it resumes, without saying where.
+        let nowhere = api::Pending { wake: Some(api::WakeAsk { place: " ".into(), escalates: false }), ..wake(false) };
+        assert_eq!(pending_of(nowhere, false, false, none).wake.unwrap().says, "It isn’t running. Resumes with this message.");
+        let p = pending_of(wake(false), false, false, none);
+        assert!(p.message && p.questions.is_empty() && !p.held_answers);
+        assert_eq!(p.input.as_deref(), Some("Rebuild the launcher."));
+        // A held message that isn't a wake has none.
+        assert!(pending_of(api::Pending { wake: None, ..wake(false) }, false, false, none).wake.is_none());
     }
 
     /// What Codealong holds for a session while it waits on you says who sent it and when, the
@@ -4937,8 +5063,8 @@ mod tests {
 
         let question = |form: Option<api::FormField>| api::Question { question: "Where?".into(), header: None, options: vec![], multi_select: false, form };
         let asks = |qs: Vec<api::Question>| api::Pending { id: "q".into(), label: "Asks you".into(), questions: qs, instance: Some(7), held: vec![held("Fix", Some("claude:work:k2"), 5)], ..Default::default() };
-        let answers = |p: api::Pending| pending_of(p, false, &listed).held_answers;
-        let p = pending_of(asks(vec![question(None)]), false, &listed);
+        let answers = |p: api::Pending| pending_of(p, false, false, &listed).held_answers;
+        let p = pending_of(asks(vec![question(None)]), false, false, &listed);
         assert_eq!((p.held.len(), p.held_answers, p.instance), (1, true, Some(7)));
         // Not where what it asks takes only choices, hidden or particular words, or can't be
         // answered here; nor a call to allow.
@@ -4953,7 +5079,7 @@ mod tests {
         assert!(!answers(api::Pending { dialog: true, ..asks(vec![question(None)]) }));
         assert!(!answers(api::Pending { no_message_answer: true, ..asks(vec![question(None)]) }));
         assert!(!answers(api::Pending { cannot: Some("Answer it in its terminal.".into()), ..asks(vec![question(None)]) }));
-        let call = pending_of(asks(vec![]), false, &listed);
+        let call = pending_of(asks(vec![]), false, false, &listed);
         assert!(!call.held_answers && call.held.len() == 1);
     }
 
@@ -5113,6 +5239,7 @@ mod tests {
             form: false,
             says: None,
             move_to: None,
+            wake: None,
             held: vec![],
             held_answers: false,
             instance: None,
@@ -5160,6 +5287,7 @@ mod tests {
             form: false,
             says: None,
             move_to: None,
+            wake: None,
             held: vec![],
             held_answers: false,
             instance: None,
@@ -5239,16 +5367,16 @@ mod tests {
             ..Default::default()
         };
         let none: Named = &|_| None;
-        let p = pending_of(asked(None), true, none);
+        let p = pending_of(asked(None), true, false, none);
         assert!(p.form);
         assert_eq!(p.says.as_deref(), Some("Pick a region for the deploy."));
-        let p = pending_of(asked(None), false, none);
+        let p = pending_of(asked(None), false, false, none);
         assert!(!p.form && p.says.is_none());
         // A form's fields say so wherever the feed's word on hosting stands.
-        assert!(pending_of(asked(Some(api::FormField::default())), false, none).form);
+        assert!(pending_of(asked(Some(api::FormField::default())), false, false, none).form);
         // A call to allow is never one.
         let call = api::Pending { questions: vec![], ..asked(None) };
-        assert!(!pending_of(call, true, none).form);
+        assert!(!pending_of(call, true, false, none).form);
     }
 
     /// An agent's ask to move its session says where to and what that carries, as the Mac's
@@ -5263,15 +5391,15 @@ mod tests {
             ..Default::default()
         };
         let none: Named = &|_| None;
-        let says = |native, escalates| pending_of(ask(native, escalates), false, none).move_to.unwrap().says;
+        let says = |native, escalates| pending_of(ask(native, escalates), false, false, none).move_to.unwrap().says;
         assert_eq!(says(true, false), "Carries the whole conversation over to work.");
         assert_eq!(says(false, false), "Hands off to work (Codex) with a brief and its whole transcript.");
         assert_eq!(says(true, true), "work skips permission prompts, where this session asks you. Carries the conversation over.");
         assert_eq!(says(false, true), "work skips permission prompts, where this session asks you. Hands off to Codex with a brief and its transcript.");
-        let p = pending_of(ask(true, true), false, none);
+        let p = pending_of(ask(true, true), false, false, none);
         assert!(p.move_to.as_ref().is_some_and(|m| m.escalates && m.account == "work"));
         assert_eq!(p.input.as_deref(), Some("Check the outage thread in Slack"));
-        assert!(pending_of(api::Pending { move_to: None, ..ask(true, false) }, false, none).move_to.is_none());
+        assert!(pending_of(api::Pending { move_to: None, ..ask(true, false) }, false, false, none).move_to.is_none());
     }
 
     #[test]
@@ -5601,7 +5729,13 @@ mod tests {
         // Its Mac tells it to carry on once the limit lifts.
         let carries = SessionLimit { continues: true, ..limit };
         assert_eq!(limit_words("claude", &carries, true, 1_000), both("It stopped at claude\u{2019}s 5-hour limit. It lifts {in:5000}, and Codealong tells it to carry on then. claude2 has room: move it there on its Mac to go on now."));
-        assert_eq!(limit_words("claude", &carries, true, 9_000), both("It stopped at claude\u{2019}s 5-hour limit. It has lifted since: Codealong tells it to carry on."));
+        // Lifted, it says when, for the few minutes its Mac leaves Claude Code's own to go first;
+        // past them, it's yours to send it something.
+        assert_eq!(limit_words("claude", &carries, true, 9_000), both("It stopped at claude\u{2019}s 5-hour limit. It has lifted since: Codealong carries it on {in:185000}."));
+        assert_eq!(
+            limit_words("claude", &carries, true, 185_000),
+            ("It stopped at claude\u{2019}s 5-hour limit. It has lifted since.".into(), "It stopped at claude\u{2019}s 5-hour limit. It has lifted since: send it something to go on.".into())
+        );
         // A harness whose sessions can't move to another account says nothing of who has room.
         assert_eq!(limit_words("antigravity", &week, false, 1_000), both("It stopped at antigravity\u{2019}s weekly Opus limit, with no extra usage to carry it."));
     }
@@ -5613,18 +5747,23 @@ mod tests {
         // Before it lifts, carrying on would only stop at the limit again; the page reads it again
         // as it lifts.
         let before = limit_note(&stopped, Status::Unread, true, 1_000).unwrap();
-        assert_eq!((before.button, before.lifts_at), (None, Some(5_000)));
+        assert_eq!((before.button, before.changes_at), (None, Some(5_000)));
         // Once it has, Carry on sends what its Mac would, as yours.
         let note = limit_note(&stopped, Status::Unread, true, 9_000).unwrap();
-        assert_eq!((note.button.as_deref(), note.lifts_at), (Some("Carry on"), None));
+        assert_eq!((note.button.as_deref(), note.changes_at), (Some("Carry on"), None));
         // A later stop at the same limit reads the same once lifted, but isn't the same stop.
         let again = Session { limit: Some(SessionLimit { at: 7_000, resets_at: Some(8_000), ..limit.clone() }), ..stopped.clone() };
         let later = limit_note(&again, Status::Unread, true, 9_000).unwrap();
         assert_eq!((later.says.as_str(), later.at, note.at), (note.says.as_str(), 7_000, 1));
         assert_eq!(note.message, "Your last turn stopped at your account's usage limit, which has lifted now, so carry on where you left off.");
-        // Its Mac carrying it on by itself in a few minutes, the button still does it now.
+        // Its Mac carrying it on by itself in a few minutes, the button does it now, and the page
+        // reads it again as it lifts and as those minutes are up; past them, it's Carry on.
         let carries = Session { limit: Some(SessionLimit { continues: true, ..limit.clone() }), ..stopped.clone() };
-        assert_eq!(limit_note(&carries, Status::Unread, true, 9_000).and_then(|n| n.button).as_deref(), Some("Carry on"));
+        let soon = limit_note(&carries, Status::Unread, true, 9_000).unwrap();
+        assert_eq!((soon.button.as_deref(), soon.changes_at), (Some("Carry on now"), Some(185_000)));
+        assert_eq!(limit_note(&carries, Status::Unread, true, 1_000).unwrap().changes_at, Some(5_000));
+        let past = limit_note(&carries, Status::Unread, true, 185_000).unwrap();
+        assert_eq!((past.button.as_deref(), past.changes_at), (Some("Carry on"), None));
         // Where its harness didn't say when it lifts, and archived, there's no button; at work
         // again, no note.
         let unsaid = Session { limit: Some(SessionLimit { resets_at: None, ..limit }), ..stopped.clone() };
@@ -7260,6 +7399,12 @@ mod order_tests {
         assert_eq!(suggested_snooze(&Session { orchestrator: Some(orchestrator), ..jev.clone() }, false, false, NOW, true), None);
         // A reply's time is offered while it works too.
         assert_eq!(suggested_snooze(&jev, true, false, NOW, true).map(|s| s.why), Some(SnoozeWhy::Reply));
+        // Not for a bot's session, whose reply names when something it watches is due; a usage
+        // limit that stopped it is still offered.
+        let bot = Some(codealong_peer::model::SessionBot { id: "b-1".into(), slug: "watch".into(), name: "Watch".into(), emoji: None, n: 3, current: true, paused: false });
+        assert_eq!(suggested_snooze(&Session { bot: bot.clone(), ..jev.clone() }, false, false, NOW, true), None);
+        let limit = SessionLimit { meter: Some("session".into()), resets_at: Some(NOW + DAY), spend_capped: false, at: NOW - 1, move_to: None, continues: false, model: None };
+        assert_eq!(suggested_snooze(&Session { bot, limit: Some(limit), ..jev.clone() }, false, false, NOW, true).map(|s| s.why), Some(SnoozeWhy::Limit));
     }
 
     #[test]
