@@ -659,14 +659,10 @@ struct SessionView: View {
             .disabled(!p.listed)
         }
         if let row {
-            ForEach(Array(prOwners(session: row, prs: store.prs).enumerated()), id: \.offset) { _, owner in
-                // Read from the core where the list doesn't have it (an archived one, say). One
-                // that can't be found isn't named, as the Mac's chip leaves it out since 4ff42c38:
-                // a PR keeps the session you marked done this week, which is in the archive.
-                if let title = store.rows([owner.key]).first?.title {
-                    // The core's words for its PRs ("#12 and #13"): a localized number would be #1,244.
-                    Button("\(owner.what)’s owner: “\(title)”", systemImage: "person.crop.circle.badge.checkmark") { follow(owner.key) }
-                }
+            // Named as their Macs have them, archived ones too; one nothing here names isn't listed.
+            ForEach(Array(store.prOwners(row).enumerated()), id: \.offset) { _, owner in
+                // The core's words for its PRs ("#12 and #13"): a localized number would be #1,244.
+                Button("\(owner.what)’s owner: “\(owner.title)”", systemImage: "person.crop.circle.badge.checkmark") { follow(owner.key) }
             }
         }
         // The browser tabs it works in or opened, as the Mac's header has them on chips, saying

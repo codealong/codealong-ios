@@ -449,6 +449,8 @@ pub struct PrOwner {
     /// #14"; a number two of them share is said as each one's key ("northwind/app#12 and
     /// kestrel/app#12").
     pub what: String,
+    /// The owner's title, as its Mac has it.
+    pub title: String,
 }
 
 /// The other sessions that own the open PRs `session` is on, two at most, each once with every
@@ -457,9 +459,10 @@ pub struct PrOwner {
 /// (`PrRow::worked_on`, as the Mac's board.rs `pr_items`), else its worktree's PR where it's on
 /// the worktree's branch (lanes.ts `sessionPrs`); none for a PR it owns itself, or that has no
 /// primary. The worktree's PR is found by any key its Macs name it by (`PrRow::known_as`), as
-/// `Store.pr` finds it.
-#[uniffi::export]
-pub fn pr_owners(session: crate::SessionRow, prs: Vec<PrRow>) -> Vec<PrOwner> {
+/// `Store.pr` finds it. Only owners `title` names count, before the two are taken, as the Mac's
+/// header names only the ones its window can (PeerTalkBits.tsx, since 4ff42c38): a PR keeps as
+/// its primary a session you marked done this week, which may be in an archive not read here.
+fn pr_owners_named(session: crate::SessionRow, prs: Vec<PrRow>, mut title: impl FnMut(&str) -> Option<String>) -> Vec<PrOwner> {
     let worked: Vec<&PrRow> = prs.iter().filter(|p| p.worked_on.contains(&session.key)).collect();
     let on: Vec<&PrRow> = if worked.is_empty() {
         let its = |p: &PrRow| session.worktree_pr.as_ref().is_some_and(|w| w.its && (p.key == w.key || p.known_as.contains(&w.key.to_lowercase())));
@@ -467,25 +470,30 @@ pub fn pr_owners(session: crate::SessionRow, prs: Vec<PrRow>) -> Vec<PrOwner> {
     } else {
         worked
     };
-    let mut owners: Vec<(String, Vec<&PrRow>)> = Vec::new();
+    let mut owners: Vec<(String, String, Vec<&PrRow>)> = Vec::new();
+    let mut unnamed: Vec<String> = Vec::new();
     for p in on.into_iter().filter(|p| !matches!(p.state.as_str(), "merged" | "closed")) {
         let Some(key) = p.primary.as_ref().map(|o| o.key.clone()).filter(|k| *k != session.key) else { continue };
-        match owners.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, owned)) if !owned.iter().any(|q| q.key == p.key) => owned.push(p),
+        match owners.iter_mut().find(|(k, _, _)| *k == key) {
+            Some((_, _, owned)) if !owned.iter().any(|q| q.key == p.key) => owned.push(p),
             Some(_) => {}
-            None => owners.push((key, vec![p])),
+            None if unnamed.contains(&key) => {}
+            None => match title(&key) {
+                Some(t) => owners.push((key, t, vec![p])),
+                None => unnamed.push(key),
+            },
         }
     }
     owners.truncate(2);
     // A number two of the PRs named share (in two repos, or two forks of one), the same owner's or
     // not, is said as each one's whole key, so neither is lost and each entry says which it means.
-    let named: Vec<&PrRow> = owners.iter().flat_map(|(_, owned)| owned.iter().copied()).collect();
+    let named: Vec<&PrRow> = owners.iter().flat_map(|(_, _, owned)| owned.iter().copied()).collect();
     let shared = |n: u64| named.iter().filter(|q| q.number == n).count() > 1;
     owners
         .into_iter()
-        .map(|(key, owned)| {
+        .map(|(key, title, owned)| {
             let names: Vec<String> = owned.iter().map(|q| if shared(q.number) { q.key.clone() } else { format!("#{}", q.number) }).collect();
-            PrOwner { key, numbers: owned.iter().map(|q| q.number).collect(), what: listed_in_words(&names) }
+            PrOwner { key, numbers: owned.iter().map(|q| q.number).collect(), what: listed_in_words(&names), title }
         })
         .collect()
 }
@@ -1337,6 +1345,27 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, rows: &HashMap<String
 
 #[uniffi::export]
 impl Core {
+    /// The other sessions that own the open PRs `session` is on (`pr_owners_named`), named as
+    /// their Macs have them, archived ones read from a Mac too: one nothing here names yet is left
+    /// out, and its Mac is asked for it, so Swift is told when it answers.
+    pub fn pr_owners(&self, session: crate::SessionRow, prs: Vec<PrRow>) -> Vec<PrOwner> {
+        let mut missing: Vec<String> = Vec::new();
+        let owners = self.client.with_feeds(|feeds| {
+            let archive = self.kept_archive();
+            pr_owners_named(session, prs, |key| {
+                let title = crate::split_remote(key).and_then(|(device, own)| crate::mac_sessions(feeds, &archive, device).into_iter().find(|s| s.key == own).map(|s| s.title.clone()));
+                if title.is_none() {
+                    missing.push(key.to_string());
+                }
+                title
+            })
+        });
+        if !missing.is_empty() {
+            self.ask_archived(&missing);
+        }
+        owners
+    }
+
     /// What the quick search lists for `query` in `project` (empty for all), with the Macs' text
     /// search hits for it (`said`) and the sessions a Mac's suggestion ranked first (`ranked`);
     /// archived sessions too when `archived` asks for them.
@@ -2533,6 +2562,7 @@ pub(crate) mod tests {
         };
         let mut me = row("@d:a", "Fix", Status::Idle, 1);
         me.worktree_pr = Some(crate::WorktreePr { key: "o/r#9".into(), number: 9, url: String::new(), its: true });
+        let pr_owners = |me: crate::SessionRow, prs: Vec<PrRow>| pr_owners_named(me, prs, |k| Some(format!("“{k}”")));
         let owners = |me: &crate::SessionRow, prs: Vec<PrRow>| pr_owners(me.clone(), prs).into_iter().map(|o| (o.key, o.numbers[0])).collect::<Vec<_>>();
         let listed = vec![
             pr("o/r#1", 1, "open", Some("@d:b"), &["@d:b", "@d:a"]),
@@ -2581,5 +2611,20 @@ pub(crate) mod tests {
         let apart = vec![pr("northwind/app#12", 12, "open", Some("@d:b"), &["@d:a"]), pr("kestrel/app#12", 12, "open", Some("@d:c"), &["@d:a"])];
         let named = pr_owners(me.clone(), apart).into_iter().map(|o| o.what).collect::<Vec<_>>();
         assert_eq!(named, ["northwind/app#12", "kestrel/app#12"]);
+        // Owners nothing here names (archived, on a Mac not yet asked) are passed over before the
+        // two are taken, as the Mac names only the ones its window can: the third is named.
+        let hidden = vec![
+            pr("o/r#21", 21, "open", Some("@d:gone"), &["@d:a"]),
+            pr("o/r#22", 22, "open", Some("@d:lost"), &["@d:a"]),
+            pr("o/r#23", 23, "open", Some("@d:c"), &["@d:a"]),
+            pr("o/r#24", 24, "open", Some("@d:gone"), &["@d:a"]),
+        ];
+        let mut asked = Vec::new();
+        let named = pr_owners_named(me.clone(), hidden, |k| {
+            asked.push(k.to_string());
+            (k == "@d:c").then(|| "Fix the footer".to_string())
+        });
+        assert_eq!(named.into_iter().map(|o| (o.key, o.title, o.what)).collect::<Vec<_>>(), [("@d:c".to_string(), "Fix the footer".to_string(), "#23".to_string())]);
+        assert_eq!(asked, ["@d:gone", "@d:lost", "@d:c"], "each asked once");
     }
 }

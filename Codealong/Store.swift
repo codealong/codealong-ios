@@ -198,6 +198,14 @@ final class Store {
         return keys.compactMap { key in row(key) ?? read.first { $0.key == key } }
     }
 
+    /// The other sessions that own the PRs `row` is on, as its header names them (the core's
+    /// `prOwners`): read again with every change the core reports, as an archived owner its Mac is
+    /// asked for comes in later.
+    func prOwners(_ row: SessionRow) -> [PrOwner] {
+        _ = tick
+        return core?.prOwners(session: row, prs: prs) ?? []
+    }
+
     /// What `openWhenListed` opens, once it's listed: a page's key as it is, or the session a link
     /// to one names (`sessionNamed`), when one does.
     func listedKey(_ wanted: String) -> String? {

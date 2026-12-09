@@ -1087,7 +1087,9 @@ fn turn_running(s: &Session) -> bool {
 /// helpers it waits on, with how long (Working.tsx `SessionActivity`).
 fn waits_on(s: &Session) -> Option<WaitsOn> {
     if let Some(w) = helpers_waited_on(s) {
-        return Some(WaitsOn { lead: waiting_helpers_words(w), command: None, written: None, agents: Vec::new(), then: None, waiting: true, since: Some(w.since).filter(|t| *t > 0) });
+        // In its Mac's words, its detail (headlines.rs), where it sends one.
+        let lead = s.detail.clone().filter(|d| !d.trim().is_empty()).unwrap_or_else(|| waiting_helpers_words(w));
+        return Some(WaitsOn { lead, command: None, written: None, agents: Vec::new(), then: None, waiting: true, since: Some(w.since).filter(|t| *t > 0) });
     }
     if s.status != PeerStatus::Working || s.stalled_since.is_some() {
         return None;
@@ -2141,11 +2143,12 @@ pub fn set_week_start(at: i64) {
 }
 
 /// Where this week starts (`set_week_start`): before Swift has said, or once what it said is more
-/// than a week old, seven days before `now`, which is at most a day out.
+/// than eight days old (seven, and a clock change's hour), seven days before `now`, which is at
+/// most a day out.
 fn week_start(now: i64) -> i64 {
-    const WEEK: i64 = 7 * 24 * 3_600_000;
+    const DAY: i64 = 24 * 3_600_000;
     let said = WEEK_START.load(std::sync::atomic::Ordering::Relaxed);
-    if said > now - WEEK && said <= now { said } else { now - WEEK }
+    if said > now - 8 * DAY && said <= now { said } else { now - 7 * DAY }
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -2215,11 +2218,11 @@ pub(crate) fn bot_session_in(feeds: &Feeds, name: &str, on: Option<&str>) -> Opt
         .or_else(|| pick(&|b| b.name.trim().to_lowercase() == low))
 }
 
-/// Whether the inbox lists a session: what wants you or is running, what's pinned on its Mac, and
-/// the rest for three days after you last prompted them. A pin keeps one however old, as the
-/// Mac's Sessions view does.
+/// Whether the inbox lists a session: what wants you or is running (or waits on its reporting
+/// helpers, listed with what's working), what's pinned on its Mac, and the rest for three days
+/// after you last prompted them. A pin keeps one however old, as the Mac's Sessions view does.
 pub(crate) fn in_inbox(s: &SessionRow, now: i64) -> bool {
-    matches!(s.status, Status::Needs | Status::Error | Status::Working | Status::Unread) || s.pinned.is_some() || now - s.last_prompt_at <= RECENT_MS
+    matches!(s.status, Status::Needs | Status::Error | Status::Working | Status::Unread) || s.waits_on_helpers || s.pinned.is_some() || now - s.last_prompt_at <= RECENT_MS
 }
 
 /// Whether Codealong can name `s` where its harness keeps names (the Mac's harness.ts `renames`,
@@ -2524,7 +2527,8 @@ fn count_runs(rows: &mut [SessionRow]) {
             Some(parent) => {
                 let c = runs.entry(parent).or_default();
                 c.0 += 1;
-                c.1 += u32::from(r.status == Status::Working);
+                // At work as it's listed: one waiting on its own reporting helpers too.
+                c.1 += u32::from(r.status == Status::Working || r.waits_on_helpers);
                 c.2 += u32::from(matches!(r.status, Status::Needs | Status::Error));
             }
             None => r.unattended = false,
@@ -2880,7 +2884,9 @@ fn section(status: Status, snoozed_until: Option<i64>, held: bool) -> InboxSecti
 /// the one you last sent a prompt. A status's time doesn't move while it lasts, so rows hold their places,
 /// and send and next goes down the list as it reads.
 fn inbox_order(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
-    let since = |s: &SessionRow| s.status_since.unwrap_or(s.last_activity);
+    // Waiting on its reporting helpers, since the earliest began, as its time says (lanes.ts
+    // `statusAt`).
+    let since = |s: &SessionRow| if s.waits_on_helpers { s.since } else { s.status_since.unwrap_or(s.last_activity) };
     let rank = |s: &SessionRow| s.section as u8;
     rank(a)
         .cmp(&rank(b))
@@ -7083,6 +7089,10 @@ mod order_tests {
         let mut rows = vec![row("boss", Status::Idle, 0, None, 0), run("a", Status::Idle), run("b", Status::Stopped)];
         count_runs(&mut rows);
         assert_eq!(rows[0].runs, None);
+        // One waiting on its own reporting helpers is at work, as it's listed.
+        let mut rows = vec![row("boss", Status::Idle, 0, None, 0), SessionRow { waits_on_helpers: true, ..run("a", Status::Idle) }];
+        count_runs(&mut rows);
+        assert_eq!(rows[0].runs.as_deref(), Some("1 run, 1 at work"));
     }
 
     #[test]
@@ -7281,7 +7291,10 @@ mod order_tests {
         assert_eq!(week_start(now), now - 7 * DAY);
         set_week_start(now - 6 * DAY);
         assert_eq!(week_start(now), now - 6 * DAY);
-        set_week_start(now - 8 * DAY);
+        // A clock change's hour more than a week back (midnight six days ago, as summer time ends).
+        set_week_start(now - 7 * DAY - 3_600_000);
+        assert_eq!(week_start(now), now - 7 * DAY - 3_600_000);
+        set_week_start(now - 9 * DAY);
         assert_eq!(week_start(now), now - 7 * DAY);
         set_week_start(now + DAY);
         assert_eq!(week_start(now), now - 7 * DAY);
@@ -7322,6 +7335,8 @@ mod order_tests {
         assert_eq!(mark_of(&boss, Status::Idle, false, false, false, false), Mark::Waiting);
         let words = |working, waiting| waiting_helpers_words(&WaitingHelpers { working, waiting, since: 0 });
         assert_eq!([words(1, 0), words(0, 1), words(0, 2), words(3, 0)], ["Waiting on 1 helper", "Waiting on 1 helper · needs you", "Waiting on 2 helpers · 2 need you", "Waiting on 3 helpers"].map(String::from));
+        // In its Mac's words where it sends them.
+        assert_eq!(waits_on(&Session { detail: Some("Waiting on 3 helpers".into()), ..boss.clone() }).map(|w| w.lead), Some("Waiting on 3 helpers".into()));
         // A time its Mac doesn't know isn't said.
         assert_eq!(waits_on(&Session { waiting_helpers: Some(WaitingHelpers { working: 1, waiting: 0, since: 0 }), ..idle.clone() }).and_then(|w| w.since), None);
         // Stopped too; not snoozed, nor working (its own turn says what it does), nor from a Mac
@@ -7347,6 +7362,14 @@ mod order_tests {
         assert_eq!(row.waits_on.as_ref().map(|w| w.lead.as_str()), Some("Waiting on 3 helpers · 1 needs you"));
         let row = by("plain");
         assert_eq!((row.section, row.at_work, row.waits_on_helpers), (InboxSection::Recent, false, false));
+        // Listed however long ago you last prompted it, as what's working is.
+        assert!(in_inbox(&SessionRow { last_prompt_at: 0, ..by("boss").clone() }, now));
+        assert!(!in_inbox(&SessionRow { last_prompt_at: 0, ..by("plain").clone() }, now));
+        // Among what's working by when its earliest helper began, which its time says, though its
+        // own turn ended just now.
+        let just_ended = SessionRow { status_since: Some(now - 10_000), ..by("boss").clone() };
+        let working = SessionRow { key: "w".into(), status: Status::Working, status_since: Some(now - 200_000), since: now - 200_000, section: InboxSection::Working, waits_on_helpers: false, ..by("boss").clone() };
+        assert_eq!(inbox_order(&working, &just_ended), std::cmp::Ordering::Less);
     }
 
     #[test]
