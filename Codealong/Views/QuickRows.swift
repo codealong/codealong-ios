@@ -46,19 +46,20 @@ struct QuickSessionRow: View {
                         } else if let until = row.snoozedUntil {
                             Label(Clock.until(until, now: context.date), systemImage: "moon.zzz")
                                 .accessibilityLabel(row.snoozedWake.map { "Snoozed until \(Snooze.ends(Date(ms: until), wake: $0, now: context.date)), back in \(Clock.until(until, now: context.date)) at the latest" } ?? "Snoozed, back in \(Clock.until(until, now: context.date))")
-                        } else if row.archived && row.mark == .archived {
-                            // Its mark is the box already.
+                        } else if row.archived && (row.mark == .archived || row.mark == .done) {
+                            // Its mark is the box (or the check) already.
                             Text(Clock.ago(row.since, now: context.date))
-                                .accessibilityLabel("Archived, \(Clock.ago(row.since, now: context.date))")
+                                .accessibilityLabel("\(row.mark.words), \(Clock.ago(row.since, now: context.date))")
                         } else if row.archived {
                             // Listed only because searches and PRs list archived sessions too; one
                             // at work or waiting on you has that for its mark.
                             Label(Clock.ago(row.since, now: context.date), systemImage: "archivebox")
                                 .accessibilityLabel("Archived, \(Clock.ago(row.since, now: context.date))")
                         } else if row.atWork {
-                            // How long it has worked, which its line under the title leaves out.
+                            // How long it has worked, which its line under the title leaves out;
+                            // its turn over, how long it has waited on its helpers.
                             Text(Clock.elapsed(row.since, now: context.date))
-                                .accessibilityLabel("Working for \(Clock.elapsed(row.since, now: context.date))")
+                                .accessibilityLabel("\(row.waitsOnHelpers ? "Waiting on its helpers" : "Working") for \(Clock.elapsed(row.since, now: context.date))")
                         } else {
                             Text(Clock.ago(row.since, now: context.date))
                         }
@@ -480,6 +481,13 @@ struct StatusMark: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 10)
                 .accessibilityLabel("Archived")
+        case .done:
+            // Archived this week: a check for the box, as the Mac's Recently done.
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 10)
+                .accessibilityLabel("Recently done")
         default:
             Image(systemName: "circle.fill")
                 .font(.system(size: 9))
@@ -499,7 +507,7 @@ extension Mark {
         case .working, .waiting: .blue
         case .unread: .accentColor
         case .hearing: .red
-        case .archived, .quiet: .clear
+        case .archived, .done, .quiet: .clear
         }
     }
 
@@ -513,6 +521,7 @@ extension Mark {
         case .unread: "Your turn"
         case .hearing: "Listening"
         case .archived: "Archived"
+        case .done: "Recently done"
         case .quiet: "Idle"
         }
     }

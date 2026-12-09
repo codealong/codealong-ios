@@ -239,6 +239,12 @@ pub struct SessionRow {
     /// `since` is when it began on what you last asked, so its time says how long it has worked
     /// (`<1m` at first, format.ts `elapsedShort`) rather than how long ago something happened.
     pub at_work: bool,
+    /// Its own turn is over, but reporting helpers it started (`--helper --report`) still work or
+    /// wait on you (`Session::waiting_helpers`, lanes.ts `waitingOnHelpers`): listed with what's
+    /// working and drawn waiting, its time since the earliest of them began, and its detail and
+    /// the end of its conversation say how many (`waits_on`). False while it's snoozed, and from
+    /// Macs before 0.46, which list it as idle.
+    pub waits_on_helpers: bool,
     /// Codealong runs it on its Mac (over ACP): its reply streams, and a turn can be stopped.
     pub hosted: bool,
     pub section: InboxSection,
@@ -423,6 +429,11 @@ pub struct SessionRow {
     /// It's archived on its Mac: only a search that asks for archived sessions lists it, and only
     /// a page opened from there shows it (`Core::sessions`).
     pub archived: bool,
+    /// Archived, and done this week (Recently done): its last activity since where the Mac's Last
+    /// 7 days heading starts, midnight six days before today (lanes.ts `doneThisWeek`, days.ts
+    /// `weekStart`). A search finds it with archived sessions left out, as the Mac's Sessions
+    /// view lists it under Archived shut, and its mark is a check (`Mark::Done`).
+    pub done_this_week: bool,
     /// Moved to the top of what waits on you, here or from a Mac, by you or by an agent: every
     /// queue goes to it first until you take it up. None from Macs before 2026-10-29.
     pub raised: Option<Raised>,
@@ -932,8 +943,8 @@ pub enum Mark {
     Needs,
     Error,
     Working,
-    /// Working only in that it waits: on a command or agents its turn left running, or, set
-    /// aside, on its side conversation.
+    /// Working only in that it waits: on a command or agents its turn left running, set aside on
+    /// its side conversation, or, its turn over, on reporting helpers it started.
     Waiting,
     Unread,
     /// It says it's busy, but nothing has happened for a long while.
@@ -942,22 +953,28 @@ pub enum Mark {
     Hearing,
     /// Archived, and not at work, waiting on you or failing (lanes.ts `archivedShows`).
     Archived,
+    /// Archived as `Archived` is, and done this week (`SessionRow::done_this_week`): a check
+    /// where the box would be, as the Mac's rows in Archived have it for Recently done.
+    Done,
     /// Idle, stopped, or snoozed apart: no mark.
     Quiet,
 }
 
 /// What a session's status mark draws (`Mark`). A snoozed one waits apart, unmarked, as on the
-/// Mac's list, and one set aside is drawn as it's listed: waiting, with what's working. One whose
-/// reply its Mac waits to have read (`reading`) is drawn working, as it's listed (glyphs.tsx).
-fn mark_of(s: &Session, status: Status, snoozed: bool, aside: bool, reading: bool) -> Mark {
+/// Mac's list, and one set aside, or waiting on its reporting helpers (`helpers_waited_on`), is
+/// drawn as it's listed: waiting, with what's working. One whose reply its Mac waits to have read
+/// (`reading`) is drawn working, as it's listed (glyphs.tsx).
+fn mark_of(s: &Session, status: Status, snoozed: bool, aside: bool, reading: bool, done_this_week: bool) -> Mark {
+    let helpers = helpers_waited_on(s).is_some();
     let hears = s.listening && !matches!(status, Status::Needs | Status::Error);
     let archived = s.archived && matches!(status, Status::Idle | Status::Stopped | Status::Unread);
     match status {
         _ if hears => Mark::Hearing,
+        _ if archived && done_this_week => Mark::Done,
         _ if archived => Mark::Archived,
         _ if snoozed => Mark::Quiet,
         _ if s.stalled_since.is_some() => Mark::Stuck,
-        _ if aside || s.waits_in_background() => Mark::Waiting,
+        _ if aside || helpers || s.waits_in_background() => Mark::Waiting,
         _ if reading => Mark::Working,
         Status::Needs => Mark::Needs,
         Status::Error => Mark::Error,
@@ -999,7 +1016,8 @@ fn finished_words(s: &Session, status: Status) -> Option<FinishedWords> {
 /// working line's place (Working.tsx `Waiting`): one in a terminal (`Session::running`, from Macs
 /// since 2026-11-04), which you allowed and its agent waits on, or which you ran for it yourself
 /// and whose output goes to it when it ends (`RunningIn::yours`, from Macs since 2026-11-11); or one
-/// its turn left running in the background (`Session::background`).
+/// its turn left running in the background (`Session::background`). Or, its own turn over, the
+/// reporting helpers it started that are still at work or waiting on you (`waiting_on_helpers`).
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct WaitsOn {
     /// What it says first: "Running in Ghostty", "Your command in Ghostty", "Waiting on", or
@@ -1017,6 +1035,34 @@ pub struct WaitsOn {
     /// Where a command you ran for it goes once it ends ("What it prints goes to claude when it
     /// ends"), said after it; none for any other.
     pub then: Option<String>,
+    /// Drawn waiting (a clock) rather than running: what its turn left in the background, or the
+    /// helpers it waits on. Not a command in a terminal, which its turn waits on.
+    pub waiting: bool,
+    /// What a time after `lead` counts from, as the Mac's line says how long it has waited on its
+    /// helpers: since the earliest of them began. None for the rest, and where its Mac doesn't say.
+    pub since: Option<i64>,
+}
+
+/// How a session says the reporting helpers it waits on (`Session::waiting_helpers`), as the
+/// Mac's headlines.rs `waiting_helpers_words` and lanes.ts `waitingHelpersWords` do: "Waiting on 3
+/// helpers · 1 needs you".
+fn waiting_helpers_words(w: &codealong_peer::model::WaitingHelpers) -> String {
+    let total = w.working + w.waiting;
+    let base = if total == 1 { "Waiting on 1 helper".to_string() } else { format!("Waiting on {total} helpers") };
+    match (w.waiting, total) {
+        (0, _) => base,
+        (_, 1) => format!("{base} · needs you"),
+        (1, _) => format!("{base} · 1 needs you"),
+        (n, _) => format!("{base} · {n} need you"),
+    }
+}
+
+/// The reporting helpers a session waits on, where it's listed and drawn as waiting on them
+/// (`Session::waiting_on_helpers`, lanes.ts `waitingOnHelpers`): idle or stopped only in that its
+/// own turn ended while helpers it started with `--report` still work or wait on you, and not
+/// snoozed. None from Macs before 0.46, which list it as idle.
+fn helpers_waited_on(s: &Session) -> Option<&codealong_peer::model::WaitingHelpers> {
+    s.waiting_helpers.as_ref().filter(|_| s.waiting_on_helpers())
 }
 
 /// Whether a session is taking a turn, as its Mac's feed says: working on it, not only waiting on
@@ -1037,26 +1083,31 @@ fn turn_running(s: &Session) -> bool {
 /// What a working session waits on (`WaitsOn`), as the Mac's SessionThread.tsx shows its
 /// `Waiting` line: working and not stalled, waiting on a run in your terminal before a command in
 /// the background: the agents it left running there, which the Mac's excerpt counts ("Waiting on
-/// 3 background agents"), then a command. None while its turn runs.
+/// 3 background agents"), then a command. None while its turn runs. Its turn over, the reporting
+/// helpers it waits on, with how long (Working.tsx `SessionActivity`).
 fn waits_on(s: &Session) -> Option<WaitsOn> {
+    if let Some(w) = helpers_waited_on(s) {
+        return Some(WaitsOn { lead: waiting_helpers_words(w), command: None, written: None, agents: Vec::new(), then: None, waiting: true, since: Some(w.since).filter(|t| *t > 0) });
+    }
     if s.status != PeerStatus::Working || s.stalled_since.is_some() {
         return None;
     }
+    let waiting = s.waits_in_background();
     let one_line = |c: &str| Some(c.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|c| !c.is_empty());
     let written = |c: &str| Some(c.trim().to_string()).filter(|c| !c.is_empty());
     if let Some(run) = &s.running {
         let (lead, then) = if run.yours { (format!("Your command in {}", run.terminal), Some(format!("What it prints goes to {} when it ends", s.account))) } else { (format!("Running in {}", run.terminal), None) };
-        return Some(WaitsOn { lead, command: one_line(&run.command), written: written(&run.command), agents: Vec::new(), then });
+        return Some(WaitsOn { lead, command: one_line(&run.command), written: written(&run.command), agents: Vec::new(), then, waiting, since: None });
     }
     if !s.agents.is_empty() {
         let lead = s.excerpt.clone().filter(|e| !e.trim().is_empty()).unwrap_or_else(|| "Waiting on its background agents".into());
         let agents = if s.agents.len() < 2 { Vec::new() } else { s.agents.iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect() };
-        return Some(WaitsOn { lead, command: None, written: None, agents, then: None });
+        return Some(WaitsOn { lead, command: None, written: None, agents, then: None, waiting, since: None });
     }
     let background = s.background.as_deref()?;
     let command = one_line(background);
     let lead = if command.is_some() { "Waiting on" } else { "Waiting on a command in the background" };
-    Some(WaitsOn { lead: lead.into(), command, written: written(background), agents: Vec::new(), then: None })
+    Some(WaitsOn { lead: lead.into(), command, written: written(background), agents: Vec::new(), then: None, waiting, since: None })
 }
 
 /// A session moved to the top of what waits on you (`Session::raised`).
@@ -2077,6 +2128,26 @@ fn each_mac(keys: &[String], act: impl Fn(&str, &[String]) -> std::result::Resul
     failed.map_or(Ok(()), |why| Err(CoreError::Failed(why)))
 }
 
+/// Where this week starts on the phone's calendar (`set_week_start`), as the Mac's days.ts
+/// `weekStart` has it: midnight six days before today, where its Last 7 days heading starts.
+static WEEK_START: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Tells the core where this week starts on the phone's calendar: midnight six days before today
+/// (`week_start`). Swift says it as the app comes forward and as the day changes, since the core
+/// has no calendar of its own (as with `SnoozeClock`).
+#[uniffi::export]
+pub fn set_week_start(at: i64) {
+    WEEK_START.store(at, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Where this week starts (`set_week_start`): before Swift has said, or once what it said is more
+/// than a week old, seven days before `now`, which is at most a day out.
+fn week_start(now: i64) -> i64 {
+    const WEEK: i64 = 7 * 24 * 3_600_000;
+    let said = WEEK_START.load(std::sync::atomic::Ordering::Relaxed);
+    if said > now - WEEK && said <= now { said } else { now - WEEK }
+}
+
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
@@ -2256,6 +2327,7 @@ pub(crate) fn session_rows_with(feeds: &Feeds, every: bool, archived: &archive::
 /// found are left out (`Archive::of_for`).
 pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::Archive, search: Option<&archive::Search>) -> Vec<SessionRow> {
     let now = now_ms();
+    let week_start = week_start(now);
     let projects = Projects::of_feeds(feeds);
     let mut sessions = Vec::new();
     let mut unlisted = Vec::new();
@@ -2297,6 +2369,8 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
             let snoozed_until = s.snoozed_until.filter(|_| snoozed_now && status != Status::Working);
             let aside = s.aside.is_some() && status == Status::Needs;
             let reading = s.reading.is_some() && status == Status::Unread;
+            let helpers = helpers_waited_on(s);
+            let done_this_week = s.archived && s.last_activity >= week_start;
             // Signed out, its account is signed in from beside that, where its Mac can for the phone.
             let sign_in = s
                 .signed_out
@@ -2305,8 +2379,12 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 .and_then(|_| replica.usage.iter().find(|u| u.account == s.account && signin::signs_in_elsewhere(u.harness)))
                 .map(signin::account_of);
             // Listed with what's working (lanes.ts `listedStatus`), its time is how long it has
-            // worked on what you last asked, which its detail no longer leads with.
-            let working_since = s.status_since.map(|t| t.max(s.last_prompt_at)).filter(|_| status == Status::Working || aside || reading);
+            // worked on what you last asked, which its detail no longer leads with; waiting on its
+            // helpers, how long since the earliest began (`workingSince`).
+            let working_since = match helpers {
+                Some(w) => Some(w.since).filter(|t| *t > 0),
+                None => s.status_since.map(|t| t.max(s.last_prompt_at)).filter(|_| status == Status::Working || aside || reading),
+            };
             let (place, place_across) = place_words(lane, project.as_deref().unwrap_or(&lane.project));
             let talk = peer_talk(&s.peers, &d.short, |k| by_key.get(k).map(|f| f.title.clone()));
             // The end of any chain of moves, as the row's chip has it, so both go to one copy.
@@ -2337,9 +2415,10 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 last_activity: s.last_activity,
                 status_since: s.status_since,
                 since: working_since.or(s.status_since).unwrap_or(s.last_activity),
+                waits_on_helpers: helpers.is_some(),
                 at_work: working_since.is_some(),
                 hosted: s.hosted,
-                section: section(status, snoozed_until, aside || reading),
+                section: section(status, snoozed_until, aside || reading || helpers.is_some()),
                 snoozed_until,
                 snoozed_for_room: s.snoozed_for_room && snoozed_until.is_some(),
                 snoozed: snoozed_now,
@@ -2400,6 +2479,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 emblem: s.emblem.as_ref().map(Emblem::from),
                 id: s.id.clone(),
                 archived: s.archived,
+                done_this_week,
                 raised: s.raised.as_ref().map(Raised::from),
                 labels: s.labels.iter().map(SessionLabel::from).collect(),
                 agent_seen: s.agent_seen.as_ref().map(agent_seen_words),
@@ -2411,7 +2491,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 waits_finished: s.waits_finished(),
                 listening: s.listening,
                 at_a_prompt: s.waits_at_a_prompt(),
-                mark: mark_of(s, status, snoozed_until.is_some(), aside, reading),
+                mark: mark_of(s, status, snoozed_until.is_some(), aside, reading, done_this_week),
                 // Snoozed, working or not, as its Mac has it.
                 suggested_snooze: suggested_snooze(s, status == Status::Working, s.snoozed_until.is_some_and(|t| t > now), now, builds_since(&d.app, ROOM_SNOOZE_SINCE)),
                 background: background_commands(s),
@@ -2777,14 +2857,15 @@ fn slugs(lane: &Lane) -> Vec<String> {
 }
 
 /// The inbox section a session goes in: a snoozed one waits apart unless it's running, as on the
-/// Mac (SessionsView.tsx `snoozedApart`), and one set aside for its side conversation, or whose
-/// reply its Mac waits to have read, is listed with what's working until that's done (lanes.ts
-/// `listedStatus`): `held` says it's either (`SessionRow::aside`, `SessionRow::reading`).
+/// Mac (SessionsView.tsx `snoozedApart`), and one set aside for its side conversation, whose
+/// reply its Mac waits to have read, or whose turn is over while its reporting helpers work, is
+/// listed with what's working until that's done (lanes.ts `listedStatus`): `held` says it's one of
+/// them (`SessionRow::aside`, `SessionRow::reading`, `SessionRow::waits_on_helpers`).
 fn section(status: Status, snoozed_until: Option<i64>, held: bool) -> InboxSection {
     match (status, snoozed_until) {
         (Status::Working, _) => InboxSection::Working,
         (_, Some(_)) => InboxSection::Snoozed,
-        (Status::Needs | Status::Unread, None) if held => InboxSection::Working,
+        (Status::Needs | Status::Unread | Status::Idle | Status::Stopped, None) if held => InboxSection::Working,
         (Status::Needs | Status::Error, None) => InboxSection::NeedsYou,
         (Status::Unread, None) => InboxSection::YourTurn,
         (Status::Idle | Status::Stopped, None) => InboxSection::Recent,
@@ -5450,32 +5531,32 @@ mod tests {
     fn the_reply_box_says_how_a_message_gets_there() {
         let mut s = Session::new(Harness::Claude, "claude2", "abc");
         s.live = true;
-        assert_eq!(placeholder(&s, Some(&Way::Typed { app: "Ghostty".into() }), None), "Send to claude2 via Ghostty");
+        assert_eq!(placeholder(&s, Some(&Way::Typed { app: "Ghostty".into() }), None, false), "Send to claude2 via Ghostty");
         s.status = PeerStatus::Working;
-        assert_eq!(placeholder(&s, Some(&Way::Background), None), "Send to claude2 via its background job: it takes this in as it works");
+        assert_eq!(placeholder(&s, Some(&Way::Background), None, false), "Send to claude2 via its background job: it takes this in as it works");
         s.asks = true;
         s.status = PeerStatus::Needs;
-        assert_eq!(placeholder(&s, Some(&Way::Message), None), "Answer claude2 as a message from Codealong");
+        assert_eq!(placeholder(&s, Some(&Way::Message), None, false), "Answer claude2 as a message from Codealong");
         // Folded to a line, the box says only who it goes to.
         assert_eq!(reply_to(&s), "Answer claude2");
         // Not running, it goes on where it's picked to, else in the terminal its Mac said.
         let (mut off, ghostty) = (Session::new(Harness::Claude, "claude", "def"), Way::Resume { app: "Ghostty".into() });
-        assert_eq!(placeholder(&off, Some(&ghostty), None), "Send to claude: it isn\u{2019}t running, so this resumes it in Ghostty");
-        assert_eq!(placeholder(&off, Some(&ghostty), Some((api::Place::Background, false))), "Send to claude: it isn\u{2019}t running, so this resumes it in the background");
-        assert_eq!(placeholder(&off, Some(&ghostty), Some((api::Place::Codealong, false))), "Send to claude: it isn\u{2019}t running, so Codealong runs it from now on");
+        assert_eq!(placeholder(&off, Some(&ghostty), None, false), "Send to claude: it isn\u{2019}t running, so this resumes it in Ghostty");
+        assert_eq!(placeholder(&off, Some(&ghostty), Some((api::Place::Background, false)), false), "Send to claude: it isn\u{2019}t running, so this resumes it in the background");
+        assert_eq!(placeholder(&off, Some(&ghostty), Some((api::Place::Codealong, false)), false), "Send to claude: it isn\u{2019}t running, so Codealong runs it from now on");
         // A Mac that doesn't say: as its state suggests.
-        assert_eq!(placeholder(&off, None, None), "Send to claude: it isn\u{2019}t running, so this resumes it in a terminal");
+        assert_eq!(placeholder(&off, None, None, false), "Send to claude: it isn\u{2019}t running, so this resumes it in a terminal");
         assert_eq!(reply_to(&off), "Send to claude");
         off.hosted = true;
         off.status = PeerStatus::Working;
-        assert_eq!(placeholder(&off, None, None), "Send to claude: it takes this after its current turn");
+        assert_eq!(placeholder(&off, None, None, false), "Send to claude: it takes this after its current turn");
         // Waiting on you to allow a call, its turn goes on after; one that ended on a reply asking
         // you something is over, and this starts the next (55f15018e).
         off.status = PeerStatus::Needs;
         off.excerpt = Some("Bash · `make`".into());
-        assert_eq!(placeholder(&off, None, None), "Send to claude: it takes this after its current turn");
+        assert_eq!(placeholder(&off, None, None, false), "Send to claude: it takes this after its current turn");
         off.asks = true;
-        assert_eq!(placeholder(&off, None, None), "Answer claude");
+        assert_eq!(placeholder(&off, None, None, false), "Answer claude");
     }
 
     #[test]
@@ -6461,7 +6542,8 @@ impl Core {
         self.client.with_feeds(|feeds| {
             let archive = self.kept_archive();
             let session = mac_sessions(feeds, &archive, device).into_iter().find(|s| s.key == own);
-            session.map_or_else(unknown, |s| ReplyPlaceholder { short: reply_to(s), full: placeholder(s, way.as_ref(), resuming) })
+            let held_turn = feeds.iter().any(|(d, _)| (d.short == device || d.key == device) && builds_since(&d.app, HELD_TURN_SINCE));
+            session.map_or_else(unknown, |s| ReplyPlaceholder { short: reply_to(s), full: placeholder(s, way.as_ref(), resuming, held_turn) })
         })
     }
 }
@@ -6540,6 +6622,11 @@ const MOVES_ANY_SINCE: (u32, u32, u32) = (0, 33, 0);
 /// the original kept open shows none. One before says nothing of it, so moves are read from
 /// lineage for it, as its own windows read them.
 const MOVED_TO_SINCE: (u32, u32, u32) = (0, 35, 0);
+
+/// The first Codealong that sends a message to a session it runs whose turn is over but held open
+/// for the agents it left running in the background into that turn at once, rather than holding
+/// it until they end (send.rs, acp.rs `steer_into`, c6cfacf7).
+const HELD_TURN_SINCE: (u32, u32, u32) = (0, 46, 0);
 
 /// The first Codealong whose Carry on goes on with a session it runs that was cut off, in
 /// Codealong, when it's resumed there with nothing to say (start.rs `carry_on_hosted`, 92ee6fd8):
@@ -6806,10 +6893,14 @@ fn reply_to(s: &Session) -> String {
 /// `replyPlaceholder`): who it goes to, and how it gets there, as its Mac said (`way`), or, from
 /// a Mac that doesn't say, as its state suggests. A session that isn't running goes on where
 /// `resuming` says, else in a terminal.
-fn placeholder(s: &Session, way: Option<&Way>, resuming: Option<(api::Place, bool)>) -> String {
+fn placeholder(s: &Session, way: Option<&Way>, resuming: Option<(api::Place, bool)>, held_turn: bool) -> String {
     let to = reply_to(s);
-    // A turn that ended on a reply asking you something is over: this starts the next one.
-    let busy = s.status == PeerStatus::Working || (s.status == PeerStatus::Needs && s.need() != Some(Need::Reply));
+    // A turn that ended on a reply asking you something is over: this starts the next one. So does
+    // one that left only agents or a command running in the background, on a Mac that sends into a
+    // turn its agent holds open for them (`held_turn`), unless messages already wait for it
+    // (replyWays.ts `replyPlaceholder`).
+    let after = s.status == PeerStatus::Working && !(held_turn && s.waits_in_background() && s.queued.is_empty());
+    let busy = after || (s.status == PeerStatus::Needs && s.need() != Some(Need::Reply));
     if s.hosted {
         return if busy { format!("{to}: it takes this after its current turn") } else { to };
     }
@@ -6870,6 +6961,7 @@ mod order_tests {
             status_since: Some(since),
             since,
             at_work: false,
+            waits_on_helpers: false,
             hosted: false,
             section: section(status, snoozed_until, false),
             snoozed_until,
@@ -6925,6 +7017,7 @@ mod order_tests {
             emblem: None,
             id: key.into(),
             archived: false,
+            done_this_week: false,
             raised: None,
             labels: vec![],
             agent_seen: None,
@@ -7151,20 +7244,20 @@ mod order_tests {
         let both = Session { running: Some(run), background: Some("make watch".into()), ..working("both") };
         assert_eq!(
             waits_on(&both),
-            Some(WaitsOn { lead: "Running in Ghostty".into(), command: Some("echo first echo 'a b'".into()), written: Some("echo first\n  echo 'a  b'".into()), agents: vec![], then: None })
+            Some(WaitsOn { lead: "Running in Ghostty".into(), command: Some("echo first echo 'a b'".into()), written: Some("echo first\n  echo 'a  b'".into()), agents: vec![], then: None, waiting: true, since: None })
         );
         // A command you ran for it says it's yours, and where what it prints goes.
         let yours = Session { running: Some(RunningIn { terminal: "Codealong".into(), command: "npm test".into(), yours: true }), ..working("yours") };
         assert_eq!(
             waits_on(&yours),
-            Some(WaitsOn { lead: "Your command in Codealong".into(), command: Some("npm test".into()), written: Some("npm test".into()), agents: vec![], then: Some("What it prints goes to claude when it ends".into()) })
+            Some(WaitsOn { lead: "Your command in Codealong".into(), command: Some("npm test".into()), written: Some("npm test".into()), agents: vec![], then: Some("What it prints goes to claude when it ends".into()), waiting: true, since: None })
         );
         let background = Session { background: Some("make watch".into()), ..working("bg") };
-        assert_eq!(waits_on(&background), Some(WaitsOn { lead: "Waiting on".into(), command: Some("make watch".into()), written: Some("make watch".into()), agents: vec![], then: None }));
+        assert_eq!(waits_on(&background), Some(WaitsOn { lead: "Waiting on".into(), command: Some("make watch".into()), written: Some("make watch".into()), agents: vec![], then: None, waiting: true, since: None }));
         // Agents it left running in the background, in its Mac's words for them, what each is
         // for listed where there are several; ahead of a command, as the Mac's thread has them.
         let agents = Session { agents: vec!["Review the diff".into(), " ".into(), "Run the tests".into()], excerpt: Some("Waiting on 3 background agents".into()), ..background.clone() };
-        assert_eq!(waits_on(&agents), Some(WaitsOn { lead: "Waiting on 3 background agents".into(), command: None, written: None, agents: vec!["Review the diff".into(), "Run the tests".into()], then: None }));
+        assert_eq!(waits_on(&agents), Some(WaitsOn { lead: "Waiting on 3 background agents".into(), command: None, written: None, agents: vec!["Review the diff".into(), "Run the tests".into()], then: None, waiting: true, since: None }));
         assert_eq!(waits_on(&Session { excerpt: None, ..agents.clone() }).map(|w| w.lead), Some("Waiting on its background agents".into()));
         // One, its Mac's line names.
         let one = Session { agents: vec!["Review the diff".into()], excerpt: Some("Waiting on a background agent · Review the diff".into()), ..agents };
@@ -7179,6 +7272,84 @@ mod order_tests {
     }
 
     #[test]
+    fn an_archived_session_done_this_week_is_recently_done_with_a_check_for_its_box() {
+        let now = now_ms();
+        const DAY: i64 = 24 * 3_600_000;
+        // Before the phone's calendar says, a week back; what it says once it's said, but not a
+        // week stale or still to come.
+        set_week_start(0);
+        assert_eq!(week_start(now), now - 7 * DAY);
+        set_week_start(now - 6 * DAY);
+        assert_eq!(week_start(now), now - 6 * DAY);
+        set_week_start(now - 8 * DAY);
+        assert_eq!(week_start(now), now - 7 * DAY);
+        set_week_start(now + DAY);
+        assert_eq!(week_start(now), now - 7 * DAY);
+
+        let gone = Session { status: PeerStatus::Idle, archived: true, ..Session::new(Harness::Claude, "claude", "gone") };
+        assert_eq!(mark_of(&gone, Status::Idle, false, false, false, true), Mark::Done);
+        assert_eq!(mark_of(&gone, Status::Idle, false, false, false, false), Mark::Archived);
+        // At work or waiting on you, that's its mark, as for any archived one.
+        assert_eq!(mark_of(&Session { status: PeerStatus::Needs, ..gone.clone() }, Status::Needs, false, false, false, true), Mark::Needs);
+
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        let mac = Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.46.0".into(), loading: false, linked_back: true };
+        set_week_start(now - 3 * DAY);
+        let mut lane = Lane::new("/src/app", "Northwind", "app");
+        lane.sessions = vec![
+            Session { last_activity: now - 2 * DAY, ..gone.clone() },
+            Session { key: "claude:claude:older".into(), last_activity: now - 4 * DAY, ..gone.clone() },
+            Session { key: "claude:claude:live".into(), archived: false, last_activity: now - DAY, ..gone },
+        ];
+        let replica = Replica { lanes: vec![lane], ..Replica::default() };
+        let rows = session_rows(&[(mac, &replica)], true);
+        let by = |k: &str| rows.iter().find(|r| r.key.ends_with(&format!(":{k}"))).unwrap();
+        assert_eq!((by("gone").done_this_week, by("gone").mark), (true, Mark::Done));
+        assert_eq!((by("older").done_this_week, by("older").mark), (false, Mark::Archived));
+        assert!(!by("live").done_this_week, "only archived ones");
+        set_week_start(0);
+    }
+
+    #[test]
+    fn a_session_whose_turn_is_over_while_its_reporting_helpers_work_is_listed_and_drawn_waiting_on_them() {
+        use codealong_peer::model::WaitingHelpers;
+        let now = now_ms();
+        let idle = Session { status: PeerStatus::Idle, status_since: Some(now - 600_000), last_prompt_at: now - 900_000, excerpt: Some("Sent tasks.".into()), ..Session::new(Harness::Claude, "claude", "boss") };
+        let boss = Session { waiting_helpers: Some(WaitingHelpers { working: 2, waiting: 1, since: now - 300_000 }), ..idle.clone() };
+        // The Mac's words for them, and how long since the earliest began.
+        assert_eq!(waits_on(&boss), Some(WaitsOn { lead: "Waiting on 3 helpers · 1 needs you".into(), command: None, written: None, agents: vec![], then: None, waiting: true, since: Some(now - 300_000) }));
+        assert_eq!(mark_of(&boss, Status::Idle, false, false, false, false), Mark::Waiting);
+        let words = |working, waiting| waiting_helpers_words(&WaitingHelpers { working, waiting, since: 0 });
+        assert_eq!([words(1, 0), words(0, 1), words(0, 2), words(3, 0)], ["Waiting on 1 helper", "Waiting on 1 helper · needs you", "Waiting on 2 helpers · 2 need you", "Waiting on 3 helpers"].map(String::from));
+        // A time its Mac doesn't know isn't said.
+        assert_eq!(waits_on(&Session { waiting_helpers: Some(WaitingHelpers { working: 1, waiting: 0, since: 0 }), ..idle.clone() }).and_then(|w| w.since), None);
+        // Stopped too; not snoozed, nor working (its own turn says what it does), nor from a Mac
+        // that doesn't say.
+        assert!(waits_on(&Session { status: PeerStatus::Stopped, ..boss.clone() }).is_some());
+        let snoozed = Session { snoozed_until: Some(now + 3_600_000), ..boss.clone() };
+        assert_eq!((waits_on(&snoozed), mark_of(&snoozed, Status::Idle, true, false, false, false)), (None, Mark::Quiet));
+        assert_eq!(waits_on(&Session { status: PeerStatus::Working, ..boss.clone() }), None);
+        assert_eq!((waits_on(&idle), mark_of(&idle, Status::Idle, false, false, false, false)), (None, Mark::Quiet));
+
+        // Listed with what's working, its time since the earliest helper began, as the Mac lists it.
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        let mac = Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.46.0".into(), loading: false, linked_back: true };
+        let mut lane = Lane::new("/src/app", "Northwind", "app");
+        lane.sessions = vec![boss.clone(), Session { ..Session::new(Harness::Claude, "claude", "plain") }];
+        lane.sessions[1].status = PeerStatus::Idle;
+        let replica = Replica { lanes: vec![lane], ..Replica::default() };
+        let rows = all_rows(&[(mac, &replica)]);
+        let by = |k: &str| rows.iter().find(|r| r.key.ends_with(&format!(":{k}"))).unwrap();
+        let row = by("boss");
+        assert_eq!((row.section, row.since, row.at_work, row.waits_on_helpers, row.mark), (InboxSection::Working, now - 300_000, true, true, Mark::Waiting));
+        assert_eq!(row.waits_on.as_ref().map(|w| w.lead.as_str()), Some("Waiting on 3 helpers · 1 needs you"));
+        let row = by("plain");
+        assert_eq!((row.section, row.at_work, row.waits_on_helpers), (InboxSection::Recent, false, false));
+    }
+
+    #[test]
     fn a_session_whose_command_of_yours_runs_waits_on_it_with_no_turn_to_stop() {
         use codealong_peer::model::RunningIn;
         let yours = Session {
@@ -7188,11 +7359,11 @@ mod order_tests {
         };
         // Drawn waiting, as on what its turn left running: no turn runs, so nothing to stop, and a
         // prompt starts one.
-        assert_eq!(mark_of(&yours, Status::Working, false, false, false), Mark::Waiting);
+        assert_eq!(mark_of(&yours, Status::Working, false, false, false, false), Mark::Waiting);
         assert!(!turn_running(&yours));
         // One you allowed for its agent is its turn's.
         let allowed = Session { running: Some(RunningIn { yours: false, ..yours.running.clone().unwrap() }), ..yours.clone() };
-        assert_eq!(mark_of(&allowed, Status::Working, false, false, false), Mark::Working);
+        assert_eq!(mark_of(&allowed, Status::Working, false, false, false, false), Mark::Working);
         assert!(turn_running(&allowed));
     }
 
@@ -7673,9 +7844,17 @@ mod order_tests {
     #[test]
     fn a_box_says_a_session_that_waits_on_its_background_takes_a_prompt_as_a_new_turn() {
         let s = Session { status: PeerStatus::Working, live: true, agents: vec!["Review".into()], ..Session::new(Harness::Claude, "claude", "a") };
-        assert_eq!(placeholder(&s, Some(&Way::Background), None), "Send to claude via its background job");
-        let turn = Session { agents: vec![], ..s };
-        assert_eq!(placeholder(&turn, Some(&Way::Background), None), "Send to claude via its background job: it takes this in as it works");
+        assert_eq!(placeholder(&s, Some(&Way::Background), None, false), "Send to claude via its background job");
+        let turn = Session { agents: vec![], ..s.clone() };
+        assert_eq!(placeholder(&turn, Some(&Way::Background), None, false), "Send to claude via its background job: it takes this in as it works");
+        // Codealong runs it: a Mac since 0.46 sends it in at once, though its agent holds the turn
+        // open for what it left running, unless messages wait already; one before holds it.
+        let hosted = Session { hosted: true, ..s };
+        assert_eq!(placeholder(&hosted, None, None, true), "Send to claude");
+        assert_eq!(placeholder(&hosted, None, None, false), "Send to claude: it takes this after its current turn");
+        let waiting = Session { queued: vec![codealong_peer::model::QueuedMessage::new("q", 5, "And this")], ..hosted.clone() };
+        assert_eq!(placeholder(&waiting, None, None, true), "Send to claude: it takes this after its current turn");
+        assert_eq!(placeholder(&Session { agents: vec![], ..hosted }, None, None, true), "Send to claude: it takes this after its current turn");
     }
 
     #[test]

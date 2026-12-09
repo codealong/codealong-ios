@@ -43,10 +43,12 @@ other: directly, encrypted end to end, with no Codealong server in between.
 sessions hearing a meeting first (*Listening*), then those pinned on your Macs, in each Mac's order
 (pin or unpin one from its long-press menu), then the ones that need you, then the ones whose turn just ended (the working ones when
 nothing is waiting), then the rest from the last day. Typing in the box finds sessions, by what
-was said in them too, and PRs; *Archived* on the sessions' heading lists archived ones as well,
-after the others that match as closely, and stays on until you turn it off. A Mac that keeps its
+was said in them too, and PRs; the archived ones done this week (Recently done, with a check
+where the others have the box) are found with the rest, after them, and *Archived* on the
+sessions' heading lists the older ones as well, after the others that match as closely, and
+stays on until you turn it off. A Mac that keeps its
 archived sessions off what it sends here is asked for them as they're wanted: the ones a
-search finds there (counted, or listed with *Archived* on), and the ones a PR, a link or a page
+search finds there, and the ones a PR, a link or a page
 open here names, which stay here for while that Mac is away. The menu at the top left orders the sessions *By project* instead,
 worktree by worktree (tap a worktree to fold it away, or its ✎ to start a session in it), or
 *Recent*, the last active first. Both lead with your orchestrators' sessions (*Orchestrator*), as
@@ -153,7 +155,10 @@ suggest`) show above its box, in a card of suggestions' color whose sparkle says
 them: tap one to send it, or hold it to change it first. What's said of a session over its box
 (cut off, signed out, a usage limit, seen by its agent) is said in a whole sentence. Helper sessions
 (ones an agent started to help it, and automatic PR reviews) stay out of your lists unless they
-need you, as on the Mac.
+need you, as on the Mac. A session whose turn is over while helpers it started to report back
+still work or wait on you (a Mac of 0.46 or later) is listed with what's working, with a clock
+for its mark, and its row and the end of its conversation say how many it waits on and for how
+long.
 
 **Act on a session**, on any Mac that has remote control turned on:
 

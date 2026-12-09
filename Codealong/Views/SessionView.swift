@@ -467,9 +467,9 @@ struct SessionView: View {
                     // A reply being written, or what it works on while it only waits on a command,
                     // where the Mac's thread has its working line.
                     if let live {
-                        LiveReply(live: live, waits: row?.waitsOn, waitsInBackground: row?.waitsInBackground == true)
+                        LiveReply(live: live, waits: row?.waitsOn)
                     } else if let waits = row?.waitsOn, !(loading && items.isEmpty) {
-                        WaitsOnLine(waits: waits, waitsInBackground: row?.waitsInBackground == true)
+                        WaitsOnLine(waits: waits)
                     }
                     ForEach(outgoingShown) { o in
                         OutgoingView(outgoing: o, held: o.held(in: row)) { store.dismissOutgoing(key, id: o.id) }
@@ -660,13 +660,13 @@ struct SessionView: View {
         }
         if let row {
             ForEach(Array(prOwners(session: row, prs: store.prs).enumerated()), id: \.offset) { _, owner in
-                // Read from the core where the list doesn't have it (an archived one, say); one its
-                // Mac doesn't list is still named, though it can't open, as the Mac's chip is.
-                let title = store.rows([owner.key]).first?.title
-                // The core's words for its PRs ("#12 and #13"): a localized number would be #1,244.
-                let words = "\(owner.what)’s owner: \(title.map { "“\($0)”" } ?? "another session")"
-                Button(words, systemImage: "person.crop.circle.badge.checkmark") { follow(owner.key) }
-                    .disabled(title == nil)
+                // Read from the core where the list doesn't have it (an archived one, say). One
+                // that can't be found isn't named, as the Mac's chip leaves it out since 4ff42c38:
+                // a PR keeps the session you marked done this week, which is in the archive.
+                if let title = store.rows([owner.key]).first?.title {
+                    // The core's words for its PRs ("#12 and #13"): a localized number would be #1,244.
+                    Button("\(owner.what)’s owner: “\(title)”", systemImage: "person.crop.circle.badge.checkmark") { follow(owner.key) }
+                }
             }
         }
         // The browser tabs it works in or opened, as the Mac's header has them on chips, saying
@@ -4368,7 +4368,6 @@ private struct LiveReply: View {
     /// What it waits on, said in place of the tool it runs: a command in your terminal says more
     /// than the call that waits on it.
     var waits: WaitsOn?
-    var waitsInBackground = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -4376,7 +4375,7 @@ private struct LiveReply: View {
                 MarkdownText(text: live.text)
             }
             if let waits {
-                WaitsOnLine(waits: waits, waitsInBackground: waitsInBackground)
+                WaitsOnLine(waits: waits)
             } else {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
@@ -4396,19 +4395,26 @@ private struct LiveReply: View {
 /// the command you allowed there, which its agent waits on, "Your command in Ghostty" and one you
 /// ran for it, with where what it prints goes under it, "Waiting on 3 background agents" with what
 /// each is for under it (the Mac's hover), or "Waiting on" a command its turn left running in the
-/// background. The command on a line; held, it can be copied whole.
+/// background. The command on a line; held, it can be copied whole. Its turn over, "Waiting on 2
+/// helpers" and for how long, read again every half a minute.
 private struct WaitsOnLine: View {
     let waits: WaitsOn
-    let waitsInBackground: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                StatusMark(status: .working, stalled: false, waiting: waitsInBackground)
+                StatusMark(status: .working, stalled: false, waiting: waits.waiting)
                 Text(waits.lead)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                     .layoutPriority(1)
+                if let since = waits.since {
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        Text(Clock.elapsed(since, now: context.date))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
                 if let command = waits.command {
                     Text(verbatim: command)
                         .font(.caption.monospaced())

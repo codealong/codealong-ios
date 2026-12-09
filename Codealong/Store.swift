@@ -158,7 +158,21 @@ final class Store {
         } catch {
             problem = words(error)
         }
+        Self.sayWeekStart()
+        // Past midnight, this week starts a day later: the rows say Recently done by it.
+        NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            Self.sayWeekStart()
+            MainActor.assumeIsolated { self?.refresh() }
+        }
         refresh()
+    }
+
+    /// Tells the core where this week starts on the phone's calendar, midnight six days before
+    /// today, where the Mac's Last 7 days heading starts: archived sessions since are Recently done.
+    nonisolated private static func sayWeekStart() {
+        let calendar = Calendar.current
+        guard let start = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: .now)) else { return }
+        setWeekStart(at: start.ms)
     }
 
     /// A session's row, wherever it is: in the list, or open from a search that found it outside
@@ -264,6 +278,7 @@ final class Store {
     func start() {
         guard let core else { return }
         inFront = true
+        Self.sayWeekStart()
         // Back before the stop it was waiting to make: it's still connected.
         leaving?.cancel()
         leaving = nil

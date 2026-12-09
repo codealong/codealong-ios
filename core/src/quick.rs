@@ -182,13 +182,14 @@ pub enum PrAgentWork {
 /// Mac's PRs view counts one (PrsView.tsx `prSessionsNow`, `prAgentWork`): listed in the PR's own
 /// worktree rather than visiting it from another (one agent that made many worktrees would
 /// otherwise put all of their PRs at work), not archived, and working, or set aside until its side
-/// conversation answers, or its reply waiting a moment to be read, which are listed with what's
-/// working (lanes.ts `listedStatus`). Not a session of Codealong's own
+/// conversation answers, its reply waiting a moment to be read, or its turn over while its
+/// reporting helpers work, which are listed with what's working (lanes.ts `listedStatus`). Not a
+/// session of Codealong's own
 /// review of it while it works for that review: Agent reviewing is that one's. One you're talking
 /// to works for you.
 fn works_on_pr(s: &codealong_peer::model::Session) -> bool {
     use codealong_peer::model::Status as S;
-    let working = s.status == S::Working || (s.aside.is_some() && s.status == S::Needs) || (s.reading.is_some() && s.status == S::Unread);
+    let working = s.status == S::Working || (s.aside.is_some() && s.status == S::Needs) || (s.reading.is_some() && s.status == S::Unread) || s.waiting_on_helpers();
     let reviewing = s.helper.as_ref().is_some_and(|h| h.pr.is_some()) && s.helps_an_agent();
     s.visitor.is_none() && !s.archived && working && !reviewing
 }
@@ -862,8 +863,10 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
         })
         .collect();
     let archived_found = found.iter().filter(|f| f.3.archived && served.as_ref().is_none_or(|s| !s.devices.contains(&f.3.device))).count() as u32 + served.as_ref().map_or(0, |s| s.total);
+    // Left out, the archived ones done this week are still found, as the Mac's Sessions view lists
+    // them under its Archived heading while it's shut (boardLists.ts `archivedListed`).
     if !archived {
-        found.retain(|f| !f.3.archived);
+        found.retain(|f| !f.3.archived || f.3.done_this_week);
     }
     // A bot's session first, under Bots, as on the Mac.
     let bot = |r: &SessionRow| crate::lists::bots_now(r);
@@ -1339,8 +1342,9 @@ impl Core {
     /// archived sessions too when `archived` asks for them.
     ///
     /// A Mac that keeps its archived sessions off its feed is asked what the words (and what its
-    /// text search found) find there, listed or only counted as `archived` asks, and Swift is told
-    /// when it answers, so this is asked again (`archive`).
+    /// text search found) find there, and Swift is told when it answers, so this is asked again
+    /// (`archive`). Without `archived`, those done this week are listed (`done_this_week`) and the
+    /// rest counted.
     pub fn quick(&self, project: String, query: String, said: Vec<SaidHit>, ranked: Vec<String>, archived: bool) -> QuickList {
         // Sessions the list leaves out (archived ones, and those in worktrees in no project) are
         // read only for words, which find them, and count the archived ones listed or not.
@@ -1351,7 +1355,9 @@ impl Core {
             said.sort();
             said.dedup_by(|a, b| a.0 == b.0);
             let macs = self.client.with_feeds(|feeds| crate::archive::search_macs(feeds, &project));
-            crate::archive::Search { words: words.join(" "), said, listed: archived, macs }
+            // Listed either way: a search lists the ones done this week with the rest left out
+            // (`SessionRow::done_this_week`), as the Mac's Sessions view reads its Archived to search.
+            crate::archive::Search { words: words.join(" "), said, listed: true, macs }
         });
         if let Some(search) = &search {
             self.search_archived(search.clone());
@@ -1438,6 +1444,7 @@ pub(crate) mod tests {
             status_since: Some(at),
             since: at,
             at_work: false,
+            waits_on_helpers: false,
             hosted: false,
             section: crate::section(status, None, false),
             snoozed_until: None,
@@ -1493,6 +1500,7 @@ pub(crate) mod tests {
             emblem: None,
             id: key.into(),
             archived: false,
+            done_this_week: false,
             raised: None,
             labels: vec![],
             agent_seen: None,
@@ -2366,6 +2374,13 @@ pub(crate) mod tests {
         // With nothing typed, they're left out whatever's asked.
         let pinned = SessionRow { pinned: Some(0), ..archived("pinned", "Pinned", NOW) };
         assert!(keys(&quick_list(&[pinned], &[], "", "", &[], &[], true, NOW)).is_empty());
+        // Done this week, it's found left out too, after the others, as the Mac's Sessions view
+        // lists Recently done under its Archived heading while it's shut; still counted.
+        let recent = SessionRow { done_this_week: true, ..archived("recent", "Login done", NOW) };
+        let rows = vec![recent.clone(), row("live", "Login page", Status::Idle, NOW - 50), archived("older", "Login again", NOW)];
+        let l = quick_list(&rows, &[], "", "login", &[], &[], false, NOW);
+        assert_eq!((keys(&l), l.archived_found), (vec![(QuickGroup::Sessions, vec!["live".to_string(), "recent".into()])], 2));
+        assert!(keys(&quick_list(&[recent], &[], "", "", &[], &[], false, NOW)).is_empty(), "not without words");
     }
 
     #[test]
