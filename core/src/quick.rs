@@ -1347,21 +1347,20 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, rows: &HashMap<String
 impl Core {
     /// The other sessions that own the open PRs `session` is on (`pr_owners_named`), named as
     /// their Macs have them, archived ones read from a Mac too: one nothing here names yet is left
-    /// out, and its Mac is asked for it, so Swift is told when it answers.
+    /// out. Every owner looked at is asked for, as `sessions` asks for what it reads: a Mac that
+    /// keeps archived sessions off its feed is asked again for one read a while ago (renamed
+    /// since, say), and Swift is told when it answers; one its feed lists isn't asked.
     pub fn pr_owners(&self, session: crate::SessionRow, prs: Vec<PrRow>) -> Vec<PrOwner> {
-        let mut missing: Vec<String> = Vec::new();
+        let mut looked_at: Vec<String> = Vec::new();
         let owners = self.client.with_feeds(|feeds| {
             let archive = self.kept_archive();
             pr_owners_named(session, prs, |key| {
-                let title = crate::split_remote(key).and_then(|(device, own)| crate::mac_sessions(feeds, &archive, device).into_iter().find(|s| s.key == own).map(|s| s.title.clone()));
-                if title.is_none() {
-                    missing.push(key.to_string());
-                }
-                title
+                looked_at.push(key.to_string());
+                crate::split_remote(key).and_then(|(device, own)| crate::mac_sessions(feeds, &archive, device).into_iter().find(|s| s.key == own).map(|s| s.title.clone()))
             })
         });
-        if !missing.is_empty() {
-            self.ask_archived(&missing);
+        if !looked_at.is_empty() {
+            self.ask_archived(&looked_at);
         }
         owners
     }
