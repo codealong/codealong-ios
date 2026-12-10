@@ -2039,7 +2039,7 @@ impl Core {
         }
         let name = md::session_link_name(&url)?;
         let (named, wanted) = self.client.with_feeds(|feeds| {
-            let short = on.and_then(|key| feeds.iter().find(|(d, _)| d.key == key).map(|(d, _)| d.short.clone()));
+            let Some(short) = link_mac(feeds, on.as_deref(), &name) else { return (None, Vec::new()) };
             let named = session_named_in(&session_rows_with(feeds, true, &self.kept_archive()), &name, short.as_deref());
             (named, archived_link_keys(feeds, &name, short.as_deref()))
         });
@@ -2072,7 +2072,7 @@ impl Core {
     pub fn session_named_asked(&self, url: String, on: Option<String>) -> bool {
         let Some(name) = md::session_link_name(&url) else { return false };
         self.client.with_feeds(|feeds| {
-            let short = on.and_then(|key| feeds.iter().find(|(d, _)| d.key == key).map(|(d, _)| d.short.clone()));
+            let Some(short) = link_mac(feeds, on.as_deref(), &name) else { return false };
             self.kept_archive().asking_for(feeds, &archived_link_keys(feeds, &name, short.as_deref()))
         })
     }
@@ -2082,7 +2082,7 @@ impl Core {
     pub fn session_named_failed(&self, url: String, on: Option<String>) -> bool {
         let Some(name) = md::session_link_name(&url) else { return false };
         self.client.with_feeds(|feeds| {
-            let short = on.and_then(|key| feeds.iter().find(|(d, _)| d.key == key).map(|(d, _)| d.short.clone()));
+            let Some(short) = link_mac(feeds, on.as_deref(), &name) else { return false };
             self.kept_archive().failed_for(feeds, &archived_link_keys(feeds, &name, short.as_deref()))
         })
     }
@@ -2159,6 +2159,20 @@ pub(crate) fn now_ms() -> i64 {
 }
 
 type Feeds<'a> = [(codealong_peer::client::Device, &'a codealong_peer::feed::Replica)];
+
+/// The Mac a link to a session (`name`, as the link writes it) in a conversation of the Mac `on`
+/// (`DeviceRow::key`) is read on, by its short id: none for any Mac without `on`, and nothing at
+/// all where `on` isn't linked now (unlinked while its page was open, say), as what it names is
+/// that Mac's, never another's of the same name. One written with its Mac (`@<short>:…`) names it
+/// itself.
+pub(crate) fn link_mac(feeds: &Feeds, on: Option<&str>, name: &str) -> Option<Option<String>> {
+    let Some(key) = on else { return Some(None) };
+    match feeds.iter().find(|(d, _)| d.key == key) {
+        Some((d, _)) => Some(Some(d.short.clone())),
+        None if name.starts_with('@') => Some(None),
+        None => None,
+    }
+}
 
 /// The session `name` names among `rows`, as the Mac's command names one (codealongLinks.ts
 /// `sessionNamed`, cli.rs `named`): the one whose key or id it is, else the only one whose key or
@@ -8188,6 +8202,21 @@ mod order_tests {
         assert_eq!(named("xyz", None).as_deref(), Some("@bbb:claude:claude:xyz"));
         assert_eq!(named("claude:claude:abc", None), None);
         assert_eq!(named("", Some("aaa")), None);
+    }
+
+    /// A link read in a conversation of a Mac that isn't linked any more names nothing, rather
+    /// than a session of the same name on another Mac; one written with its Mac still names it.
+    #[test]
+    fn a_link_from_a_mac_no_longer_linked_names_nothing_elsewhere() {
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        let mac = |short: &str| Device { key: format!("key-{short}"), short: short.into(), name: short.into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
+        let replica = Replica::default();
+        let feeds = [(mac("bbb"), &replica)];
+        assert_eq!(link_mac(&feeds, Some("key-bbb"), "xyz"), Some(Some("bbb".into())));
+        assert_eq!(link_mac(&feeds, None, "xyz"), Some(None));
+        assert_eq!(link_mac(&feeds, Some("key-aaa"), "xyz"), None);
+        assert_eq!(link_mac(&feeds, Some("key-aaa"), "@bbb:claude:claude:xyz"), Some(None));
     }
 
     /// A link to a bot opens the session it keeps going on the Mac whose conversation has the link,

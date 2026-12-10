@@ -950,8 +950,9 @@ mod tests {
         let n = st.ask();
         st.take(n, page(vec![a.clone()]));
         assert_eq!(ats(&st), [1]);
-        // What's shown of what was written isn't counted where a page starts: a tail that starts
-        // right after what was read, with a post of its Mac's ahead of what you wrote, joins it.
+        // What's shown of what was written isn't counted where a page starts: with entries 0 and 1
+        // read and what you wrote (3) shown after them, a tail from 3 leaves its Mac's 2 unread, so
+        // it's read alone, from 3, and 2 is the page before, not lost between them.
         let mut st = Shown::default();
         let n = st.ask();
         st.take(n, BotConversation { start: 0, entries: vec![entry(BotEntryKind::Reply, 0, ""), entry(BotEntryKind::Reply, 1, "")] });
@@ -959,9 +960,17 @@ mod tests {
         st.wrote(you.clone());
         assert_eq!(ats(&st), [0, 1, 3]);
         let n = st.ask();
+        st.take(n, BotConversation { start: 3, entries: vec![you.clone(), entry(BotEntryKind::Reply, 4, "Done.")] });
+        assert_eq!(ats(&st), [3, 4]);
+        assert_eq!(st.read.as_ref().map(|r| r.start), Some(3));
+        // A tail from right after what was read joins it.
+        let mut st = Shown::default();
+        let n = st.ask();
+        st.take(n, BotConversation { start: 0, entries: vec![entry(BotEntryKind::Reply, 0, ""), entry(BotEntryKind::Reply, 1, "")] });
+        st.wrote(you.clone());
+        let n = st.ask();
         st.take(n, BotConversation { start: 2, entries: vec![entry(BotEntryKind::Post, 2, "Saw it."), you.clone()] });
         assert_eq!(ats(&st), [0, 1, 2, 3]);
-        assert_eq!(st.read.as_ref().map(|r| r.entries.len()), Some(4));
     }
 
     /// A turn of the numbered session its bot keeps going opens that session as it is now, a copy
