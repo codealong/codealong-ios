@@ -1064,17 +1064,11 @@ final class Store {
         return core?.listening(project: project) ?? []
     }
 
-    /// The orchestrators' sessions for `project` (empty for all), which lead By project and Recent
-    /// above everything.
-    func orchestrators(project: String) -> [SessionRow] {
+    /// What leads the list under `project` (empty for all), worked out once: the bots' faces, and
+    /// the orchestrators' and bots' sessions in rows under them.
+    func botLeads(project: String) -> BotLeads {
         _ = tick
-        return core?.orchestrators(project: project) ?? []
-    }
-
-    /// The bots the Macs share in `project` (empty for all), by name: their faces lead the list.
-    func bots(project: String) -> [BotRow] {
-        _ = tick
-        return core?.bots(project: project) ?? []
+        return core?.botLeads(project: project) ?? BotLeads(bots: [], rows: [])
     }
 
     /// The bot whose key here this is (`BotRow.key`), or that a link to one or its handle names

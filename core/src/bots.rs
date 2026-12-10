@@ -92,9 +92,10 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
             let here = |k: &Option<String>| k.as_deref().filter(|k| !k.is_empty()).map(|k| remote_key(&d.short, k));
             let session = here(&b.session);
             let row = session.as_deref().and_then(|k| by_key.get(k).copied());
-            // Its reporting helpers that wait on you, which its session's row doesn't count.
+            // Its reporting helpers that wait on you, which its session's row doesn't count: its Mac
+            // says so whether or not its own turn is over (bots.ts `botBadge`).
             let own = b.session.as_deref().unwrap_or_default();
-            let helpers = replica.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| !own.is_empty() && s.key == own).and_then(crate::helpers_waited_on).is_some_and(|w| w.waiting > 0);
+            let helpers = replica.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| !own.is_empty() && s.key == own).and_then(|s| s.waiting_helpers.as_ref()).is_some_and(|w| w.waiting > 0);
             let standing = standing(b, row, helpers);
             BotRow {
                 key: remote_key(&d.short, &b.id),
@@ -316,9 +317,15 @@ fn is_quiet(e: &BotEntry) -> bool {
 
 /// The rows `entries` show as, oldest first (botConversation.ts `botRows`): quiet turns in a row
 /// are one row, and a question is paired with what you wrote next, or the question asked next. A
-/// session's key is made one here with `short`, its Mac's.
-pub(crate) fn bot_lines(entries: &[BotEntry], short: &str) -> Vec<BotLine> {
-    let here = |k: &str| (!k.is_empty()).then(|| remote_key(short, k));
+/// session's key is made one here with `short`, its Mac's. `current` is the session its bot keeps
+/// going, by its number and its key there: a turn of that number opens it, as a copy that was
+/// moved or resumed goes on as the same session under another key (BotConversation.tsx
+/// `current`).
+pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32, &str)>) -> Vec<BotLine> {
+    let here = |e: &BotEntry| match current {
+        Some((n, key)) if n > 0 && e.n == n && !key.is_empty() => Some(remote_key(short, key)),
+        _ => (!e.session.is_empty()).then(|| remote_key(short, &e.session)),
+    };
     let mut out: Vec<BotLine> = Vec::new();
     // The entries of the quiet line being made, folded once the run ends.
     let mut quiet: Vec<&BotEntry> = Vec::new();
@@ -332,7 +339,7 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str) -> Vec<BotLine> {
                 count: if n == 1 { "1 quiet turn".into() } else { format!("{n} quiet turns") },
                 what: if n > 1 { format!("{woke} and {} more", n - 1) } else { woke },
                 at: last.at,
-                turns: quiet.iter().map(|e| QuietTurn { at: e.at, cause: Some(e.cause.clone()).filter(|c| !c.trim().is_empty()), text: one_line(&e.text), session: here(&e.session) }).collect(),
+                turns: quiet.iter().map(|e| QuietTurn { at: e.at, cause: Some(e.cause.clone()).filter(|c| !c.trim().is_empty()), text: one_line(&e.text), session: here(e) }).collect(),
             },
         });
         quiet.clear();
@@ -366,7 +373,7 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str) -> Vec<BotLine> {
                     worked: e.from.filter(|_| !post).map(|from| (e.at - from).max(0)),
                     cause: Some(e.cause.clone()).filter(|c| e.kind == BotEntryKind::Turn && !c.trim().is_empty()),
                     failed: e.failed.then(|| if e.kind == BotEntryKind::Turn { "This turn ended in an error." } else { "Its turn ended in an error before it was done." }.to_string()),
-                    session: if post { None } else { here(&e.session) },
+                    session: if post { None } else { here(e) },
                 }
             }
         };
@@ -487,9 +494,17 @@ fn with_earlier(shown: &BotConversation, page: BotConversation) -> BotConversati
 struct Shown {
     read: Option<BotConversation>,
     /// Reads of its last page asked for, and the last of them taken in: one that answers after a
-    /// later one, or after something was written here, is behind it and goes.
+    /// later one is behind it and goes.
     asked: u64,
     taken: u64,
+    /// What was written here and no read has brought yet, each with the reads asked for by then:
+    /// kept at the end of what's read until a read that set out after it answers, which has it if
+    /// its Mac does.
+    written: Vec<(BotEntry, u64)>,
+}
+
+fn same_entry(a: &BotEntry, b: &BotEntry) -> bool {
+    a.kind == b.kind && a.at == b.at && a.text == b.text
 }
 
 impl Shown {
@@ -499,24 +514,30 @@ impl Shown {
         self.asked
     }
 
-    /// Its last page, as the `asked`th read brought it: taken in unless a later read, or what was
-    /// written here since, overtook it.
+    /// Its last page, as the `asked`th read brought it: taken in unless a later read was, with what
+    /// was written here that it doesn't have yet after it.
     fn take(&mut self, asked: u64, tail: BotConversation) {
-        if asked > self.taken {
-            self.read = Some(with_tail(self.read.as_ref(), tail));
-            self.taken = asked;
+        if asked <= self.taken {
+            return;
         }
+        self.taken = asked;
+        let mut read = with_tail(self.read.as_ref(), tail);
+        // A read that set out after it was written answers for it: its Mac has it or it's gone.
+        self.written.retain(|(e, by)| !read.entries.iter().any(|r| same_entry(r, e)) && asked <= *by);
+        read.entries.extend(self.written.iter().map(|(e, _)| e.clone()));
+        self.read = Some(read);
     }
 
     /// The entry its Mac wrote for what you wrote here: at the end of what's read, once (a read
-    /// that answered first may have it), and a read that set out before, answering after, goes,
-    /// since it may not have it. With nothing read yet, the first read brings it.
+    /// that answered first may have it), until a read brings it.
     fn wrote(&mut self, entry: BotEntry) {
-        let Some(read) = self.read.as_mut() else { return };
-        if !read.entries.iter().any(|e| e.kind == entry.kind && e.at == entry.at && e.text == entry.text) {
-            read.entries.push(entry);
+        if self.read.as_ref().is_some_and(|r| r.entries.iter().any(|e| same_entry(e, &entry))) {
+            return;
         }
-        self.taken = self.asked;
+        if let Some(read) = self.read.as_mut() {
+            read.entries.push(entry.clone());
+        }
+        self.written.push((entry, self.asked));
     }
 }
 
@@ -573,7 +594,11 @@ impl BotTalk {
             });
             (ask, working)
         });
-        BotLines { loaded: read.is_some(), earlier: read.as_ref().is_some_and(|r| r.start > 0), lines: bot_lines(entries, &self.device), ask, working }
+        let current = self.client.with_feeds(|feeds| {
+            let card = feeds.iter().find(|(d, _)| d.short == self.device)?.1.bots.iter().find(|b| b.id == self.id)?;
+            Some((card.n, card.session.clone().or_else(|| card.kept.clone())?))
+        });
+        BotLines { loaded: read.is_some(), earlier: read.as_ref().is_some_and(|r| r.start > 0), lines: bot_lines(entries, &self.device, current.as_ref().map(|(n, k)| (*n, k.as_str()))), ask, working }
     }
 
     /// Writes `text` to it, as yours: its session gets it once it can, or a session starts for it.
@@ -615,17 +640,29 @@ impl BotTalk {
 /// which stand for them (`band_has`).
 pub(crate) fn listed(feeds: &Feeds, project: &str) -> (Vec<BotRow>, Vec<SessionRow>) {
     let leads = crate::lists::orchestrator_sessions(&crate::all_rows(feeds), project);
+    // Every session's rows are read only where a Mac shares its bots.
+    if feeds.iter().all(|(_, r)| r.bots.is_empty()) {
+        return (Vec::new(), leads);
+    }
     let bots = bots_in(bot_rows(feeds, &crate::session_rows(feeds, true)), &leads, project);
     let rows = leads.into_iter().filter(|r| !band_has(&bots, r)).collect();
     (bots, rows)
 }
 
+/// What leads the list under a project: the bots' faces, and the sessions in rows under them.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotLeads {
+    pub bots: Vec<BotRow>,
+    pub rows: Vec<SessionRow>,
+}
+
 #[uniffi::export]
 impl Core {
-    /// The bots the Macs share listed under `project` (empty for all), by name, for the faces that
-    /// lead the list (`listed`).
-    pub fn bots(&self, project: String) -> Vec<BotRow> {
-        self.client.with_feeds(|feeds| listed(feeds, &project).0)
+    /// What leads the list under `project` (empty for all), worked out once (`listed`): the bots'
+    /// faces, and the orchestrators' and bots' sessions in rows under them.
+    pub fn bot_leads(&self, project: String) -> BotLeads {
+        let (bots, rows) = self.client.with_feeds(|feeds| listed(feeds, &project));
+        BotLeads { bots, rows }
     }
 
     /// The bot whose key here this is (`BotRow::key`), or that a link to one or its handle names
@@ -690,7 +727,7 @@ mod tests {
             BotEntry { kind: BotEntryKind::Post, at: 9, text: "PR #7 waits on you.".into(), about: vec!["claude:atlas:s2".into(), "t-0a1b2c3d4".into(), "https://github.com/acme/web/pull/7".into()], from: Some(1), ..BotEntry::default() },
             BotEntry { kind: BotEntryKind::TookOver, at: 10, n: 3, ..BotEntry::default() },
         ];
-        let lines = bot_lines(&entries, "m1");
+        let lines = bot_lines(&entries, "m1", None);
         assert_eq!(kinds(&lines), ["you", "said", "quiet", "said", "said", "took-over"]);
         let BotLineKind::Said { worked, session, cause, failed, .. } = &lines[1].kind else { panic!() };
         assert_eq!((*worked, session.as_deref(), cause, failed), (Some(1), Some("@m1:claude:atlas:s1"), &None, &None));
@@ -708,7 +745,7 @@ mod tests {
         let BotLineKind::TookOver { text, .. } = &lines[5].kind else { panic!() };
         assert_eq!(text, "Session 3 took over");
         // One quiet turn alone says what woke it, or that something did.
-        let BotLineKind::Quiet { count, what, .. } = &bot_lines(&[turn(1, "")], "m1")[0].kind else { panic!() };
+        let BotLineKind::Quiet { count, what, .. } = &bot_lines(&[turn(1, "")], "m1", None)[0].kind else { panic!() };
         assert_eq!((count.as_str(), what.as_str()), ("1 quiet turn", "Something else"));
     }
 
@@ -718,7 +755,7 @@ mod tests {
     fn a_question_takes_what_you_wrote_next_or_gives_way_to_the_next() {
         let ask = |at: i64, q: &str| BotEntry { kind: BotEntryKind::Ask, at, text: q.into(), choices: vec!["Now".into(), "Later".into()], ..BotEntry::default() };
         let entries = vec![ask(1, "Rotate the key?"), ask(2, "Rotate it today?"), BotEntry { kind: BotEntryKind::Turn, at: 3, ..BotEntry::default() }, entry(BotEntryKind::You, 4, "Now"), ask(5, "Merge it?")];
-        let lines = bot_lines(&entries, "m1");
+        let lines = bot_lines(&entries, "m1", None);
         assert_eq!(kinds(&lines), ["ask", "ask", "quiet", "you", "ask"]);
         let asks: Vec<(Option<String>, bool)> = lines
             .iter()
@@ -862,41 +899,61 @@ mod tests {
     }
 
     /// What you wrote, as its Mac wrote it, shows once whichever comes first, it or a read that has
-    /// it, and isn't lost to a read that set out before and answers after, nor while the first read
-    /// is on its way.
+    /// it; a read that set out before it keeps it after what it brings, and the first read, with
+    /// nothing read yet, has it after what it brings too.
     #[test]
     fn what_you_wrote_shows_once_whatever_the_order() {
-        let page = |start: u32, es: Vec<BotEntry>| BotConversation { start, entries: es };
+        let page = |es: Vec<BotEntry>| BotConversation { start: 0, entries: es };
         let a = entry(BotEntryKind::Reply, 1, "Hello");
+        let post = entry(BotEntryKind::Post, 3, "PR #7 waits on you.");
         let e = entry(BotEntryKind::You, 2, "Go on");
-        let count = |st: &Shown| st.read.as_ref().map(|r| r.entries.iter().filter(|x| **x == e).count());
-        // Written while the first read is on its way: that read brings it.
+        let ats = |st: &Shown| st.read.as_ref().map(|r| r.entries.iter().map(|x| x.at).collect::<Vec<_>>()).unwrap_or_default();
+        // Written while the first read is on its way, which doesn't have it yet.
         let mut st = Shown::default();
         let first = st.ask();
         st.wrote(e.clone());
         assert!(st.read.is_none());
-        st.take(first, page(0, vec![a.clone(), e.clone()]));
-        assert_eq!(count(&st), Some(1));
-        // A read that has it answers first: not added again.
+        st.take(first, page(vec![a.clone()]));
+        assert_eq!(ats(&st), [1, 2]);
+        // A read that has it, and a post after it, answers before it's acknowledged.
         let mut st = Shown::default();
         let n = st.ask();
-        st.take(n, page(0, vec![a.clone()]));
+        st.take(n, page(vec![a.clone()]));
         let n = st.ask();
-        st.take(n, page(0, vec![a.clone(), e.clone()]));
+        st.take(n, page(vec![a.clone(), e.clone(), post.clone()]));
         st.wrote(e.clone());
-        assert_eq!(count(&st), Some(1));
-        // A read that set out before it answers after, without it: let go.
+        assert_eq!(ats(&st), [1, 2, 3]);
+        // Acknowledged before a read that set out before it answers: what that read brings stays,
+        // with it after, until a read that set out after it has it.
         let mut st = Shown::default();
         let n = st.ask();
-        st.take(n, page(0, vec![a.clone()]));
+        st.take(n, page(vec![a.clone()]));
         let late = st.ask();
         st.wrote(e.clone());
-        st.take(late, page(0, vec![a.clone()]));
-        assert_eq!(count(&st), Some(1));
-        // The next read takes over from it.
+        st.take(late, page(vec![a.clone(), post.clone()]));
+        assert_eq!(ats(&st), [1, 3, 2]);
         let n = st.ask();
-        st.take(n, page(0, vec![a.clone(), e.clone(), entry(BotEntryKind::Reply, 3, "Done.")]));
-        assert_eq!(st.read.as_ref().map(|r| r.entries.len()), Some(3));
+        st.take(n, page(vec![a.clone(), e.clone(), post.clone()]));
+        assert_eq!(ats(&st), [1, 2, 3]);
+        assert!(st.written.is_empty());
+        // One its Mac's log doesn't have once a later read answers isn't kept on.
+        let mut st = Shown::default();
+        let n = st.ask();
+        st.take(n, page(vec![a.clone()]));
+        st.wrote(e.clone());
+        let n = st.ask();
+        st.take(n, page(vec![a.clone()]));
+        assert_eq!(ats(&st), [1]);
+    }
+
+    /// A turn of the numbered session its bot keeps going opens that session as it is now, a copy
+    /// moved or resumed under another key going on as the same session.
+    #[test]
+    fn a_turn_of_its_session_now_opens_it_under_its_key_now() {
+        let turn = |n: u32, key: &str| BotEntry { kind: BotEntryKind::Reply, at: n as i64, text: "Done.".into(), session: key.into(), n, ..BotEntry::default() };
+        let lines = bot_lines(&[turn(2, "claude:atlas:old"), turn(1, "claude:atlas:first")], "m1", Some((2, "claude:atlas:moved")));
+        let sessions: Vec<Option<String>> = lines.iter().map(|l| match &l.kind { BotLineKind::Said { session, .. } => session.clone(), _ => None }).collect();
+        assert_eq!(sessions, [Some("@m1:claude:atlas:moved".into()), Some("@m1:claude:atlas:first".into())]);
     }
 
     /// Its face says what its session's row draws (bots.ts `botBadge`), its question to you and its

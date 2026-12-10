@@ -18,6 +18,8 @@ struct BotView: View {
     /// The bot as the core last listed it: read once per change it reports, as every row is
     /// rebuilt to find it.
     @State private var bot: BotRow?
+    /// Its Mac, as last listed: links in what's read go by it after the bot is gone from there.
+    @State private var mac: String?
     @State private var talk: BotTalk?
     @State private var lines: BotLines?
     /// Why its conversation couldn't be read, the last time.
@@ -85,6 +87,7 @@ struct BotView: View {
         // It and its session's turn, as the feed tells of them, without reading again.
         .onChange(of: store.tick, initial: true) { _, _ in
             bot = store.bot(key)
+            if let device = bot?.device { mac = device }
             lines = talk?.lines() ?? lines
         }
         .task(id: lines?.loaded == true) { await pressForTest() }
@@ -142,7 +145,9 @@ struct BotView: View {
             }
             // Its open question, further back than what's read.
             if let ask = lines.ask {
+                // Its own for each question, so a newer one starts afresh.
                 AskCard(name: name, at: ask.at, question: ask.question, choices: ask.choices, answered: nil, superseded: false, whyNot: whyNot, answer: answer)
+                    .id(ask.at)
             }
             if let working = lines.working {
                 WorkingLine(working: working, show: follow)
@@ -225,7 +230,11 @@ struct BotView: View {
             return .handled
         }
         guard url.scheme?.lowercased() == "codealong" else { return .systemAction }
-        let mac = bot?.device
+        // Only its Mac's, which names them as the link does.
+        guard let mac else {
+            store.notice = "Its Mac doesn't list it any more."
+            return .handled
+        }
         switch url.host()?.lowercased() {
         case "bot":
             if let other = store.bot(url.absoluteString, on: mac) {
@@ -233,18 +242,22 @@ struct BotView: View {
             } else if let named = store.sessionNamed(url, on: mac) {
                 follow(named)
             } else {
-                store.notice = "That link names no bot on \(bot.map { Names.short($0.deviceName) } ?? "its Mac")."
+                store.notice = "That link names no bot on \(macName)."
             }
         case "session":
             if let named = store.sessionNamed(url, on: mac) {
                 follow(named)
             } else {
-                store.notice = "That link names no session on \(bot.map { Names.short($0.deviceName) } ?? "its Mac")."
+                store.notice = "That link names no session on \(macName)."
             }
         default:
             return .systemAction
         }
         return .handled
+    }
+
+    private var macName: String {
+        store.devices.first { $0.key == mac }.map { Names.short($0.name) } ?? "its Mac"
     }
 
     private func read() async {
@@ -313,7 +326,7 @@ private struct BotHeader: View {
                         Text(bot.name).font(.title3.weight(.semibold))
                         // Another Mac has a bot of this name: this one's Mac tells them apart.
                         if bot.namedTwice {
-                            Text("On \(Names.short(bot.deviceName))")
+                            Text("On \(bot.deviceName)")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -346,7 +359,7 @@ private struct BotHeader: View {
 
     /// Where it stands, with when its schedules wake it next while it has no session.
     private func stands(now: Date) -> String {
-        guard bot.session == nil, !bot.paused, bot.waiting == 0, let next = bot.nextAt, Double(next) / 1000 > now.timeIntervalSince1970 else { return bot.stands }
+        guard bot.session == nil, !bot.starting, !bot.paused, bot.waiting == 0, let next = bot.nextAt, Double(next) / 1000 > now.timeIntervalSince1970 else { return bot.stands }
         return "No session · wakes in \(Clock.until(next, now: now))"
     }
 }
@@ -379,7 +392,7 @@ struct BotFaces: View {
                                 .frame(width: 64)
                             // Another Mac has a bot of this name: this one's Mac tells them apart.
                             if bot.namedTwice {
-                                Text(Names.short(bot.deviceName))
+                                Text(bot.deviceName)
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
                                     .lineLimit(1)
@@ -390,7 +403,7 @@ struct BotFaces: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(bot.namedTwice ? "\(bot.name), on \(Names.short(bot.deviceName))" : bot.name)
+                    .accessibilityLabel(bot.namedTwice ? "\(bot.name), on \(bot.deviceName)" : bot.name)
                     .accessibilityValue(bot.status.map { "\(bot.stands). \($0)" } ?? bot.stands)
                     .accessibilityAddTraits(.isButton)
                 }

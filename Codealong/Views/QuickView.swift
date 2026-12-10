@@ -677,7 +677,8 @@ struct QuickView: View {
     }
 
     private var leads: Leads {
-        Leads(bots: store.bots(project: project), orchestrators: store.orchestrators(project: project), listening: store.listening(project: project), pinned: store.pinned(project: project))
+        let bots = store.botLeads(project: project)
+        return Leads(bots: bots.bots, orchestrators: bots.rows, listening: store.listening(project: project), pinned: store.pinned(project: project))
     }
 
     @ViewBuilder
