@@ -36,7 +36,6 @@ struct SideSheet: View {
     /// Scrolled to the newest: an answer as it's written keeps it there. Scrolled up to read, it
     /// stays put.
     @State private var atBottom = true
-    @State private var text = ""
     @State private var typing = false
     @State private var asking = false
     /// Stop was pressed and the copy hasn't stopped yet: Stop says so, until it has or a while has
@@ -65,6 +64,17 @@ struct SideSheet: View {
         case past(String)
     }
 
+    /// What's written in its box, kept with what's written to sessions under the session's key
+    /// after `draftPrefix`, as the Mac keeps a side box's draft (drafts.ts `sideDraft`): there again
+    /// when the sheet comes back, with what Edit or Stop took back though the sheet was put away
+    /// before its Mac answered.
+    private var text: String {
+        get { store.drafts[Self.draftPrefix + key] ?? "" }
+        nonmutating set { store.drafts[Self.draftPrefix + key] = newValue.isEmpty ? nil : newValue }
+    }
+
+    static let draftPrefix = "side:"
+
     private var row: SessionRow? { store.row(key) }
     private var mac: String { row?.deviceName ?? "its Mac" }
     private var whyNot: String? { store.cannotReach(row) }
@@ -85,7 +95,9 @@ struct SideSheet: View {
     /// The one read, from what its Mac keeps, or as it answers when it was closed answering.
     private var past: (kept: SideKept, turns: [SideTurn], running: Bool)? {
         guard case .past(let id) = shown, let kept = earlier.first(where: { $0.id == id }) else { return nil }
-        if let c = closing[id], c.turns.count >= kept.turns.count { return (kept, c.turns, c.running) }
+        // What its Mac tells of while it answers is the latest, though a question taken out of
+        // its queue or a stop left it fewer turns than what was read of it before.
+        if let c = closing[id], c.running || c.turns.count >= kept.turns.count { return (kept, c.turns, c.running) }
         return (kept, kept.turns, kept.answering)
     }
 
@@ -98,16 +110,18 @@ struct SideSheet: View {
         }
     }
 
-    /// The one shown while its copy answers, where its Mac stops it and takes a question into the
-    /// turn it's on from here (`SideConversation.controls`), with what names it to its Mac: nothing
-    /// for the open one, its id for one closed while it answers (`stop_side`'s `from`).
-    private var steerable: (side: SideConversation, from: String?)? {
-        guard whyNot == nil else { return nil }
+    /// The id of the one shown while its copy answers, where its Mac stops it and takes a question
+    /// into the turn it's on from here (`SideConversation.controls`, `SideKept.controls` for one
+    /// closed answering that its Mac hasn't told of since it was read): Stop names it by that
+    /// (`stop_side`'s `from`), so it's the one shown that stops. None while the one named settles,
+    /// when what shows may be another.
+    private var steerable: String? {
+        guard whyNot == nil, !settling, !loading else { return nil }
         switch showing {
         case .open:
-            if let open, open.controls { return (open, nil) }
+            if let open, open.controls { return open.id }
         case .past(let id):
-            if past?.running == true, let c = closing[id], c.controls { return (c, id) }
+            if let past, past.running, closing[id]?.controls ?? past.kept.controls { return id }
         case .list:
             break
         }
@@ -332,7 +346,7 @@ struct SideSheet: View {
                         .accessibilityHidden(true)
                 }
                 // ⌘⏎ on a keyboard asks, as on the Mac.
-                WritingField(text: $text, focused: $typing, label: placeholder, editable: whyNot == nil && !asking, session: key, commandReturn: {
+                WritingField(text: Binding(get: { text }, set: { text = $0 }), focused: $typing, label: placeholder, editable: whyNot == nil && !asking, session: key, commandReturn: {
                     Task { await send() }
                 })
             }
@@ -433,7 +447,8 @@ struct SideSheet: View {
             } else if act.hasPrefix("ask:") {
                 await ask(String(act.dropFirst("ask:".count)))
             } else if act.hasPrefix("now:") {
-                await ask(String(act.dropFirst("now:".count)), now: true)
+                // Send now only where the bolt is offered, as a press of it would.
+                await ask(String(act.dropFirst("now:".count)), now: steerable != nil)
             } else if act == "stop" {
                 await stop()
             } else if let id = firstQueued {
@@ -599,14 +614,16 @@ struct SideSheet: View {
     /// Stopping until the copy has stopped, and says so if it hasn't a while later, when pressing
     /// it again ends the copy.
     private func stop() async {
-        guard let conv = conversation, let target = steerable, !stopping else { return }
+        guard let conv = conversation, let id = steerable, !stopping else { return }
+        // Held as it's asked: the sheet may be put away before its Mac answers.
+        let store = store, key = key
         stopping = true
         problem = nil
         stopTry += 1
         let attempt = stopTry
         do {
-            let back = try await Task.detached { try conv.stopSide(from: target.from) }.value
-            if !back.isEmpty { addToBox(back, focus: false) }
+            let back = try await Task.detached { try conv.stopSide(from: id) }.value
+            if !back.isEmpty { Self.addToBox(back, store: store, key: key) }
         } catch {
             stopping = false
             problem = words(error)
@@ -638,22 +655,28 @@ struct SideSheet: View {
     /// takes it as soon as the turn before it ends.
     private func unqueue(_ id: String, edit: Bool) async {
         guard let conv = conversation, acting == nil else { return }
+        let store = store, key = key
         acting = id
         defer { acting = nil }
         problem = nil
         do {
             let question = try await Task.detached { try conv.unqueueSide(id: id) }.value
-            if edit { addToBox(question, focus: true) }
+            if edit {
+                Self.addToBox(question, store: store, key: key)
+                typing = true
+            }
         } catch {
             problem = words(error)
         }
     }
 
-    /// Words in the box after what's written there, as the session's box takes a held message back.
-    private func addToBox(_ words: String, focus: Bool) {
-        let written = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        text = written.isEmpty ? words : written + "\n\n" + words
-        if focus { typing = true }
+    /// Words in a session's side box after what's written there, as the session's box takes a held
+    /// message back: in the app's drafts (`text`), which keep them though the sheet was put away
+    /// while its Mac answered.
+    private static func addToBox(_ words: String, store: Store, key: String) {
+        let draft = draftPrefix + key
+        let written = (store.drafts[draft] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        store.drafts[draft] = written.isEmpty ? words : written + "\n\n" + words
     }
 
     /// Closes the open one: it's gone from here at once, and back if its Mac didn't hear it.

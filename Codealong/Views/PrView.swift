@@ -246,7 +246,8 @@ struct PrView: View {
                     Button("Open on GitHub", systemImage: "safari") { openURL(url) }
                 }
                 if let pr, pr.reviewRequested || pr.snoozedUntil != nil {
-                    Menu("Snooze review", systemImage: "moon.zzz") {
+                    // One of yours whose merge waits is snoozed as such, as the Mac's menu says.
+                    Menu(pr.reviewRequested ? "Snooze review" : "Snooze", systemImage: "moon.zzz") {
                         // Auto snooze first and apart, as on the Mac (0.38 and later).
                         if let auto = store.autoSnooze(pr) {
                             Section {
@@ -265,7 +266,7 @@ struct PrView: View {
                             Button(c.label) { Task { await snooze(pr, until: c.until) } }
                         }
                         Button("Pick a time…", systemImage: "calendar") {
-                            snoozing = SnoozePick(id: pr.key, title: "Snooze review") { until in Task { await snooze(pr, until: until) } }
+                            snoozing = SnoozePick(id: pr.key, title: pr.reviewRequested ? "Snooze review" : "Snooze") { until in Task { await snooze(pr, until: until) } }
                         }
                         if pr.snoozedUntil != nil {
                             Button("Wake now", systemImage: "sun.max") { Task { await snooze(pr, until: nil) } }
@@ -293,7 +294,11 @@ struct PrView: View {
     private func snooze(_ pr: PrRow, until: Date?, wake: SnoozeWake? = nil) async {
         do {
             try await store.prSnooze(pr, until: until, wake: wake)
-            said = until.map { "Your review is snoozed until \(Snooze.ends($0, wake: wake))." } ?? "Your review waits on you again."
+            if pr.reviewRequested {
+                said = until.map { "Your review is snoozed until \(Snooze.ends($0, wake: wake))." } ?? "Your review waits on you again."
+            } else {
+                said = until.map { "Snoozed until \(Snooze.ends($0, wake: wake))." } ?? "It waits on you again."
+            }
         } catch {
             said = words(error)
         }

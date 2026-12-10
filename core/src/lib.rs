@@ -3809,7 +3809,7 @@ pub struct SideConversation {
 
 impl From<api::Side> for SideConversation {
     fn from(s: api::Side) -> SideConversation {
-        let controls = s.running && s.turns.iter().find(|t| !t.done).is_some_and(|t| t.id.is_some());
+        let controls = side_controls(s.running, &s.turns);
         SideConversation { id: s.id, turns: s.turns.into_iter().map(SideTurn::from).collect(), running: s.running, ended: s.ended, closed: s.closed, controls }
     }
 }
@@ -3890,6 +3890,16 @@ pub struct SideKept {
     pub turns: Vec<SideTurn>,
     /// Closed while its copy answered, and answering still (`Conversation::side_closing`).
     pub answering: bool,
+    /// Answering still, and its Mac stops and steers it from here, as `SideConversation::controls`
+    /// says of one it told of: read before its Mac tells of it again, which a copy waiting on a
+    /// long command may not for a while.
+    pub controls: bool,
+}
+
+/// Whether a side conversation's copy, answering, is stopped and steered from here: the turn it's
+/// on carries an id, which only a Mac that knows those requests gives (`proto::SIDE_CONTROLS`).
+fn side_controls(answering: bool, turns: &[api::SideTurn]) -> bool {
+    answering && turns.iter().find(|t| !t.done).is_some_and(|t| t.id.is_some())
 }
 
 /// A session's conversation as far as it's been read: a page back from the newest, older pages
@@ -4674,8 +4684,9 @@ impl Conversation {
         Ok(side.into())
     }
 
-    /// Stops the turn its side conversation's copy is on: the open one, or `from`, one closed
-    /// while it answers. What was queued behind it comes back, the questions joined by blank
+    /// Stops the turn its side conversation's copy is on: the open one, or `from`, by id, the open
+    /// one or one closed while it answers. Named by id, it's the one shown that stops, though
+    /// another was opened on its Mac meanwhile. What was queued behind it comes back, the questions joined by blank
     /// lines, for the box (empty when nothing was), as the Mac's Stop puts them in its side box.
     /// A second stop while the copy is still stopping ends the copy. Only for a side conversation
     /// with `controls`.
@@ -4712,7 +4723,10 @@ impl Conversation {
     /// been answered.
     pub fn earlier_sides(&self) -> Result<Vec<SideKept>, CoreError> {
         let kept = self.client.side_past(&self.device, &self.key).map_err(|e| older_mac(e, &self.client, &self.device, "ask on the side from here"))?;
-        Ok(kept.into_iter().map(|k| SideKept { id: k.id, started_at: k.started_at, last_at: k.last_at, turns: k.turns.into_iter().map(SideTurn::from).collect(), answering: k.answering }).collect())
+        Ok(kept
+            .into_iter()
+            .map(|k| SideKept { controls: side_controls(k.answering, &k.turns), id: k.id, started_at: k.started_at, last_at: k.last_at, turns: k.turns.into_iter().map(SideTurn::from).collect(), answering: k.answering })
+            .collect())
     }
 
     /// Deletes one of its side conversations kept on its Mac, stopping it if it was closed and is
@@ -7311,6 +7325,10 @@ mod order_tests {
         // Nothing to stop or steer while it isn't answering.
         assert!(!side(vec![turn(Some("t1"), true)], false).controls);
         assert_eq!(side(vec![turn(Some("t1"), true)], false).turns[0].id.as_deref(), Some("t1"));
+        // One closed while it answers, read where the kept ones are before its Mac tells of it.
+        assert!(side_controls(true, &[turn(Some("t1"), true), turn(Some("t2"), false)]));
+        assert!(!side_controls(false, &[turn(Some("t1"), true)]));
+        assert!(!side_controls(true, &[turn(None, false)]));
     }
 
     #[test]
@@ -8479,7 +8497,7 @@ mod order_tests {
     #[test]
     fn a_side_conversations_message_without_its_id_goes_by_when_it_came() {
         let turn = |at: i64| SideTurn { id: None, question: "Why?".into(), answer: String::new(), tools: vec![], tool: None, done: true, error: None, at };
-        let kept = |id: &str, started_at: i64| SideKept { id: id.into(), started_at, last_at: started_at, turns: vec![turn(started_at)], answering: false };
+        let kept = |id: &str, started_at: i64| SideKept { id: id.into(), started_at, last_at: started_at, turns: vec![turn(started_at)], answering: false, controls: false };
         let open = |id: &str, at: i64| SideConversation { id: id.into(), turns: vec![turn(at)], running: true, ended: false, closed: false, controls: false };
         let earlier = vec![kept("a", 100), kept("b", 300)];
         assert_eq!(side_for_message(None, earlier.clone(), 250), Some("a".into()));
