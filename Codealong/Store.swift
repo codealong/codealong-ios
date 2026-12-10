@@ -279,6 +279,12 @@ final class Store {
         if snap.projects != projects { projects = snap.projects }
         if snap.prProjects != prProjects { prProjects = snap.prProjects }
         if snap.github != github { github = snap.github }
+        // What was begun of answers to asks closed since (answered on their Macs, or withdrawn) goes.
+        if !askDrafts.isEmpty {
+            let open = Set(core.openAsks().map { AskDraft.key(bot: $0.bot, ask: $0.ask) })
+            let gone = askDrafts.keys.filter { !open.contains($0) }
+            for key in gone { askDrafts[key] = nil }
+        }
         if let ended = endedFrom, !queue(after: EndView.key, project: "").contains(where: { $0.key == ended.key }) {
             endedFrom = nil
         }

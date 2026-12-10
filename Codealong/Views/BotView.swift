@@ -175,7 +175,7 @@ struct BotView: View {
             // Its open question, further back than what's read.
             // Its open asks further back than what's read, each its own, so a newer one starts afresh.
             ForEach(lines.asks, id: \.key) { ask in
-                AskCard(name: name, draftKey: "\(key) \(ask.key)", ask: ask, whyNot: whyNot) { picks in try await answer(ask, picks) }
+                AskCard(name: name, draftKey: AskDraft.key(bot: key, ask: ask.key), ask: ask, whyNot: whyNot) { picks in try await answer(ask, picks) }
             }
             if let working = lines.working {
                 WorkingLine(working: working, show: follow)
@@ -575,7 +575,7 @@ private struct BotLineView: View {
         case .quiet(let count, let what, let at, let turns):
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
         case .ask(let ask, let state, let answered, let dismissed):
-            AskCard(name: name, draftKey: "\(bot) \(ask.key)", ask: ask, state: state, answered: answered, dismissed: dismissed, whyNot: whyNot) { picks in try await answer(ask, picks) }
+            AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, state: state, answered: answered, dismissed: dismissed, whyNot: whyNot) { picks in try await answer(ask, picks) }
         case .tookOver(let text, let at):
             HStack(spacing: 8) {
                 VStack { Divider() }
@@ -671,6 +671,9 @@ private struct QuietLine: View {
 struct AskDraft: Equatable {
     var picks: [String: [String]] = [:]
     var own: [String: String] = [:]
+
+    /// Where one is kept (`Store.askDrafts`): by its bot's key and its ask's.
+    static func key(bot: String, ask: String) -> String { "\(bot) \(ask)" }
 }
 
 struct AskCard: View {
@@ -795,7 +798,8 @@ struct AskCard: View {
                             .disabled(busy || whyNot != nil || !complete)
                     }
                 }
-                .disabled(whyNot != nil)
+                // Not while its answer is on its way: what goes was taken as it set out.
+                .disabled(whyNot != nil || busy)
             }
         }
     }

@@ -918,19 +918,12 @@ struct SessionView: View {
             // Its bot's question to you still open, over its box, as the Mac shows it there
             // (BotAsk.tsx `BotAskOver`): answered here as on the bot's page.
             if let over = botAsk, let ask = over.asks.first, !movedOn {
-                AskCard(name: over.name, draftKey: "\(over.key) \(ask.key)", ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { picks in
+                AskCard(name: over.name, draftKey: AskDraft.key(bot: over.key, ask: ask.key), ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { picks in
                     try await answerBot(over, ask, picks)
                 }
                 .id(ask.key)
                 // Its other open asks are on its page, as the Mac stacks them under the first.
-                if over.asks.count > 1 {
-                    Button { follow(BotView.prefix + over.key) } label: {
-                        Label(over.asks.count == 2 ? "1 more ask from \(over.name)" : "\(over.asks.count - 1) more asks from \(over.name)", systemImage: "questionmark.bubble")
-                            .font(.footnote)
-                    }
-                    .buttonStyle(.borderless)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                MoreAsks(over: over) { follow(BotView.prefix + over.key) }
             }
             if let suggestions = row?.suggestions, !movedOn {
                 SuggestedRepliesView(suggestions: suggestions, blocked: canAct && !waitsElsewhere ? nil : whyNot ?? "It waits on you where it runs: answer that there first") { reply in
@@ -3833,6 +3826,24 @@ private struct ItemView: View {
     }
 }
 
+/// Under a bot's ask over its session's box, while it has more open: the way to its page, where
+/// they all are, as the Mac stacks them under the first.
+struct MoreAsks: View {
+    let over: BotAskOver
+    let open: () -> Void
+
+    var body: some View {
+        if over.asks.count > 1 {
+            Button(action: open) {
+                Label(over.asks.count == 2 ? "1 more ask from \(over.name)" : "\(over.asks.count - 1) more asks from \(over.name)", systemImage: "questionmark.bubble")
+                    .font(.footnote)
+            }
+            .buttonStyle(.borderless)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 /// A message that's neither yours nor the agent's (Codealong's own, or another session's) as a
 /// quiet card, as the Mac's conversation draws one (MessageCard.tsx). Its head is one line: its
 /// icon, what it is and who it's from (the core's `Card`, whose links open as the conversation's
@@ -4759,8 +4770,11 @@ struct SessionGlance: View {
             // Its bot's question over its box, as the page draws it, so nothing moves as it takes over.
             if let bot = row?.bot, bot.current, !movedOn, let over = store.sessionBotAsk(key, bot: bot.id) {
                 if let ask = over.asks.first {
-                    AskCard(name: over.name, draftKey: "\(over.key) \(ask.key)", ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { _ in "" }
-                        .allowsHitTesting(false)
+                    Group {
+                        AskCard(name: over.name, draftKey: AskDraft.key(bot: over.key, ask: ask.key), ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { _ in "" }
+                        MoreAsks(over: over) {}
+                    }
+                    .allowsHitTesting(false)
                 }
             }
             if let suggestions = row?.suggestions, !movedOn {

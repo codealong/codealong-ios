@@ -144,6 +144,18 @@ pub struct BotChoice {
     pub recommended: bool,
 }
 
+/// An ask still open, by its bot's key here and its own (`BotAskView::key`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BotAskRef {
+    pub bot: String,
+    pub ask: String,
+}
+
+/// Every bot's asks still open on the Macs, by their bots' keys and their own.
+pub(crate) fn open_ask_refs(feeds: &Feeds) -> Vec<BotAskRef> {
+    feeds.iter().flat_map(|(d, r)| r.bots.iter().flat_map(move |b| open_asks(b).into_iter().map(move |a| BotAskRef { bot: remote_key(&d.short, &b.id), ask: a.key }))).collect()
+}
+
 /// What answering an ask came to: where it went, in a sentence, and what you answered as its Mac
 /// wrote it in the conversation.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -930,6 +942,12 @@ impl Core {
         self.client.with_feeds(|feeds| ask_over(feeds, &page, &bot))
     }
 
+    /// Every bot's asks still open, by their bots' keys and their own: what you've begun to answer
+    /// of one that's closed since (answered on its Mac, or withdrawn) is let go.
+    pub fn open_asks(&self) -> Vec<BotAskRef> {
+        self.client.with_feeds(open_ask_refs)
+    }
+
     /// The bot a link in the conversation of `page` (a session's key here) names, among the bots of
     /// that session's Mac alone, as its Mac reads it, whether or not the list has `page` now.
     pub fn bot_linked(&self, url: String, page: String) -> Option<BotRow> {
@@ -1326,6 +1344,7 @@ mod tests {
         let both = [(device("m1", "Studio"), &two)];
         assert_eq!(ask_over(&both, "@m1:k", "b-3").unwrap().asks.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(), ["ask-1", "ask-2"]);
         assert_eq!(bot_rows(&both, &[])[0].stands, "Asks you 2 things");
+        assert_eq!(open_ask_refs(&both), [BotAskRef { bot: "@m1:b-3".into(), ask: "ask-1".into() }, BotAskRef { bot: "@m1:b-3".into(), ask: "ask-2".into() }]);
         assert_eq!(ask_over(&feeds, "@m1:claude:atlas:s", "b-2"), None);
         assert_eq!(ask_over(&feeds, "@m2:claude:atlas:s", "b-1"), None);
         assert_eq!(ask_over(&feeds, "not-a-key", "b-1"), None);
