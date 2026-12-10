@@ -1783,7 +1783,7 @@ impl Core {
             if let Some(s) = kept::load(&saved, &key, continues.as_deref(), &mac) {
                 thread = Thread { loaded: true, items: s.items, before: s.before, after: s.after, ..Thread::default() };
             }
-            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone(), put_back: self.put_back.clone() })
+            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone(), put_back: self.put_back.clone(), sides_read: Mutex::new(Vec::new()) })
         }))
     }
 
@@ -3897,9 +3897,10 @@ pub struct SideKept {
     /// says of one it told of: read before its Mac tells of it again, which a copy waiting on a
     /// long command may not for a while.
     pub controls: bool,
-    /// The change its Mac had last told of it closed answering when this was read
-    /// (`SideConversation::rev`), 0 where it had told of none: one told of since is later than
-    /// what was read, and one it told of before isn't (`side_past_shown`).
+    /// The change its Mac had last told of it closed answering as the read of it set out
+    /// (`SideConversation::rev`, `told_before`), 0 where it had told of none: one told of since,
+    /// while the read was on its way too, is later than what was read, and one it told of before
+    /// isn't (`side_past_shown`).
     pub told: u64,
 }
 
@@ -3907,6 +3908,12 @@ pub struct SideKept {
 /// on carries an id, which only a Mac that knows those requests gives (`proto::SIDE_CONTROLS`).
 fn side_controls(answering: bool, turns: &[api::SideTurn]) -> bool {
     answering && turns.iter().find(|t| !t.done).is_some_and(|t| t.id.is_some())
+}
+
+/// What its Mac had told of each side conversation (by id, the change it last told of) as a read
+/// of the kept ones set out (`SideKept::told`), the ones it had told nothing of left out.
+fn told_before(revs: impl Iterator<Item = (String, u64)>) -> std::collections::HashMap<String, u64> {
+    revs.filter(|(_, rev)| *rev > 0).collect()
 }
 
 /// What one of a session's side conversations from before shows as it's read (`side_past_shown`).
@@ -3960,6 +3967,9 @@ pub struct Conversation {
     archive: Arc<Mutex<archive::Archive>>,
     nudge: archive::Nudge,
     put_back: returned::Shared,
+    /// The side conversations the last read of its kept ones listed, by id (`earlier_sides`):
+    /// what its Mac had told of each is noted before the next read asks.
+    sides_read: Mutex<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -4758,14 +4768,22 @@ impl Conversation {
     /// Its side conversations kept on its Mac, the latest first: the open one too, as far as it's
     /// been answered.
     pub fn earlier_sides(&self) -> Result<Vec<SideKept>, CoreError> {
+        // What its Mac had told of each before the read asks (`SideKept::told`): the ones the last
+        // read listed, and the open one, which may close meanwhile. What it tells of while the
+        // read is on its way counts as later than the read, as the next it tells of would be.
+        let mut ids = self.sides_read.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        ids.extend(self.client.side(&self.device, &self.key).map(|s| s.id));
+        let told = told_before(ids.into_iter().map(|id| {
+            let rev = self.client.side_closing(&self.device, &id).map_or(0, |c| c.rev);
+            (id, rev)
+        }));
         let kept = self.client.side_past(&self.device, &self.key).map_err(|e| older_mac(e, &self.client, &self.device, "ask on the side from here"))?;
+        *self.sides_read.lock().unwrap_or_else(|e| e.into_inner()) = kept.iter().map(|k| k.id.clone()).collect();
         Ok(kept
             .into_iter()
             .map(|k| SideKept {
                 controls: side_controls(k.answering, &k.turns),
-                // What its Mac had told of it by now, after the read: anything told of later is
-                // later than what was read.
-                told: self.client.side_closing(&self.device, &k.id).map_or(0, |c| c.rev),
+                told: told.get(&k.id).copied().unwrap_or(0),
                 id: k.id,
                 started_at: k.started_at,
                 last_at: k.last_at,
@@ -7399,6 +7417,14 @@ mod order_tests {
         // the stop, which isn't answering.
         let shown = side_past_shown(kept(vec![turn("t1", false), turn("t2", false)], true, 0), Some(said(vec![turn("t1", true)], false, 7)));
         assert_eq!((ids(&shown), shown.running, shown.controls), (vec!["t1".to_string()], false, false));
+        // Read as its Mac took the next question up, which it told of while the read was on its
+        // way (change 6, after the 5 noted as the read set out): the told, so the question
+        // taken up isn't offered as queued while the read lags behind it.
+        let told = told_before([("7-1".to_string(), 5), ("8-1".to_string(), 0)].into_iter());
+        assert_eq!(told.len(), 1);
+        let read = kept(vec![turn("t1", true), turn("t2", false), turn("t3", false)], true, told["7-1"]);
+        let shown = side_past_shown(read, Some(said(vec![turn("t1", true), turn("t2", false)], true, 6)));
+        assert_eq!(ids(&shown), vec!["t1".to_string(), "t2".into()]);
         // Told of since the read with as many turns: the told, with the answer as it comes.
         let mut answering = turn("t1", false);
         answering.answer = "Because".into();
