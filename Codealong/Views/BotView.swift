@@ -27,6 +27,9 @@ struct BotView: View {
     @State private var sending = false
     /// Its menu's Start afresh or Pause waits on its Mac's answer.
     @State private var acting = false
+    /// An answer to one of its questions waits on its Mac's: one thing at a time goes, so what's
+    /// said over the box is about the last.
+    @State private var answering = false
     /// Where what you wrote went, or why it didn't, until you write again.
     @State private var said: String?
     @State private var saidFailed = false
@@ -120,7 +123,7 @@ struct BotView: View {
                 }
             } else if act == "earlier" {
                 await readEarlier()
-            } else if act == "fresh" {
+            } else if act == "fresh", bot?.fresh != nil {
                 await self.act { try $0.fresh() }
             } else if act == "pause" || act == "resume" {
                 let paused = act == "pause"
@@ -174,15 +177,18 @@ struct BotView: View {
             // Its Mac's own two (bots.ts `botActions`): a new session from its notes, or with none one
             // that starts; and its schedules skipped or waking it again.
             Section {
-                Button(bot.session != nil ? "Start afresh" : "Wake now", systemImage: bot.session != nil ? "arrow.clockwise" : "sunrise") {
-                    Task { await act { try $0.fresh() } }
+                // None while a session starting for it hasn't shown.
+                if let fresh = bot.fresh {
+                    Button(fresh, systemImage: bot.session != nil ? "arrow.clockwise" : "sunrise") {
+                        Task { await act { try $0.fresh() } }
+                    }
                 }
                 Button(bot.paused ? "Resume its schedules" : "Pause its schedules", systemImage: bot.paused ? "play" : "pause") {
                     let paused = !bot.paused
                     Task { await act { try $0.pause(paused: paused) } }
                 }
             }
-            .disabled(whyNot != nil || acting)
+            .disabled(whyNot != nil || busy)
             if !bot.past.isEmpty {
                 Menu("Earlier sessions", systemImage: "clock.arrow.circlepath") {
                     ForEach(bot.past, id: \.key) { past in
@@ -205,7 +211,7 @@ struct BotView: View {
 
     /// Does what its menu asks of its Mac, saying what it did, or why it didn't, over the box.
     private func act(_ ask: @escaping @Sendable (BotTalk) throws -> String) async {
-        guard let talk, !acting else { return }
+        guard let talk, !busy else { return }
         acting = true
         defer { acting = false }
         do {
@@ -268,8 +274,11 @@ struct BotView: View {
     }
 
     private var canSend: Bool {
-        whyNot == nil && !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        whyNot == nil && !busy && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    /// Something asked of its Mac waits on its answer: a send, an answer or its menu's.
+    private var busy: Bool { sending || acting || answering }
 
     /// A link tapped in the conversation: a session's or a bot's goes by its Mac (a post names
     /// them as that Mac does), a PR this phone lists opens its page, and the web's open as they
@@ -357,11 +366,19 @@ struct BotView: View {
     /// Answers its question asked at `at`: throws why it didn't go, for the question to say.
     private func answer(_ at: Int64, _ words: String) async throws {
         guard let talk else { return }
+        guard !sending && !acting && !answering else { throw Busy() }
+        answering = true
+        defer { answering = false }
         let done = try await Task.detached { try talk.answer(at: at, text: words) }.value
         said = done
         saidFailed = false
         lines = talk.lines()
     }
+}
+
+/// What an answer says while something else asked of its Mac waits on its answer.
+private struct Busy: LocalizedError {
+    var errorDescription: String? { "Wait a moment: what was asked of its Mac before hasn't been answered yet." }
 }
 
 /// A bot's face, its name and where it stands, its status line, and what's in its way.

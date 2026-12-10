@@ -61,6 +61,10 @@ pub struct BotRow {
     pub kept: Option<String>,
     /// Its session's number among its sessions, the first being 1; 0 before its first.
     pub n: u32,
+    /// What its menu's fresh start says (bots.ts `botActions`): "Start afresh" with a session,
+    /// "Wake now" without; none while a session starting for it hasn't shown, which another
+    /// would only follow.
+    pub fresh: Option<String>,
     /// When its session took over.
     pub since: Option<i64>,
     /// How many schedules wake it.
@@ -127,6 +131,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
             let own = b.session.as_deref().unwrap_or_default();
             let helpers = replica.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| !own.is_empty() && s.key == own).and_then(|s| s.waiting_helpers.as_ref()).is_some_and(|w| w.waiting > 0);
             let standing = standing(b, row, helpers);
+            let fresh = (!b.starting).then(|| if session.is_some() { "Start afresh" } else { "Wake now" }.to_string());
             BotRow {
                 key: remote_key(&d.short, &b.id),
                 device: d.key.clone(),
@@ -148,6 +153,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 kept: here(&b.kept),
                 session,
                 n: b.n,
+                fresh,
                 since: b.since,
                 schedules: b.schedules,
                 past: b.past.iter().filter(|p| !p.key.is_empty()).map(|p| BotPastSession { key: remote_key(&d.short, &p.key), n: p.n, from: p.from, to: p.to, ended: ended_words(p.ended).into() }).collect(),
@@ -916,6 +922,11 @@ mod tests {
         let northwind = &bots[2];
         assert_eq!(northwind.past, [BotPastSession { key: "@m1:claude:atlas:s0".into(), n: 1, from: 10, to: 40, ended: "gone on long enough".into() }]);
         assert_eq!((northwind.since, northwind.schedules, northwind.stands.as_str()), (Some(40), 2, "No session · wakes when its schedules say"));
+        // Its fresh start: Wake now with no session, Start afresh with one, none while one starts.
+        assert_eq!(northwind.fresh.as_deref(), Some("Wake now"));
+        assert_eq!(bots[4].fresh.as_deref(), Some("Start afresh"));
+        let starting = Replica { bots: vec![BotCard { starting: true, ..card("b-5", "Atlas") }], ..Replica::default() };
+        assert_eq!(bot_rows(&[(device("m1", "Studio"), &starting)], &[])[0].fresh, None);
         let watch = &bots[4];
         assert_eq!((watch.key.as_str(), watch.session.as_deref(), watch.standing, watch.stands.as_str()), ("@m1:b-1", Some("@m1:claude:atlas:s1"), Status::Working, "Working · session 2"));
         assert_eq!((watch.status.as_deref(), watch.status_at, watch.project.as_str()), (Some("2 PRs wait on you"), Some(5), "Northwind"));
