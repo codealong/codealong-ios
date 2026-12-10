@@ -2961,6 +2961,11 @@ pub struct Item {
     /// The card a message that's neither yours nor the agent's shows as (`Card`): Codealong's own
     /// and another session's. One the session took back (`withdrawn`) shows whole, saying so.
     pub card: Option<Card>,
+    /// Under a command you ran (`input` on a prompt of yours), what came of it as its Mac says,
+    /// where it says anything: "Exited with status 1 · Last 2 lines · …", "Printed nothing"
+    /// (ThreadRows.tsx `RanCommand`, the result's text). A Mac of 0.47 or later says it of a
+    /// command run in its terminal too, which it shows as one you ran (transcript.rs `ran_items`).
+    pub ran_note: Option<String>,
 }
 
 /// A message that's neither yours nor the agent's, as the Mac's conversation draws it
@@ -3794,17 +3799,27 @@ pub struct SideConversation {
     pub ended: bool,
     /// Closed while its copy answered: it answers what it was asked, and is only read after.
     pub closed: bool,
+    /// Its copy answers, and its Mac stops it (`Conversation::stop_side`) and takes a question
+    /// into the turn it's on (`ask_side`'s `now`) from here, as the Mac's side strip does since
+    /// 0.47 (c5b4839e): the turn it's on carries an id, which only a Mac that knows those
+    /// requests gives (`proto::SIDE_CONTROLS`). A Mac before then queues what's asked, and
+    /// neither stops nor steers it from another device.
+    pub controls: bool,
 }
 
 impl From<api::Side> for SideConversation {
     fn from(s: api::Side) -> SideConversation {
-        SideConversation { id: s.id, turns: s.turns.into_iter().map(SideTurn::from).collect(), running: s.running, ended: s.ended, closed: s.closed }
+        let controls = s.running && s.turns.iter().find(|t| !t.done).is_some_and(|t| t.id.is_some());
+        SideConversation { id: s.id, turns: s.turns.into_iter().map(SideTurn::from).collect(), running: s.running, ended: s.ended, closed: s.closed, controls }
     }
 }
 
 /// One question on the side, and its answer.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct SideTurn {
+    /// Its id on its Mac, which acts on it while it's queued by it (`Conversation::steer_side`,
+    /// `unqueue_side`); none from a Mac before 0.47, which gives none.
+    pub id: Option<String>,
     pub question: String,
     /// The answer so far, in Markdown.
     pub answer: String,
@@ -3821,7 +3836,7 @@ pub struct SideTurn {
 
 impl From<api::SideTurn> for SideTurn {
     fn from(t: api::SideTurn) -> SideTurn {
-        SideTurn { question: t.question, answer: t.answer, tools: t.tools, tool: t.tool, done: t.done, error: t.error, at: t.at }
+        SideTurn { id: t.id, question: t.question, answer: t.answer, tools: t.tools, tool: t.tool, done: t.done, error: t.error, at: t.at }
     }
 }
 
@@ -3840,6 +3855,10 @@ pub struct SideTurnLine {
     /// When it was asked, for the clock beside a turn at work: none for one kept from before its
     /// Mac noted the time.
     pub since: Option<i64>,
+    /// A queued one's id, where its Mac sends it now, or takes it out to edit or drop, from here
+    /// (SideStrip.tsx `QueuedRow`: Send now, Edit, Remove): none from a Mac before 0.47, which
+    /// gives queued questions no id.
+    pub queued: Option<String>,
 }
 
 /// What the line under `turn` says while its side conversation's copy answers. `current` is the
@@ -3853,11 +3872,11 @@ pub fn side_turn_line(turn: SideTurn, current: bool) -> Option<SideTurnLine> {
         return None;
     }
     if !current {
-        return Some(SideTurnLine { waits: true, words: Some("Queued".into()), since: None });
+        return Some(SideTurnLine { waits: true, words: Some("Queued".into()), since: None, queued: turn.id });
     }
     let begun = !turn.answer.is_empty() || turn.tool.is_some() || !turn.tools.is_empty();
     let words = (!begun).then(|| "Reading the conversation".to_string());
-    Some(SideTurnLine { waits: false, words, since: (turn.at > 0).then_some(turn.at) })
+    Some(SideTurnLine { waits: false, words, since: (turn.at > 0).then_some(turn.at), queued: None })
 }
 
 /// A side conversation as its Mac keeps it, to read once it's closed: the latest first in the list
@@ -4002,6 +4021,7 @@ impl Thread {
                     caption: i.sent.as_ref().and_then(|s| s.caption.clone()),
                     editable,
                     card: Card::of(i, last_at, named),
+                    ran_note: result.filter(|_| kind == ItemKind::You && i.input.is_some()).map(|r| r.text.trim()).filter(|t| !t.is_empty()).map(String::from),
                 })
             })
             .collect()
@@ -4155,7 +4175,9 @@ fn prompt_in(page: &api::Page, opens: bool) -> Option<Item> {
         kind: ItemKind::You,
         text: i.text.clone(),
         from: None,
-        input: None,
+        // A command you ran is pinned as it was typed, led by its `!`, not as the report its Mac
+        // keeps in its text (SessionThread.tsx `pinText`).
+        input: i.input.clone(),
         output: None,
         failed: false,
         done: true,
@@ -4167,6 +4189,7 @@ fn prompt_in(page: &api::Page, opens: bool) -> Option<Item> {
         caption: None,
         editable: false,
         card: None,
+        ran_note: None,
     })
 }
 
@@ -4241,6 +4264,7 @@ fn fold_quiet_runs(items: Vec<Item>, from_start: bool) -> Vec<Item> {
                     caption: None,
                     editable: false,
                     card: None,
+                    ran_note: None,
                 });
             }
         }
@@ -4631,13 +4655,51 @@ impl Conversation {
     /// Asks it `text` on the side: a throwaway copy of its conversation answers on its Mac, which
     /// may do what the session may without asking, so it needs remote control there. It goes in
     /// the open side conversation, or a new one, or with `from`, in that one from before, which is
-    /// the open one then. The answer comes as it's written (`side`).
-    pub fn ask_side(&self, text: String, from: Option<String>) -> Result<SideConversation, CoreError> {
-        let side = self.client.side_ask(&self.device, &self.key, &text, from.as_deref()).map_err(|e| match side_refused(&e, &mac_name(&self.client, &self.device)) {
+    /// the open one then. The answer comes as it's written (`side`). With `now`, while its copy
+    /// answers, it goes into the turn the copy is on rather than after it (the Mac's ⌃⏎ in its side
+    /// box), which only a side conversation with `controls` takes: a Mac before 0.47 would queue it.
+    pub fn ask_side(&self, text: String, from: Option<String>, now: bool) -> Result<SideConversation, CoreError> {
+        let refused = |e: String| match side_refused(&e, &mac_name(&self.client, &self.device)) {
             Some(why) => why,
             None => older_mac(e, &self.client, &self.device, "ask on the side from here"),
-        })?;
+        };
+        if !now {
+            return Ok(self.client.side_ask(&self.device, &self.key, &text, from.as_deref()).map_err(refused)?.into());
+        }
+        // The client asks only to queue. What this changes comes back as its Mac tells of it
+        // (`side`), as it tells of every change to a side conversation this phone asked about.
+        let params = serde_json::to_value(params::Side { key: self.key.clone(), text, from, seen: false, now: true }).map_err(|e| CoreError::Failed(e.to_string()))?;
+        let said = self.client.ask(&self.device, api::SIDE_ASK, params, ACT_WAIT).map_err(refused)?;
+        let side: api::Side = serde_json::from_value(said).map_err(|e| CoreError::Failed(e.to_string()))?;
         Ok(side.into())
+    }
+
+    /// Stops the turn its side conversation's copy is on: the open one, or `from`, one closed
+    /// while it answers. What was queued behind it comes back, the questions joined by blank
+    /// lines, for the box (empty when nothing was), as the Mac's Stop puts them in its side box.
+    /// A second stop while the copy is still stopping ends the copy. Only for a side conversation
+    /// with `controls`.
+    pub fn stop_side(&self, from: Option<String>) -> Result<String, CoreError> {
+        let params = serde_json::to_value(params::SideStop { key: self.key.clone(), from }).map_err(|e| CoreError::Failed(e.to_string()))?;
+        let said = self.client.ask(&self.device, api::SIDE_STOP, params, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "stop a side conversation from here"))?;
+        let returned: Vec<String> = serde_json::from_value(said).map_err(|e| CoreError::Failed(e.to_string()))?;
+        Ok(returned.join("\n\n"))
+    }
+
+    /// Takes a queued question (`id`, its line's `queued`) out of its side conversation, so it's
+    /// never asked: its words come back, for Edit to put in the box.
+    pub fn unqueue_side(&self, id: String) -> Result<String, CoreError> {
+        let params = serde_json::to_value(params::SideTurnAct { key: self.key.clone(), id }).map_err(|e| CoreError::Failed(e.to_string()))?;
+        let said = self.client.ask(&self.device, api::SIDE_UNQUEUE, params, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "take a question out of a side conversation's queue from here"))?;
+        Ok(serde_json::from_value(said).map_err(|e| CoreError::Failed(e.to_string()))?)
+    }
+
+    /// Sends a queued question (`id`) into the turn its side conversation's copy is on, rather than
+    /// after it.
+    pub fn steer_side(&self, id: String) -> Result<(), CoreError> {
+        let params = serde_json::to_value(params::SideTurnAct { key: self.key.clone(), id }).map_err(|e| CoreError::Failed(e.to_string()))?;
+        self.client.ask(&self.device, api::SIDE_STEER, params, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "send a queued side question now from here"))?;
+        Ok(())
     }
 
     /// Closes its open side conversation: a copy that's answering answers what it was asked
@@ -5635,7 +5697,7 @@ mod tests {
 
     #[test]
     fn an_orchestrators_runs_that_found_nothing_fold_into_a_line() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None };
         let first = "Look over the sessions.\n\nThis comes from the schedule \u{201c}Orchestrator\u{201d}: its 8:00 run.";
         let items = vec![
             // The run that started it, from the start of the conversation: nothing found.
@@ -5720,7 +5782,7 @@ mod tests {
 
     #[test]
     fn a_message_sent_shows_once_the_record_has_a_prompt_after_it() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None };
         let items = vec![said(ItemKind::You, 1_000, "old"), said(ItemKind::Agent, 9_000, "reply"), said(ItemKind::You, 10_000, "first"), said(ItemKind::Note, 12_000, "From another session: second")];
         // A message from Codealong comes as another session's: whole from Macs since 2026-10-14,
         // as a note of its first line from those before.
@@ -5744,7 +5806,7 @@ mod tests {
     /// `inRecord`). Which it is goes by the text as its Mac's build records it, however it went.
     #[test]
     fn codealongs_own_message_sent_now_is_found_as_codealongs() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None };
         let news = "On your PR #7: ken approved it.";
         let ours = |id: &str, at: i64, first: &str| SentAt { id: id.into(), at, text: format!("{first}\n{news}") };
         let items = vec![said(ItemKind::Agent, 5_000, "reply"), said(ItemKind::Codealong, 10_500, news)];
@@ -5790,10 +5852,30 @@ mod tests {
         let mut ran = item("you", 10, Some("b1"), None);
         ran.input = Some("ls".into());
         let mut t = Thread::default();
-        t.take(api::Page { items: vec![ran, item("result", 20, Some("b1"), Some("a.txt"))], before: None, after: 30 }, false);
+        // As Claude Code's `!` records it: what it printed, and no words of its own.
+        let printed = api::Item { text: String::new(), ..item("result", 20, Some("b1"), Some("a.txt")) };
+        t.take(api::Page { items: vec![ran, printed], before: None, after: 30 }, false);
         let shown = t.shown(&|_| None);
         assert_eq!(shown.len(), 1);
         assert_eq!((shown[0].input.as_deref(), shown[0].output.as_deref()), (Some("ls"), Some("a.txt")));
+        // Its Mac's word on what came of it goes under it, where it says any (0.47's terminal runs).
+        assert_eq!(shown[0].ran_note, None);
+        let mut ran = item("you", 10, Some("ran:10"), None);
+        ran.input = Some("npm test".into());
+        ran.text = "[Codealong · user ran in terminal · exit 1 · last 2 lines]\n\n```\nnpm test\n```".into();
+        let mut result = item("result", 10, Some("ran:10"), Some("FAIL auth.test.ts"));
+        result.text = "Exited with status 1 · Last 2 lines".into();
+        result.failed = true;
+        let mut quiet = item("you", 30, Some("ran:30"), None);
+        quiet.input = Some("git status".into());
+        let mut nothing = item("result", 30, Some("ran:30"), None);
+        nothing.text = "Printed nothing".into();
+        let mut t = Thread::default();
+        t.take(api::Page { items: vec![ran, result, quiet, nothing], before: None, after: 40 }, false);
+        let shown = t.shown(&|_| None);
+        assert_eq!(shown.len(), 2);
+        assert_eq!((shown[0].output.as_deref(), shown[0].failed, shown[0].ran_note.as_deref()), (Some("FAIL auth.test.ts"), true, Some("Exited with status 1 · Last 2 lines")));
+        assert_eq!((shown[1].output.as_deref(), shown[1].ran_note.as_deref()), (None, Some("Printed nothing")));
     }
 
     #[test]
@@ -7217,8 +7299,24 @@ mod order_tests {
     }
 
     #[test]
+    fn a_side_conversation_is_stopped_and_steered_from_here_only_where_its_mac_gives_turns_ids() {
+        let turn = |id: Option<&str>, done: bool| api::SideTurn { id: id.map(String::from), question: "q".into(), done, ..Default::default() };
+        let side = |turns: Vec<api::SideTurn>, running: bool| SideConversation::from(api::Side { id: "7-1".into(), key: "k".into(), turns, running, ..Default::default() });
+        // A Mac of 0.47 or later gives the turn its copy is on an id.
+        assert!(side(vec![turn(Some("t1"), true), turn(Some("t2"), false)], true).controls);
+        // One before gives none: it neither stops nor steers it from another device.
+        assert!(!side(vec![turn(None, true), turn(None, false)], true).controls);
+        // Kept turns from before it was updated don't count against it.
+        assert!(side(vec![turn(None, true), turn(Some("t2"), false)], true).controls);
+        // Nothing to stop or steer while it isn't answering.
+        assert!(!side(vec![turn(Some("t1"), true)], false).controls);
+        assert_eq!(side(vec![turn(Some("t1"), true)], false).turns[0].id.as_deref(), Some("t1"));
+    }
+
+    #[test]
     fn a_side_turn_at_work_says_so_with_its_clock_until_its_answered() {
         let turn = |answer: &str, tools: &[&str], tool: Option<&str>, done: bool, at: i64| SideTurn {
+            id: None,
             question: "why?".into(),
             answer: answer.into(),
             tools: tools.iter().map(|t| t.to_string()).collect(),
@@ -7227,7 +7325,7 @@ mod order_tests {
             error: None,
             at,
         };
-        let working = |words: Option<&str>, since: Option<i64>| Some(SideTurnLine { waits: false, words: words.map(String::from), since });
+        let working = |words: Option<&str>, since: Option<i64>| Some(SideTurnLine { waits: false, words: words.map(String::from), since, queued: None });
         // Before the copy has done or said anything.
         assert_eq!(side_turn_line(turn("", &[], None, false, 5), true), working(Some("Reading the conversation"), Some(5)));
         // Once it has, a tool it runs, thought after one, the answer as it comes: the mark and the
@@ -7239,7 +7337,11 @@ mod order_tests {
         // A turn kept from before its Mac noted when it was asked has no clock.
         assert_eq!(side_turn_line(turn("", &[], None, false, 0), true), working(Some("Reading the conversation"), None));
         // One asked after the turn the copy is on is queued behind it.
-        assert_eq!(side_turn_line(turn("", &[], None, false, 9), false), Some(SideTurnLine { waits: true, words: Some("Queued".into()), since: None }));
+        assert_eq!(side_turn_line(turn("", &[], None, false, 9), false), Some(SideTurnLine { waits: true, words: Some("Queued".into()), since: None, queued: None }));
+        // From a Mac of 0.47 or later a queued one carries its id, for Send now, Edit and Remove.
+        let with_id = SideTurn { id: Some("t-2".into()), ..turn("", &[], None, false, 9) };
+        assert_eq!(side_turn_line(with_id.clone(), false).and_then(|l| l.queued), Some("t-2".into()));
+        assert_eq!(side_turn_line(with_id, true).and_then(|l| l.queued), None);
         // Answered, or ended without one: nothing.
         assert_eq!(side_turn_line(turn("Because.", &[], None, true, 5), true), None);
         assert_eq!(side_turn_line(turn("", &[], None, true, 5), false), None);
@@ -8376,9 +8478,9 @@ mod order_tests {
 
     #[test]
     fn a_side_conversations_message_without_its_id_goes_by_when_it_came() {
-        let turn = |at: i64| SideTurn { question: "Why?".into(), answer: String::new(), tools: vec![], tool: None, done: true, error: None, at };
+        let turn = |at: i64| SideTurn { id: None, question: "Why?".into(), answer: String::new(), tools: vec![], tool: None, done: true, error: None, at };
         let kept = |id: &str, started_at: i64| SideKept { id: id.into(), started_at, last_at: started_at, turns: vec![turn(started_at)], answering: false };
-        let open = |id: &str, at: i64| SideConversation { id: id.into(), turns: vec![turn(at)], running: true, ended: false, closed: false };
+        let open = |id: &str, at: i64| SideConversation { id: id.into(), turns: vec![turn(at)], running: true, ended: false, closed: false, controls: false };
         let earlier = vec![kept("a", 100), kept("b", 300)];
         assert_eq!(side_for_message(None, earlier.clone(), 250), Some("a".into()));
         assert_eq!(side_for_message(None, earlier.clone(), 300), Some("b".into()));

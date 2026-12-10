@@ -564,7 +564,9 @@ struct SessionView: View {
                         .frame(height: 0)
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { viewTop = $0 }
                     if let prompt = pinnedPrompt {
-                        PinnedPrompt(text: prompt.text) {
+                        // A command you ran is pinned as it was typed, not as the report its Mac
+                        // keeps of it (SessionThread.tsx `pinText`).
+                        PinnedPrompt(text: prompt.input.map { "! \($0)" } ?? prompt.text) {
                             Task { await bringUp(prompt.id, proxy: proxy) }
                         }
                         .padding(.horizontal)
@@ -1195,8 +1197,9 @@ struct SessionView: View {
             aside = SideAsk(question: question)
         }
         bringUpAnswer()
-        // Pressed for a test (`PRESS=… scripts/run.sh`), once it's up.
-        if let press = store.pressWhenOpen {
+        // Pressed for a test (`PRESS=… scripts/run.sh`), once it's up; the side conversations'
+        // sheet takes its own (`side:`).
+        if let press = store.pressWhenOpen, !press.hasPrefix("side:") {
             store.pressWhenOpen = nil
             await pressed(press)
         }
@@ -2003,7 +2006,8 @@ struct SessionView: View {
     /// presses Send (a command led by `!` runs on its Mac), and `label:<name>` puts
     /// that label on, or takes it off where it wears it, as Labels › and New label… do. `box`
     /// opens the reply box, as a tap on it does, and `mode:<id>` picks that mode in the menu beside
-    /// Send, where it offers one; `autosnooze` presses Auto snooze, first in its Snooze menu.
+    /// Send, where it offers one; `autosnooze` presses Auto snooze, first in its Snooze menu, and
+    /// `pin` Pin or Unpin.
     private func pressed(_ what: String) async {
         let held = heldShown.first
         if what.hasPrefix("mode:") {
@@ -2047,6 +2051,8 @@ struct SessionView: View {
         case "autosnooze":
             if online, let auto = store.autoSnooze(key) { await snooze(until: Date(ms: auto.until), wake: auto.wake) }
         case "box": if canAct { typing = true }
+        // Pin or Unpin in its menu.
+        case "pin": if online { await pin() }
         // Try again beside the note of an API error that ended its last turn.
         case "tryagain":
             if let error = row?.apiError, error.button != nil, canAct, pending == nil, (store.outgoing[key] ?? []).isEmpty { await send(text: error.message) }
@@ -3722,6 +3728,14 @@ private struct ItemView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Block(text: "! \(item.input ?? "")")
                 if let output = item.output, !output.isEmpty { Block(text: output, failed: item.failed) }
+                // What came of it, as its Mac says: how it exited, that it printed nothing, or
+                // that only its last lines are here (ThreadRows.tsx `RanCommand`).
+                if let note = item.ranNote {
+                    Text(verbatim: note)
+                        .font(.caption)
+                        .foregroundStyle(item.failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                        .textSelection(.enabled)
+                }
             }
             .padding(.leading, 40)
         case .you:
@@ -4839,7 +4853,8 @@ struct SendMark: View {
 }
 
 /// Stop's face, in send's place while a turn runs: a square on the text's color, as Codex's is.
-private struct StopMark: View {
+/// A side conversation's box has it too.
+struct StopMark: View {
     let stopping: Bool
     let size: CGFloat
     /// Black, or white in dark mode, as a color of its own: the glass draws the text's own color
@@ -4862,7 +4877,7 @@ private struct StopMark: View {
 }
 
 /// Send now's face: into the turn it's taking, at once.
-private struct SendNowMark: View {
+struct SendNowMark: View {
     let size: CGFloat
 
     var body: some View {

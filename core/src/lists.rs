@@ -137,9 +137,29 @@ fn your_move(p: &PrRow) -> Option<PrGroup> {
     (p.failing > 0 || changes || matches!(p.merge.as_str(), "conflicts" | "behind")).then_some(PrGroup::Work)
 }
 
-/// Your review is asked for and put off until a time still to come.
+/// Your review is asked for, or it's yours to merge, and that's put off until a time still to come
+/// (PrsView.tsx `reviewSnoozed`, which took a PR of yours in since 45c38d09).
 fn review_snoozed(p: &PrRow) -> bool {
-    p.review_requested && p.snoozed_until.is_some() && p.open
+    (p.review_requested || p.mine) && p.snoozed_until.is_some() && p.open
+}
+
+/// The pinned sessions among `rows` the Pinned section lists only once you ask for them (Show N
+/// snoozed beside its heading, which still counts them), as the Mac's Pinned has them since 0.47
+/// (b25e8ff2, 2ab6a9e2, boardLists.ts `asleepPins`): the ones snoozed and not working
+/// (`snoozed_until`), which took the room of the pins at work. A search lists them anyway. The Mac
+/// keeps one in sight while a helper listed under it waits on you; the phone lists no helpers under
+/// their session, and lists one that waits on you among what does.
+#[uniffi::export]
+pub fn asleep_pins(rows: Vec<SessionRow>) -> Vec<String> {
+    rows.into_iter().filter(|r| r.pinned.is_some() && r.snoozed_until.is_some()).map(|r| r.key).collect()
+}
+
+/// The pinned PRs among `rows` the PRs page's Pinned lists only once you ask for them, as
+/// `asleep_pins` has it for sessions (boardLists.ts `asleepPrPins`): the ones whose review or merge
+/// you snoozed, which its Snoozed section has when they aren't pinned.
+#[uniffi::export]
+pub fn asleep_pr_pins(rows: Vec<PrRow>) -> Vec<String> {
+    rows.into_iter().filter(|p| p.pinned && review_snoozed(p)).map(|p| p.key).collect()
 }
 
 /// It's listed under `tab`.
@@ -467,6 +487,29 @@ mod tests {
 
     fn groups(sections: &[PrSection]) -> Vec<(PrGroup, Vec<u64>)> {
         sections.iter().map(|s| (s.group, s.rows.iter().map(|p| p.number).collect())).collect()
+    }
+
+    #[test]
+    fn a_snoozed_pin_is_out_of_sight_in_pinned_until_asked_for() {
+        let pin = |key: &str, status: Status, snoozed: bool| SessionRow { pinned: Some(0), snoozed_until: snoozed.then_some(NOW + HOUR), ..session(key, status, NOW) };
+        // `snoozed_until` is only set while it isn't working: one snoozed till its turn ends stays.
+        let rows = vec![pin("awake", Status::Idle, false), pin("asleep", Status::Idle, true), pin("working", Status::Working, false), SessionRow { snoozed_until: Some(NOW + HOUR), ..session("unpinned", Status::Idle, NOW) }];
+        assert_eq!(asleep_pins(rows), vec!["asleep".to_string()]);
+        // A pinned PR whose review, or merge of yours, is snoozed; not one merged since.
+        let mut review = pr(1, "open", NOW);
+        (review.pinned, review.review_requested, review.snoozed_until) = (true, true, Some(NOW + HOUR));
+        let mut merge = pr(2, "approved", NOW);
+        (merge.pinned, merge.mine, merge.snoozed_until) = (true, true, Some(NOW + HOUR));
+        let mut merged = pr(3, "merged", NOW);
+        (merged.pinned, merged.mine, merged.snoozed_until) = (true, true, Some(NOW + HOUR));
+        let mut awake = pr(4, "open", NOW);
+        awake.pinned = true;
+        let keys = asleep_pr_pins(vec![review, merge, merged, awake]);
+        assert_eq!(keys, vec!["O/app#1".to_string(), "O/app#2".into()]);
+        // Unpinned, a PR of yours whose merge you snoozed is under Snoozed, as the Mac lists it.
+        let mut mine = pr(5, "approved", NOW);
+        (mine.mine, mine.snoozed_until) = (true, Some(NOW + HOUR));
+        assert_eq!(groups(&pr_sections(&[mine], "", PrTab::Mine, NOW)), vec![(PrGroup::Snoozed, vec![5])]);
     }
 
     #[test]

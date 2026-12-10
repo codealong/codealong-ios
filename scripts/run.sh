@@ -26,7 +26,10 @@
 # "Worked for …" line, as a tap on it does; PRESS=autosnooze presses Auto snooze, first in its Snooze
 # menu; PRESS=useheld presses Use as answer, and PRESS=discardheld Discard, on the first message
 # Codealong holds for it while it waits on you; PRESS=allow and PRESS=deny press Allow (Deliver,
-# Resume & send, Move) or Deny on the card of what it waits on. NEW_WORKTREE=1 turns the start capsule's
+# Resume & send, Move) or Deny on the card of what it waits on; PRESS=pin presses Pin or Unpin in its
+# menu. PRESS=side:<acts> acts in the side conversations SIDE opens, once it has asked: acts split by
+# `;`, each ask:<words> (asked as Ask does), now:<words> (Send now), steer, edit or remove (Send now,
+# Edit or Remove beside the first queued question), stop, or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
 # New worktree on, where the account and place picked (`start.account`, `start.place`) take one.
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -41,7 +41,8 @@ other: directly, encrypted end to end, with no Codealong server in between.
 
 **See what needs you.** The home screen is the Mac's quick panel: a search box, and under it the
 sessions hearing a meeting first (*Listening*), then those pinned on your Macs, in each Mac's order
-(pin or unpin one from its long-press menu), then the ones that need you, then the ones whose turn just ended (the working ones when
+(pin or unpin one from its long-press menu; a snoozed one is out of sight until *Show N snoozed*
+beside the heading lists it, and a search finds it as ever), then the ones that need you, then the ones whose turn just ended (the working ones when
 nothing is waiting), then the rest from the last day. Typing in the box finds sessions, by what
 was said in them too, and PRs; the archived ones done this week (Recently done, with a check
 where the others have the box) are found with the rest, after them, and *Archived* on the
@@ -216,7 +217,9 @@ long.
   first) runs it in a terminal on its Mac, as you, in the folder it works in, and the session is
   told what it printed once it ends, as Run on the Mac does; a message that starts with `!` runs
   the same way. A block with no language gets Run when each of its lines starts with a command
-  that Mac has. Needs a Mac newer than 0.22;
+  that Mac has. Needs a Mac newer than 0.22. From a Mac of 0.47 or later, a command run in its
+  terminal shows in the conversation as one you ran, led by its `!`, with what it printed and a
+  line saying how it exited, that it printed nothing, or that only its last lines are there;
 - resume one that isn't running, where and on what model you pick: in Codealong where its account
   offers that, as its Mac does, unless you pick another place, each saying what it is (a new tab
   in front, no window, on the app's own model) as the Mac's place chip lists them;
@@ -227,7 +230,11 @@ long.
   on its Mac as you watch, saying how long it has been at it, and the session carries on and never
   hears of it. Follow-ups go to the
   same copy until you close it, and the earlier ones are there to read, go on with or delete. One
-  that finishes brings its session back to what waits on you, and comes up as you open it.
+  that finishes brings its session back to what waits on you, and comes up as you open it. What
+  you ask while it answers waits for the turn it's on; on a Mac of 0.47 or later, Stop (in the
+  send button's place while the box is empty) stops that turn and puts what was queued back in the
+  box, the bolt or a long press on Ask sends a question into the turn at once, and a queued one has
+  Send now, Edit and Remove beside it.
 
 A running Claude Code session with Remote Control on opens in the Claude app from its menu. Its
 menu also lists the browser tabs it works in or opened through Claude in Chrome (a Mac of 0.41 or
@@ -261,7 +268,8 @@ them. A session whose worktree has a PR ends the line that says where it is with
 icon and a mark for where it stands (checks passed or failing, approved, your move), and so does
 the line under its title; a tap on the title offers *Open PR*. The menu's *PRs* page lists every PR your
 Macs know, under tabs for all of them, yours and others', each counting the PRs in it that are
-your move, as the Mac's PRs view does: pinned ones first, then what needs you by what it needs
+your move, as the Mac's PRs view does: pinned ones first (one whose review or merge you snoozed out
+of sight until *Show N snoozed* lists it), then what needs you by what it needs
 (*Review requested*, your own *Ready to merge*, which leaves out one approved only before its
 latest commits, and *Needs work*: failing checks, changes asked for,
 conflicts or a branch behind), then the reviews Codealong's agent is still on (*Agent reviewing*),

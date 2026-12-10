@@ -31,6 +31,10 @@ struct QuickView: View {
     @AppStorage("search.archived") private var withArchived = false
     /// Merged and closed PRs shown, which start folded.
     @State private var showingDone = false
+    /// The snoozed pins listed in Pinned, sessions' and PRs', which start out of sight each time the
+    /// app opens, as the Mac's do (the core's `asleep_pins`, `asleep_pr_pins`).
+    @State private var snoozedPinsShown = false
+    @State private var snoozedPrPinsShown = false
     /// How tall the list is, which the start bar over it mustn't outgrow.
     @State private var listHeight: CGFloat = 0
 
@@ -609,8 +613,11 @@ struct QuickView: View {
     @ViewBuilder
     private func quickSections(_ quick: QuickList) -> some View {
         ForEach(quick.sections, id: \.group) { section in
+            // Pinned's snoozed ones are out of sight until asked for, as in By project; a search
+            // lists them, as the Mac's does.
+            let asleep = section.group == .pinned && query.isEmpty ? Set(asleepPins(rows: section.rows.compactMap { if case let .session(r, _) = $0 { r } else { nil } })) : []
             Section {
-                ForEach(section.rows, id: \.id) { row in
+                ForEach(section.rows.filter { snoozedPinsShown || asleep.isEmpty || !asleep.contains($0.id) }, id: \.id) { row in
                     switch row {
                     case let .session(r, hit): sessionRow(r, said: hit)
                     case let .pr(pr): prRow(pr)
@@ -619,6 +626,10 @@ struct QuickView: View {
             } header: {
                 HStack {
                     GroupHeading(title: section.group.title, count: Int(section.count), symbol: section.group.symbol)
+                    if !asleep.isEmpty {
+                        Spacer()
+                        snoozedToggle(count: asleep.count, shown: $snoozedPinsShown)
+                    }
                     // On the last of the sessions found: a bot's, when it's the only one.
                     if section.group == quick.sections.last(where: { $0.group == .sessions || $0.group == .bots })?.group && (withArchived || quick.archivedFound > 0) {
                         Spacer()
@@ -703,16 +714,39 @@ struct QuickView: View {
         }
     }
 
-    /// The sessions pinned on their Macs, leading By project and Recent as they lead the rest.
+    /// The sessions pinned on their Macs, leading By project and Recent as they lead the rest. A
+    /// snoozed one is out of sight there until Show N snoozed lists it, the heading counting it.
     @ViewBuilder
     private func pinnedSection(_ rows: [SessionRow]) -> some View {
         if !rows.isEmpty {
+            let asleep = Set(asleepPins(rows: rows))
             Section {
-                ForEach(rows, id: \.key) { sessionRow($0) }
+                ForEach(rows.filter { snoozedPinsShown || !asleep.contains($0.key) }, id: \.key) { sessionRow($0) }
             } header: {
-                GroupHeading(title: "Pinned", count: rows.count, symbol: "pin.fill")
+                HStack {
+                    GroupHeading(title: "Pinned", count: rows.count, symbol: "pin.fill")
+                    if !asleep.isEmpty {
+                        Spacer()
+                        snoozedToggle(count: asleep.count, shown: $snoozedPinsShown)
+                    }
+                }
             }
         }
+    }
+
+    /// Beside Pinned's heading while pins are snoozed: lists them in their places, or puts them out
+    /// of sight again, as the Mac's Show N snoozed does.
+    private func snoozedToggle(count: Int, shown: Binding<Bool>) -> some View {
+        Button {
+            withAnimation(.snappy) { shown.wrappedValue.toggle() }
+        } label: {
+            Text(shown.wrappedValue ? "Hide snoozed" : "Show \(count) snoozed")
+                .font(.caption.weight(.semibold))
+                .frame(minHeight: 28)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityHint(shown.wrappedValue ? "Puts the snoozed pins out of sight until they're back" : "Lists the snoozed pins in their places")
     }
 
     // MARK: By project
@@ -829,8 +863,12 @@ struct QuickView: View {
     @ViewBuilder
     private func prSections(_ sections: [PrSection]) -> some View {
         ForEach(sections, id: \.group) { s in
+            // A pinned PR whose review or merge you snoozed is out of sight until asked for.
+            let asleep = s.group == .pinned ? Set(asleepPrPins(rows: s.rows)) : []
             Section {
-                if s.group == .done && !showingDone {
+                if !asleep.isEmpty && !snoozedPrPinsShown {
+                    ForEach(s.rows.filter { !asleep.contains($0.key) }, id: \.key) { prRow($0) }
+                } else if s.group == .done && !showingDone {
                     Button { withAnimation(.snappy) { showingDone = true } } label: {
                         HStack {
                             Text("Show \(s.rows.count) merged or closed")
@@ -847,7 +885,13 @@ struct QuickView: View {
                     ForEach(s.rows, id: \.key) { prRow($0) }
                 }
             } header: {
-                GroupHeading(title: s.group.title, count: s.rows.count, symbol: s.group == .pinned ? "pin.fill" : nil)
+                HStack {
+                    GroupHeading(title: s.group.title, count: s.rows.count, symbol: s.group == .pinned ? "pin.fill" : nil)
+                    if !asleep.isEmpty {
+                        Spacer()
+                        snoozedToggle(count: asleep.count, shown: $snoozedPrPinsShown)
+                    }
+                }
             }
         }
     }

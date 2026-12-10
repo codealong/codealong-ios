@@ -39,6 +39,13 @@ struct SideSheet: View {
     @State private var text = ""
     @State private var typing = false
     @State private var asking = false
+    /// Stop was pressed and the copy hasn't stopped yet: Stop says so, until it has or a while has
+    /// gone by (`stopWait`), when pressing it again ends the copy.
+    @State private var stopping = false
+    /// Which press of Stop the wait is for: a later one has a wait of its own.
+    @State private var stopTry = 0
+    /// The queued question being sent now or taken out, by id: the others wait for it.
+    @State private var acting: String?
     @State private var problem: String?
     /// The one a tap or an answer named isn't kept any more: deleted since.
     @State private var gone: String?
@@ -81,6 +88,52 @@ struct SideSheet: View {
         if let c = closing[id], c.turns.count >= kept.turns.count { return (kept, c.turns, c.running) }
         return (kept, kept.turns, kept.answering)
     }
+
+    /// The one shown is answering: what's asked waits for the turn it's on.
+    private var shownRunning: Bool {
+        switch showing {
+        case .open: open?.running == true
+        case .past: past?.running == true
+        case .list: false
+        }
+    }
+
+    /// The one shown while its copy answers, where its Mac stops it and takes a question into the
+    /// turn it's on from here (`SideConversation.controls`), with what names it to its Mac: nothing
+    /// for the open one, its id for one closed while it answers (`stop_side`'s `from`).
+    private var steerable: (side: SideConversation, from: String?)? {
+        guard whyNot == nil else { return nil }
+        switch showing {
+        case .open:
+            if let open, open.controls { return (open, nil) }
+        case .past(let id):
+            if past?.running == true, let c = closing[id], c.controls { return (c, id) }
+        case .list:
+            break
+        }
+        return nil
+    }
+
+    /// With nothing written, the button stops the turn the one shown is on; with something, it asks.
+    private var stopsHere: Bool {
+        steerable != nil && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// What can be done from here to a queued question of the one shown, by its line's `queued` id:
+    /// none where its Mac can't be reached or doesn't take them.
+    private var queuedActs: QueuedActs? {
+        guard whyNot == nil, !settling else { return nil }
+        return QueuedActs(busy: acting != nil) { id in
+            Task { await steer(id) }
+        } edit: { id in
+            Task { await unqueue(id, edit: true) }
+        } remove: { id in
+            Task { await unqueue(id, edit: false) }
+        }
+    }
+
+    /// How long Stop says Stopping before it says the copy hasn't stopped, as the Mac's does.
+    private static let stopWait: Duration = .seconds(8)
 
     var body: some View {
         NavigationStack {
@@ -141,6 +194,10 @@ struct SideSheet: View {
         .onChange(of: online) { _, now in
             if now { Task { await reread() } }
         }
+        // Stopped: Stop goes back to being Ask.
+        .onChange(of: shownRunning) { _, now in
+            if !now { stopping = false }
+        }
         .onChange(of: showing) { _, now in
             // While one named settles, it reads them (`settle`): a read here would overtake it.
             if now == .list {
@@ -182,7 +239,7 @@ struct SideSheet: View {
         switch showing {
         case .open:
             if let open {
-                SideTurns(turns: open.turns, running: open.running)
+                SideTurns(turns: open.turns, running: open.running, acts: queuedActs)
                 if open.ended {
                     Text("Its copy has ended: what you ask next goes to a new one, told what was said.")
                         .font(.caption)
@@ -221,7 +278,7 @@ struct SideSheet: View {
             }
         case .past:
             if let past {
-                SideTurns(turns: past.turns, running: past.running)
+                SideTurns(turns: past.turns, running: past.running, acts: queuedActs)
                 Text(past.running ? "Closed while it answered: it answers what it was asked, then it’s kept to read." : "What you ask goes on in this one, its copy told what was said.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -231,6 +288,11 @@ struct SideSheet: View {
 
     @ViewBuilder
     private var menu: some View {
+        // Whatever's written in the box, as Esc twice or ⌘. stops it on the Mac.
+        if !settling && steerable != nil {
+            Button("Stop its answer", systemImage: "stop.circle") { Task { await stop() } }
+                .disabled(stopping)
+        }
         if settling {
             EmptyView()
         } else if showing == .open {
@@ -275,17 +337,52 @@ struct SideSheet: View {
                 })
             }
         } tools: {
-            EmptyView()
-        } action: {
-            Button {
-                Task { await send() }
-            } label: {
-                SendMark(ready: canSend || asking, sending: asking, size: sendSize)
-                    .contentShape(.circle.inset(by: -replyInset))
+            if steerable != nil {
+                // Into the turn its copy is on, at once, as ⌃⏎ in the Mac's side box.
+                Button {
+                    Task { await send(now: true) }
+                } label: {
+                    SendNowMark(size: sendSize)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("Send now")
+                .accessibilityHint("Into the turn it's taking, rather than after it")
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .accessibilityLabel("Ask")
+        } action: {
+            if stopsHere {
+                Button {
+                    Task { await stop() }
+                } label: {
+                    StopMark(stopping: stopping, size: sendSize)
+                        .contentShape(.circle.inset(by: -replyInset))
+                }
+                .buttonStyle(.plain)
+                .disabled(stopping)
+                .accessibilityLabel(stopping ? "Stopping" : "Stop its answer")
+            } else {
+                Button {
+                    Task { await send() }
+                } label: {
+                    SendMark(ready: canSend || asking, sending: asking, size: sendSize)
+                        .contentShape(.circle.inset(by: -replyInset))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("Ask")
+                // Held, as the session's Send is: into the turn its copy is on.
+                .contextMenu {
+                    if steerable != nil {
+                        Button {
+                            Task { await send(now: true) }
+                        } label: {
+                            Label("Send now", systemImage: "bolt")
+                            Text("Into the turn it's taking")
+                        }
+                        .disabled(!canSend)
+                    }
+                }
+            }
         }
         .padding(.horizontal)
         .padding(.bottom, 6)
@@ -293,6 +390,8 @@ struct SideSheet: View {
 
     private var placeholder: String {
         if let whyNot { return whyNot }
+        // What's asked meanwhile is queued, on a Mac of any build (the Mac's `asideHint`).
+        if shownRunning { return "Ask on the side: it takes this after its current turn" }
         if case .past = showing { return "Go on with this one" }
         return "Ask on the side"
     }
@@ -315,6 +414,49 @@ struct SideSheet: View {
         } else if open == nil && reading == nil && sentAt == nil {
             typing = true
         }
+        // Pressed for a test (`PRESS=side:… scripts/run.sh`), once it's up: by the sheet `SIDE`
+        // asked in, not one an answer brought up before it, which it puts away.
+        if question != nil, let press = store.pressWhenOpen, press.hasPrefix("side:") {
+            store.pressWhenOpen = nil
+            await pressed(String(press.dropFirst("side:".count)))
+        }
+    }
+
+    /// What a test asked to press here (`PRESS=side:<acts>`), acts split by `;`: `ask:<words>`
+    /// asks those, `now:<words>` asks them into the turn the copy is on (Send now), `steer`,
+    /// `edit` and `remove` press Send now, Edit or Remove beside the first queued question, `stop`
+    /// presses Stop, and `wait:<seconds>` waits.
+    private func pressed(_ acts: String) async {
+        for act in acts.split(separator: ";").map(String.init) {
+            if act.hasPrefix("wait:") {
+                try? await Task.sleep(for: .seconds(Double(act.dropFirst("wait:".count)) ?? 1))
+            } else if act.hasPrefix("ask:") {
+                await ask(String(act.dropFirst("ask:".count)))
+            } else if act.hasPrefix("now:") {
+                await ask(String(act.dropFirst("now:".count)), now: true)
+            } else if act == "stop" {
+                await stop()
+            } else if let id = firstQueued {
+                switch act {
+                case "steer": await steer(id)
+                case "edit": await unqueue(id, edit: true)
+                case "remove": await unqueue(id, edit: false)
+                default: break
+                }
+            }
+        }
+    }
+
+    /// The first queued question of the one shown that its Mac acts on from here, by id.
+    private var firstQueued: String? {
+        let turns: [SideTurn] = switch showing {
+        case .open: open?.turns ?? []
+        case .past: past?.turns ?? []
+        case .list: []
+        }
+        return turns.enumerated().lazy.compactMap { i, turn in
+            sideTurnLine(turn: turn, current: !turns[..<i].contains { !$0.done })?.queued
+        }.first
     }
 
     /// Shows the one named, now its Mac has said which is open: that one, or one it keeps, read
@@ -419,14 +561,15 @@ struct SideSheet: View {
         }
     }
 
-    private func send() async {
+    /// Asks what's written; `now`, into the turn the copy is on rather than after it.
+    private func send(now: Bool = false) async {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
-        await ask(question)
+        await ask(question, now: now && steerable != nil)
     }
 
     /// Asks the open one, or a new one, or the one being read, which is the open one then.
-    private func ask(_ question: String) async {
+    private func ask(_ question: String, now: Bool = false) async {
         guard let conv = conversation else { return }
         // `/login` signs its account in on its Mac, as the session's box says: neither the side
         // conversation nor the session is sent it, whether it's typed here or came from the box.
@@ -440,7 +583,7 @@ struct SideSheet: View {
         defer { asking = false }
         problem = nil
         do {
-            _ = try await Task.detached { try conv.askSide(text: question, from: from) }.value
+            _ = try await Task.detached { try conv.askSide(text: question, from: from, now: now) }.value
             open = conv.side()
             shown = .open
             if text.trimmingCharacters(in: .whitespacesAndNewlines) == question { text = "" }
@@ -449,6 +592,68 @@ struct SideSheet: View {
             // `/side` and a question from the session's box: it's here to ask again.
             if text.isEmpty { text = question }
         }
+    }
+
+    /// Stops the turn the one shown is on, as the Mac's Stop does for a side conversation: what
+    /// was queued behind it comes back into the box, after what's written there. Stop says
+    /// Stopping until the copy has stopped, and says so if it hasn't a while later, when pressing
+    /// it again ends the copy.
+    private func stop() async {
+        guard let conv = conversation, let target = steerable, !stopping else { return }
+        stopping = true
+        problem = nil
+        stopTry += 1
+        let attempt = stopTry
+        do {
+            let back = try await Task.detached { try conv.stopSide(from: target.from) }.value
+            if !back.isEmpty { addToBox(back, focus: false) }
+        } catch {
+            stopping = false
+            problem = words(error)
+            return
+        }
+        Task {
+            try? await Task.sleep(for: Self.stopWait)
+            guard attempt == stopTry, stopping, shownRunning else { return }
+            stopping = false
+            problem = "It hasn\u{2019}t stopped yet. Press Stop again to end its copy."
+        }
+    }
+
+    /// Sends a queued question into the turn the copy is on, rather than after it.
+    private func steer(_ id: String) async {
+        guard let conv = conversation, acting == nil else { return }
+        acting = id
+        defer { acting = nil }
+        problem = nil
+        do {
+            try await Task.detached { try conv.steerSide(id: id) }.value
+        } catch {
+            problem = words(error)
+        }
+    }
+
+    /// Takes a queued question out, so it's never asked; with `edit`, its words go in the box to
+    /// change and ask from there. It comes out as you start rather than once you're done: the copy
+    /// takes it as soon as the turn before it ends.
+    private func unqueue(_ id: String, edit: Bool) async {
+        guard let conv = conversation, acting == nil else { return }
+        acting = id
+        defer { acting = nil }
+        problem = nil
+        do {
+            let question = try await Task.detached { try conv.unqueueSide(id: id) }.value
+            if edit { addToBox(question, focus: true) }
+        } catch {
+            problem = words(error)
+        }
+    }
+
+    /// Words in the box after what's written there, as the session's box takes a held message back.
+    private func addToBox(_ words: String, focus: Bool) {
+        let written = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = written.isEmpty ? words : written + "\n\n" + words
+        if focus { typing = true }
     }
 
     /// Closes the open one: it's gone from here at once, and back if its Mac didn't hear it.
@@ -483,11 +688,26 @@ struct SideSheet: View {
     }
 }
 
+/// What can be done from the phone to a question queued in a side conversation, by its id, as the
+/// Mac's side strip has it beside one (SideStrip.tsx `QueuedRow`).
+private struct QueuedActs {
+    /// One is being sent now or taken out: wait for that.
+    let busy: Bool
+    /// Into the turn the copy is on, rather than after it.
+    let sendNow: (String) -> Void
+    /// Out of the queue into the box below.
+    let edit: (String) -> Void
+    /// Out, so it's never asked.
+    let remove: (String) -> Void
+}
+
 /// A side conversation's questions and answers, with what its copy did to answer each.
 private struct SideTurns: View {
     let turns: [SideTurn]
     /// Its copy is answering: a turn without its answer is on its way.
     let running: Bool
+    /// What a queued question its Mac takes them for (`SideTurnLine.queued`) offers beside it.
+    var acts: QueuedActs?
 
     var body: some View {
         ForEach(Array(turns.enumerated()), id: \.offset) { i, turn in
@@ -516,7 +736,11 @@ private struct SideTurns: View {
                             .lineLimit(2)
                     }
                     if let line = sideTurnLine(turn: turn, current: !turns[..<i].contains { !$0.done }) {
-                        SideTurnLineView(line: line)
+                        if let id = line.queued, let acts {
+                            QueuedLine(words: line.words ?? "Queued", id: id, acts: acts)
+                        } else {
+                            SideTurnLineView(line: line)
+                        }
                     }
                 }
                 if let error = turn.error {
@@ -558,6 +782,37 @@ private struct SideTurnLineView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel([line.words ?? "Working", line.since.map { Clock.ago($0, now: context.date) }].compactMap { $0 }.joined(separator: ", "))
             }
+        }
+    }
+}
+
+/// Under a queued question: that it's queued, then Send now, Edit and Remove, as beside a message
+/// the session holds (`HeldView`) and as the Mac's side strip has them.
+private struct QueuedLine: View {
+    let words: String
+    let id: String
+    let acts: QueuedActs
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(words)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHint("Until the answer before it ends")
+            Spacer(minLength: 0)
+            Group {
+                Button("Send now", systemImage: "bolt") { acts.sendNow(id) }
+                    .accessibilityHint("Into the turn it's taking, rather than after it")
+                Button("Edit", systemImage: "pencil") { acts.edit(id) }
+                    .accessibilityHint("Out of the queue into the box below, so it can't go while you change it")
+                Button("Remove", systemImage: "trash") { acts.remove(id) }
+                    .accessibilityHint("So it's never asked")
+            }
+            .labelStyle(.iconOnly)
+            .font(.footnote)
+            .frame(minWidth: 28, minHeight: 28)
+            .contentShape(.rect)
+            .disabled(acts.busy)
         }
     }
 }
