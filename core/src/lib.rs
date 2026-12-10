@@ -3916,13 +3916,24 @@ fn told_before(revs: impl Iterator<Item = (String, u64)>) -> std::collections::H
     revs.filter(|(_, rev)| *rev > 0).collect()
 }
 
-/// Whether a read of the kept side conversations is asked again, their ids now known: one it
-/// lists answering that its Mac has told of (`cached`, the change it last told of), with nothing
-/// noted of it as the read set out (`told`), since this phone didn't know its id then (closed
-/// elsewhere since the sheet last read them). What was told of it may be from before the read or
-/// while it was on its way; the read again notes it first.
-fn read_sides_again(kept: &[api::SideKept], told: &std::collections::HashMap<String, u64>, cached: impl Fn(&str) -> u64) -> bool {
-    kept.iter().any(|k| k.answering && !told.contains_key(&k.id) && cached(&k.id) > 0)
+/// The kept side conversations a read can't place against what its Mac told of them, by id: ones
+/// it lists answering that its Mac has told of (`cached`, the change it last told of), with
+/// nothing noted of them as the read set out (`told`), since this phone didn't know their ids
+/// then (closed elsewhere since the sheet last read them). What was told of one may be from before
+/// the read or while it was on its way. The read is asked again with their ids known; where that
+/// doesn't go through, the first read stands (`settle_unplaced`).
+fn unsettled_sides(kept: &[api::SideKept], told: &std::collections::HashMap<String, u64>, cached: impl Fn(&str) -> u64) -> Vec<String> {
+    kept.iter().filter(|k| k.answering && !told.contains_key(&k.id) && cached(&k.id) > 0).map(|k| k.id.clone()).collect()
+}
+
+/// A read that stands though some of it couldn't be placed (`unsettled_sides`) shows those as
+/// read, what its Mac told of them by now taken for no later (`told`), and offers no Stop or Send
+/// now for them until it tells of them again.
+fn settle_unplaced(kept: &mut [SideKept], unplaced: &[String], cached: impl Fn(&str) -> u64) {
+    for k in kept.iter_mut().filter(|k| unplaced.contains(&k.id)) {
+        k.told = cached(&k.id);
+        k.controls = false;
+    }
 }
 
 /// What one of a session's side conversations from before shows as it's read (`side_past_shown`).
@@ -4792,11 +4803,17 @@ impl Conversation {
             Ok((kept, told))
         };
         let (mut kept, mut told) = read(ids)?;
-        if read_sides_again(&kept, &told, closing_rev) {
-            (kept, told) = read(kept.iter().map(|k| k.id.clone()).collect())?;
+        let mut unplaced = unsettled_sides(&kept, &told, closing_rev);
+        if !unplaced.is_empty() {
+            // The first read stands where the second doesn't go through: what's done in it was
+            // never in doubt.
+            if let Ok(again) = read(kept.iter().map(|k| k.id.clone()).collect()) {
+                (kept, told) = again;
+                unplaced.clear();
+            }
         }
         *self.sides_read.lock().unwrap_or_else(|e| e.into_inner()) = kept.iter().map(|k| k.id.clone()).collect();
-        Ok(kept
+        let mut kept: Vec<SideKept> = kept
             .into_iter()
             .map(|k| SideKept {
                 controls: side_controls(k.answering, &k.turns),
@@ -4807,7 +4824,9 @@ impl Conversation {
                 turns: k.turns.into_iter().map(SideTurn::from).collect(),
                 answering: k.answering,
             })
-            .collect())
+            .collect();
+        settle_unplaced(&mut kept, &unplaced, closing_rev);
+        Ok(kept)
     }
 
     /// Deletes one of its side conversations kept on its Mac, stopping it if it was closed and is
@@ -7443,9 +7462,20 @@ mod order_tests {
         // again, its id known; not for one noted as the read set out, nor one told nothing of.
         let listed = |id: &str, answering: bool| api::SideKept { id: id.into(), key: "k".into(), title: String::new(), started_at: 0, last_at: 0, turns: vec![], answering, answered_at: None };
         let cached = |id: &str| if id == "9-1" { 4 } else { 0 };
-        assert!(read_sides_again(&[listed("9-1", true)], &told, cached));
-        assert!(!read_sides_again(&[listed("9-1", false)], &told, cached));
-        assert!(!read_sides_again(&[listed("7-1", true), listed("8-1", true)], &told, cached));
+        assert_eq!(unsettled_sides(&[listed("9-1", true)], &told, cached), vec!["9-1".to_string()]);
+        assert!(unsettled_sides(&[listed("9-1", false)], &told, cached).is_empty());
+        assert!(unsettled_sides(&[listed("7-1", true), listed("8-1", true)], &told, cached).is_empty());
+        // The read again didn't go through: the first stands, the one it couldn't place shown as
+        // read, without Stop or Send now till its Mac tells of it again; the others as they were.
+        let mut first = vec![kept(vec![turn("t1", true), turn("t2", false)], true, 0), SideKept { id: "9-1".into(), ..kept(vec![turn("u1", false), turn("u2", false)], true, 0) }];
+        settle_unplaced(&mut first, &["9-1".to_string()], cached);
+        assert_eq!((first[0].told, first[0].controls), (0, true));
+        assert_eq!((first[1].told, first[1].controls), (4, false));
+        let stale = SideConversation { id: "9-1".into(), ..said(vec![turn("u1", false), turn("u2", false), turn("u3", false)], true, 4) };
+        let shown = side_past_shown(first[1].clone(), Some(stale.clone()));
+        assert_eq!((ids(&shown), shown.controls), (vec!["u1".to_string(), "u2".into()], false));
+        let shown = side_past_shown(first[1].clone(), Some(SideConversation { rev: 5, ..stale }));
+        assert!(shown.controls);
         let read = kept(vec![turn("t1", true), turn("t2", false), turn("t3", false)], true, told["7-1"]);
         let shown = side_past_shown(read, Some(said(vec![turn("t1", true), turn("t2", false)], true, 6)));
         assert_eq!(ids(&shown), vec!["t1".to_string(), "t2".into()]);
