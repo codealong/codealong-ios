@@ -1083,6 +1083,11 @@ final class Store {
         core?.botLinked(url: url.absoluteString, page: page)
     }
 
+    /// The bot that keeps session `key` going, if one does.
+    func sessionBot(_ key: String) -> BotRow? {
+        core?.sessionBot(key: key)
+    }
+
     /// A bot's conversation, read from its Mac and kept while the app runs.
     func botTalk(_ key: String) -> BotTalk? {
         try? core?.botTalk(key: key)

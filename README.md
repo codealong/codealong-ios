@@ -71,7 +71,9 @@ questions to you with their choices as buttons and a box for an answer of your o
 the foot that writes to it, as yours (remote control on there, as for a reply). Its session is in
 the ⋯ menu and a tap away from each of its turns, and a link to a bot opens its page. The ⋯ menu
 also starts it afresh (a new session takes over from its notes; *Wake now* with none), pauses its
-schedules or resumes them, and lists its earlier sessions to open. An orchestrator's page says under its title when it last looked, or that it's off, and folds
+schedules or resumes them, and lists its earlier sessions to open. Its open question shows over the
+box of the session it keeps going too, answered there the same way, as the Mac shows it over that
+session's box. An orchestrator's page says under its title when it last looked, or that it's off, and folds
 each look that found nothing into a line (*Looked 3 times: nothing new*); it isn't marked done,
 archived, pinned or snoozed, since its next look would only start another, and it's turned off on
 its Mac. The pills under the box narrow the list to one project; a

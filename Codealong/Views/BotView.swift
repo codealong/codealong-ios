@@ -43,6 +43,11 @@ struct BotView: View {
     /// box's words, as a session's box does.
     private var whyNot: String? {
         guard let bot else { return "Its Mac doesn't list it any more" }
+        return Self.whyNot(bot, store: store)
+    }
+
+    /// Why nothing can be written to `bot` from here now, if it can't.
+    static func whyNot(_ bot: BotRow, store: Store) -> String? {
         guard let mac = store.devices.first(where: { $0.key == bot.device }) else { return "Its Mac isn't linked any more" }
         if !mac.online { return "\(Names.short(mac.name)) isn't connected" }
         if !mac.remoteControl { return "Remote control is off on \(Names.short(mac.name))" }
@@ -640,8 +645,9 @@ private struct QuietLine: View {
 
 /// A bot's question to you (BotAsk.tsx): its words, the choices it offers as buttons, and a box for
 /// an answer of your own, which goes to the bot as yours. Once answered it says what you answered;
-/// asked again before you answered, that the newer question takes your answer.
-private struct AskCard: View {
+/// asked again before you answered, that the newer question takes your answer. On its page, and
+/// over the box of the session it keeps going (`BotAskOver`).
+struct AskCard: View {
     let name: String
     let at: Int64
     let question: String

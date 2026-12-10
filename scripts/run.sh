@@ -27,7 +27,8 @@
 # menu; PRESS=useheld presses Use as answer, and PRESS=discardheld Discard, on the first message
 # Codealong holds for it while it waits on you; PRESS=allow and PRESS=deny press Allow (Deliver,
 # Resume & send, Move) or Deny on the card of what it waits on; PRESS=pin presses Pin or Unpin in its
-# menu. PRESS=side:<acts> acts in the side conversations SIDE opens, once it has asked: acts split by
+# menu; PRESS=botanswer:<words> answers the question its bot asks over its box, as a choice's button
+# does. PRESS=side:<acts> acts in the side conversations SIDE opens, once it has asked: acts split by
 # `;`, each ask:<words> (asked as Ask does), now:<words> (Send now), steer, edit or remove (Send now,
 # Edit or Remove beside the first queued question), stop, or wait:<seconds>. PRESS=bot:<acts> acts on the
 # bot's page OPEN=bot: opens, once its conversation is read: acts split by `;`, each send:<words>

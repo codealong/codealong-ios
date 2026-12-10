@@ -119,6 +119,9 @@ struct SessionView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sending = false
     @State private var said: String?
+    /// The bot that keeps this session going, read as the core reports changes: its question to
+    /// you shows over the box.
+    @State private var sessionBot: BotRow?
     /// How many commands its Mac has said its shell takes, for Run on the blocks with no language
     /// in what its agent wrote: they look again as it changes.
     @State private var commands: UInt32 = 0
@@ -393,6 +396,11 @@ struct SessionView: View {
         .onChange(of: row?.mode?.id) { _, _ in modePicked = nil }
         // What its Mac gives back of what Codealong held for it goes in the box as it comes.
         .task(id: "\(row?.returned.map(\.id) ?? [])\(canAct)\(conversation != nil)\(sending)") { takeReturned() }
+        // Its bot, if it's the session one keeps going, whose question to you shows over its box.
+        .onChange(of: store.tick, initial: true) { _, _ in
+            let bot = row?.bot?.current == true ? store.sessionBot(key) : nil
+            if bot != sessionBot { sessionBot = bot }
+        }
         // A reply being written comes as a change the core reports.
         .onChange(of: store.tick) { _, _ in
             openAsked()
@@ -907,6 +915,14 @@ struct SessionView: View {
             if let suggested = row?.suggestedSnooze, suggested.why == .reply, Date.now.ms < suggested.offeredTill, !movedOn {
                 SnoozeSuggestionLine(suggested: suggested) { Task { await snooze(until: Date(ms: suggested.until)) } }
             }
+            // Its bot's question to you still open, over its box, as the Mac shows it there
+            // (BotAsk.tsx `BotAskOver`): answered here as on the bot's page.
+            if let bot = sessionBot, let ask = bot.ask, !movedOn {
+                AskCard(name: bot.name, at: ask.at, question: ask.question, choices: ask.choices, answered: nil, superseded: false, whyNot: BotView.whyNot(bot, store: store)) { at, words in
+                    try await answerBot(bot, at: at, words: words)
+                }
+                .id(ask.at)
+            }
             if let suggestions = row?.suggestions, !movedOn {
                 SuggestedRepliesView(suggestions: suggestions, blocked: canAct && !waitsElsewhere ? nil : whyNot ?? "It waits on you where it runs: answer that there first") { reply in
                     Task { await send(text: reply) }
@@ -1378,6 +1394,13 @@ struct SessionView: View {
             guard !Task.isCancelled else { return }
             await refresh()
         }
+    }
+
+    /// Answers `bot`'s question asked at `at` from over this session's box, as on its page: what
+    /// it did is said over the box; why it didn't, on the question.
+    private func answerBot(_ bot: BotRow, at: Int64, words: String) async throws {
+        guard let talk = store.botTalk(bot.key) else { return }
+        said = try await Task.detached { try talk.answer(at: at, text: words) }.value
     }
 
     private func refresh() async {
@@ -2029,6 +2052,14 @@ struct SessionView: View {
         if what.hasPrefix("type:") {
             draft = String(what.dropFirst("type:".count))
             if canSend { await send() }
+            return
+        }
+        // Its bot's question over the box, answered as a choice's button does.
+        if what.hasPrefix("botanswer:") {
+            for _ in 0..<20 where sessionBot?.ask == nil { try? await Task.sleep(for: .milliseconds(500)) }
+            if let bot = sessionBot, let ask = bot.ask {
+                do { try await answerBot(bot, at: ask.at, words: String(what.dropFirst("botanswer:".count))) } catch { said = words(error) }
+            }
             return
         }
         // A link opened as a tap on it in the conversation opens it.

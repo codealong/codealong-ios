@@ -733,6 +733,20 @@ impl Core {
         bot_named(&all, &key, on.as_deref()).cloned()
     }
 
+    /// The bot that keeps session `key` (its key here) going: whose session it is, as the next
+    /// message would find it or as it's kept going; none for any other session, an earlier one of
+    /// a bot's too, as the Mac shows a bot's question over its session's box alone (BotAsk.tsx
+    /// `BotAskOver`).
+    pub fn session_bot(&self, key: String) -> Option<BotRow> {
+        let (short, _) = split_remote(&key)?;
+        self.client.with_feeds(|feeds| {
+            if !feeds.iter().any(|(d, r)| d.short == short && !r.bots.is_empty()) {
+                return None;
+            }
+            bot_rows(feeds, &crate::session_rows(feeds, true)).into_iter().find(|b| b.session.as_deref() == Some(key.as_str()) || (b.session.is_none() && b.kept.as_deref() == Some(key.as_str())))
+        })
+    }
+
     /// The bot a link in the conversation of `page` (a session's key here) names, among the bots of
     /// that session's Mac alone, as its Mac reads it, whether or not the list has `page` now.
     pub fn bot_linked(&self, url: String, page: String) -> Option<BotRow> {
