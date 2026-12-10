@@ -547,7 +547,8 @@ private struct PrHeader: View {
                 }
                 .font(.footnote)
             } else if let until = pr.snoozedUntil {
-                Label("Your review is snoozed until \(Snooze.ends(Date(ms: until), wake: pr.snoozedWake))", systemImage: "moon.zzz")
+                // Your review, or for one of yours, its merge, as the Mac's menu says it.
+                Label("\(pr.reviewRequested ? "Your review is snoozed" : "Snoozed") until \(Snooze.ends(Date(ms: until), wake: pr.snoozedWake))", systemImage: "moon.zzz")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

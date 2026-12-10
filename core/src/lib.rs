@@ -3902,6 +3902,35 @@ fn side_controls(answering: bool, turns: &[api::SideTurn]) -> bool {
     answering && turns.iter().find(|t| !t.done).is_some_and(|t| t.id.is_some())
 }
 
+/// What one of a session's side conversations from before shows as it's read (`side_past_shown`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct SidePastShown {
+    pub turns: Vec<SideTurn>,
+    /// Its copy is answering still.
+    pub running: bool,
+    /// Its Mac stops and steers it from here (`SideConversation::controls`).
+    pub controls: bool,
+}
+
+/// What one of a session's side conversations kept on its Mac shows as it's read: as kept
+/// (`kept`, from `Conversation::earlier_sides`), or as its Mac last told of it closed while its
+/// copy answered (`closing`, `Conversation::side_closing`), whichever is the later. Neither says
+/// when it was, so it goes by the turns. Kept as it answered, the two are of one closed side
+/// conversation, whose turns only ever go (a question taken out of its queue, a stop draining it):
+/// the one with fewer is the later, and with as many, the one told of has its answer as it comes.
+/// Kept otherwise, it was read before it closed, as far as it had been answered, or after it was
+/// done: the one told of is the later where it has as many turns or more.
+#[uniffi::export]
+pub fn side_past_shown(kept: SideKept, closing: Option<SideConversation>) -> SidePastShown {
+    if let Some(c) = closing {
+        let later = if kept.answering { c.turns.len() <= kept.turns.len() } else { c.turns.len() >= kept.turns.len() };
+        if later {
+            return SidePastShown { turns: c.turns, running: c.running, controls: c.controls };
+        }
+    }
+    SidePastShown { turns: kept.turns, running: kept.answering, controls: kept.controls }
+}
+
 /// A session's conversation as far as it's been read: a page back from the newest, older pages
 /// as you scroll up, and what came after as the session goes on. Each call returns the whole of
 /// it, oldest first, for the list to show as is.
@@ -7329,6 +7358,37 @@ mod order_tests {
         assert!(side_controls(true, &[turn(Some("t1"), true), turn(Some("t2"), false)]));
         assert!(!side_controls(false, &[turn(Some("t1"), true)]));
         assert!(!side_controls(true, &[turn(None, false)]));
+    }
+
+    #[test]
+    fn a_closed_side_conversation_shows_what_was_said_of_it_latest() {
+        let turn = |id: &str, done: bool| SideTurn { id: Some(id.into()), question: id.into(), answer: String::new(), tools: vec![], tool: None, done, error: None, at: 0 };
+        let kept = |turns: Vec<SideTurn>, answering: bool| SideKept { id: "7-1".into(), started_at: 0, last_at: 0, controls: answering, turns, answering };
+        let told = |turns: Vec<SideTurn>, running: bool| SideConversation { id: "7-1".into(), turns, running, ended: false, closed: true, controls: running };
+        let ids = |s: &SidePastShown| s.turns.iter().filter_map(|t| t.id.clone()).collect::<Vec<_>>();
+        // Read as it answered with a question queued, then told of with it taken out: the told.
+        let shown = side_past_shown(kept(vec![turn("t1", false), turn("t2", false)], true), Some(told(vec![turn("t1", false)], true)));
+        assert_eq!((ids(&shown), shown.running), (vec!["t1".to_string()], true));
+        // Told of before it was read again with that question taken out on its Mac meanwhile, as
+        // after reconnecting: what was read.
+        let shown = side_past_shown(kept(vec![turn("t1", false)], true), Some(told(vec![turn("t1", false), turn("t2", false)], true)));
+        assert_eq!((ids(&shown), shown.running, shown.controls), (vec!["t1".to_string()], true, true));
+        // Read as it answered, then stopped from here, the queue drained, before it was read
+        // again: the stop, which isn't answering.
+        let shown = side_past_shown(kept(vec![turn("t1", false), turn("t2", false)], true), Some(told(vec![turn("t1", true)], false)));
+        assert_eq!((ids(&shown), shown.running, shown.controls), (vec!["t1".to_string()], false, false));
+        // As many turns: the told has the answer as it comes.
+        let mut answering = turn("t1", false);
+        answering.answer = "Because".into();
+        let shown = side_past_shown(kept(vec![turn("t1", false)], true), Some(told(vec![answering], true)));
+        assert_eq!(shown.turns[0].answer, "Because");
+        // Read while it was the open one, as far as it had been answered, then closed answering:
+        // the told, which has the question it's on.
+        let shown = side_past_shown(kept(vec![turn("t1", true)], false), Some(told(vec![turn("t1", true), turn("t2", false)], true)));
+        assert_eq!((ids(&shown), shown.running), (vec!["t1".to_string(), "t2".into()], true));
+        // Nothing told of it: as kept.
+        let shown = side_past_shown(kept(vec![turn("t1", false), turn("t2", false)], true), None);
+        assert_eq!((ids(&shown), shown.running, shown.controls), (vec!["t1".to_string(), "t2".into()], true, true));
     }
 
     #[test]

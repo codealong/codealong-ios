@@ -92,13 +92,12 @@ struct SideSheet: View {
         return turns.joined(separator: "|") + ":\(open.running)"
     }
 
-    /// The one read, from what its Mac keeps, or as it answers when it was closed answering.
-    private var past: (kept: SideKept, turns: [SideTurn], running: Bool)? {
+    /// The one read, from what its Mac keeps, or as its Mac told of it when it was closed
+    /// answering, whichever is the later (the core's `side_past_shown`).
+    private var past: (kept: SideKept, turns: [SideTurn], running: Bool, controls: Bool)? {
         guard case .past(let id) = shown, let kept = earlier.first(where: { $0.id == id }) else { return nil }
-        // What its Mac tells of while it answers is the latest, though a question taken out of
-        // its queue or a stop left it fewer turns than what was read of it before.
-        if let c = closing[id], c.running || c.turns.count >= kept.turns.count { return (kept, c.turns, c.running) }
-        return (kept, kept.turns, kept.answering)
+        let shown = sidePastShown(kept: kept, closing: closing[id])
+        return (kept, shown.turns, shown.running, shown.controls)
     }
 
     /// The one shown is answering: what's asked waits for the turn it's on.
@@ -121,7 +120,7 @@ struct SideSheet: View {
         case .open:
             if let open, open.controls { return open.id }
         case .past(let id):
-            if let past, past.running, closing[id]?.controls ?? past.kept.controls { return id }
+            if let past, past.running, past.controls { return id }
         case .list:
             break
         }
@@ -447,8 +446,8 @@ struct SideSheet: View {
             } else if act.hasPrefix("ask:") {
                 await ask(String(act.dropFirst("ask:".count)))
             } else if act.hasPrefix("now:") {
-                // Send now only where the bolt is offered, as a press of it would.
-                await ask(String(act.dropFirst("now:".count)), now: steerable != nil)
+                // Only where the bolt is offered: there's nothing to press otherwise.
+                if steerable != nil { await ask(String(act.dropFirst("now:".count)), now: true) }
             } else if act == "stop" {
                 await stop()
             } else if let id = firstQueued {
@@ -570,27 +569,38 @@ struct SideSheet: View {
             if let c = conv.sideClosing(id: kept.id) { told[kept.id] = c }
         }
         if told != closing {
-            let answered = closing.contains { id, was in was.running && told[id]?.running != true }
+            // One that stopped answering, or first told of as stopped (a stop from here, say, of
+            // one read as answering): what's kept has the turns it ended with.
+            let answered = closing.contains { id, was in was.running && told[id]?.running != true } || told.contains { id, now in !now.running && closing[id] == nil }
             closing = told
             if answered { Task { await readEarlier() } }
         }
     }
 
     /// Asks what's written; `now`, into the turn the copy is on rather than after it.
+    /// Asks what's written; `now`, into the turn the copy is on rather than after it, where it
+    /// still answers by the time it goes: once that turn has ended there's none to go into, and
+    /// it's asked as Ask does, as the Mac's engine takes ⌃⏎ then.
     private func send(now: Bool = false) async {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
+        // Out of the box as it goes, so the box isn't asked again while it's on its way (the
+        // sheet put away and opened again, say), and what Edit or Stop takes back meanwhile is
+        // all that's left there. It's back if it didn't go.
+        text = ""
         await ask(question, now: now && steerable != nil)
     }
 
-    /// Asks the open one, or a new one, or the one being read, which is the open one then.
+    /// Asks the open one, or a new one, or the one being read, which is the open one then. One
+    /// that doesn't go is put back in the box, before what's been written there since.
     private func ask(_ question: String, now: Bool = false) async {
         guard let conv = conversation else { return }
+        let store = store, key = key
         // `/login` signs its account in on its Mac, as the session's box says: neither the side
         // conversation nor the session is sent it, whether it's typed here or came from the box.
         if let why = loginKept(text: question, account: row?.account ?? "Its account") {
             problem = why
-            if text.isEmpty { text = question }
+            Self.putBack(question, store: store, key: key)
             return
         }
         let from: String? = if case .past(let id) = showing { id } else { nil }
@@ -601,12 +611,20 @@ struct SideSheet: View {
             _ = try await Task.detached { try conv.askSide(text: question, from: from, now: now) }.value
             open = conv.side()
             shown = .open
-            if text.trimmingCharacters(in: .whitespacesAndNewlines) == question { text = "" }
         } catch {
             problem = words(error)
-            // `/side` and a question from the session's box: it's here to ask again.
-            if text.isEmpty { text = question }
+            // A question from the session's box (`/side` and it) too: it's here to ask again.
+            Self.putBack(question, store: store, key: key)
         }
+    }
+
+    /// A question that didn't go back in a session's side box, before what's been written there
+    /// since, once.
+    private static func putBack(_ question: String, store: Store, key: String) {
+        let draft = draftPrefix + key
+        let written = (store.drafts[draft] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !written.contains(question) else { return }
+        store.drafts[draft] = written.isEmpty ? question : question + "\n\n" + written
     }
 
     /// Stops the turn the one shown is on, as the Mac's Stop does for a side conversation: what
