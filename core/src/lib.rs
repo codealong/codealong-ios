@@ -3916,6 +3916,15 @@ fn told_before(revs: impl Iterator<Item = (String, u64)>) -> std::collections::H
     revs.filter(|(_, rev)| *rev > 0).collect()
 }
 
+/// Whether a read of the kept side conversations is asked again, their ids now known: one it
+/// lists answering that its Mac has told of (`cached`, the change it last told of), with nothing
+/// noted of it as the read set out (`told`), since this phone didn't know its id then (closed
+/// elsewhere since the sheet last read them). What was told of it may be from before the read or
+/// while it was on its way; the read again notes it first.
+fn read_sides_again(kept: &[api::SideKept], told: &std::collections::HashMap<String, u64>, cached: impl Fn(&str) -> u64) -> bool {
+    kept.iter().any(|k| k.answering && !told.contains_key(&k.id) && cached(&k.id) > 0)
+}
+
 /// What one of a session's side conversations from before shows as it's read (`side_past_shown`).
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct SidePastShown {
@@ -4773,11 +4782,19 @@ impl Conversation {
         // read is on its way counts as later than the read, as the next it tells of would be.
         let mut ids = self.sides_read.lock().unwrap_or_else(|e| e.into_inner()).clone();
         ids.extend(self.client.side(&self.device, &self.key).map(|s| s.id));
-        let told = told_before(ids.into_iter().map(|id| {
-            let rev = self.client.side_closing(&self.device, &id).map_or(0, |c| c.rev);
-            (id, rev)
-        }));
-        let kept = self.client.side_past(&self.device, &self.key).map_err(|e| older_mac(e, &self.client, &self.device, "ask on the side from here"))?;
+        let closing_rev = |id: &str| self.client.side_closing(&self.device, id).map_or(0, |c| c.rev);
+        let read = |ids: Vec<String>| -> Result<_, CoreError> {
+            let told = told_before(ids.into_iter().map(|id| {
+                let rev = closing_rev(&id);
+                (id, rev)
+            }));
+            let kept = self.client.side_past(&self.device, &self.key).map_err(|e| older_mac(e, &self.client, &self.device, "ask on the side from here"))?;
+            Ok((kept, told))
+        };
+        let (mut kept, mut told) = read(ids)?;
+        if read_sides_again(&kept, &told, closing_rev) {
+            (kept, told) = read(kept.iter().map(|k| k.id.clone()).collect())?;
+        }
         *self.sides_read.lock().unwrap_or_else(|e| e.into_inner()) = kept.iter().map(|k| k.id.clone()).collect();
         Ok(kept
             .into_iter()
@@ -7422,6 +7439,13 @@ mod order_tests {
         // taken up isn't offered as queued while the read lags behind it.
         let told = told_before([("7-1".to_string(), 5), ("8-1".to_string(), 0)].into_iter());
         assert_eq!(told.len(), 1);
+        // The first read after it closed elsewhere, told of by then with its id unknown here: read
+        // again, its id known; not for one noted as the read set out, nor one told nothing of.
+        let listed = |id: &str, answering: bool| api::SideKept { id: id.into(), key: "k".into(), title: String::new(), started_at: 0, last_at: 0, turns: vec![], answering, answered_at: None };
+        let cached = |id: &str| if id == "9-1" { 4 } else { 0 };
+        assert!(read_sides_again(&[listed("9-1", true)], &told, cached));
+        assert!(!read_sides_again(&[listed("9-1", false)], &told, cached));
+        assert!(!read_sides_again(&[listed("7-1", true), listed("8-1", true)], &told, cached));
         let read = kept(vec![turn("t1", true), turn("t2", false), turn("t3", false)], true, told["7-1"]);
         let shown = side_past_shown(read, Some(said(vec![turn("t1", true), turn("t2", false)], true, 6)));
         assert_eq!(ids(&shown), vec!["t1".to_string(), "t2".into()]);
