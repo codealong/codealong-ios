@@ -918,14 +918,14 @@ struct SessionView: View {
             // Its bot's question to you still open, over its box, as the Mac shows it there
             // (BotAsk.tsx `BotAskOver`): answered here as on the bot's page.
             if let over = botAsk, let ask = over.asks.first, !movedOn {
-                AskCard(name: over.name, ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { picks in
+                AskCard(name: over.name, draftKey: "\(over.key) \(ask.key)", ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { picks in
                     try await answerBot(over, ask, picks)
                 }
                 .id(ask.key)
                 // Its other open asks are on its page, as the Mac stacks them under the first.
                 if over.asks.count > 1 {
                     Button { follow(BotView.prefix + over.key) } label: {
-                        Label(over.asks.count == 2 ? "1 more of \(over.name)'s questions" : "\(over.asks.count - 1) more of \(over.name)'s questions", systemImage: "questionmark.bubble")
+                        Label(over.asks.count == 2 ? "1 more ask from \(over.name)" : "\(over.asks.count - 1) more asks from \(over.name)", systemImage: "questionmark.bubble")
                             .font(.footnote)
                     }
                     .buttonStyle(.borderless)
@@ -1407,9 +1407,12 @@ struct SessionView: View {
 
     /// Answers `bot`'s question asked at `at` from over this session's box, as on its page: what
     /// it did is said over the box; why it didn't, on the question.
-    private func answerBot(_ over: BotAskOver, _ ask: BotAskView, _ picks: [BotPick]) async throws {
-        guard let talk = store.botTalk(over.key) else { return }
-        said = try await Task.detached { try talk.answer(ask: ask.key, at: ask.at, picks: picks) }.value
+    @discardableResult
+    private func answerBot(_ over: BotAskOver, _ ask: BotAskView, _ picks: [BotPick]) async throws -> String {
+        guard let talk = store.botTalk(over.key) else { return "" }
+        let done = try await Task.detached { try talk.answer(ask: ask.key, at: ask.at, picks: picks) }.value
+        said = done.message
+        return done.answered
     }
 
     private func refresh() async {
@@ -4756,7 +4759,7 @@ struct SessionGlance: View {
             // Its bot's question over its box, as the page draws it, so nothing moves as it takes over.
             if let bot = row?.bot, bot.current, !movedOn, let over = store.sessionBotAsk(key, bot: bot.id) {
                 if let ask = over.asks.first {
-                    AskCard(name: over.name, ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { _ in }
+                    AskCard(name: over.name, draftKey: "\(over.key) \(ask.key)", ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { _ in "" }
                         .allowsHitTesting(false)
                 }
             }

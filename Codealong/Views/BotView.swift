@@ -170,12 +170,12 @@ struct BotView: View {
             }
             let name = bot?.name ?? "It"
             ForEach(lines.lines, id: \.id) { line in
-                BotLineView(line: line, name: name, whyNot: whyNot, answer: answer, show: follow)
+                BotLineView(line: line, bot: key, name: name, whyNot: whyNot, answer: answer, show: follow)
             }
             // Its open question, further back than what's read.
             // Its open asks further back than what's read, each its own, so a newer one starts afresh.
             ForEach(lines.asks, id: \.key) { ask in
-                AskCard(name: name, ask: ask, whyNot: whyNot) { picks in try await answer(ask, picks) }
+                AskCard(name: name, draftKey: "\(key) \(ask.key)", ask: ask, whyNot: whyNot) { picks in try await answer(ask, picks) }
             }
             if let working = lines.working {
                 WorkingLine(working: working, show: follow)
@@ -381,15 +381,17 @@ struct BotView: View {
     }
 
     /// Answers its question asked at `at`: throws why it didn't go, for the question to say.
-    private func answer(_ ask: BotAskView, _ picks: [BotPick]) async throws {
-        guard let talk else { return }
+    @discardableResult
+    private func answer(_ ask: BotAskView, _ picks: [BotPick]) async throws -> String {
+        guard let talk else { throw Busy() }
         guard !sending && !acting && !answering else { throw Busy() }
         answering = true
         defer { answering = false }
         let done = try await Task.detached { try talk.answer(ask: ask.key, at: ask.at, picks: picks) }.value
-        said = done
+        said = done.message
         saidFailed = false
         lines = talk.lines()
+        return done.answered
     }
 }
 
@@ -450,7 +452,7 @@ private struct BotHeader: View {
 
     /// Where it stands, with when its schedules wake it next while it has no session.
     private func stands(now: Date) -> String {
-        guard bot.session == nil, !bot.starting, !bot.paused, bot.waiting == 0, let next = bot.nextAt, Double(next) / 1000 > now.timeIntervalSince1970 else { return bot.stands }
+        guard bot.session == nil, bot.asks.isEmpty, !bot.starting, !bot.paused, bot.waiting == 0, let next = bot.nextAt, Double(next) / 1000 > now.timeIntervalSince1970 else { return bot.stands }
         return "No session · wakes in \(Clock.until(next, now: now))"
     }
 }
@@ -530,10 +532,12 @@ struct BotFace: View {
 /// A row of a bot's conversation.
 private struct BotLineView: View {
     let line: BotLine
+    /// Its bot's key, which its asks' drafts are kept under.
+    let bot: String
     let name: String
     /// Why it can't be answered from here now, if it can't.
     let whyNot: String?
-    let answer: (BotAskView, [BotPick]) async throws -> Void
+    let answer: (BotAskView, [BotPick]) async throws -> String
     let show: (String) -> Void
 
     var body: some View {
@@ -571,7 +575,7 @@ private struct BotLineView: View {
         case .quiet(let count, let what, let at, let turns):
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
         case .ask(let ask, let state, let answered, let dismissed):
-            AskCard(name: name, ask: ask, state: state, answered: answered, dismissed: dismissed, whyNot: whyNot) { picks in try await answer(ask, picks) }
+            AskCard(name: name, draftKey: "\(bot) \(ask.key)", ask: ask, state: state, answered: answered, dismissed: dismissed, whyNot: whyNot) { picks in try await answer(ask, picks) }
         case .tookOver(let text, let at):
             HStack(spacing: 8) {
                 VStack { Divider() }
@@ -663,8 +667,16 @@ private struct QuietLine: View {
 /// you answered; dismissed or withdrawn, that it was; from before asks had ids and asked again
 /// before you answered, that the newer one takes your answer. On its page, and over the box of the
 /// session it keeps going (`BotAskOver`).
+/// Your picks and words so far for one bot ask: each question's, by its words.
+struct AskDraft: Equatable {
+    var picks: [String: [String]] = [:]
+    var own: [String: String] = [:]
+}
+
 struct AskCard: View {
     let name: String
+    /// Where its draft is kept (`Store.askDrafts`): its bot's key and its own.
+    let draftKey: String
     let ask: BotAskView
     var state: BotAskState = .open
     /// What you answered, once you have.
@@ -677,17 +689,16 @@ struct AskCard: View {
     /// Over a box, out of the page's scroll: its questions scroll past a point, so a long ask
     /// leaves the page its room.
     var bounded = false
-    let answer: ([BotPick]) async throws -> Void
-    /// Each question's picks so far, by its words.
-    @State private var picks: [String: [String]] = [:]
-    /// Each question's words of your own so far.
-    @State private var own: [String: String] = [:]
+    /// Sends the answer; what it comes to is what you answered, as its Mac wrote it.
+    let answer: ([BotPick]) async throws -> String
+    @Environment(Store.self) private var store
     @State private var busy = false
     /// What you answered here, before its conversation has it.
     @State private var sent: String?
     @State private var failed: String?
 
     private var open: Bool { state == .open && sent == nil }
+    private var draft: AskDraft { store.askDrafts[draftKey] ?? AskDraft() }
     /// A tap on a choice answers it: one question, one pick.
     private var quick: Bool { ask.questions.count == 1 && ask.questions.first?.multiSelect == false }
 
@@ -706,9 +717,10 @@ struct AskCard: View {
                 asked
             }
             if let done = answered ?? sent {
+                // As written: an answer of `---` is that, not a rule.
                 VStack(alignment: .leading, spacing: 2) {
                     Text("You answered:").font(.subheadline).foregroundStyle(.secondary)
-                    MarkdownText(text: done).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(verbatim: done).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             } else if let dismissed, state == .dismissed {
                 Text(dismissed).font(.subheadline).foregroundStyle(.secondary)
@@ -761,7 +773,7 @@ struct AskCard: View {
             MarkdownText(text: q.question)
             if open {
                 if !q.options.isEmpty {
-                    FlowChoices(choices: q.options, picked: picks[q.question] ?? [], busy: busy || whyNot != nil) { label in
+                    FlowChoices(choices: q.options, picked: draft.picks[q.question] ?? [], busy: busy || whyNot != nil) { label in
                         if quick {
                             Task { await go([BotPick(question: q.question, picks: [label])]) }
                         } else {
@@ -770,7 +782,7 @@ struct AskCard: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    TextField(q.options.isEmpty ? "Write your answer" : "Or write an answer of your own", text: Binding(get: { own[q.question] ?? "" }, set: { own[q.question] = $0 }), axis: .vertical)
+                    TextField(q.options.isEmpty ? "Write your answer" : "Or write an answer of your own", text: Binding(get: { draft.own[q.question] ?? "" }, set: { type($0, in: q) }), axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(1...4)
                         .submitLabel(quick ? .send : .done)
@@ -788,24 +800,38 @@ struct AskCard: View {
         }
     }
 
-    /// A pick made or taken back: one of several where it takes several, else in place of the last.
+    /// A pick made or taken back: one of several where it takes several, else in place of the last,
+    /// and of words of your own, as the last you gave is the answer.
     private func toggle(_ label: String, in q: BotAskQuestion) {
-        var now = picks[q.question] ?? []
+        var kept = draft
+        var now = kept.picks[q.question] ?? []
         if let i = now.firstIndex(of: label) {
             now.remove(at: i)
         } else if q.multiSelect {
             now.append(label)
         } else {
             now = [label]
+            kept.own[q.question] = nil
         }
-        picks[q.question] = now
+        kept.picks[q.question] = now
+        store.askDrafts[draftKey] = kept
+    }
+
+    /// Words of your own: in place of a pick where it takes one, beside them where it takes several.
+    private func type(_ words: String, in q: BotAskQuestion) {
+        var kept = draft
+        kept.own[q.question] = words
+        if !q.multiSelect && !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { kept.picks[q.question] = nil }
+        store.askDrafts[draftKey] = kept
     }
 
     /// Each question's answer as it stands: its picks, then words of your own.
     private var collected: [BotPick] {
         ask.questions.map { q in
-            let typed = (own[q.question] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return BotPick(question: q.question, picks: (picks[q.question] ?? []) + (typed.isEmpty ? [] : [typed]))
+            let typed = (draft.own[q.question] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let picked = draft.picks[q.question] ?? []
+            if !q.multiSelect { return BotPick(question: q.question, picks: typed.isEmpty ? Array(picked.prefix(1)) : [typed]) }
+            return BotPick(question: q.question, picks: picked + (typed.isEmpty ? [] : [typed]))
         }
     }
 
@@ -818,10 +844,8 @@ struct AskCard: View {
         failed = nil
         defer { busy = false }
         do {
-            try await self.answer(answer)
-            sent = answer.count == 1 ? answer[0].picks.joined(separator: ", ") : answer.map { "- \($0.question): \($0.picks.joined(separator: ", "))" }.joined(separator: "\n")
-            own = [:]
-            picks = [:]
+            sent = try await self.answer(answer)
+            store.askDrafts[draftKey] = nil
         } catch {
             failed = words(error)
         }

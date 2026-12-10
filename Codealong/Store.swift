@@ -74,6 +74,10 @@ final class Store {
     /// another, and where a message that didn't go comes back. A PR's review is here too, under
     /// its key after `PrView.prefix`.
     var drafts: [String: String] = [:]
+    /// Your picks and words so far for each bot's asks, by the bot's key and the ask's (`AskCard`):
+    /// kept as you go between its page and its session's, and as earlier pages read in, until
+    /// it's answered.
+    var askDrafts: [String: AskDraft] = [:]
     /// The images attached to each session's reply and not sent, by key, kept as its draft is.
     var attached: [String: [AttachedImage]] = [:]
     /// Your picks and words so far for the questions each session waits on you to answer, by key,

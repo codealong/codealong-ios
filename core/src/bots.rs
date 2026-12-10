@@ -144,6 +144,14 @@ pub struct BotChoice {
     pub recommended: bool,
 }
 
+/// What answering an ask came to: where it went, in a sentence, and what you answered as its Mac
+/// wrote it in the conversation.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotAnswered {
+    pub message: String,
+    pub answered: String,
+}
+
 /// Your answer to one question of an ask: the choices picked, or words of your own.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct BotPick {
@@ -558,7 +566,11 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32,
             continue;
         }
         fold(&mut quiet, &mut out);
-        let id = format!("{}{}{}", kind_word(e.kind), e.at, kind_word(e.kind));
+        // An ask's row is its own by its key: two asked in one millisecond are two.
+        let id = match BotAsk::from_entry(e) {
+            Some(a) => format!("ask:{}", a.target_key()),
+            None => format!("{}{}{}", kind_word(e.kind), e.at, kind_word(e.kind)),
+        };
         adjacent = None;
         let kind = match e.kind {
             BotEntryKind::Ask => {
@@ -839,7 +851,7 @@ impl BotTalk {
     /// your own for each of its questions; its Mac refuses one that leaves a question out, and an
     /// answer to an ask answered or dismissed since. A Mac from before asks took answers by
     /// question takes the words alone.
-    pub fn answer(&self, ask: String, at: i64, picks: Vec<BotPick>) -> Result<String, CoreError> {
+    pub fn answer(&self, ask: String, at: i64, picks: Vec<BotPick>) -> Result<BotAnswered, CoreError> {
         let picks: Vec<BotPick> = picks.into_iter().map(|p| BotPick { picks: p.picks.into_iter().map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect(), ..p }).filter(|p| !p.picks.is_empty()).collect();
         let params = params::BotAnswer {
             bot: self.id.clone(),
@@ -850,8 +862,9 @@ impl BotTalk {
         };
         let said = self.client.ask(&self.device, api::BOT_ANSWER, serde_json::to_value(params).unwrap_or_default(), crate::ACT_WAIT).map_err(|e| self.refused_to(e, "answer bots from here"))?;
         let sent: api::BotSent = serde_json::from_value(said).map_err(|e| CoreError::Failed(e.to_string()))?;
+        let answered = sent.entry.text.clone();
         self.wrote(sent.entry);
-        Ok(sent.message)
+        Ok(BotAnswered { message: sent.message, answered })
     }
 }
 
@@ -1054,10 +1067,13 @@ mod tests {
                 (BotAskState::Open, None, None),
             ]
         );
-        let BotLineKind::Ask { ask, .. } = &lines[0].kind else { panic!() };
-        assert_eq!((ask.key.as_str(), ask.title.as_deref(), ask.headline.as_str(), ask.questions.len()), ("ask-a", Some("Release"), "Release", 2));
-        assert!(ask.questions[0].options[0].recommended);
-        assert!(!ask.questions[0].options[1].recommended);
+        let BotLineKind::Ask { ask: first, .. } = &lines[0].kind else { panic!() };
+        assert_eq!((first.key.as_str(), first.title.as_deref(), first.headline.as_str(), first.questions.len()), ("ask-a", Some("Release"), "Release", 2));
+        // Two asks in one millisecond are two rows.
+        let twins = bot_lines(&[ask(1, "ask-x", "", vec![q("One?", &[])]), ask(1, "ask-y", "", vec![q("Two?", &[])]), ask(1, "", "", vec![])], "m1", None);
+        assert_eq!(twins.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["ask:ask-x", "ask:ask-y", "ask:at:1"]);
+        assert!(first.questions[0].options[0].recommended);
+        assert!(!first.questions[0].options[1].recommended);
     }
 
     #[test]
@@ -1307,9 +1323,9 @@ mod tests {
         assert_eq!((over.asks[0].at, over.asks[0].headline.as_str(), over.asks[0].questions[0].options.len()), (7, "Merge it?", 2));
         // All its open asks, the oldest first, from a Mac that sends them all.
         let two = Replica { bots: vec![BotCard { id: "b-3".into(), asks: vec![BotAsk { id: "ask-1".into(), at: 1, question: "One?".into(), ..BotAsk::default() }, BotAsk { id: "ask-2".into(), at: 2, question: "Two?".into(), ..BotAsk::default() }], ask: Some(BotAsk { id: "ask-1".into(), at: 1, question: "One?".into(), ..BotAsk::default() }), ..BotCard::default() }], ..Replica::default() };
-        let feeds = [(device("m1", "Studio"), &two)];
-        assert_eq!(ask_over(&feeds, "@m1:k", "b-3").unwrap().asks.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(), ["ask-1", "ask-2"]);
-        assert_eq!(bot_rows(&feeds, &[])[0].stands, "Asks you 2 things");
+        let both = [(device("m1", "Studio"), &two)];
+        assert_eq!(ask_over(&both, "@m1:k", "b-3").unwrap().asks.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(), ["ask-1", "ask-2"]);
+        assert_eq!(bot_rows(&both, &[])[0].stands, "Asks you 2 things");
         assert_eq!(ask_over(&feeds, "@m1:claude:atlas:s", "b-2"), None);
         assert_eq!(ask_over(&feeds, "@m2:claude:atlas:s", "b-1"), None);
         assert_eq!(ask_over(&feeds, "not-a-key", "b-1"), None);
