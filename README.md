@@ -67,13 +67,16 @@ need you, have something for you or are working are listed under them. A tap on 
 bot's page: its face, where it stands and its status line, then your conversation with it as its
 Mac's panel shows it (what you wrote, its replies and what it said by itself, the turns something
 else woke it for folded into a line you can open, where another of its sessions took over), its
-questions to you with their choices as buttons and a box for an answer of your own, and a box at
+asks to you (several can be open at once, each with one question or more: its choices as
+buttons, the one it recommends marked, and a box for an answer of your own, one tap answering a
+single question, several answered together), each saying once it's answered, dismissed or
+withdrawn, and a box at
 the foot that writes to it, as yours (remote control on there, as for a reply). Its session is in
 the ⋯ menu and a tap away from each of its turns, and a link to a bot opens its page. The ⋯ menu
 also starts it afresh (a new session takes over from its notes; *Wake now* with none), pauses its
-schedules or resumes them, and lists its earlier sessions to open. Its open question shows over the
-box of the session it keeps going too, answered there the same way, as the Mac shows it over that
-session's box. An orchestrator's page says under its title when it last looked, or that it's off, and folds
+schedules or resumes them, and lists its earlier sessions to open. Its oldest open ask shows over the
+box of the session it keeps going too, answered there the same way, as the Mac docks its asks over
+that session's box, with the way to its page where it has more. An orchestrator's page says under its title when it last looked, or that it's off, and folds
 each look that found nothing into a line (*Looked 3 times: nothing new*); it isn't marked done,
 archived, pinned or snoozed, since its next look would only start another, and it's turned off on
 its Mac. The pills under the box narrow the list to one project; a

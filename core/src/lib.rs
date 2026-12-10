@@ -5478,7 +5478,7 @@ mod tests {
         let q = api::Question {
             question: "Which?".into(),
             header: Some("Pick".into()),
-            options: vec![api::Choice { label: "Red".into(), description: None }, api::Choice { label: "Blue".into(), description: Some("Calm".into()) }],
+            options: vec![api::Choice { label: "Red".into(), description: None, recommended: false }, api::Choice { label: "Blue".into(), description: Some("Calm".into()), recommended: false }],
             multi_select: true,
             form: None,
         };
@@ -5507,7 +5507,7 @@ mod tests {
         let ask = |question: &str, labels: &[&str], header: Option<&str>, multi: bool| api::Question {
             question: question.into(),
             header: header.map(String::from),
-            options: labels.iter().map(|l| api::Choice { label: l.to_string(), description: None }).collect(),
+            options: labels.iter().map(|l| api::Choice { label: l.to_string(), description: None, recommended: false }).collect(),
             multi_select: multi,
             form: None,
         };

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use codealong_peer::api::{BotCard, BotConversation, BotEnded, BotEntry, BotEntryKind};
+use codealong_peer::api::{self, params, BotAsk, BotCard, BotConversation, BotEnded, BotEntry, BotEntryKind};
 use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
@@ -37,8 +37,8 @@ pub struct BotRow {
     /// Its one-line status, as its session last set it (`codealong bot status`), and when.
     pub status: Option<String>,
     pub status_at: Option<i64>,
-    /// Its question to you still open.
-    pub ask: Option<BotQuestion>,
+    /// Its asks to you still open, the oldest first.
+    pub asks: Vec<BotAskView>,
     /// What its face says at its corner (the Mac's bots.ts `botBadge`): `Needs` when it asks you
     /// something or its session waits on you or stopped with an error, `Unread` when its session
     /// said something for you, `Working`, `Idle`, or `Stopped` for no session.
@@ -103,14 +103,94 @@ fn ended_words(e: BotEnded) -> &'static str {
     }
 }
 
-/// A bot's question to you.
+/// One of a bot's asks to you: a question or several, with words ahead of them and what it's about
+/// (`bots::BotAsk`, the Mac's BotAsk.tsx).
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
-pub struct BotQuestion {
-    /// When it asked, which an answer names it by.
+pub struct BotAskView {
+    /// What an answer names it by (`BotAsk::target_key`): its id, or `at:<ms>` for one asked before
+    /// asks had ids.
+    pub key: String,
+    /// When it asked.
     pub at: i64,
+    /// Its short title, when it has one.
+    pub title: Option<String>,
+    /// Words ahead of its questions, in Markdown; empty where its one question says it all.
+    pub text: String,
+    /// Its questions, at least one.
+    pub questions: Vec<BotAskQuestion>,
+    /// What it's about, as links its Markdown shows (`about_text`).
+    pub about: String,
+    /// What it's called in a line (`BotAsk::headline`): its title, else its first question.
+    pub headline: String,
+}
+
+/// One question of a bot's ask, which its answer is keyed by.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotAskQuestion {
     pub question: String,
+    /// A word or two naming it.
+    pub header: Option<String>,
     /// The choices it offers, besides what you'd write yourself.
-    pub choices: Vec<String>,
+    pub options: Vec<BotChoice>,
+    /// More than one can be picked.
+    pub multi_select: bool,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotChoice {
+    pub label: String,
+    pub description: Option<String>,
+    /// The bot recommends it.
+    pub recommended: bool,
+}
+
+/// Your answer to one question of an ask: the choices picked, or words of your own.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotPick {
+    pub question: String,
+    pub picks: Vec<String>,
+}
+
+/// An ask as the phone shows it, its questions as its Mac normalized them, or for an ask from
+/// before it did, the one its words and choices make.
+fn ask_view(a: &BotAsk) -> BotAskView {
+    let questions: Vec<BotAskQuestion> = if a.questions.is_empty() {
+        vec![BotAskQuestion { question: a.question.clone(), header: None, options: a.choices.iter().map(|c| BotChoice { label: c.clone(), description: None, recommended: false }).collect(), multi_select: false }]
+    } else {
+        a.questions
+            .iter()
+            .map(|q| BotAskQuestion {
+                question: q.question.clone(),
+                header: q.header.clone().filter(|h| !h.trim().is_empty()),
+                options: q.options.iter().map(|o| BotChoice { label: o.label.clone(), description: o.description.clone().filter(|d| !d.trim().is_empty()), recommended: o.recommended }).collect(),
+                multi_select: q.multi_select,
+            })
+            .collect()
+    };
+    BotAskView {
+        key: a.target_key(),
+        at: a.at,
+        title: Some(a.title.trim().to_string()).filter(|t| !t.is_empty()),
+        text: a.text.clone(),
+        questions,
+        about: about_text(&a.about),
+        headline: a.headline().to_string(),
+    }
+}
+
+/// A card's asks still open, the oldest first: all of them from a Mac that sends them all
+/// (`BotCard::asks`), else its one (`BotCard::ask`).
+fn open_asks(b: &BotCard) -> Vec<BotAskView> {
+    if b.asks.is_empty() { b.ask.iter().map(ask_view).collect() } else { b.asks.iter().map(ask_view).collect() }
+}
+
+/// What your answer says as words alone (`params::BotAnswer::text`), for a Mac from before asks
+/// took answers by question: one question's picks, or each question's on a line of its own.
+fn answer_text(picks: &[BotPick]) -> String {
+    match picks {
+        [one] => one.picks.join(", "),
+        _ => picks.iter().map(|p| format!("- {}: {}", p.question, p.picks.join(", "))).collect::<Vec<_>>().join("\n"),
+    }
 }
 
 /// Every bot the Macs share, by name, two of one name by Mac (as `orchestrator_sessions` lists
@@ -143,7 +223,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 face: face(b),
                 status: b.status.as_ref().map(|s| s.line.clone()).filter(|l| !l.trim().is_empty()),
                 status_at: b.status.as_ref().filter(|s| !s.line.trim().is_empty()).map(|s| s.at),
-                ask: b.ask.as_ref().map(|a| BotQuestion { at: a.at, question: a.question.clone(), choices: a.choices.clone() }),
+                asks: open_asks(b),
                 stands: stands(b, standing, row),
                 standing,
                 paused: b.paused,
@@ -197,7 +277,7 @@ fn face(b: &BotCard) -> Option<Emblem> {
 /// snoozed session waits on nobody.
 fn standing(b: &BotCard, row: Option<&SessionRow>, helpers_wait: bool) -> Status {
     use crate::Mark;
-    if b.ask.is_some() {
+    if b.ask.is_some() || !b.asks.is_empty() {
         return Status::Needs;
     }
     let Some(r) = row else {
@@ -222,11 +302,17 @@ fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>) -> String {
     if b.starting {
         return "Its session is starting".into();
     }
+    // What it asks you leads, with a session or without.
+    if b.asks.len() > 1 {
+        return with_n(format!("Asks you {} things", b.asks.len()), if row.is_some() { b.n } else { 0 });
+    }
+    if b.ask.is_some() || !b.asks.is_empty() {
+        return with_n("Asks you something".into(), if row.is_some() { b.n } else { 0 });
+    }
     if row.is_none() {
         return no_session_words(b);
     }
     let word = match standing {
-        Status::Needs if b.ask.is_some() => "Asks you something",
         Status::Needs if row.is_some_and(|r| r.mark == crate::Mark::Error) => "Stopped with an error",
         Status::Needs | Status::Error => "Needs you",
         Status::Unread => "Your turn",
@@ -234,7 +320,12 @@ fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>) -> String {
         Status::Idle => "Idle",
         Status::Stopped => "Its session stopped",
     };
-    if b.n > 0 { format!("{word} · session {}", b.n) } else { word.to_string() }
+    with_n(word.to_string(), b.n)
+}
+
+/// Where it stands, with which of its sessions it's on.
+fn with_n(word: String, n: u32) -> String {
+    if n > 0 { format!("{word} · session {n}") } else { word }
 }
 
 /// What it stands at with no session (bots.ts `noSessionWords`), but for when its schedules wake
@@ -302,7 +393,8 @@ pub struct BotAskOver {
     pub name: String,
     /// Its Mac (`DeviceRow::key`).
     pub device: String,
-    pub ask: BotQuestion,
+    /// Its asks still open, the oldest first: the first shows over the box.
+    pub asks: Vec<BotAskView>,
 }
 
 /// `Core::session_bot_ask`: the open question of the bot `bot` (its id) on the Mac of session
@@ -311,12 +403,15 @@ pub(crate) fn ask_over(feeds: &Feeds, page: &str, bot: &str) -> Option<BotAskOve
     let (short, _) = split_remote(page)?;
     let (d, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
     let card = replica.bots.iter().find(|b| b.id == bot)?;
-    let ask = card.ask.as_ref()?;
+    let asks = open_asks(card);
+    if asks.is_empty() {
+        return None;
+    }
     Some(BotAskOver {
         key: remote_key(&d.short, &card.id),
         name: if card.name.trim().is_empty() { card.slug.clone() } else { card.name.clone() },
         device: d.key.clone(),
-        ask: BotQuestion { at: ask.at, question: ask.question.clone(), choices: ask.choices.clone() },
+        asks,
     })
 }
 
@@ -359,11 +454,44 @@ pub enum BotLineKind {
         at: i64,
         turns: Vec<QuietTurn>,
     },
-    /// A question it asked you: what you answered, the first you wrote after it, none yet; or,
-    /// asked again before you answered, `superseded`, which takes no answer.
-    Ask { at: i64, question: String, choices: Vec<String>, answered: Option<String>, superseded: bool },
+    /// An ask of its: open, answered (with what you answered), dismissed (by you, or withdrawn by
+    /// it, in a sentence), or, for one from before asks had ids, superseded by the next such ask
+    /// (botConversation.ts `askState`).
+    Ask { ask: BotAskView, state: BotAskState, answered: Option<String>, dismissed: Option<String> },
     /// Another of its sessions took over.
     TookOver { text: String, at: i64 },
+}
+
+/// Where an ask in the conversation stands.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BotAskState {
+    Open,
+    Answered,
+    Dismissed,
+    Superseded,
+}
+
+/// Where the ask `e` stands by what came after it (botConversation.ts `askState`): answered or
+/// dismissed by an entry that replies to it; else open, but for one from before asks had ids,
+/// which the first you wrote after it answers, or the next such ask supersedes.
+fn ask_state(e: &BotEntry, after: &[BotEntry]) -> (BotAskState, Option<String>, Option<String>) {
+    let key = BotAsk::from_entry(e).map(|a| a.target_key()).unwrap_or_default();
+    if let Some(t) = after.iter().find(|n| matches!(n.kind, BotEntryKind::You | BotEntryKind::Dismiss) && n.reply_to.as_deref() == Some(key.as_str())) {
+        if t.kind == BotEntryKind::You {
+            return (BotAskState::Answered, Some(t.text.clone()), None);
+        }
+        let who = if t.session.is_empty() { "You dismissed it" } else { "It withdrew it" };
+        let why = t.text.trim();
+        return (BotAskState::Dismissed, None, Some(if why.is_empty() { format!("{who}.") } else { format!("{who}: {why}") }));
+    }
+    if !e.id.is_empty() {
+        return (BotAskState::Open, None, None);
+    }
+    match after.iter().find(|n| (n.kind == BotEntryKind::You && n.reply_to.is_none()) || (n.kind == BotEntryKind::Ask && n.id.is_empty())) {
+        Some(n) if n.kind == BotEntryKind::You => (BotAskState::Answered, Some(n.text.clone()), None),
+        Some(_) => (BotAskState::Superseded, None, None),
+        None => (BotAskState::Open, None, None),
+    }
 }
 
 /// One of the turns a quiet line folds.
@@ -413,24 +541,33 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32,
         });
         quiet.clear();
     };
+    // The ask just shown (quiet turns between them aside): an answer to it right after shows on its
+    // card alone, not again as what you wrote (botConversation.ts `botRows`).
+    let mut adjacent: Option<String> = None;
     for (i, e) in entries.iter().enumerate() {
+        // What closes an ask without a word of yours shows on the ask's card.
+        if e.kind == BotEntryKind::Dismiss {
+            continue;
+        }
         if e.kind != BotEntryKind::Ask && is_quiet(e) {
             quiet.push(e);
             continue;
         }
+        if e.kind == BotEntryKind::You && e.reply_to.is_some() && e.reply_to == adjacent {
+            adjacent = None;
+            continue;
+        }
         fold(&mut quiet, &mut out);
         let id = format!("{}{}{}", kind_word(e.kind), e.at, kind_word(e.kind));
+        adjacent = None;
         let kind = match e.kind {
             BotEntryKind::Ask => {
-                let next = entries[i + 1..].iter().find(|n| matches!(n.kind, BotEntryKind::You | BotEntryKind::Ask));
-                BotLineKind::Ask {
-                    at: e.at,
-                    question: e.text.clone(),
-                    choices: e.choices.clone(),
-                    answered: next.filter(|n| n.kind == BotEntryKind::You).map(|n| n.text.clone()),
-                    superseded: next.is_some_and(|n| n.kind == BotEntryKind::Ask),
-                }
+                let asked = BotAsk::from_entry(e).unwrap_or_default();
+                let (state, answered, dismissed) = ask_state(e, &entries[i + 1..]);
+                adjacent = Some(asked.target_key());
+                BotLineKind::Ask { ask: ask_view(&asked), state, answered, dismissed }
             }
+            BotEntryKind::Dismiss => continue,
             BotEntryKind::You => BotLineKind::You { text: e.text.clone(), at: e.at },
             BotEntryKind::TookOver => BotLineKind::TookOver { text: if e.text.trim().is_empty() { format!("Session {} took over", e.n) } else { e.text.clone() }, at: e.at },
             BotEntryKind::Reply | BotEntryKind::Post | BotEntryKind::Turn => {
@@ -460,6 +597,7 @@ fn kind_word(k: BotEntryKind) -> &'static str {
         BotEntryKind::Turn => "turn",
         BotEntryKind::TookOver => "took-over",
         BotEntryKind::Ask => "ask",
+        BotEntryKind::Dismiss => "dismiss",
     }
 }
 
@@ -515,9 +653,9 @@ pub struct BotLines {
     /// There's more before what's read.
     pub earlier: bool,
     pub lines: Vec<BotLine>,
-    /// Its question to you still open, when it's further back than what's read: shown after the
-    /// rows, as the Mac shows it over its session's box.
-    pub ask: Option<BotQuestion>,
+    /// Its asks still open that are further back than what's read: shown after the rows, as the
+    /// Mac docks them over its session's box.
+    pub asks: Vec<BotAskView>,
     /// Its session at work, under the rows.
     pub working: Option<BotWorking>,
 }
@@ -655,24 +793,25 @@ impl BotTalk {
     pub fn lines(&self) -> BotLines {
         let read = self.shown.lock().unwrap_or_else(|e| e.into_inner()).shown();
         let entries = read.as_ref().map(|r| r.entries.as_slice()).unwrap_or_default();
-        let (ask, working) = self.client.with_feeds(|feeds| {
+        let (asks, working) = self.client.with_feeds(|feeds| {
             let Some((d, card)) = feeds.iter().find(|(d, _)| d.short == self.device).and_then(|(d, r)| Some((d, r.bots.iter().find(|b| b.id == self.id)?))) else {
-                return (None, None);
+                return (Vec::new(), None);
             };
-            let ask = card.ask.as_ref().filter(|a| read.is_some() && !entries.iter().any(|e| e.kind == BotEntryKind::Ask && e.at == a.at)).map(|a| BotQuestion { at: a.at, question: a.question.clone(), choices: a.choices.clone() });
+            let read_keys: Vec<String> = entries.iter().filter_map(BotAsk::from_entry).map(|a| a.target_key()).collect();
+            let asks: Vec<BotAskView> = if read.is_some() { open_asks(card).into_iter().filter(|a| !read_keys.contains(&a.key)).collect() } else { Vec::new() };
             let working = card.session.as_deref().filter(|k| !k.is_empty()).and_then(|session| {
                 let key = remote_key(&d.short, session);
                 // Every session's row: a bot's can be in a worktree the list leaves out.
                 let row = crate::session_rows(feeds, true).into_iter().find(|r| r.key == key)?;
                 (row.status == Status::Working).then(|| BotWorking { answering: answers_you(entries, &row), since: row.last_prompt_at, session: key })
             });
-            (ask, working)
+            (asks, working)
         });
         let current = self.client.with_feeds(|feeds| {
             let card = feeds.iter().find(|(d, _)| d.short == self.device)?.1.bots.iter().find(|b| b.id == self.id)?;
             Some((card.n, card.session.clone().or_else(|| card.kept.clone())?))
         });
-        BotLines { loaded: read.is_some(), earlier: read.as_ref().is_some_and(|r| r.start > 0), lines: bot_lines(entries, &self.device, current.as_ref().map(|(n, k)| (*n, k.as_str()))), ask, working }
+        BotLines { loaded: read.is_some(), earlier: read.as_ref().is_some_and(|r| r.start > 0), lines: bot_lines(entries, &self.device, current.as_ref().map(|(n, k)| (*n, k.as_str()))), asks, working }
     }
 
     /// Writes `text` to it, as yours: its session gets it once it can, or a session starts for it.
@@ -696,10 +835,21 @@ impl BotTalk {
         Ok(self.client.bot_fresh(&self.device, &self.id).map_err(|e| self.refused_to(e, "start bots afresh from here"))?.message)
     }
 
-    /// Answers its question asked at `at` with `text`, one of its choices or words of your own.
-    /// Its Mac refuses an answer to a question answered or asked again since.
-    pub fn answer(&self, at: i64, text: String) -> Result<String, CoreError> {
-        let sent = self.client.bot_answer(&self.device, &self.id, at, &text).map_err(|e| self.refused_to(e, "answer bots from here"))?;
+    /// Answers its ask `ask` (`BotAskView::key`, asked at `at`) with `picks`, a choice or words of
+    /// your own for each of its questions; its Mac refuses one that leaves a question out, and an
+    /// answer to an ask answered or dismissed since. A Mac from before asks took answers by
+    /// question takes the words alone.
+    pub fn answer(&self, ask: String, at: i64, picks: Vec<BotPick>) -> Result<String, CoreError> {
+        let picks: Vec<BotPick> = picks.into_iter().map(|p| BotPick { picks: p.picks.into_iter().map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect(), ..p }).filter(|p| !p.picks.is_empty()).collect();
+        let params = params::BotAnswer {
+            bot: self.id.clone(),
+            at,
+            text: answer_text(&picks),
+            ask_id: (!ask.starts_with("at:") && !ask.is_empty()).then_some(ask),
+            answers: picks.into_iter().map(|p| (p.question, p.picks)).collect(),
+        };
+        let said = self.client.ask(&self.device, api::BOT_ANSWER, serde_json::to_value(params).unwrap_or_default(), crate::ACT_WAIT).map_err(|e| self.refused_to(e, "answer bots from here"))?;
+        let sent: api::BotSent = serde_json::from_value(said).map_err(|e| CoreError::Failed(e.to_string()))?;
         self.wrote(sent.entry);
         Ok(sent.message)
     }
@@ -844,24 +994,78 @@ mod tests {
         assert_eq!((count.as_str(), what.as_str()), ("1 quiet turn", "Something else"));
     }
 
-    /// A question is answered by the first you wrote after it, or superseded by the next question,
-    /// and is never folded, nor ends a quiet run without starting its own row.
+    fn ask_states(lines: &[BotLine]) -> Vec<(BotAskState, Option<String>, Option<String>)> {
+        lines
+            .iter()
+            .filter_map(|l| match &l.kind {
+                BotLineKind::Ask { state, answered, dismissed, .. } => Some((*state, answered.clone(), dismissed.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An ask from before asks had ids is answered by the first you wrote after it, or superseded
+    /// by the next such ask, and is never folded, nor ends a quiet run without starting its own row.
     #[test]
     fn a_question_takes_what_you_wrote_next_or_gives_way_to_the_next() {
         let ask = |at: i64, q: &str| BotEntry { kind: BotEntryKind::Ask, at, text: q.into(), choices: vec!["Now".into(), "Later".into()], ..BotEntry::default() };
         let entries = vec![ask(1, "Rotate the key?"), ask(2, "Rotate it today?"), BotEntry { kind: BotEntryKind::Turn, at: 3, ..BotEntry::default() }, entry(BotEntryKind::You, 4, "Now"), ask(5, "Merge it?")];
         let lines = bot_lines(&entries, "m1", None);
         assert_eq!(kinds(&lines), ["ask", "ask", "quiet", "you", "ask"]);
-        let asks: Vec<(Option<String>, bool)> = lines
-            .iter()
-            .filter_map(|l| match &l.kind {
-                BotLineKind::Ask { answered, superseded, .. } => Some((answered.clone(), *superseded)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(asks, [(None, true), (Some("Now".into()), false), (None, false)]);
-        let BotLineKind::Ask { choices, .. } = &lines[0].kind else { panic!() };
-        assert_eq!(choices, &["Now", "Later"]);
+        assert_eq!(ask_states(&lines), [(BotAskState::Superseded, None, None), (BotAskState::Answered, Some("Now".into()), None), (BotAskState::Open, None, None)]);
+        let BotLineKind::Ask { ask, .. } = &lines[0].kind else { panic!() };
+        assert_eq!((ask.key.as_str(), ask.headline.as_str()), ("at:1", "Rotate the key?"));
+        assert_eq!(ask.questions.len(), 1);
+        assert_eq!(ask.questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Now", "Later"]);
+    }
+
+    /// Asks with ids stay open together until what replies to each answers or dismisses it, as
+    /// the Mac's `askState` has it: what you wrote otherwise answers none, an answer right after
+    /// its ask shows on the ask's card alone, and what closes one without a word of yours shows
+    /// there too, never as a row.
+    #[test]
+    fn asks_with_ids_close_only_by_what_replies_to_them() {
+        let q = |text: &str, labels: &[&str]| api::Question { question: text.into(), header: None, options: labels.iter().map(|l| api::Choice { label: l.to_string(), description: None, recommended: *l == "Yes" }).collect(), multi_select: false, form: None };
+        let ask = |at: i64, id: &str, title: &str, qs: Vec<api::Question>| BotEntry { kind: BotEntryKind::Ask, at, id: id.into(), title: title.into(), questions: qs, ..BotEntry::default() };
+        let you = |at: i64, text: &str, to: Option<&str>| BotEntry { kind: BotEntryKind::You, at, text: text.into(), reply_to: to.map(String::from), ..BotEntry::default() };
+        let dismiss = |at: i64, to: &str, why: &str, session: &str| BotEntry { kind: BotEntryKind::Dismiss, at, text: why.into(), reply_to: Some(to.into()), session: session.into(), ..BotEntry::default() };
+        let entries = vec![
+            ask(1, "ask-a", "Release", vec![q("Ship today?", &["Yes", "No"]), q("Which channel?", &["Beta", "Stable"])]),
+            ask(2, "ask-b", "", vec![q("Rotate the key?", &["Yes", "Later"])]),
+            you(3, "Not now, still looking", None),
+            you(4, "- Ship today?: Yes\n- Which channel?: Beta", Some("ask-a")),
+            dismiss(5, "ask-b", "not needed", ""),
+            ask(6, "ask-c", "", vec![q("Merge it?", &["Yes", "No"])]),
+            you(7, "Yes", Some("ask-c")),
+            ask(8, "ask-d", "", vec![q("Tag it?", &["Yes"])]),
+            dismiss(9, "ask-d", "", "claude:atlas:s1"),
+            ask(10, "ask-e", "", vec![q("Deploy?", &["Yes"])]),
+        ];
+        let lines = bot_lines(&entries, "m1", None);
+        // Ask c's answer comes right after it: on its card alone. Ask a's doesn't: shown as yours too.
+        assert_eq!(kinds(&lines), ["ask", "ask", "you", "you", "ask", "ask", "ask"]);
+        assert_eq!(
+            ask_states(&lines),
+            [
+                (BotAskState::Answered, Some("- Ship today?: Yes\n- Which channel?: Beta".into()), None),
+                (BotAskState::Dismissed, None, Some("You dismissed it: not needed".into())),
+                (BotAskState::Answered, Some("Yes".into()), None),
+                (BotAskState::Dismissed, None, Some("It withdrew it.".into())),
+                (BotAskState::Open, None, None),
+            ]
+        );
+        let BotLineKind::Ask { ask, .. } = &lines[0].kind else { panic!() };
+        assert_eq!((ask.key.as_str(), ask.title.as_deref(), ask.headline.as_str(), ask.questions.len()), ("ask-a", Some("Release"), "Release", 2));
+        assert!(ask.questions[0].options[0].recommended);
+        assert!(!ask.questions[0].options[1].recommended);
+    }
+
+    #[test]
+    fn an_answer_says_itself_in_words_for_a_mac_from_before() {
+        let pick = |q: &str, ps: &[&str]| BotPick { question: q.into(), picks: ps.iter().map(|p| p.to_string()).collect() };
+        assert_eq!(answer_text(&[pick("Ship today?", &["Yes"])]), "Yes");
+        assert_eq!(answer_text(&[pick("Which?", &["Beta", "Stable"])]), "Beta, Stable");
+        assert_eq!(answer_text(&[pick("Ship today?", &["Yes"]), pick("Which channel?", &["Beta"])]), "- Ship today?: Yes\n- Which channel?: Beta");
     }
 
     #[test]
@@ -929,7 +1133,7 @@ mod tests {
                     project: Some("Northwind".into()),
                     ..card("b-1", "Watch")
                 },
-                BotCard { ask: Some(BotAsk { at: 7, question: "Merge it?".into(), choices: vec!["Yes".into()], session: String::new() }), session: Some("claude:atlas:s2".into()), ..card("b-2", "atlas") },
+                BotCard { ask: Some(BotAsk { at: 7, question: "Merge it?".into(), choices: vec!["Yes".into()], ..BotAsk::default() }), session: Some("claude:atlas:s2".into()), ..card("b-2", "atlas") },
                 BotCard { waiting: 2, ..card("b-3", "Kestrel") },
                 BotCard {
                     schedules: 2,
@@ -967,7 +1171,7 @@ mod tests {
         assert_eq!(watch.face.as_ref().and_then(|f| f.emoji.as_deref()), Some("🛡️"));
         let asks = &bots[0];
         assert_eq!((asks.standing, asks.stands.as_str()), (Status::Needs, "Asks you something"));
-        assert_eq!(asks.ask.as_ref().map(|a| (a.at, a.question.as_str())), Some((7, "Merge it?")));
+        assert_eq!(asks.asks.iter().map(|a| (a.at, a.headline.as_str(), a.key.as_str())).collect::<Vec<_>>(), [(7, "Merge it?", "at:7")]);
         assert_eq!((bots[1].standing, bots[1].stands.as_str()), (Status::Stopped, "No session · 2 messages wait"));
         assert_eq!(bots[3].stands, "Its schedules paused: what you write still starts a session");
         // A working bot's session is listed in a row under the faces; an idle one's isn't, its face
@@ -1100,7 +1304,12 @@ mod tests {
         let feeds = [(device("m1", "Studio"), &one), (device("m2", "Air"), &other)];
         let over = ask_over(&feeds, "@m1:claude:atlas:moved", "b-1").unwrap();
         assert_eq!((over.key.as_str(), over.name.as_str(), over.device.as_str()), ("@m1:b-1", "Watch", "key-m1"));
-        assert_eq!((over.ask.at, over.ask.question.as_str(), over.ask.choices.len()), (7, "Merge it?", 2));
+        assert_eq!((over.asks[0].at, over.asks[0].headline.as_str(), over.asks[0].questions[0].options.len()), (7, "Merge it?", 2));
+        // All its open asks, the oldest first, from a Mac that sends them all.
+        let two = Replica { bots: vec![BotCard { id: "b-3".into(), asks: vec![BotAsk { id: "ask-1".into(), at: 1, question: "One?".into(), ..BotAsk::default() }, BotAsk { id: "ask-2".into(), at: 2, question: "Two?".into(), ..BotAsk::default() }], ask: Some(BotAsk { id: "ask-1".into(), at: 1, question: "One?".into(), ..BotAsk::default() }), ..BotCard::default() }], ..Replica::default() };
+        let feeds = [(device("m1", "Studio"), &two)];
+        assert_eq!(ask_over(&feeds, "@m1:k", "b-3").unwrap().asks.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(), ["ask-1", "ask-2"]);
+        assert_eq!(bot_rows(&feeds, &[])[0].stands, "Asks you 2 things");
         assert_eq!(ask_over(&feeds, "@m1:claude:atlas:s", "b-2"), None);
         assert_eq!(ask_over(&feeds, "@m2:claude:atlas:s", "b-1"), None);
         assert_eq!(ask_over(&feeds, "not-a-key", "b-1"), None);

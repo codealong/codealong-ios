@@ -35,6 +35,8 @@ struct BotView: View {
     @State private var saidFailed = false
     @State private var typing = false
     @State private var atBottom = true
+    /// It has opened at the end of what was read.
+    @State private var landed = false
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
 
     private var page: String { Self.prefix + key }
@@ -80,6 +82,14 @@ struct BotView: View {
             .onChange(of: lines?.working) { _, _ in
                 if atBottom { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             }
+            // It opens at the end of what's read: what's read first comes after the page has laid
+            // out, so the scroll's own anchor doesn't take it there.
+            .onChange(of: lines?.loaded == true && !(lines?.lines.isEmpty ?? true)) { _, now in
+                if now && !landed {
+                    landed = true
+                    Task { @MainActor in proxy.scrollTo("end", anchor: .bottom) }
+                }
+            }
             .scrollEdgeEffectStyle(.hard, for: .bottom)
             .safeAreaBar(edge: .bottom) { box }
         }
@@ -121,8 +131,11 @@ struct BotView: View {
             } else if act.hasPrefix("send:") {
                 text = String(act.dropFirst("send:".count))
                 await send()
-            } else if act.hasPrefix("answer:"), let ask = bot?.ask {
-                do { try await answer(ask.at, String(act.dropFirst("answer:".count))) } catch {
+            } else if act.hasPrefix("answer:"), let ask = bot?.asks.first {
+                // `answer:<words>|<words>`: each question's in turn.
+                let given = act.dropFirst("answer:".count).split(separator: "|").map(String.init)
+                let picks = zip(ask.questions, given).map { BotPick(question: $0.question, picks: [$1]) }
+                do { try await answer(ask, picks) } catch {
                     said = words(error)
                     saidFailed = true
                 }
@@ -160,10 +173,9 @@ struct BotView: View {
                 BotLineView(line: line, name: name, whyNot: whyNot, answer: answer, show: follow)
             }
             // Its open question, further back than what's read.
-            if let ask = lines.ask {
-                // Its own for each question, so a newer one starts afresh.
-                AskCard(name: name, at: ask.at, question: ask.question, choices: ask.choices, answered: nil, superseded: false, whyNot: whyNot, answer: answer)
-                    .id(ask.at)
+            // Its open asks further back than what's read, each its own, so a newer one starts afresh.
+            ForEach(lines.asks, id: \.key) { ask in
+                AskCard(name: name, ask: ask, whyNot: whyNot) { picks in try await answer(ask, picks) }
             }
             if let working = lines.working {
                 WorkingLine(working: working, show: follow)
@@ -369,12 +381,12 @@ struct BotView: View {
     }
 
     /// Answers its question asked at `at`: throws why it didn't go, for the question to say.
-    private func answer(_ at: Int64, _ words: String) async throws {
+    private func answer(_ ask: BotAskView, _ picks: [BotPick]) async throws {
         guard let talk else { return }
         guard !sending && !acting && !answering else { throw Busy() }
         answering = true
         defer { answering = false }
-        let done = try await Task.detached { try talk.answer(at: at, text: words) }.value
+        let done = try await Task.detached { try talk.answer(ask: ask.key, at: ask.at, picks: picks) }.value
         said = done
         saidFailed = false
         lines = talk.lines()
@@ -521,7 +533,7 @@ private struct BotLineView: View {
     let name: String
     /// Why it can't be answered from here now, if it can't.
     let whyNot: String?
-    let answer: (Int64, String) async throws -> Void
+    let answer: (BotAskView, [BotPick]) async throws -> Void
     let show: (String) -> Void
 
     var body: some View {
@@ -558,8 +570,8 @@ private struct BotLineView: View {
             }
         case .quiet(let count, let what, let at, let turns):
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
-        case .ask(let at, let question, let choices, let answered, let superseded):
-            AskCard(name: name, at: at, question: question, choices: choices, answered: answered, superseded: superseded, whyNot: whyNot, answer: answer)
+        case .ask(let ask, let state, let answered, let dismissed):
+            AskCard(name: name, ask: ask, state: state, answered: answered, dismissed: dismissed, whyNot: whyNot) { picks in try await answer(ask, picks) }
         case .tookOver(let text, let at):
             HStack(spacing: 8) {
                 VStack { Divider() }
@@ -643,29 +655,41 @@ private struct QuietLine: View {
     }
 }
 
-/// A bot's question to you (BotAsk.tsx): its words, the choices it offers as buttons, and a box for
-/// an answer of your own, which goes to the bot as yours. Once answered it says what you answered;
-/// asked again before you answered, that the newer question takes your answer. On its page, and
-/// over the box of the session it keeps going (`BotAskOver`).
+/// A bot's ask to you (BotAsk.tsx, QuestionSteps): its title, the words ahead of its questions,
+/// each question with the choices it offers as buttons (the one it recommends marked) and a box for
+/// words of your own, and what it's about. One question with plain choices is answered with a tap
+/// on one; several, or one that takes more than one pick, are picked and then answered together,
+/// every question needing a pick or words. It goes to the bot as yours. Once answered it says what
+/// you answered; dismissed or withdrawn, that it was; from before asks had ids and asked again
+/// before you answered, that the newer one takes your answer. On its page, and over the box of the
+/// session it keeps going (`BotAskOver`).
 struct AskCard: View {
     let name: String
-    let at: Int64
-    let question: String
-    let choices: [String]
-    let answered: String?
-    let superseded: Bool
+    let ask: BotAskView
+    var state: BotAskState = .open
+    /// What you answered, once you have.
+    var answered: String?
+    /// That it was dismissed, or withdrawn, in a sentence.
+    var dismissed: String?
     /// Why it can't be answered from here now, if it can't: said in place of the note, its buttons
     /// off.
     let whyNot: String?
-    /// Over a box, out of the page's scroll: its question and choices scroll past a point, so a
-    /// long one leaves the page its room.
+    /// Over a box, out of the page's scroll: its questions scroll past a point, so a long ask
+    /// leaves the page its room.
     var bounded = false
-    let answer: (Int64, String) async throws -> Void
-    @State private var own = ""
+    let answer: ([BotPick]) async throws -> Void
+    /// Each question's picks so far, by its words.
+    @State private var picks: [String: [String]] = [:]
+    /// Each question's words of your own so far.
+    @State private var own: [String: String] = [:]
     @State private var busy = false
     /// What you answered here, before its conversation has it.
     @State private var sent: String?
     @State private var failed: String?
+
+    private var open: Bool { state == .open && sent == nil }
+    /// A tap on a choice answers it: one question, one pick.
+    private var quick: Bool { ask.questions.count == 1 && ask.questions.first?.multiSelect == false }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -673,7 +697,7 @@ struct AskCard: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.orange)
             if bounded {
-                UpTo(most: 220) {
+                UpTo(most: 260) {
                     ScrollView {
                         asked.frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -682,25 +706,22 @@ struct AskCard: View {
                 asked
             }
             if let done = answered ?? sent {
-                (Text("You answered: ") + Text(done).bold())
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else if superseded {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("You answered:").font(.subheadline).foregroundStyle(.secondary)
+                    MarkdownText(text: done).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                }
+            } else if let dismissed, state == .dismissed {
+                Text(dismissed).font(.subheadline).foregroundStyle(.secondary)
+            } else if state == .superseded {
                 Text("It asked again since: the newer question takes your answer.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                HStack(spacing: 8) {
-                    TextField(choices.isEmpty ? "Write your answer" : "Or write an answer of your own", text: $own, axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .lineLimit(1...4)
-                        .submitLabel(.send)
-                        .onSubmit { Task { await go(own) } }
-                    Button("Answer") { Task { await go(own) } }
+                if !quick {
+                    Button(ask.questions.count > 1 ? "Answer all" : "Answer") { Task { await go(collected) } }
                         .buttonStyle(.borderedProminent)
-                        .disabled(busy || whyNot != nil || own.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(busy || whyNot != nil || !complete)
                 }
-                .disabled(whyNot != nil)
                 if let failed {
                     Text(failed).font(.footnote).foregroundStyle(.red)
                 }
@@ -710,55 +731,157 @@ struct AskCard: View {
             }
         }
         .padding(12)
-        .background(.orange.opacity(answered != nil || sent != nil || superseded ? 0.04 : 0.1), in: .rect(cornerRadius: 14))
+        .background(.orange.opacity(open ? 0.1 : 0.04), in: .rect(cornerRadius: 14))
         .accessibilityElement(children: .contain)
     }
 
-    /// The question, and while it's open, its choices as buttons.
+    /// Its title, its words, its questions, and what it's about.
     private var asked: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            MarkdownText(text: question)
-            if (answered ?? sent) == nil && !superseded && !choices.isEmpty {
-                FlowChoices(choices: choices, busy: busy || whyNot != nil) { pick in Task { await go(pick) } }
+        VStack(alignment: .leading, spacing: 12) {
+            if let title = ask.title {
+                Text(title).font(.headline)
+            }
+            if !ask.text.isEmpty {
+                MarkdownText(text: ask.text)
+            }
+            ForEach(Array(ask.questions.enumerated()), id: \.offset) { _, q in
+                question(q)
+            }
+            if !ask.about.isEmpty {
+                MarkdownText(text: ask.about).font(.subheadline)
             }
         }
     }
 
-    private func go(_ text: String) async {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, !busy, whyNot == nil else { return }
+    private func question(_ q: BotAskQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let header = q.header {
+                Text(header.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            MarkdownText(text: q.question)
+            if open {
+                if !q.options.isEmpty {
+                    FlowChoices(choices: q.options, picked: picks[q.question] ?? [], busy: busy || whyNot != nil) { label in
+                        if quick {
+                            Task { await go([BotPick(question: q.question, picks: [label])]) }
+                        } else {
+                            toggle(label, in: q)
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    TextField(q.options.isEmpty ? "Write your answer" : "Or write an answer of your own", text: Binding(get: { own[q.question] ?? "" }, set: { own[q.question] = $0 }), axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(1...4)
+                        .submitLabel(quick ? .send : .done)
+                        .onSubmit {
+                            if quick { Task { await go(collected) } }
+                        }
+                    if quick {
+                        Button("Answer") { Task { await go(collected) } }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(busy || whyNot != nil || !complete)
+                    }
+                }
+                .disabled(whyNot != nil)
+            }
+        }
+    }
+
+    /// A pick made or taken back: one of several where it takes several, else in place of the last.
+    private func toggle(_ label: String, in q: BotAskQuestion) {
+        var now = picks[q.question] ?? []
+        if let i = now.firstIndex(of: label) {
+            now.remove(at: i)
+        } else if q.multiSelect {
+            now.append(label)
+        } else {
+            now = [label]
+        }
+        picks[q.question] = now
+    }
+
+    /// Each question's answer as it stands: its picks, then words of your own.
+    private var collected: [BotPick] {
+        ask.questions.map { q in
+            let typed = (own[q.question] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return BotPick(question: q.question, picks: (picks[q.question] ?? []) + (typed.isEmpty ? [] : [typed]))
+        }
+    }
+
+    /// Every question has a pick or words.
+    private var complete: Bool { collected.allSatisfy { !$0.picks.isEmpty } }
+
+    private func go(_ answer: [BotPick]) async {
+        guard !busy, whyNot == nil, answer.allSatisfy({ !$0.picks.isEmpty }) else { return }
         busy = true
         failed = nil
         defer { busy = false }
         do {
-            try await answer(at, t)
-            sent = t
-            own = ""
+            try await self.answer(answer)
+            sent = answer.count == 1 ? answer[0].picks.joined(separator: ", ") : answer.map { "- \($0.question): \($0.picks.joined(separator: ", "))" }.joined(separator: "\n")
+            own = [:]
+            picks = [:]
         } catch {
             failed = words(error)
         }
     }
 }
 
-/// A question's choices as buttons, as many to a line as fit.
+/// A question's choices as buttons, as many to a line as fit, those picked filled in, the one the
+/// bot recommends saying so, and each one's words under it where it has some.
 private struct FlowChoices: View {
-    let choices: [String]
+    let choices: [BotChoice]
+    let picked: [String]
     let busy: Bool
     let pick: (String) -> Void
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { buttons }
+        if choices.contains(where: { $0.description != nil }) {
             VStack(alignment: .leading, spacing: 8) { buttons }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { buttons }
+                VStack(alignment: .leading, spacing: 8) { buttons }
+            }
         }
     }
 
     private var buttons: some View {
-        ForEach(choices, id: \.self) { choice in
-            Button(choice) { pick(choice) }
-                .buttonStyle(.bordered)
-                .disabled(busy)
+        ForEach(choices, id: \.label) { choice in
+            let on = picked.contains(choice.label)
+            Button { pick(choice.label) } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(choice.label)
+                        if choice.recommended {
+                            Text("Recommended").font(.caption2.weight(.semibold)).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary))
+                        }
+                    }
+                    if let description = choice.description {
+                        Text(description).font(.caption).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)).multilineTextAlignment(.leading)
+                    }
+                }
+            }
+            .buttonStyle(ChoiceStyle(on: on))
+            .disabled(busy)
+            .accessibilityAddTraits(on ? .isSelected : [])
         }
+    }
+}
+
+/// A choice's button: bordered, filled in once picked.
+private struct ChoiceStyle: ButtonStyle {
+    let on: Bool
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.tint))
+            .background(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.secondary), in: .capsule)
+            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.5)
     }
 }
 

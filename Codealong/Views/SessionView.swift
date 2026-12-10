@@ -917,11 +917,20 @@ struct SessionView: View {
             }
             // Its bot's question to you still open, over its box, as the Mac shows it there
             // (BotAsk.tsx `BotAskOver`): answered here as on the bot's page.
-            if let over = botAsk, !movedOn {
-                AskCard(name: over.name, at: over.ask.at, question: over.ask.question, choices: over.ask.choices, answered: nil, superseded: false, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { at, words in
-                    try await answerBot(over, at: at, words: words)
+            if let over = botAsk, let ask = over.asks.first, !movedOn {
+                AskCard(name: over.name, ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { picks in
+                    try await answerBot(over, ask, picks)
                 }
-                .id(over.ask.at)
+                .id(ask.key)
+                // Its other open asks are on its page, as the Mac stacks them under the first.
+                if over.asks.count > 1 {
+                    Button { follow(BotView.prefix + over.key) } label: {
+                        Label(over.asks.count == 2 ? "1 more of \(over.name)'s questions" : "\(over.asks.count - 1) more of \(over.name)'s questions", systemImage: "questionmark.bubble")
+                            .font(.footnote)
+                    }
+                    .buttonStyle(.borderless)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             if let suggestions = row?.suggestions, !movedOn {
                 SuggestedRepliesView(suggestions: suggestions, blocked: canAct && !waitsElsewhere ? nil : whyNot ?? "It waits on you where it runs: answer that there first") { reply in
@@ -1398,9 +1407,9 @@ struct SessionView: View {
 
     /// Answers `bot`'s question asked at `at` from over this session's box, as on its page: what
     /// it did is said over the box; why it didn't, on the question.
-    private func answerBot(_ over: BotAskOver, at: Int64, words: String) async throws {
+    private func answerBot(_ over: BotAskOver, _ ask: BotAskView, _ picks: [BotPick]) async throws {
         guard let talk = store.botTalk(over.key) else { return }
-        said = try await Task.detached { try talk.answer(at: at, text: words) }.value
+        said = try await Task.detached { try talk.answer(ask: ask.key, at: ask.at, picks: picks) }.value
     }
 
     private func refresh() async {
@@ -2057,8 +2066,11 @@ struct SessionView: View {
         // Its bot's question over the box, answered as a choice's button does.
         if what.hasPrefix("botanswer:") {
             for _ in 0..<20 where botAsk == nil { try? await Task.sleep(for: .milliseconds(500)) }
-            if let over = botAsk {
-                do { try await answerBot(over, at: over.ask.at, words: String(what.dropFirst("botanswer:".count))) } catch { said = words(error) }
+            if let over = botAsk, let ask = over.asks.first {
+                // `botanswer:<words>|<words>`: each question's in turn.
+                let given = what.dropFirst("botanswer:".count).split(separator: "|").map(String.init)
+                let picks = zip(ask.questions, given).map { BotPick(question: $0.question, picks: [$1]) }
+                do { try await answerBot(over, ask, picks) } catch { said = words(error) }
             }
             return
         }
@@ -4743,8 +4755,10 @@ struct SessionGlance: View {
             }
             // Its bot's question over its box, as the page draws it, so nothing moves as it takes over.
             if let bot = row?.bot, bot.current, !movedOn, let over = store.sessionBotAsk(key, bot: bot.id) {
-                AskCard(name: over.name, at: over.ask.at, question: over.ask.question, choices: over.ask.choices, answered: nil, superseded: false, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { _, _ in }
-                    .allowsHitTesting(false)
+                if let ask = over.asks.first {
+                    AskCard(name: over.name, ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { _ in }
+                        .allowsHitTesting(false)
+                }
             }
             if let suggestions = row?.suggestions, !movedOn {
                 SuggestedRepliesView(suggestions: suggestions, blocked: canAct && pending?.cannot == nil ? nil : why ?? "It waits on you where it runs: answer that there first") { _ in } edit: { _ in } dismiss: {}
