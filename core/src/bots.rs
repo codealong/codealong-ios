@@ -164,7 +164,8 @@ fn standing(b: &BotCard, row: Option<&SessionRow>, helpers_wait: bool) -> Status
     let Some(r) = row else {
         return if b.starting { Status::Working } else { Status::Stopped };
     };
-    if helpers_wait && r.snoozed_until.is_none() {
+    // `snoozed`, which a snoozed session at work keeps where it drops `snoozed_until`.
+    if helpers_wait && !r.snoozed {
         return Status::Needs;
     }
     match r.mark {
@@ -492,14 +493,16 @@ fn with_earlier(shown: &BotConversation, page: BotConversation) -> BotConversati
 /// What a bot's page has read of its conversation.
 #[derive(Default)]
 struct Shown {
+    /// What its Mac's reads brought, and only that: where a page starts among its entries is
+    /// counted from it.
     read: Option<BotConversation>,
     /// Reads of its last page asked for, and the last of them taken in: one that answers after a
     /// later one is behind it and goes.
     asked: u64,
     taken: u64,
     /// What was written here and no read has brought yet, each with the reads asked for by then:
-    /// kept at the end of what's read until a read that set out after it answers, which has it if
-    /// its Mac does.
+    /// shown after what's read until a read that set out after it answers, which has it if its Mac
+    /// does.
     written: Vec<(BotEntry, u64)>,
 }
 
@@ -514,30 +517,33 @@ impl Shown {
         self.asked
     }
 
-    /// Its last page, as the `asked`th read brought it: taken in unless a later read was, with what
-    /// was written here that it doesn't have yet after it.
+    /// Its last page, as the `asked`th read brought it: taken in unless a later read was.
     fn take(&mut self, asked: u64, tail: BotConversation) {
         if asked <= self.taken {
             return;
         }
         self.taken = asked;
-        let mut read = with_tail(self.read.as_ref(), tail);
+        let read = with_tail(self.read.as_ref(), tail);
         // A read that set out after it was written answers for it: its Mac has it or it's gone.
         self.written.retain(|(e, by)| !read.entries.iter().any(|r| same_entry(r, e)) && asked <= *by);
-        read.entries.extend(self.written.iter().map(|(e, _)| e.clone()));
         self.read = Some(read);
     }
 
-    /// The entry its Mac wrote for what you wrote here: at the end of what's read, once (a read
-    /// that answered first may have it), until a read brings it.
+    /// The entry its Mac wrote for what you wrote here, until a read brings it (`shown`).
     fn wrote(&mut self, entry: BotEntry) {
-        if self.read.as_ref().is_some_and(|r| r.entries.iter().any(|e| same_entry(e, &entry))) {
-            return;
+        let read = self.read.as_ref().is_some_and(|r| r.entries.iter().any(|e| same_entry(e, &entry)));
+        if !read && !self.written.iter().any(|(e, _)| same_entry(e, &entry)) {
+            self.written.push((entry, self.asked));
         }
-        if let Some(read) = self.read.as_mut() {
-            read.entries.push(entry.clone());
-        }
-        self.written.push((entry, self.asked));
+    }
+
+    /// What its page shows: what was read, then what was written here that no read has brought,
+    /// once each.
+    fn shown(&self) -> Option<BotConversation> {
+        let mut out = self.read.clone()?;
+        let more: Vec<BotEntry> = self.written.iter().map(|(e, _)| e).filter(|e| !out.entries.iter().any(|r| same_entry(r, e))).cloned().collect();
+        out.entries.extend(more);
+        Some(out)
     }
 }
 
@@ -579,7 +585,7 @@ impl BotTalk {
     /// Its conversation as read, as its page draws it, its open question where that's further
     /// back, and its session at work now.
     pub fn lines(&self) -> BotLines {
-        let read = self.shown.lock().unwrap_or_else(|e| e.into_inner()).read.clone();
+        let read = self.shown.lock().unwrap_or_else(|e| e.into_inner()).shown();
         let entries = read.as_ref().map(|r| r.entries.as_slice()).unwrap_or_default();
         let (ask, working) = self.client.with_feeds(|feeds| {
             let Some((d, card)) = feeds.iter().find(|(d, _)| d.short == self.device).and_then(|(d, r)| Some((d, r.bots.iter().find(|b| b.id == self.id)?))) else {
@@ -907,12 +913,12 @@ mod tests {
         let a = entry(BotEntryKind::Reply, 1, "Hello");
         let post = entry(BotEntryKind::Post, 3, "PR #7 waits on you.");
         let e = entry(BotEntryKind::You, 2, "Go on");
-        let ats = |st: &Shown| st.read.as_ref().map(|r| r.entries.iter().map(|x| x.at).collect::<Vec<_>>()).unwrap_or_default();
+        let ats = |st: &Shown| st.shown().map(|r| r.entries.iter().map(|x| x.at).collect::<Vec<_>>()).unwrap_or_default();
         // Written while the first read is on its way, which doesn't have it yet.
         let mut st = Shown::default();
         let first = st.ask();
         st.wrote(e.clone());
-        assert!(st.read.is_none());
+        assert!(st.shown().is_none());
         st.take(first, page(vec![a.clone()]));
         assert_eq!(ats(&st), [1, 2]);
         // A read that has it, and a post after it, answers before it's acknowledged.
@@ -944,6 +950,18 @@ mod tests {
         let n = st.ask();
         st.take(n, page(vec![a.clone()]));
         assert_eq!(ats(&st), [1]);
+        // What's shown of what was written isn't counted where a page starts: a tail that starts
+        // right after what was read, with a post of its Mac's ahead of what you wrote, joins it.
+        let mut st = Shown::default();
+        let n = st.ask();
+        st.take(n, BotConversation { start: 0, entries: vec![entry(BotEntryKind::Reply, 0, ""), entry(BotEntryKind::Reply, 1, "")] });
+        let you = entry(BotEntryKind::You, 3, "Go on");
+        st.wrote(you.clone());
+        assert_eq!(ats(&st), [0, 1, 3]);
+        let n = st.ask();
+        st.take(n, BotConversation { start: 2, entries: vec![entry(BotEntryKind::Post, 2, "Saw it."), you.clone()] });
+        assert_eq!(ats(&st), [0, 1, 2, 3]);
+        assert_eq!(st.read.as_ref().map(|r| r.entries.len()), Some(4));
     }
 
     /// A turn of the numbered session its bot keeps going opens that session as it is now, a copy
@@ -973,9 +991,12 @@ mod tests {
         assert_eq!(marked(&r, Mark::Quiet, true), Status::Needs);
         r.mark = Mark::Error;
         assert_eq!(stands(&b, standing(&b, Some(&r), false), Some(&r)), "Stopped with an error · session 2");
-        // Snoozed, it waits on nobody, its helpers neither.
+        // Snoozed, it waits on nobody, its helpers neither, at work or not.
+        r.snoozed = true;
         r.snoozed_until = Some(1);
         assert_eq!(marked(&r, Mark::Quiet, true), Status::Idle);
+        let working = SessionRow { snoozed_until: None, ..r.clone() };
+        assert_eq!(marked(&working, Mark::Working, true), Status::Working);
         r.status = Status::Stopped;
         assert_eq!(marked(&r, Mark::Quiet, false), Status::Stopped);
         assert_eq!(standing(&BotCard { starting: true, ..BotCard::default() }, None, false), Status::Working);

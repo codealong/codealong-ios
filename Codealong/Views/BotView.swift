@@ -230,9 +230,10 @@ struct BotView: View {
             return .handled
         }
         guard url.scheme?.lowercased() == "codealong" else { return .systemAction }
-        // Only its Mac's, which names them as the link does.
-        guard let mac else {
-            store.notice = "Its Mac doesn't list it any more."
+        // Only its Mac's, which names them as the link does: none once that Mac is unlinked, where
+        // the core would read a Mac it doesn't know as any Mac.
+        guard let mac, store.devices.contains(where: { $0.key == mac }) else {
+            store.notice = mac == nil ? "Its Mac doesn't list it any more." : "Its Mac isn't linked any more."
             return .handled
         }
         switch url.host()?.lowercased() {
