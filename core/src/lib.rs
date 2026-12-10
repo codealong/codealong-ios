@@ -518,6 +518,8 @@ pub struct SessionRow {
 /// afresh and what it's told to do are its Mac's.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct BotOf {
+    /// Its id on the session's Mac, which its card goes by (`bots::BotCard::id`).
+    pub id: String,
     /// What it's named by, as a command takes it: `bot:security`.
     pub handle: String,
     pub name: String,
@@ -531,7 +533,7 @@ pub struct BotOf {
 impl From<&codealong_peer::model::SessionBot> for BotOf {
     fn from(b: &codealong_peer::model::SessionBot) -> Self {
         let session = if b.current { format!("session {}", b.n) } else { format!("session {}, taken over from", b.n) };
-        BotOf { handle: format!("bot:{}", b.slug), name: b.name.clone(), current: b.current, session }
+        BotOf { id: b.id.clone(), handle: format!("bot:{}", b.slug), name: b.name.clone(), current: b.current, session }
     }
 }
 

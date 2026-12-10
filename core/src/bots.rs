@@ -294,6 +294,32 @@ pub(crate) fn bot_named<'a>(bots: &'a [BotRow], key: &str, on: Option<&str>) -> 
         .or_else(|| pick(&|b| b.name.trim().to_lowercase() == name))
 }
 
+/// A bot's question to you still open, over the box of the session it keeps going.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotAskOver {
+    /// The bot's key here (`BotRow::key`), which answering goes by.
+    pub key: String,
+    pub name: String,
+    /// Its Mac (`DeviceRow::key`).
+    pub device: String,
+    pub ask: BotQuestion,
+}
+
+/// `Core::session_bot_ask`: the open question of the bot `bot` (its id) on the Mac of session
+/// `page`, read from its card alone.
+pub(crate) fn ask_over(feeds: &Feeds, page: &str, bot: &str) -> Option<BotAskOver> {
+    let (short, _) = split_remote(page)?;
+    let (d, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
+    let card = replica.bots.iter().find(|b| b.id == bot)?;
+    let ask = card.ask.as_ref()?;
+    Some(BotAskOver {
+        key: remote_key(&d.short, &card.id),
+        name: if card.name.trim().is_empty() { card.slug.clone() } else { card.name.clone() },
+        device: d.key.clone(),
+        ask: BotQuestion { at: ask.at, question: ask.question.clone(), choices: ask.choices.clone() },
+    })
+}
+
 /// A row of a bot's conversation as its page draws it.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct BotLine {
@@ -733,18 +759,12 @@ impl Core {
         bot_named(&all, &key, on.as_deref()).cloned()
     }
 
-    /// The bot that keeps session `key` (its key here) going: whose session it is, as the next
-    /// message would find it or as it's kept going; none for any other session, an earlier one of
-    /// a bot's too, as the Mac shows a bot's question over its session's box alone (BotAsk.tsx
-    /// `BotAskOver`).
-    pub fn session_bot(&self, key: String) -> Option<BotRow> {
-        let (short, _) = split_remote(&key)?;
-        self.client.with_feeds(|feeds| {
-            if !feeds.iter().any(|(d, r)| d.short == short && !r.bots.is_empty()) {
-                return None;
-            }
-            bot_rows(feeds, &crate::session_rows(feeds, true)).into_iter().find(|b| b.session.as_deref() == Some(key.as_str()) || (b.session.is_none() && b.kept.as_deref() == Some(key.as_str())))
-        })
+    /// The question to you still open of the bot whose id is `bot`, on the Mac of session `page`
+    /// (its key here), for over that session's box: asked only for the session its bot keeps going
+    /// (`BotOf::current`), as the Mac shows a bot's question over its session's box alone, found by
+    /// the bot's id as the Mac finds it, whichever key the session has now. None without one.
+    pub fn session_bot_ask(&self, page: String, bot: String) -> Option<BotAskOver> {
+        self.client.with_feeds(|feeds| ask_over(feeds, &page, &bot))
     }
 
     /// The bot a link in the conversation of `page` (a session's key here) names, among the bots of
@@ -1066,6 +1086,24 @@ mod tests {
         let lines = bot_lines(&[turn(2, "claude:atlas:old"), turn(1, "claude:atlas:first")], "m1", Some((2, "claude:atlas:moved")));
         let sessions: Vec<Option<String>> = lines.iter().map(|l| match &l.kind { BotLineKind::Said { session, .. } => session.clone(), _ => None }).collect();
         assert_eq!(sessions, [Some("@m1:claude:atlas:moved".into()), Some("@m1:claude:atlas:first".into())]);
+    }
+
+    /// A bot's question over its session's box is its card's, found by the bot's id on that
+    /// session's Mac, whatever key the session has (one moved or archived too); none without a
+    /// question, or for another Mac's bot.
+    #[test]
+    fn a_bots_question_over_its_box_is_its_cards() {
+        use codealong_peer::feed::Replica;
+        let asks = BotCard { id: "b-1".into(), name: "Watch".into(), ask: Some(BotAsk { at: 7, question: "Merge it?".into(), choices: vec!["Yes".into(), "Not yet".into()], ..BotAsk::default() }), ..BotCard::default() };
+        let one = Replica { bots: vec![asks, BotCard { id: "b-2".into(), name: "Quiet".into(), ..BotCard::default() }], ..Replica::default() };
+        let other = Replica::default();
+        let feeds = [(device("m1", "Studio"), &one), (device("m2", "Air"), &other)];
+        let over = ask_over(&feeds, "@m1:claude:atlas:moved", "b-1").unwrap();
+        assert_eq!((over.key.as_str(), over.name.as_str(), over.device.as_str()), ("@m1:b-1", "Watch", "key-m1"));
+        assert_eq!((over.ask.at, over.ask.question.as_str(), over.ask.choices.len()), (7, "Merge it?", 2));
+        assert_eq!(ask_over(&feeds, "@m1:claude:atlas:s", "b-2"), None);
+        assert_eq!(ask_over(&feeds, "@m2:claude:atlas:s", "b-1"), None);
+        assert_eq!(ask_over(&feeds, "not-a-key", "b-1"), None);
     }
 
     /// Its face says what its session's row draws (bots.ts `botBadge`), its question to you and its

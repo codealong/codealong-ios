@@ -1083,9 +1083,10 @@ final class Store {
         core?.botLinked(url: url.absoluteString, page: page)
     }
 
-    /// The bot that keeps session `key` going, if one does.
-    func sessionBot(_ key: String) -> BotRow? {
-        core?.sessionBot(key: key)
+    /// The question to you still open of `bot` (its id), on the Mac of session `key`, for over
+    /// that session's box.
+    func sessionBotAsk(_ key: String, bot: String) -> BotAskOver? {
+        core?.sessionBotAsk(page: key, bot: bot)
     }
 
     /// A bot's conversation, read from its Mac and kept while the app runs.

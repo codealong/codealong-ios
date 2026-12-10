@@ -43,12 +43,12 @@ struct BotView: View {
     /// box's words, as a session's box does.
     private var whyNot: String? {
         guard let bot else { return "Its Mac doesn't list it any more" }
-        return Self.whyNot(bot, store: store)
+        return Self.whyNot(device: bot.device, store: store)
     }
 
-    /// Why nothing can be written to `bot` from here now, if it can't.
-    static func whyNot(_ bot: BotRow, store: Store) -> String? {
-        guard let mac = store.devices.first(where: { $0.key == bot.device }) else { return "Its Mac isn't linked any more" }
+    /// Why nothing can be written to a bot on the Mac `device` from here now, if it can't.
+    static func whyNot(device: String, store: Store) -> String? {
+        guard let mac = store.devices.first(where: { $0.key == device }) else { return "Its Mac isn't linked any more" }
         if !mac.online { return "\(Names.short(mac.name)) isn't connected" }
         if !mac.remoteControl { return "Remote control is off on \(Names.short(mac.name))" }
         return nil
@@ -657,6 +657,9 @@ struct AskCard: View {
     /// Why it can't be answered from here now, if it can't: said in place of the note, its buttons
     /// off.
     let whyNot: String?
+    /// Over a box, out of the page's scroll: its question and choices scroll past a point, so a
+    /// long one leaves the page its room.
+    var bounded = false
     let answer: (Int64, String) async throws -> Void
     @State private var own = ""
     @State private var busy = false
@@ -669,7 +672,15 @@ struct AskCard: View {
             Label("\(name) asks you", systemImage: "questionmark.circle")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.orange)
-            MarkdownText(text: question)
+            if bounded {
+                UpTo(most: 220) {
+                    ScrollView {
+                        asked.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            } else {
+                asked
+            }
             if let done = answered ?? sent {
                 (Text("You answered: ") + Text(done).bold())
                     .font(.subheadline)
@@ -679,9 +690,6 @@ struct AskCard: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                if !choices.isEmpty {
-                    FlowChoices(choices: choices, busy: busy || whyNot != nil) { pick in Task { await go(pick) } }
-                }
                 HStack(spacing: 8) {
                     TextField(choices.isEmpty ? "Write your answer" : "Or write an answer of your own", text: $own, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
@@ -704,6 +712,16 @@ struct AskCard: View {
         .padding(12)
         .background(.orange.opacity(answered != nil || sent != nil || superseded ? 0.04 : 0.1), in: .rect(cornerRadius: 14))
         .accessibilityElement(children: .contain)
+    }
+
+    /// The question, and while it's open, its choices as buttons.
+    private var asked: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MarkdownText(text: question)
+            if (answered ?? sent) == nil && !superseded && !choices.isEmpty {
+                FlowChoices(choices: choices, busy: busy || whyNot != nil) { pick in Task { await go(pick) } }
+            }
+        }
     }
 
     private func go(_ text: String) async {
