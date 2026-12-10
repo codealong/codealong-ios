@@ -128,8 +128,9 @@ fn your_move(p: &PrRow) -> Option<PrGroup> {
     if !p.mine || (p.agent_work.is_some() && !p.review_requested) {
         return None;
     }
+    // A merge you snoozed waits until its time, as a review does (prStatus.ts `prFlag`).
     if pr_ready(p) {
-        return Some(PrGroup::Ready);
+        return p.snoozed_until.is_none().then_some(PrGroup::Ready);
     }
     // Changes asked for are yours to make, unless their reviewer was asked to look again since,
     // which GitHub's request for changes doesn't say.
@@ -509,7 +510,12 @@ mod tests {
         // Unpinned, a PR of yours whose merge you snoozed is under Snoozed, as the Mac lists it.
         let mut mine = pr(5, "approved", NOW);
         (mine.mine, mine.snoozed_until) = (true, Some(NOW + HOUR));
-        assert_eq!(groups(&pr_sections(&[mine], "", PrTab::Mine, NOW)), vec![(PrGroup::Snoozed, vec![5])]);
+        assert_eq!(groups(&pr_sections(&[mine.clone()], "", PrTab::Mine, NOW)), vec![(PrGroup::Snoozed, vec![5])]);
+        // Ready to merge and snoozed, it isn't counted as your move till then.
+        (mine.merge, mine.failing, mine.pending) = ("clean".into(), 0, 0);
+        assert_eq!(your_move(&mine), None);
+        mine.snoozed_until = None;
+        assert_eq!(your_move(&mine), Some(PrGroup::Ready));
     }
 
     #[test]
