@@ -459,9 +459,14 @@ impl Core {
     }
 
     /// The orchestrators' sessions for `project` (empty for all), which lead By project and Recent
-    /// above everything (`orchestrator_sessions`).
+    /// above everything (`orchestrator_sessions`), but for those of bots that aren't active whose
+    /// Macs share them, whose faces stand for them (`bots::band_has`).
     pub fn orchestrators(&self, project: String) -> Vec<SessionRow> {
-        self.client.with_feeds(|feeds| orchestrator_sessions(&all_rows(feeds), &project))
+        self.client.with_feeds(|feeds| {
+            let rows = all_rows(feeds);
+            let bots = crate::bots::bot_rows(feeds, &rows);
+            orchestrator_sessions(&rows, &project).into_iter().filter(|r| !crate::bots::band_has(&bots, r)).collect()
+        })
     }
 }
 

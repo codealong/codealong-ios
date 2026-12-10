@@ -241,7 +241,7 @@ final class Store {
     /// doesn't have (older ones, archived ones, opened from a search) are read from the core as
     /// their Macs change them, so their pages have their rows.
     func follow(_ keys: [String]) {
-        followed = keys.filter { !$0.hasPrefix(PrView.prefix) && $0 != EndView.key }
+        followed = keys.filter { !$0.hasPrefix(PrView.prefix) && !$0.hasPrefix(BotView.prefix) && $0 != EndView.key }
         readOthers()
     }
 
@@ -1069,6 +1069,24 @@ final class Store {
     func orchestrators(project: String) -> [SessionRow] {
         _ = tick
         return core?.orchestrators(project: project) ?? []
+    }
+
+    /// The bots the Macs share in `project` (empty for all), by name: their faces lead the list.
+    func bots(project: String) -> [BotRow] {
+        _ = tick
+        return core?.bots(project: project) ?? []
+    }
+
+    /// The bot whose key here this is (`BotRow.key`), or that a link to one or its handle names
+    /// among the bots of the Mac `on`, or every Mac's without one.
+    func bot(_ key: String, on mac: String? = nil) -> BotRow? {
+        _ = tick
+        return core?.bot(key: key, on: mac)
+    }
+
+    /// A bot's conversation, read from its Mac and kept while the app runs.
+    func botTalk(_ key: String) -> BotTalk? {
+        try? core?.botTalk(key: key)
     }
 
     /// The list's sessions, the last active first. Reads `tick`.

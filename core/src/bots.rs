@@ -1,0 +1,789 @@
+//! A Mac's bots, as its feed shares them with a device that keeps them (codealong-peer's `bots`,
+//! `FeedMsg::bots` to a device that says `proto::BOTS`): each as the list's faces and its page show
+//! it (`BotRow`), its conversation as its page reads and draws it (`BotTalk`, the Mac's
+//! botConversation.ts and BotConversation.tsx), and what you write to it or answer it with, which
+//! its Mac takes as yours. A Mac from before bots were shared sends none, and its bots' sessions
+//! are listed under Bots as before (`lists::orchestrator_sessions`).
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use codealong_peer::api::{BotCard, BotConversation, BotEntry, BotEntryKind};
+use codealong_peer::client::Client;
+use codealong_peer::feed::{remote_key, split_remote};
+
+use crate::{md, older_mac, Core, CoreError, Emblem, Feeds, SessionRow, Status};
+
+/// A bot on one of your Macs, as the list's faces and its page show it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotRow {
+    /// Its key here, which its page goes by: its Mac's short id and its id there, as a session's
+    /// is (`@<short>:<id>`).
+    pub key: String,
+    /// Its Mac (`DeviceRow::key`).
+    pub device: String,
+    pub device_name: String,
+    /// Its id on its Mac.
+    pub id: String,
+    /// What it's named by: `security`, written `bot:security`.
+    pub slug: String,
+    pub name: String,
+    /// What it shows beside its name: its picture, read from its Mac as a session's emblem is, with
+    /// its emoji while that comes, else its emoji; none for neither.
+    pub face: Option<Emblem>,
+    /// Its one-line status, as its session last set it (`codealong bot status`), and when.
+    pub status: Option<String>,
+    pub status_at: Option<i64>,
+    /// Its question to you still open.
+    pub ask: Option<BotQuestion>,
+    /// What its face says at its corner (the Mac's bots.ts `botBadge`): `Needs` when it asks you
+    /// something or its session waits on you or stopped with an error, `Unread` when its session
+    /// said something for you, `Working`, `Idle`, or `Stopped` for no session.
+    pub standing: Status,
+    /// Where it stands, in a few words (BotsBand.tsx `BADGE_WORD`, bots.ts `noSessionWords`).
+    pub stands: String,
+    /// Nothing wakes it: its schedules are skipped. What you write still reaches it.
+    pub paused: bool,
+    /// A session starting for it hasn't shown yet.
+    pub starting: bool,
+    /// Messages waiting for its session's turn to end, or to go.
+    pub waiting: u32,
+    /// When the first of the schedules that wake it runs next.
+    pub next_at: Option<i64>,
+    /// Its session, by its key here, as the next message would find it: none before its first,
+    /// once it's archived, or while one that takes over is starting.
+    pub session: Option<String>,
+    /// The session it keeps going, by its key here: its session, or once that's marked done or
+    /// gone, its last, until another takes over.
+    pub kept: Option<String>,
+    /// Its session's number among its sessions, the first being 1; 0 before its first.
+    pub n: u32,
+    /// Why it can't start a session as it is.
+    pub problem: Option<String>,
+    /// When its conversation was last added to: its page reads it again once this moves on.
+    pub said: Option<i64>,
+    /// The project of the worktree it starts in, which lists it there.
+    pub project: String,
+}
+
+/// A bot's question to you.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotQuestion {
+    /// When it asked, which an answer names it by.
+    pub at: i64,
+    pub question: String,
+    /// The choices it offers, besides what you'd write yourself.
+    pub choices: Vec<String>,
+}
+
+/// Every bot the Macs share, by name, two of one name by Mac (as `orchestrator_sessions` lists
+/// their sessions), with its session's row from `rows` for where it stands.
+pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
+    let by_key: HashMap<&str, &SessionRow> = rows.iter().map(|r| (r.key.as_str(), r)).collect();
+    let mut out: Vec<BotRow> = feeds
+        .iter()
+        .flat_map(|(d, replica)| replica.bots.iter().map(move |b| (d, b)))
+        .map(|(d, b)| {
+            let here = |k: &Option<String>| k.as_deref().filter(|k| !k.is_empty()).map(|k| remote_key(&d.short, k));
+            let session = here(&b.session);
+            let row = session.as_deref().and_then(|k| by_key.get(k).copied());
+            let standing = standing(b, row);
+            BotRow {
+                key: remote_key(&d.short, &b.id),
+                device: d.key.clone(),
+                device_name: d.name.clone(),
+                id: b.id.clone(),
+                slug: b.slug.clone(),
+                name: if b.name.trim().is_empty() { b.slug.clone() } else { b.name.clone() },
+                face: face(b),
+                status: b.status.as_ref().map(|s| s.line.clone()).filter(|l| !l.trim().is_empty()),
+                status_at: b.status.as_ref().filter(|s| !s.line.trim().is_empty()).map(|s| s.at),
+                ask: b.ask.as_ref().map(|a| BotQuestion { at: a.at, question: a.question.clone(), choices: a.choices.clone() }),
+                stands: stands(b, standing, row),
+                standing,
+                paused: b.paused,
+                starting: b.starting,
+                waiting: b.waiting,
+                next_at: b.next_at,
+                kept: here(&b.kept),
+                session,
+                n: b.n,
+                problem: b.problem.clone().filter(|p| !p.trim().is_empty()),
+                said: b.said,
+                project: b.project.clone().unwrap_or_default(),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.device_name.cmp(&b.device_name)).then_with(|| a.key.cmp(&b.key)));
+    out
+}
+
+/// Its face: its picture, with its emoji while that comes, as its Mac sends it to a device that
+/// shows pictures; else its emoji.
+fn face(b: &BotCard) -> Option<Emblem> {
+    if let Some(f) = &b.face {
+        return Some(Emblem::from(f));
+    }
+    b.emoji.as_ref().filter(|e| !e.trim().is_empty()).map(|e| Emblem { emoji: Some(e.clone()), picture: None, name: b.name.clone() })
+}
+
+/// What its face says at its corner, the most urgent first (bots.ts `botBadge`): its question to
+/// you or its session waiting on you, then its session's turn to show you something, then its
+/// session at work (or waiting on helpers that are), else idle, or no session. A snoozed session
+/// waits on nobody.
+fn standing(b: &BotCard, row: Option<&SessionRow>) -> Status {
+    if b.ask.is_some() {
+        return Status::Needs;
+    }
+    let Some(r) = row else {
+        return if b.starting { Status::Working } else { Status::Stopped };
+    };
+    if r.snoozed_until.is_none() {
+        match r.status {
+            Status::Needs | Status::Error => return Status::Needs,
+            Status::Unread => return Status::Unread,
+            _ => {}
+        }
+    }
+    if r.status == Status::Working || r.waits_on_helpers {
+        Status::Working
+    } else if r.status == Status::Stopped {
+        Status::Stopped
+    } else {
+        Status::Idle
+    }
+}
+
+/// Where it stands, in a few words: what its face says, and which of its sessions it's on; with no
+/// session, what comes of what you write and what wakes it.
+fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>) -> String {
+    if b.starting {
+        return "Its session is starting".into();
+    }
+    if row.is_none() {
+        return no_session_words(b);
+    }
+    let word = match standing {
+        Status::Needs if b.ask.is_some() => "Asks you something",
+        Status::Needs if row.is_some_and(|r| r.status == Status::Error) => "Stopped with an error",
+        Status::Needs | Status::Error => "Needs you",
+        Status::Unread => "Your turn",
+        Status::Working => "Working",
+        Status::Idle => "Idle",
+        Status::Stopped => "Its session stopped",
+    };
+    if b.n > 0 { format!("{word} · session {}", b.n) } else { word.to_string() }
+}
+
+/// What it stands at with no session (bots.ts `noSessionWords`), but for when its schedules wake
+/// it, which its page says by the clock.
+fn no_session_words(b: &BotCard) -> String {
+    if b.paused {
+        return "Its schedules paused: what you write still starts a session".into();
+    }
+    if b.waiting > 0 {
+        return format!("No session · {} {}", b.waiting, if b.waiting == 1 { "message waits" } else { "messages wait" });
+    }
+    if b.next_at.is_some() {
+        return "No session · its schedules wake it".into();
+    }
+    "No session · writing to it starts one".into()
+}
+
+/// Whether the band of faces stands for `r`, the session of a bot whose Mac shares it, while it's
+/// not active, as the Mac lists only the active bots in rows under its band until you ask for
+/// more (bots.ts `botsListedRows`): its face leads to its page, and from there to its session.
+pub(crate) fn band_has(bots: &[BotRow], r: &SessionRow) -> bool {
+    let Some(b) = bots.iter().find(|b| b.device == r.device && b.session.as_deref() == Some(r.key.as_str())) else {
+        return false;
+    };
+    !matches!(b.standing, Status::Needs | Status::Unread | Status::Working)
+}
+
+/// The bot `key` names among `bots` (`Core::bot`).
+pub(crate) fn bot_named<'a>(bots: &'a [BotRow], key: &str, on: Option<&str>) -> Option<&'a BotRow> {
+    if let Some(b) = bots.iter().find(|b| b.key == key) {
+        return Some(b);
+    }
+    let name = md::bot_link_name(key).unwrap_or_else(|| key.to_string());
+    let name = name.trim();
+    let name = match name.get(..4) {
+        Some(head) if head.eq_ignore_ascii_case("bot:") => &name[4..],
+        _ => name,
+    }
+    .to_lowercase();
+    let mine = bots.iter().filter(|b| on.is_none_or(|d| b.device == d));
+    let fits: Vec<&BotRow> = mine.filter(|b| b.id.to_lowercase() == name || b.slug.to_lowercase() == name || b.name.trim().to_lowercase() == name).collect();
+    (fits.len() == 1).then(|| fits[0])
+}
+
+/// A row of a bot's conversation as its page draws it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotLine {
+    /// Its own among the rows, as long as the conversation is read (BotConversation.tsx `rowKey`).
+    pub id: String,
+    pub kind: BotLineKind,
+}
+
+#[derive(uniffi::Enum, Clone, Debug, PartialEq)]
+pub enum BotLineKind {
+    /// What you wrote to it.
+    You { text: String, at: i64 },
+    /// A reply, a post, or a turn that failed: what it says to you.
+    Said {
+        /// Its words, in Markdown.
+        text: String,
+        /// What a post is about, as links its Markdown shows (`about_text`); empty for nothing.
+        about: String,
+        at: i64,
+        /// How long its turn took (ms), for a reply or a turn.
+        worked: Option<i64>,
+        /// What woke a turn you didn't start.
+        cause: Option<String>,
+        /// That its turn ended in an error, in a sentence.
+        failed: Option<String>,
+        /// The session its turn was in, by its key here: its page shows the whole turn. None for a
+        /// post.
+        session: Option<String>,
+    },
+    /// Turns in a row that said nothing to you, as one line, open to a line each.
+    Quiet {
+        /// "2 quiet turns".
+        count: String,
+        /// What woke the first, and how many more: "Weekday sweep and 1 more".
+        what: String,
+        /// When the last ended.
+        at: i64,
+        turns: Vec<QuietTurn>,
+    },
+    /// A question it asked you: what you answered, the first you wrote after it, none yet; or,
+    /// asked again before you answered, `superseded`, which takes no answer.
+    Ask { at: i64, question: String, choices: Vec<String>, answered: Option<String>, superseded: bool },
+    /// Another of its sessions took over.
+    TookOver { text: String, at: i64 },
+}
+
+/// One of the turns a quiet line folds.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct QuietTurn {
+    pub at: i64,
+    pub cause: Option<String>,
+    /// Its last words in brief, on one line.
+    pub text: String,
+    /// The session it was in, by its key here.
+    pub session: Option<String>,
+}
+
+/// Whether `e` says nothing to you: a turn something else woke it for that didn't fail (what it
+/// posted shows as its own entries), or a reply of no words of its own that didn't fail
+/// (botConversation.ts `isQuiet`).
+fn is_quiet(e: &BotEntry) -> bool {
+    !e.failed && (e.kind == BotEntryKind::Turn || (e.kind == BotEntryKind::Reply && e.text.trim().is_empty()))
+}
+
+/// The rows `entries` show as, oldest first (botConversation.ts `botRows`): quiet turns in a row
+/// are one row, and a question is paired with what you wrote next, or the question asked next. A
+/// session's key is made one here with `short`, its Mac's.
+pub(crate) fn bot_lines(entries: &[BotEntry], short: &str) -> Vec<BotLine> {
+    let here = |k: &str| (!k.is_empty()).then(|| remote_key(short, k));
+    let mut out: Vec<BotLine> = Vec::new();
+    // The entries of the quiet line being made, folded once the run ends.
+    let mut quiet: Vec<&BotEntry> = Vec::new();
+    let fold = |quiet: &mut Vec<&BotEntry>, out: &mut Vec<BotLine>| {
+        let (Some(first), Some(last)) = (quiet.first(), quiet.last()) else { return };
+        let n = quiet.len();
+        let woke = if first.cause.trim().is_empty() { "Something else".to_string() } else { first.cause.clone() };
+        out.push(BotLine {
+            id: format!("q{}", first.at),
+            kind: BotLineKind::Quiet {
+                count: if n == 1 { "1 quiet turn".into() } else { format!("{n} quiet turns") },
+                what: if n > 1 { format!("{woke} and {} more", n - 1) } else { woke },
+                at: last.at,
+                turns: quiet.iter().map(|e| QuietTurn { at: e.at, cause: Some(e.cause.clone()).filter(|c| !c.trim().is_empty()), text: one_line(&e.text), session: here(&e.session) }).collect(),
+            },
+        });
+        quiet.clear();
+    };
+    for (i, e) in entries.iter().enumerate() {
+        if e.kind != BotEntryKind::Ask && is_quiet(e) {
+            quiet.push(e);
+            continue;
+        }
+        fold(&mut quiet, &mut out);
+        let id = format!("{}{}{}", kind_word(e.kind), e.at, kind_word(e.kind));
+        let kind = match e.kind {
+            BotEntryKind::Ask => {
+                let next = entries[i + 1..].iter().find(|n| matches!(n.kind, BotEntryKind::You | BotEntryKind::Ask));
+                BotLineKind::Ask {
+                    at: e.at,
+                    question: e.text.clone(),
+                    choices: e.choices.clone(),
+                    answered: next.filter(|n| n.kind == BotEntryKind::You).map(|n| n.text.clone()),
+                    superseded: next.is_some_and(|n| n.kind == BotEntryKind::Ask),
+                }
+            }
+            BotEntryKind::You => BotLineKind::You { text: e.text.clone(), at: e.at },
+            BotEntryKind::TookOver => BotLineKind::TookOver { text: if e.text.trim().is_empty() { format!("Session {} took over", e.n) } else { e.text.clone() }, at: e.at },
+            BotEntryKind::Reply | BotEntryKind::Post | BotEntryKind::Turn => {
+                let post = e.kind == BotEntryKind::Post;
+                BotLineKind::Said {
+                    text: e.text.clone(),
+                    about: about_text(&e.about),
+                    at: e.at,
+                    worked: e.from.filter(|_| !post).map(|from| (e.at - from).max(0)),
+                    cause: Some(e.cause.clone()).filter(|c| e.kind == BotEntryKind::Turn && !c.trim().is_empty()),
+                    failed: e.failed.then(|| if e.kind == BotEntryKind::Turn { "This turn ended in an error." } else { "Its turn ended in an error before it was done." }.to_string()),
+                    session: if post { None } else { here(&e.session) },
+                }
+            }
+        };
+        out.push(BotLine { id, kind });
+    }
+    fold(&mut quiet, &mut out);
+    out
+}
+
+fn kind_word(k: BotEntryKind) -> &'static str {
+    match k {
+        BotEntryKind::You => "you",
+        BotEntryKind::Reply => "reply",
+        BotEntryKind::Post => "post",
+        BotEntryKind::Turn => "turn",
+        BotEntryKind::TookOver => "took-over",
+        BotEntryKind::Ask => "ask",
+    }
+}
+
+/// Words on one line, as a quiet turn's note shows them.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What a post is about (`BotEntry::about`: keys, ids or links), as bare links its Markdown shows
+/// (botConversation.ts `aboutText`): a session or a bot by its link, a web link as it is. A todo or
+/// a schedule is left out, as the phone shows neither, and so is what's none of those.
+pub(crate) fn about_text(about: &[String]) -> String {
+    about
+        .iter()
+        .filter_map(|a| {
+            let it = a.trim();
+            let low = it.to_ascii_lowercase();
+            if low.starts_with("codealong://session/") || low.starts_with("codealong://bot/") || low.starts_with("https://") || low.starts_with("http://") {
+                return Some(it.to_string());
+            }
+            if md::is_session_key(it) {
+                return Some(format!("codealong://session/{it}"));
+            }
+            md::bot_named_by(it).map(|name| format!("codealong://bot/{name}"))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What you wrote that no reply has answered yet, as the engine counts it (botConversation.ts
+/// `unanswered`): what you sent after the last a reply heard.
+fn unanswered(entries: &[BotEntry]) -> impl Iterator<Item = &BotEntry> {
+    let heard = entries.iter().filter_map(|e| e.heard).max().unwrap_or(i64::MIN);
+    entries.iter().filter(move |e| e.kind == BotEntryKind::You && e.at > heard)
+}
+
+/// How long before what you wrote shows as its turn's prompt it may have been noted (voice.rs
+/// `SLACK_MS`): it's noted as it's sent.
+const SLACK_MS: i64 = 2_000;
+
+/// Whether its session's turn now answers what you wrote (botConversation.ts `answersYou`): it's at
+/// work, something you wrote is unanswered, and its turn began once the first of that was sent.
+fn answers_you(entries: &[BotEntry], session: &SessionRow) -> bool {
+    let Some(first) = unanswered(entries).next() else { return false };
+    session.status == Status::Working && session.last_prompt_at >= first.at - SLACK_MS
+}
+
+/// A bot's conversation as its page shows it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotLines {
+    /// Some of it has been read.
+    pub loaded: bool,
+    /// There's more before what's read.
+    pub earlier: bool,
+    pub lines: Vec<BotLine>,
+    /// Its session at work, under the rows.
+    pub working: Option<BotWorking>,
+}
+
+/// Its session at work, as the end of its conversation says it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotWorking {
+    /// On what you wrote: its reply comes. Else on something else.
+    pub answering: bool,
+    /// The session, by its key here, where it's watched.
+    pub session: String,
+    /// When its turn began.
+    pub since: i64,
+}
+
+/// What's read of its conversation with its last page read again (`tail`, as it's added to):
+/// what was read before it kept, the tail in place of what it covers (botConversation.ts
+/// `withTail`). A tail past what was read (more was added than a page since) is read alone.
+fn with_tail(shown: Option<&BotConversation>, tail: BotConversation) -> BotConversation {
+    match shown {
+        Some(s) if tail.start >= s.start && (tail.start - s.start) as usize <= s.entries.len() => {
+            let mut entries = s.entries[..(tail.start - s.start) as usize].to_vec();
+            entries.extend(tail.entries);
+            BotConversation { entries, start: s.start }
+        }
+        _ => tail,
+    }
+}
+
+/// What's read with the page before it (`page`, read from `shown.start` back): ahead of it, when it
+/// ends where what's read starts (botConversation.ts `withEarlier`).
+fn with_earlier(shown: &BotConversation, page: BotConversation) -> BotConversation {
+    if page.start as usize + page.entries.len() != shown.start as usize {
+        return shown.clone();
+    }
+    let mut entries = page.entries;
+    entries.extend(shown.entries.iter().cloned());
+    BotConversation { entries, start: page.start }
+}
+
+/// What a bot's page has read of its conversation.
+#[derive(Default)]
+struct Shown {
+    read: Option<BotConversation>,
+    /// Reads of its last page asked for, and the last of them taken in: one that answers after a
+    /// later one, or after something was written here, is behind it and goes.
+    asked: u64,
+    taken: u64,
+}
+
+/// A bot's conversation, read from its Mac and kept while the app runs, so its page opens with what
+/// was read; and what you write to it.
+#[derive(uniffi::Object)]
+pub struct BotTalk {
+    client: Client,
+    /// Its Mac, by its short id.
+    device: String,
+    /// Its id there.
+    id: String,
+    shown: Mutex<Shown>,
+}
+
+#[uniffi::export]
+impl BotTalk {
+    /// Reads its last page again, as it's added to (`BotRow::said`): what was read before it kept.
+    pub fn read(&self) -> Result<(), CoreError> {
+        let asked = {
+            let mut st = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+            st.asked += 1;
+            st.asked
+        };
+        let tail = self.client.bot_conversation(&self.device, &self.id, None, 0).map_err(|e| self.refused(e))?;
+        let mut st = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+        if asked > st.taken {
+            st.read = Some(with_tail(st.read.as_ref(), tail));
+            st.taken = asked;
+        }
+        Ok(())
+    }
+
+    /// Reads the page before what's read, ahead of it.
+    pub fn read_earlier(&self) -> Result<(), CoreError> {
+        let Some(start) = self.shown.lock().unwrap_or_else(|e| e.into_inner()).read.as_ref().map(|r| r.start).filter(|s| *s > 0) else {
+            return Ok(());
+        };
+        let page = self.client.bot_conversation(&self.device, &self.id, Some(start), 0).map_err(|e| self.refused(e))?;
+        let mut st = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(read) = &st.read {
+            st.read = Some(with_earlier(read, page));
+        }
+        Ok(())
+    }
+
+    /// Its conversation as read, as its page draws it, and its session at work now.
+    pub fn lines(&self) -> BotLines {
+        let read = self.shown.lock().unwrap_or_else(|e| e.into_inner()).read.clone();
+        let entries = read.as_ref().map(|r| r.entries.as_slice()).unwrap_or_default();
+        let working = self.client.with_feeds(|feeds| {
+            let (d, replica) = feeds.iter().find(|(d, _)| d.short == self.device)?;
+            let session = replica.bots.iter().find(|b| b.id == self.id)?.session.as_deref().filter(|k| !k.is_empty())?;
+            let key = remote_key(&d.short, session);
+            let row = crate::all_rows(feeds).into_iter().find(|r| r.key == key)?;
+            (row.status == Status::Working).then(|| BotWorking { answering: answers_you(entries, &row), since: row.last_prompt_at, session: key })
+        });
+        BotLines { loaded: read.is_some(), earlier: read.as_ref().is_some_and(|r| r.start > 0), lines: bot_lines(entries, &self.device), working }
+    }
+
+    /// Writes `text` to it, as yours: its session gets it once it can, or a session starts for it.
+    /// Says where it went, and shows it in the conversation at once.
+    pub fn send(&self, text: String) -> Result<String, CoreError> {
+        let sent = self.client.bot_send(&self.device, &self.id, &text).map_err(|e| self.refused_to(e, "write to bots from here"))?;
+        self.wrote(sent.entry);
+        Ok(sent.message)
+    }
+
+    /// Answers its question asked at `at` with `text`, one of its choices or words of your own.
+    /// Its Mac refuses an answer to a question answered or asked again since.
+    pub fn answer(&self, at: i64, text: String) -> Result<String, CoreError> {
+        let sent = self.client.bot_answer(&self.device, &self.id, at, &text).map_err(|e| self.refused_to(e, "answer bots from here"))?;
+        self.wrote(sent.entry);
+        Ok(sent.message)
+    }
+}
+
+impl BotTalk {
+    /// What was written here, at the end of what's read, until its last page is read again: a read
+    /// asked for before, answering after, is behind it and goes.
+    fn wrote(&self, entry: BotEntry) {
+        let mut st = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+        st.asked += 1;
+        st.taken = st.asked;
+        if let Some(read) = st.read.as_mut() {
+            read.entries.push(entry);
+        }
+    }
+
+    fn refused(&self, e: String) -> CoreError {
+        self.refused_to(e, "read bots' conversations here")
+    }
+
+    fn refused_to(&self, e: String, to: &str) -> CoreError {
+        CoreError::Failed(older_mac(e, &self.client, &self.device, to))
+    }
+}
+
+#[uniffi::export]
+impl Core {
+    /// The bots the Macs share in `project` (empty for all), by name, for the faces that lead the
+    /// list.
+    pub fn bots(&self, project: String) -> Vec<BotRow> {
+        self.client.with_feeds(|feeds| bot_rows(feeds, &crate::all_rows(feeds)).into_iter().filter(|b| project.is_empty() || b.project.eq_ignore_ascii_case(&project)).collect())
+    }
+
+    /// The bot whose key here this is (`BotRow::key`), or that a link to one or its handle names
+    /// (its id, `bot:<slug>`, its slug or its name, ignoring case), when one fits: among the bots of
+    /// the Mac `on` (`DeviceRow::key`), whose conversation has the link, or every Mac's without it.
+    pub fn bot(&self, key: String, on: Option<String>) -> Option<BotRow> {
+        let all = self.client.with_feeds(|feeds| bot_rows(feeds, &crate::all_rows(feeds)));
+        bot_named(&all, &key, on.as_deref()).cloned()
+    }
+
+    /// The conversation of the bot whose key here this is, kept while the app runs.
+    pub fn bot_talk(&self, key: String) -> Result<std::sync::Arc<BotTalk>, CoreError> {
+        let (device, id) = split_remote(&key).ok_or_else(|| CoreError::Failed("That isn't a bot on one of your Macs.".into()))?;
+        let mut talks = self.bot_talks.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(talks.entry(key.clone()).or_insert_with(|| std::sync::Arc::new(BotTalk { client: self.client.clone(), device: device.to_string(), id: id.to_string(), shown: Mutex::default() })).clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codealong_peer::api::{BotAsk, BotStatusLine};
+
+    fn entry(kind: BotEntryKind, at: i64, text: &str) -> BotEntry {
+        BotEntry { kind, at, text: text.into(), ..BotEntry::default() }
+    }
+
+    fn kinds(lines: &[BotLine]) -> Vec<&'static str> {
+        lines
+            .iter()
+            .map(|l| match &l.kind {
+                BotLineKind::You { .. } => "you",
+                BotLineKind::Said { .. } => "said",
+                BotLineKind::Quiet { .. } => "quiet",
+                BotLineKind::Ask { .. } => "ask",
+                BotLineKind::TookOver { .. } => "took-over",
+            })
+            .collect()
+    }
+
+    /// As the Mac's botConversation.test.ts has it: quiet turns in a row fold into one line, a turn
+    /// that failed or posted shows, and a reply with no words is quiet.
+    #[test]
+    fn quiet_turns_in_a_row_are_one_line_and_what_says_something_shows() {
+        let turn = |at: i64, cause: &str| BotEntry { kind: BotEntryKind::Turn, at, cause: cause.into(), text: "Checked the  queue.\nNothing new.".into(), session: "claude:atlas:s1".into(), ..BotEntry::default() };
+        let entries = vec![
+            entry(BotEntryKind::You, 1, "Look at the deploy"),
+            BotEntry { kind: BotEntryKind::Reply, at: 3, text: "It's green.".into(), session: "claude:atlas:s1".into(), from: Some(2), ..BotEntry::default() },
+            turn(5, "Weekday sweep"),
+            turn(6, ""),
+            BotEntry { kind: BotEntryKind::Reply, at: 7, ..BotEntry::default() },
+            BotEntry { failed: true, ..turn(8, "Nightly") },
+            BotEntry { kind: BotEntryKind::Post, at: 9, text: "PR #7 waits on you.".into(), about: vec!["claude:atlas:s2".into(), "t-0a1b2c3d4".into(), "https://github.com/acme/web/pull/7".into()], from: Some(1), ..BotEntry::default() },
+            BotEntry { kind: BotEntryKind::TookOver, at: 10, n: 3, ..BotEntry::default() },
+        ];
+        let lines = bot_lines(&entries, "m1");
+        assert_eq!(kinds(&lines), ["you", "said", "quiet", "said", "said", "took-over"]);
+        let BotLineKind::Said { worked, session, cause, failed, .. } = &lines[1].kind else { panic!() };
+        assert_eq!((*worked, session.as_deref(), cause, failed), (Some(1), Some("@m1:claude:atlas:s1"), &None, &None));
+        let BotLineKind::Quiet { count, what, at, turns } = &lines[2].kind else { panic!() };
+        assert_eq!((count.as_str(), what.as_str(), *at), ("3 quiet turns", "Weekday sweep and 2 more", 7));
+        assert_eq!(turns[0].text, "Checked the queue. Nothing new.");
+        assert_eq!(turns[1].cause, None);
+        assert_eq!(lines[2].id, "q5");
+        let BotLineKind::Said { cause, failed, .. } = &lines[3].kind else { panic!() };
+        assert_eq!((cause.as_deref(), failed.as_deref()), (Some("Nightly"), Some("This turn ended in an error.")));
+        // A post isn't a turn: it took no time, and has no turn to show in its session.
+        let BotLineKind::Said { worked, session, about, .. } = &lines[4].kind else { panic!() };
+        assert_eq!((*worked, session), (None, &None));
+        assert_eq!(about, "codealong://session/claude:atlas:s2 https://github.com/acme/web/pull/7");
+        let BotLineKind::TookOver { text, .. } = &lines[5].kind else { panic!() };
+        assert_eq!(text, "Session 3 took over");
+        // One quiet turn alone says what woke it, or that something did.
+        let BotLineKind::Quiet { count, what, .. } = &bot_lines(&[turn(1, "")], "m1")[0].kind else { panic!() };
+        assert_eq!((count.as_str(), what.as_str()), ("1 quiet turn", "Something else"));
+    }
+
+    /// A question is answered by the first you wrote after it, or superseded by the next question,
+    /// and is never folded, nor ends a quiet run without starting its own row.
+    #[test]
+    fn a_question_takes_what_you_wrote_next_or_gives_way_to_the_next() {
+        let ask = |at: i64, q: &str| BotEntry { kind: BotEntryKind::Ask, at, text: q.into(), choices: vec!["Now".into(), "Later".into()], ..BotEntry::default() };
+        let entries = vec![ask(1, "Rotate the key?"), ask(2, "Rotate it today?"), BotEntry { kind: BotEntryKind::Turn, at: 3, ..BotEntry::default() }, entry(BotEntryKind::You, 4, "Now"), ask(5, "Merge it?")];
+        let lines = bot_lines(&entries, "m1");
+        assert_eq!(kinds(&lines), ["ask", "ask", "quiet", "you", "ask"]);
+        let asks: Vec<(Option<String>, bool)> = lines
+            .iter()
+            .filter_map(|l| match &l.kind {
+                BotLineKind::Ask { answered, superseded, .. } => Some((answered.clone(), *superseded)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asks, [(None, true), (Some("Now".into()), false), (None, false)]);
+        let BotLineKind::Ask { choices, .. } = &lines[0].kind else { panic!() };
+        assert_eq!(choices, &["Now", "Later"]);
+    }
+
+    #[test]
+    fn what_a_post_is_about_is_links_the_phone_opens() {
+        let about: Vec<String> = ["claude:atlas:s1", "@m2:codex:work:t", "bot:triage", "b-0a1b2c3d", "s-0a1b2c3d", "acme/web#7", "codealong://bot/ops", "codealong://todo/t-1", " http://example.com/x "].iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            about_text(&about),
+            "codealong://session/claude:atlas:s1 codealong://session/@m2:codex:work:t codealong://bot/triage codealong://bot/b-0a1b2c3d codealong://bot/ops http://example.com/x"
+        );
+        assert_eq!(about_text(&[]), "");
+    }
+
+    /// Its last page read again keeps what was read before it, and the page before goes ahead of
+    /// what's read only where it ends where that starts (botConversation.ts `withTail`,
+    /// `withEarlier`).
+    #[test]
+    fn pages_read_join_what_was_read() {
+        let page = |start: u32, ats: &[i64]| BotConversation { start, entries: ats.iter().map(|at| entry(BotEntryKind::You, *at, "")).collect() };
+        let ats = |c: &BotConversation| c.entries.iter().map(|e| e.at).collect::<Vec<_>>();
+        let shown = page(10, &[10, 11, 12]);
+        // Added to: the tail starts inside what's read.
+        let joined = with_tail(Some(&shown), page(11, &[11, 12, 13]));
+        assert_eq!((joined.start, ats(&joined)), (10, vec![10, 11, 12, 13]));
+        // Right after what's read, and past it.
+        assert_eq!(ats(&with_tail(Some(&shown), page(13, &[13]))), [10, 11, 12, 13]);
+        assert_eq!(ats(&with_tail(Some(&shown), page(20, &[20]))), [20]);
+        // Before what's read (it was cut on its Mac): read alone.
+        assert_eq!(ats(&with_tail(Some(&shown), page(5, &[5, 6]))), [5, 6]);
+        assert_eq!(ats(&with_tail(None, page(3, &[3]))), [3]);
+        let earlier = with_earlier(&shown, page(7, &[7, 8, 9]));
+        assert_eq!((earlier.start, ats(&earlier)), (7, vec![7, 8, 9, 10, 11, 12]));
+        assert_eq!(with_earlier(&shown, page(6, &[6, 7, 8])), shown);
+    }
+
+    #[test]
+    fn its_session_answers_you_once_its_turn_began_after_you_wrote() {
+        let mut s = crate::quick::tests::row("@m1:claude:atlas:s1", "Watch", Status::Working, 0);
+        s.last_prompt_at = 9_000;
+        let you = |at: i64| entry(BotEntryKind::You, at, "Go on");
+        assert!(answers_you(&[you(10_000)], &s), "noted as it's sent, a moment before its turn began");
+        assert!(!answers_you(&[you(12_000)], &s), "it's at work on something else; what you wrote waits");
+        // A reply that heard it answered it.
+        let heard = BotEntry { kind: BotEntryKind::Reply, at: 10_500, heard: Some(10_000), ..BotEntry::default() };
+        assert!(!answers_you(&[you(10_000), heard], &s));
+        s.status = Status::Idle;
+        assert!(!answers_you(&[you(10_000)], &s));
+    }
+
+    fn device(short: &str, name: &str) -> codealong_peer::client::Device {
+        codealong_peer::client::Device { key: format!("key-{short}"), short: short.into(), name: name.into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true }
+    }
+
+    #[test]
+    fn a_macs_bots_are_rows_with_where_they_stand() {
+        use codealong_peer::feed::Replica;
+        let card = |id: &str, name: &str| BotCard { id: id.into(), slug: name.to_lowercase(), name: name.into(), ..BotCard::default() };
+        let one = Replica {
+            bots: vec![
+                BotCard {
+                    session: Some("claude:atlas:s1".into()),
+                    kept: Some("claude:atlas:s1".into()),
+                    n: 2,
+                    status: Some(BotStatusLine { line: "2 PRs wait on you".into(), at: 5, session: "claude:atlas:s1".into() }),
+                    emoji: Some("🛡️".into()),
+                    project: Some("Northwind".into()),
+                    ..card("b-1", "Watch")
+                },
+                BotCard { ask: Some(BotAsk { at: 7, question: "Merge it?".into(), choices: vec!["Yes".into()], session: String::new() }), session: Some("claude:atlas:s2".into()), ..card("b-2", "atlas") },
+                BotCard { waiting: 2, ..card("b-3", "Kestrel") },
+            ],
+            ..Replica::default()
+        };
+        let other = Replica { bots: vec![BotCard { paused: true, ..card("b-1", "Watch") }], ..Replica::default() };
+        let feeds = [(device("m1", "Studio"), &one), (device("m2", "Air"), &other)];
+        let mut working = crate::quick::tests::row("@m1:claude:atlas:s1", "Watch", Status::Working, 0);
+        working.device = "key-m1".into();
+        let rows = vec![working.clone(), crate::quick::tests::row("@m1:claude:atlas:s2", "atlas", Status::Idle, 0)];
+        let bots = bot_rows(&feeds, &rows);
+        let names: Vec<(&str, &str)> = bots.iter().map(|b| (b.name.as_str(), b.device_name.as_str())).collect();
+        assert_eq!(names, [("atlas", "Studio"), ("Kestrel", "Studio"), ("Watch", "Air"), ("Watch", "Studio")]);
+        let watch = &bots[3];
+        assert_eq!((watch.key.as_str(), watch.session.as_deref(), watch.standing, watch.stands.as_str()), ("@m1:b-1", Some("@m1:claude:atlas:s1"), Status::Working, "Working · session 2"));
+        assert_eq!((watch.status.as_deref(), watch.status_at, watch.project.as_str()), (Some("2 PRs wait on you"), Some(5), "Northwind"));
+        assert_eq!(watch.face.as_ref().and_then(|f| f.emoji.as_deref()), Some("🛡️"));
+        let asks = &bots[0];
+        assert_eq!((asks.standing, asks.stands.as_str()), (Status::Needs, "Asks you something"));
+        assert_eq!(asks.ask.as_ref().map(|a| (a.at, a.question.as_str())), Some((7, "Merge it?")));
+        assert_eq!((bots[1].standing, bots[1].stands.as_str()), (Status::Stopped, "No session · 2 messages wait"));
+        assert_eq!(bots[2].stands, "Its schedules paused: what you write still starts a session");
+        // A working bot's session is listed in a row under the faces; an idle one's isn't, its face
+        // standing for it.
+        assert!(!band_has(&bots, &working));
+        let mut idle = working.clone();
+        idle.status = Status::Idle;
+        let still = bot_rows(&feeds, &[idle.clone()]);
+        assert!(band_has(&still, &idle));
+        // One on a Mac that shares no bots isn't the band's.
+        idle.device = "key-m3".into();
+        assert!(!band_has(&still, &idle));
+    }
+
+    #[test]
+    fn a_bot_is_named_by_its_key_link_handle_or_name() {
+        use codealong_peer::feed::Replica;
+        let card = |id: &str, slug: &str, name: &str| BotCard { id: id.into(), slug: slug.into(), name: name.into(), ..BotCard::default() };
+        let one = Replica { bots: vec![card("b-0a1b2c3d", "ops-watch", "Ops watch"), card("b-2", "triage", "Triage")], ..Replica::default() };
+        let other = Replica { bots: vec![card("b-3", "triage", "Triage")], ..Replica::default() };
+        let feeds = [(device("m1", "Studio"), &one), (device("m2", "Air"), &other)];
+        let bots = bot_rows(&feeds, &[]);
+        let named = |key: &str, on: Option<&str>| bot_named(&bots, key, on).map(|b| b.key.clone());
+        assert_eq!(named("@m1:b-2", None).as_deref(), Some("@m1:b-2"));
+        assert_eq!(named("codealong://bot/ops-watch", None).as_deref(), Some("@m1:b-0a1b2c3d"));
+        assert_eq!(named("codealong://bot/b-0a1b2c3d/", None).as_deref(), Some("@m1:b-0a1b2c3d"));
+        assert_eq!(named("bot:Ops-Watch", None).as_deref(), Some("@m1:b-0a1b2c3d"));
+        assert_eq!(named("ops watch", None).as_deref(), Some("@m1:b-0a1b2c3d"));
+        // Two Macs' bots of one name: by the Mac whose conversation names it, else none.
+        assert_eq!(named("bot:triage", None), None);
+        assert_eq!(named("bot:triage", Some("key-m2")).as_deref(), Some("@m2:b-3"));
+        assert_eq!(named("codealong://bot/ops-watch", Some("key-m2")), None);
+        assert_eq!(named("bot:nobody", None), None);
+    }
+
+    #[test]
+    fn a_snoozed_session_waits_on_nobody() {
+        let b = BotCard { id: "b".into(), session: Some("k".into()), ..BotCard::default() };
+        let mut r = crate::quick::tests::row("@m1:k", "k", Status::Needs, 0);
+        assert_eq!(standing(&b, Some(&r)), Status::Needs);
+        r.snoozed_until = Some(1);
+        assert_eq!(standing(&b, Some(&r)), Status::Idle);
+        r.status = Status::Unread;
+        r.snoozed_until = None;
+        assert_eq!(standing(&b, Some(&r)), Status::Unread);
+        assert_eq!(standing(&BotCard { starting: true, ..BotCard::default() }, None), Status::Working);
+    }
+}

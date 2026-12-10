@@ -3,7 +3,7 @@
 # link code, as if entered, so a test can link it with a Mac (`codealong devices code` there),
 # QUERY=<text> types it into the quick search (the keyboard up, as while you write), and OPEN=<key> opens that session
 # (`@<Mac short id>:<key there>`) once its Mac lists it, as a `codealong://session/` link does
-# without the system asking first; OPEN=pr:<owner/name#number> opens a PR's page, OPEN=macs the Macs sheet, and OPEN=macs:<short> a Mac's accounts there. LOOK_ONLY=1 marks nothing it goes on from seen or done, for a check that goes
+# without the system asking first; OPEN=pr:<owner/name#number> opens a PR's page, OPEN=bot:<slug> a bot's page (by its slug, id or name, once a Mac that shares its bots lists it), OPEN=macs the Macs sheet, and OPEN=macs:<short> a Mac's accounts there. LOOK_ONLY=1 marks nothing it goes on from seen or done, for a check that goes
 # through your real sessions and must leave them as they were, QUEUE=<key>,<key> is what it
 # goes through in place of what waits on you, IMPROVE=1 presses Improve Codealong a few
 # seconds in, once the Macs have answered, SIDE='/side [question]' types that into the box of
@@ -29,7 +29,10 @@
 # Resume & send, Move) or Deny on the card of what it waits on; PRESS=pin presses Pin or Unpin in its
 # menu. PRESS=side:<acts> acts in the side conversations SIDE opens, once it has asked: acts split by
 # `;`, each ask:<words> (asked as Ask does), now:<words> (Send now), steer, edit or remove (Send now,
-# Edit or Remove beside the first queued question), stop, or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
+# Edit or Remove beside the first queued question), stop, or wait:<seconds>. PRESS=bot:<acts> acts on the
+# bot's page OPEN=bot: opens, once its conversation is read: acts split by `;`, each send:<words>
+# (written to it as its box does), answer:<words> (its open question answered with them, as a
+# choice's button does), earlier (the page before read), or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
 # New worktree on, where the account and place picked (`start.account`, `start.place`) take one.
 set -euo pipefail
 cd "$(dirname "$0")/.."

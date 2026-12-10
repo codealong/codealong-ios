@@ -18,6 +18,7 @@ uniffi::setup_scaffolding!();
 
 mod github;
 mod archive;
+mod bots;
 mod kept;
 mod limits;
 mod md;
@@ -1673,6 +1674,8 @@ pub struct Core {
     put_back: returned::Shared,
     /// The words you kept when they were changed as you typed (`vocab`).
     yours: Mutex<vocab::Yours>,
+    /// The bots' conversations read while the app runs, by their keys (`bots::BotTalk`).
+    bot_talks: Mutex<std::collections::HashMap<String, Arc<bots::BotTalk>>>,
 }
 
 /// The sessions each Mac is asked to send the replies of as they're written, by the Mac as a
@@ -1744,7 +1747,7 @@ impl Core {
                 std::thread::sleep(COALESCE);
             })
             .map_err(|e| CoreError::Failed(e.to_string()))?;
-        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge, put_back, yours }))
+        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge, put_back, yours, bot_talks: Mutex::default() }))
     }
 
     /// This phone's device key, as hex.

@@ -241,6 +241,9 @@ struct QuickView: View {
         } else if key.hasPrefix(PrView.prefix) {
             let pr = String(key.dropFirst(PrView.prefix.count))
             PrView(key: pr, kept: store.prDetails[pr], go: { next in path = [next] }).id(key)
+        } else if key.hasPrefix(BotView.prefix) {
+            // A bot's is `bot:` and its key, opened from its face; it isn't among what waits.
+            BotView(key: String(key.dropFirst(BotView.prefix.count)), follow: { path.append($0) }).id(key)
         } else {
             SessionView(key: key, opening: store.slidIn.flatMap { $0.key == key ? $0.opening : nil }, go: { next in path = [next] }, follow: { path.append($0) }).id(key)
         }
@@ -495,6 +498,8 @@ struct QuickView: View {
     /// The sessions By project and Recent lead with apart from the rest: the orchestrators', then
     /// the ones hearing a meeting, then the pinned ones.
     private struct Leads {
+        /// The bots the Macs share, whose faces lead the list.
+        var bots: [BotRow]
         var orchestrators: [SessionRow]
         var listening: [SessionRow]
         var pinned: [SessionRow]
@@ -671,12 +676,12 @@ struct QuickView: View {
     }
 
     private var leads: Leads {
-        Leads(orchestrators: store.orchestrators(project: project), listening: store.listening(project: project), pinned: store.pinned(project: project))
+        Leads(bots: store.bots(project: project), orchestrators: store.orchestrators(project: project), listening: store.listening(project: project), pinned: store.pinned(project: project))
     }
 
     @ViewBuilder
     private func leadSections(_ leads: Leads) -> some View {
-        orchestratorSection(leads.orchestrators)
+        orchestratorSection(leads.orchestrators, faces: leads.bots)
         listeningSection(leads.listening)
         pinnedSection(leads.pinned)
     }
@@ -684,16 +689,25 @@ struct QuickView: View {
     /// The orchestrators' sessions, leading By project and Recent above everything, as they lead
     /// the Mac's Sessions: each keeps watch over the sessions of a project, or of every project
     /// without one of its own, and is never listed among them. The sessions bots keep going lead
-    /// them, and the heading says Bots once one is there, as the Mac's does.
+    /// them, and the heading says Bots once one is there, as the Mac's does. A Mac that shares its
+    /// bots has their faces lead the section, as its band of faces leads its Sessions, a tap on
+    /// one opening its page; of those bots, only the active ones' sessions are listed in rows under
+    /// them (the core's `orchestrators`).
     @ViewBuilder
-    private func orchestratorSection(_ rows: [SessionRow]) -> some View {
-        if !rows.isEmpty {
-            let bots = rows.contains { $0.bot != nil }
+    private func orchestratorSection(_ rows: [SessionRow], faces: [BotRow]) -> some View {
+        if !rows.isEmpty || !faces.isEmpty {
+            let bots = !faces.isEmpty || rows.contains { $0.bot != nil }
+            // Each bot once: a face, and a row only for one whose bot has no face.
+            let count = faces.count + rows.filter { r in !faces.contains { $0.session == r.key } }.count
             Section {
+                if !faces.isEmpty {
+                    BotFaces(bots: faces) { path.append(BotView.prefix + $0.key) }
+                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                }
                 ForEach(rows, id: \.key) { sessionRow($0) }
             } header: {
                 if bots {
-                    GroupHeading(title: rows.count == 1 ? "Bot" : "Bots", count: rows.count, symbol: QuickGroup.bots.symbol)
+                    GroupHeading(title: count == 1 ? "Bot" : "Bots", count: count, symbol: QuickGroup.bots.symbol)
                 } else {
                     GroupHeading(title: rows.count == 1 ? "Orchestrator" : "Orchestrators", count: rows.count, symbol: "safari")
                 }
@@ -1457,6 +1471,13 @@ struct QuickView: View {
 
     private func openListed() {
         guard let wanted = store.openWhenListed else { return }
+        // A bot's page, for a check of it (`OPEN=bot:<slug> scripts/run.sh`), once its Mac lists it.
+        if wanted.hasPrefix(BotView.prefix) {
+            guard let bot = store.bot(String(wanted.dropFirst(BotView.prefix.count))) else { return }
+            store.openWhenListed = nil
+            path = [BotView.prefix + bot.key]
+            return
+        }
         // The Macs sheet, for a check of it (`OPEN=macs scripts/run.sh`), or a Mac's accounts
         // there (`OPEN=macs:<short>`).
         if wanted == "macs" || wanted.hasPrefix("macs:") {

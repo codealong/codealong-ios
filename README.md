@@ -59,7 +59,16 @@ sessions it watches (an orchestrator that's a bot, on a Mac of 0.42 or later, is
 the bots where they're listed, and can be archived as any bot's session can; one that isn't can't). The sessions your bots keep going (a Mac of 0.41 or later) lead them, under
 *Bots*, by the bot's name: its page says whose it is and which of its sessions (*bot:security,
 session 3*), and a search finds it by the bot's name or `bot:security`, first. A bot's earlier
-sessions are archived, and waking, pausing or starting a bot afresh is its Mac's. Its page says under its title when it last looked, or that it's off, and folds
+sessions are archived, and waking, pausing or starting a bot afresh is its Mac's. A Mac of 0.48 or
+later shares its bots themselves: their faces lead *Bots*, each with where it stands at its corner,
+as the band of faces leads the Mac's Sessions, and of those bots only the sessions of the ones that
+need you, have something for you or are working are listed under them. A tap on a face opens the
+bot's page: its face, where it stands and its status line, then your conversation with it as its
+Mac's panel shows it (what you wrote, its replies and what it said by itself, the turns something
+else woke it for folded into a line you can open, where another of its sessions took over), its
+questions to you with their choices as buttons and a box for an answer of your own, and a box at
+the foot that writes to it, as yours (remote control on there, as for a reply). Its session is in
+the ⋯ menu and a tap away from each of its turns, and a link to a bot opens its page. An orchestrator's page says under its title when it last looked, or that it's off, and folds
 each look that found nothing into a line (*Looked 3 times: nothing new*); it isn't marked done,
 archived, pinned or snoozed, since its next look would only start another, and it's turned off on
 its Mac. The pills under the box narrow the list to one project; a
@@ -78,7 +87,7 @@ your Macs is listening to a meeting).
 **Read any conversation.** Each session's conversation shows as it does on the Mac: replies as
 formatted text with tables, nested lists, code you can copy and slides to go through (an
 Antigravity artifact's carousel) and the sessions and bots an agent names as links that open them
-(a bot's, the session it keeps going on that Mac), your prompts with their images
+(a bot's page, or on a Mac before 0.48 the session it keeps going there), your prompts with their images
 and their Markdown drawn too (kept as you typed them), the commands that ran and
 what they printed, and the questions an agent asked with what you picked. Calls in a row are one
 line that says what they did ("Edited 2 files and ran 3 commands"), and each finished turn's work

@@ -261,6 +261,13 @@ struct SessionView: View {
         for _ in 0..<2 {
             // A bot's goes by this session's Mac, whether or not the list has it now.
             let bot = url.host()?.lowercased() == "bot"
+            // A bot its Mac shares opens its page, as a Mac opens its panel.
+            if bot, let page = store.bot(url.absoluteString, on: row?.device) {
+                linkAsked = nil
+                if fromSide { aside = nil }
+                follow(BotView.prefix + page.key)
+                return
+            }
             if let named = bot ? store.botNamed(url, from: key) : store.sessionNamed(url, on: row?.device) {
                 linkAsked = nil
                 if fromSide { aside = nil }
@@ -1199,7 +1206,7 @@ struct SessionView: View {
         bringUpAnswer()
         // Pressed for a test (`PRESS=… scripts/run.sh`), once it's up; the side conversations'
         // sheet takes its own (`side:`).
-        if let press = store.pressWhenOpen, !press.hasPrefix("side:") {
+        if let press = store.pressWhenOpen, !press.hasPrefix("side:"), !press.hasPrefix(BotView.prefix) {
             store.pressWhenOpen = nil
             await pressed(press)
         }
