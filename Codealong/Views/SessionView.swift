@@ -262,7 +262,7 @@ struct SessionView: View {
             // A bot's goes by this session's Mac, whether or not the list has it now.
             let bot = url.host()?.lowercased() == "bot"
             // A bot its Mac shares opens its page, as a Mac opens its panel.
-            if bot, let page = store.bot(url.absoluteString, on: row?.device) {
+            if bot, let page = store.botLinked(url, from: key) {
                 linkAsked = nil
                 if fromSide { aside = nil }
                 follow(BotView.prefix + page.key)

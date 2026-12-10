@@ -504,7 +504,8 @@ struct QuickView: View {
         var listening: [SessionRow]
         var pinned: [SessionRow]
 
-        var keys: [String] { (orchestrators + listening + pinned).map(\.key) }
+        /// What they list, by their keys in the list's path: a bot's face by its page's.
+        var keys: [String] { bots.map { BotView.prefix + $0.key } + (orchestrators + listening + pinned).map(\.key) }
     }
 
     /// What the list shows now: the core's lists for the page, the order and what's typed.

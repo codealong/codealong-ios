@@ -1084,6 +1084,11 @@ final class Store {
         return core?.bot(key: key, on: mac)
     }
 
+    /// The bot a link in the conversation of session `page` names, among its Mac's bots alone.
+    func botLinked(_ url: URL, from page: String) -> BotRow? {
+        core?.botLinked(url: url.absoluteString, page: page)
+    }
+
     /// A bot's conversation, read from its Mac and kept while the app runs.
     func botTalk(_ key: String) -> BotTalk? {
         try? core?.botTalk(key: key)

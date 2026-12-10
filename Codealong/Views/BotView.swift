@@ -15,6 +15,9 @@ struct BotView: View {
     /// Opens another page over this one: a session, a PR or another bot.
     var follow: (String) -> Void = { _ in }
     @Environment(Store.self) private var store
+    /// The bot as the core last listed it: read once per change it reports, as every row is
+    /// rebuilt to find it.
+    @State private var bot: BotRow?
     @State private var talk: BotTalk?
     @State private var lines: BotLines?
     /// Why its conversation couldn't be read, the last time.
@@ -27,9 +30,17 @@ struct BotView: View {
     @State private var atBottom = true
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
 
-    private var bot: BotRow? { store.bot(key) }
     private var page: String { Self.prefix + key }
     private var macOnline: Bool { store.devices.first { $0.key == bot?.device }?.online == true }
+    /// Why nothing can be written to it from here now, if it can't: what it says in place of the
+    /// box's words, as a session's box does.
+    private var whyNot: String? {
+        guard let bot else { return "Its Mac doesn't list it any more" }
+        guard let mac = store.devices.first(where: { $0.key == bot.device }) else { return "Its Mac isn't linked any more" }
+        if !mac.online { return "\(Names.short(mac.name)) isn't connected" }
+        if !mac.remoteControl { return "Remote control is off on \(Names.short(mac.name))" }
+        return nil
+    }
     /// What you've written to it and not sent, kept as you go, as a session's draft is.
     private var text: String {
         get { store.drafts[page] ?? "" }
@@ -71,8 +82,11 @@ struct BotView: View {
         }
         // Read again as it's added to (`said`), and once its Mac connects.
         .task(id: "\(key) \(bot?.said ?? 0) \(macOnline)") { await read() }
-        // Its session's turn, as the feed tells of it, without reading again.
-        .onChange(of: store.tick) { _, _ in lines = talk?.lines() ?? lines }
+        // It and its session's turn, as the feed tells of them, without reading again.
+        .onChange(of: store.tick, initial: true) { _, _ in
+            bot = store.bot(key)
+            lines = talk?.lines() ?? lines
+        }
         .task(id: lines?.loaded == true) { await pressForTest() }
         .onAppear { store.showing = page }
         .onDisappear {
@@ -122,8 +136,13 @@ struct BotView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
+            let name = bot?.name ?? "It"
             ForEach(lines.lines, id: \.id) { line in
-                BotLineView(line: line, name: bot?.name ?? "It", answer: answer, show: follow)
+                BotLineView(line: line, name: name, whyNot: whyNot, answer: answer, show: follow)
+            }
+            // Its open question, further back than what's read.
+            if let ask = lines.ask {
+                AskCard(name: name, at: ask.at, question: ask.question, choices: ask.choices, answered: nil, superseded: false, whyNot: whyNot, answer: answer)
             }
             if let working = lines.working {
                 WorkingLine(working: working, show: follow)
@@ -165,7 +184,7 @@ struct BotView: View {
                             .accessibilityHidden(true)
                     }
                     // ⌘⏎ on a keyboard sends, as on the Mac.
-                    WritingField(text: Binding(get: { text }, set: { text = $0 }), focused: $typing, label: placeholder, editable: bot != nil && !sending, commandReturn: {
+                    WritingField(text: Binding(get: { text }, set: { text = $0 }), focused: $typing, label: placeholder, editable: whyNot == nil && !sending, commandReturn: {
                         Task { await send() }
                     })
                 }
@@ -189,12 +208,12 @@ struct BotView: View {
     }
 
     private var placeholder: String {
-        guard let bot else { return "Its Mac doesn't list it any more" }
-        return "Talk to \(bot.name)"
+        if let whyNot { return whyNot }
+        return "Talk to \(bot?.name ?? "it")"
     }
 
     private var canSend: Bool {
-        bot != nil && !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        whyNot == nil && !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// A link tapped in the conversation: a session's or a bot's goes by its Mac (a post names
@@ -292,6 +311,12 @@ private struct BotHeader: View {
                     BotFace(bot: bot, size: 44)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(bot.name).font(.title3.weight(.semibold))
+                        // Another Mac has a bot of this name: this one's Mac tells them apart.
+                        if bot.namedTwice {
+                            Text("On \(Names.short(bot.deviceName))")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                         HStack(spacing: 6) {
                             // Idle or with no session, its words say it: no dot's room before them.
                             if bot.standing != .idle && bot.standing != .stopped {
@@ -352,12 +377,20 @@ struct BotFaces: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .frame(width: 64)
+                            // Another Mac has a bot of this name: this one's Mac tells them apart.
+                            if bot.namedTwice {
+                                Text(Names.short(bot.deviceName))
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .frame(width: 64)
+                            }
                         }
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(bot.name)
+                    .accessibilityLabel(bot.namedTwice ? "\(bot.name), on \(Names.short(bot.deviceName))" : bot.name)
                     .accessibilityValue(bot.status.map { "\(bot.stands). \($0)" } ?? bot.stands)
                     .accessibilityAddTraits(.isButton)
                 }
@@ -394,6 +427,8 @@ struct BotFace: View {
 private struct BotLineView: View {
     let line: BotLine
     let name: String
+    /// Why it can't be answered from here now, if it can't.
+    let whyNot: String?
     let answer: (Int64, String) async throws -> Void
     let show: (String) -> Void
 
@@ -432,7 +467,7 @@ private struct BotLineView: View {
         case .quiet(let count, let what, let at, let turns):
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
         case .ask(let at, let question, let choices, let answered, let superseded):
-            AskCard(name: name, at: at, question: question, choices: choices, answered: answered, superseded: superseded, answer: answer)
+            AskCard(name: name, at: at, question: question, choices: choices, answered: answered, superseded: superseded, whyNot: whyNot, answer: answer)
         case .tookOver(let text, let at):
             HStack(spacing: 8) {
                 VStack { Divider() }
@@ -526,6 +561,9 @@ private struct AskCard: View {
     let choices: [String]
     let answered: String?
     let superseded: Bool
+    /// Why it can't be answered from here now, if it can't: said in place of the note, its buttons
+    /// off.
+    let whyNot: String?
     let answer: (Int64, String) async throws -> Void
     @State private var own = ""
     @State private var busy = false
@@ -549,7 +587,7 @@ private struct AskCard: View {
                     .foregroundStyle(.secondary)
             } else {
                 if !choices.isEmpty {
-                    FlowChoices(choices: choices, busy: busy) { pick in Task { await go(pick) } }
+                    FlowChoices(choices: choices, busy: busy || whyNot != nil) { pick in Task { await go(pick) } }
                 }
                 HStack(spacing: 8) {
                     TextField(choices.isEmpty ? "Write your answer" : "Or write an answer of your own", text: $own, axis: .vertical)
@@ -559,12 +597,13 @@ private struct AskCard: View {
                         .onSubmit { Task { await go(own) } }
                     Button("Answer") { Task { await go(own) } }
                         .buttonStyle(.borderedProminent)
-                        .disabled(busy || own.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(busy || whyNot != nil || own.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                .disabled(whyNot != nil)
                 if let failed {
                     Text(failed).font(.footnote).foregroundStyle(.red)
                 }
-                Text("It goes on with its other work until you answer; your answer goes to it as a message from you.")
+                Text(whyNot.map { "\($0): it can be answered once it's on." } ?? "It goes on with its other work until you answer; your answer goes to it as a message from you.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -576,7 +615,7 @@ private struct AskCard: View {
 
     private func go(_ text: String) async {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, !busy else { return }
+        guard !t.isEmpty, !busy, whyNot == nil else { return }
         busy = true
         failed = nil
         defer { busy = false }

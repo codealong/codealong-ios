@@ -23,6 +23,9 @@ pub struct BotRow {
     /// Its Mac (`DeviceRow::key`).
     pub device: String,
     pub device_name: String,
+    /// Another Mac shares a bot of the same name: where both are shown, its Mac's name tells them
+    /// apart.
+    pub named_twice: bool,
     /// Its id on its Mac.
     pub id: String,
     /// What it's named by: `security`, written `bot:security`.
@@ -77,21 +80,27 @@ pub struct BotQuestion {
 }
 
 /// Every bot the Macs share, by name, two of one name by Mac (as `orchestrator_sessions` lists
-/// their sessions), with its session's row from `rows` for where it stands.
+/// their sessions), with its session's row from `rows` for where it stands: every session's
+/// (`session_rows` with `every`), since a bot's session can be in a worktree the list leaves out.
 pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
     let by_key: HashMap<&str, &SessionRow> = rows.iter().map(|r| (r.key.as_str(), r)).collect();
+    let projects = crate::Projects::of_feeds(feeds);
     let mut out: Vec<BotRow> = feeds
         .iter()
-        .flat_map(|(d, replica)| replica.bots.iter().map(move |b| (d, b)))
-        .map(|(d, b)| {
+        .flat_map(|(d, replica)| replica.bots.iter().map(move |b| (d, replica, b)))
+        .map(|(d, replica, b)| {
             let here = |k: &Option<String>| k.as_deref().filter(|k| !k.is_empty()).map(|k| remote_key(&d.short, k));
             let session = here(&b.session);
             let row = session.as_deref().and_then(|k| by_key.get(k).copied());
-            let standing = standing(b, row);
+            // Its reporting helpers that wait on you, which its session's row doesn't count.
+            let own = b.session.as_deref().unwrap_or_default();
+            let helpers = replica.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| !own.is_empty() && s.key == own).and_then(crate::helpers_waited_on).is_some_and(|w| w.waiting > 0);
+            let standing = standing(b, row, helpers);
             BotRow {
                 key: remote_key(&d.short, &b.id),
                 device: d.key.clone(),
                 device_name: d.name.clone(),
+                named_twice: false,
                 id: b.id.clone(),
                 slug: b.slug.clone(),
                 name: if b.name.trim().is_empty() { b.slug.clone() } else { b.name.clone() },
@@ -110,12 +119,26 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 n: b.n,
                 problem: b.problem.clone().filter(|p| !p.trim().is_empty()),
                 said: b.said,
-                project: b.project.clone().unwrap_or_default(),
+                // Its project as the list has it, lined up across Macs: what each Mac calls a
+                // project is its own.
+                project: b.project.as_deref().filter(|p| !p.trim().is_empty()).map(|p| projects.orchestrated(&replica.lanes, p)).unwrap_or_default(),
             }
         })
         .collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.device_name.cmp(&b.device_name)).then_with(|| a.key.cmp(&b.key)));
+    let names: Vec<(String, String)> = out.iter().map(|b| (b.name.trim().to_lowercase(), b.device.clone())).collect();
+    for b in &mut out {
+        let name = b.name.trim().to_lowercase();
+        b.named_twice = names.iter().any(|(n, d)| *n == name && *d != b.device);
+    }
     out
+}
+
+/// The bots listed under `project` (empty for all): those it's the project of, and those whose
+/// session the list leads with there (`leads`, `orchestrator_sessions`): an orchestrator's lives
+/// among the chats while it keeps watch over a project.
+pub(crate) fn bots_in(bots: Vec<BotRow>, leads: &[SessionRow], project: &str) -> Vec<BotRow> {
+    bots.into_iter().filter(|b| project.is_empty() || b.project.eq_ignore_ascii_case(project) || b.session.as_ref().is_some_and(|k| leads.iter().any(|r| r.key == *k))).collect()
 }
 
 /// Its face: its picture, with its emoji while that comes, as its Mac sends it to a device that
@@ -128,29 +151,27 @@ fn face(b: &BotCard) -> Option<Emblem> {
 }
 
 /// What its face says at its corner, the most urgent first (bots.ts `botBadge`): its question to
-/// you or its session waiting on you, then its session's turn to show you something, then its
-/// session at work (or waiting on helpers that are), else idle, or no session. A snoozed session
-/// waits on nobody.
-fn standing(b: &BotCard, row: Option<&SessionRow>) -> Status {
+/// you, its session or a reporting helper of its waiting on you, then its session's turn to show
+/// you something, then its session at work, waiting on what it left running or on its helpers, or
+/// set aside on its side conversation, as its row's mark draws it; else idle, or no session. A
+/// snoozed session waits on nobody.
+fn standing(b: &BotCard, row: Option<&SessionRow>, helpers_wait: bool) -> Status {
+    use crate::Mark;
     if b.ask.is_some() {
         return Status::Needs;
     }
     let Some(r) = row else {
         return if b.starting { Status::Working } else { Status::Stopped };
     };
-    if r.snoozed_until.is_none() {
-        match r.status {
-            Status::Needs | Status::Error => return Status::Needs,
-            Status::Unread => return Status::Unread,
-            _ => {}
-        }
+    if helpers_wait && r.snoozed_until.is_none() {
+        return Status::Needs;
     }
-    if r.status == Status::Working || r.waits_on_helpers {
-        Status::Working
-    } else if r.status == Status::Stopped {
-        Status::Stopped
-    } else {
-        Status::Idle
+    match r.mark {
+        Mark::Needs | Mark::Error => Status::Needs,
+        Mark::Unread => Status::Unread,
+        Mark::Working | Mark::Waiting | Mark::Stuck | Mark::Hearing => Status::Working,
+        Mark::Quiet | Mark::Archived | Mark::Done if r.status == Status::Stopped => Status::Stopped,
+        Mark::Quiet | Mark::Archived | Mark::Done => Status::Idle,
     }
 }
 
@@ -165,7 +186,7 @@ fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>) -> String {
     }
     let word = match standing {
         Status::Needs if b.ask.is_some() => "Asks you something",
-        Status::Needs if row.is_some_and(|r| r.status == Status::Error) => "Stopped with an error",
+        Status::Needs if row.is_some_and(|r| r.mark == crate::Mark::Error) => "Stopped with an error",
         Status::Needs | Status::Error => "Needs you",
         Status::Unread => "Your turn",
         Status::Working => "Working",
@@ -200,7 +221,11 @@ pub(crate) fn band_has(bots: &[BotRow], r: &SessionRow) -> bool {
     !matches!(b.standing, Status::Needs | Status::Unread | Status::Working)
 }
 
-/// The bot `key` names among `bots` (`Core::bot`).
+/// The bot `key` names among `bots` (`Core::bot`): its key here; else, as a link or its handle
+/// names one (the Mac's codealongLinks.ts `remoteBotSession`, `bot_session_in`), the one whose id
+/// or slug it is, else whose id or slug starts with it, else whose name it is, ignoring case, among
+/// the bots of the Mac `on` (`DeviceRow::key`), or every Mac's without it. A name that fits more
+/// than one names none.
 pub(crate) fn bot_named<'a>(bots: &'a [BotRow], key: &str, on: Option<&str>) -> Option<&'a BotRow> {
     if let Some(b) = bots.iter().find(|b| b.key == key) {
         return Some(b);
@@ -212,9 +237,17 @@ pub(crate) fn bot_named<'a>(bots: &'a [BotRow], key: &str, on: Option<&str>) -> 
         _ => name,
     }
     .to_lowercase();
-    let mine = bots.iter().filter(|b| on.is_none_or(|d| b.device == d));
-    let fits: Vec<&BotRow> = mine.filter(|b| b.id.to_lowercase() == name || b.slug.to_lowercase() == name || b.name.trim().to_lowercase() == name).collect();
-    (fits.len() == 1).then(|| fits[0])
+    if name.is_empty() {
+        return None;
+    }
+    let mine: Vec<&BotRow> = bots.iter().filter(|b| on.is_none_or(|d| b.device == d)).collect();
+    let pick = |fits: &dyn Fn(&BotRow) -> bool| -> Option<&'a BotRow> {
+        let all: Vec<&&BotRow> = mine.iter().filter(|b| fits(b)).collect();
+        (all.len() == 1).then(|| *all[0])
+    };
+    pick(&|b| b.id.to_lowercase() == name || b.slug.to_lowercase() == name)
+        .or_else(|| pick(&|b| b.id.to_lowercase().starts_with(&name) || b.slug.to_lowercase().starts_with(&name)))
+        .or_else(|| pick(&|b| b.name.trim().to_lowercase() == name))
 }
 
 /// A row of a bot's conversation as its page draws it.
@@ -406,6 +439,9 @@ pub struct BotLines {
     /// There's more before what's read.
     pub earlier: bool,
     pub lines: Vec<BotLine>,
+    /// Its question to you still open, when it's further back than what's read: shown after the
+    /// rows, as the Mac shows it over its session's box.
+    pub ask: Option<BotQuestion>,
     /// Its session at work, under the rows.
     pub working: Option<BotWorking>,
 }
@@ -456,6 +492,34 @@ struct Shown {
     taken: u64,
 }
 
+impl Shown {
+    /// A read of its last page sets out: its number among them.
+    fn ask(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
+    }
+
+    /// Its last page, as the `asked`th read brought it: taken in unless a later read, or what was
+    /// written here since, overtook it.
+    fn take(&mut self, asked: u64, tail: BotConversation) {
+        if asked > self.taken {
+            self.read = Some(with_tail(self.read.as_ref(), tail));
+            self.taken = asked;
+        }
+    }
+
+    /// The entry its Mac wrote for what you wrote here: at the end of what's read, once (a read
+    /// that answered first may have it), and a read that set out before, answering after, goes,
+    /// since it may not have it. With nothing read yet, the first read brings it.
+    fn wrote(&mut self, entry: BotEntry) {
+        let Some(read) = self.read.as_mut() else { return };
+        if !read.entries.iter().any(|e| e.kind == entry.kind && e.at == entry.at && e.text == entry.text) {
+            read.entries.push(entry);
+        }
+        self.taken = self.asked;
+    }
+}
+
 /// A bot's conversation, read from its Mac and kept while the app runs, so its page opens with what
 /// was read; and what you write to it.
 #[derive(uniffi::Object)]
@@ -472,17 +536,9 @@ pub struct BotTalk {
 impl BotTalk {
     /// Reads its last page again, as it's added to (`BotRow::said`): what was read before it kept.
     pub fn read(&self) -> Result<(), CoreError> {
-        let asked = {
-            let mut st = self.shown.lock().unwrap_or_else(|e| e.into_inner());
-            st.asked += 1;
-            st.asked
-        };
+        let asked = self.shown.lock().unwrap_or_else(|e| e.into_inner()).ask();
         let tail = self.client.bot_conversation(&self.device, &self.id, None, 0).map_err(|e| self.refused(e))?;
-        let mut st = self.shown.lock().unwrap_or_else(|e| e.into_inner());
-        if asked > st.taken {
-            st.read = Some(with_tail(st.read.as_ref(), tail));
-            st.taken = asked;
-        }
+        self.shown.lock().unwrap_or_else(|e| e.into_inner()).take(asked, tail);
         Ok(())
     }
 
@@ -499,18 +555,25 @@ impl BotTalk {
         Ok(())
     }
 
-    /// Its conversation as read, as its page draws it, and its session at work now.
+    /// Its conversation as read, as its page draws it, its open question where that's further
+    /// back, and its session at work now.
     pub fn lines(&self) -> BotLines {
         let read = self.shown.lock().unwrap_or_else(|e| e.into_inner()).read.clone();
         let entries = read.as_ref().map(|r| r.entries.as_slice()).unwrap_or_default();
-        let working = self.client.with_feeds(|feeds| {
-            let (d, replica) = feeds.iter().find(|(d, _)| d.short == self.device)?;
-            let session = replica.bots.iter().find(|b| b.id == self.id)?.session.as_deref().filter(|k| !k.is_empty())?;
-            let key = remote_key(&d.short, session);
-            let row = crate::all_rows(feeds).into_iter().find(|r| r.key == key)?;
-            (row.status == Status::Working).then(|| BotWorking { answering: answers_you(entries, &row), since: row.last_prompt_at, session: key })
+        let (ask, working) = self.client.with_feeds(|feeds| {
+            let Some((d, card)) = feeds.iter().find(|(d, _)| d.short == self.device).and_then(|(d, r)| Some((d, r.bots.iter().find(|b| b.id == self.id)?))) else {
+                return (None, None);
+            };
+            let ask = card.ask.as_ref().filter(|a| read.is_some() && !entries.iter().any(|e| e.kind == BotEntryKind::Ask && e.at == a.at)).map(|a| BotQuestion { at: a.at, question: a.question.clone(), choices: a.choices.clone() });
+            let working = card.session.as_deref().filter(|k| !k.is_empty()).and_then(|session| {
+                let key = remote_key(&d.short, session);
+                // Every session's row: a bot's can be in a worktree the list leaves out.
+                let row = crate::session_rows(feeds, true).into_iter().find(|r| r.key == key)?;
+                (row.status == Status::Working).then(|| BotWorking { answering: answers_you(entries, &row), since: row.last_prompt_at, session: key })
+            });
+            (ask, working)
         });
-        BotLines { loaded: read.is_some(), earlier: read.as_ref().is_some_and(|r| r.start > 0), lines: bot_lines(entries, &self.device), working }
+        BotLines { loaded: read.is_some(), earlier: read.as_ref().is_some_and(|r| r.start > 0), lines: bot_lines(entries, &self.device), ask, working }
     }
 
     /// Writes `text` to it, as yours: its session gets it once it can, or a session starts for it.
@@ -534,12 +597,7 @@ impl BotTalk {
     /// What was written here, at the end of what's read, until its last page is read again: a read
     /// asked for before, answering after, is behind it and goes.
     fn wrote(&self, entry: BotEntry) {
-        let mut st = self.shown.lock().unwrap_or_else(|e| e.into_inner());
-        st.asked += 1;
-        st.taken = st.asked;
-        if let Some(read) = st.read.as_mut() {
-            read.entries.push(entry);
-        }
+        self.shown.lock().unwrap_or_else(|e| e.into_inner()).wrote(entry);
     }
 
     fn refused(&self, e: String) -> CoreError {
@@ -551,20 +609,40 @@ impl BotTalk {
     }
 }
 
+/// What leads the list under `project` (empty for all): the bots whose faces lead it
+/// (`bots_in`), and the orchestrators' and bots' sessions listed in rows under them
+/// (`orchestrator_sessions`), but for those of bots that aren't active whose faces are there,
+/// which stand for them (`band_has`).
+pub(crate) fn listed(feeds: &Feeds, project: &str) -> (Vec<BotRow>, Vec<SessionRow>) {
+    let leads = crate::lists::orchestrator_sessions(&crate::all_rows(feeds), project);
+    let bots = bots_in(bot_rows(feeds, &crate::session_rows(feeds, true)), &leads, project);
+    let rows = leads.into_iter().filter(|r| !band_has(&bots, r)).collect();
+    (bots, rows)
+}
+
 #[uniffi::export]
 impl Core {
-    /// The bots the Macs share in `project` (empty for all), by name, for the faces that lead the
-    /// list.
+    /// The bots the Macs share listed under `project` (empty for all), by name, for the faces that
+    /// lead the list (`listed`).
     pub fn bots(&self, project: String) -> Vec<BotRow> {
-        self.client.with_feeds(|feeds| bot_rows(feeds, &crate::all_rows(feeds)).into_iter().filter(|b| project.is_empty() || b.project.eq_ignore_ascii_case(&project)).collect())
+        self.client.with_feeds(|feeds| listed(feeds, &project).0)
     }
 
     /// The bot whose key here this is (`BotRow::key`), or that a link to one or its handle names
-    /// (its id, `bot:<slug>`, its slug or its name, ignoring case), when one fits: among the bots of
-    /// the Mac `on` (`DeviceRow::key`), whose conversation has the link, or every Mac's without it.
+    /// (`bot_named`): among the bots of the Mac `on` (`DeviceRow::key`), or every Mac's without it.
     pub fn bot(&self, key: String, on: Option<String>) -> Option<BotRow> {
-        let all = self.client.with_feeds(|feeds| bot_rows(feeds, &crate::all_rows(feeds)));
+        let all = self.client.with_feeds(|feeds| bot_rows(feeds, &crate::session_rows(feeds, true)));
         bot_named(&all, &key, on.as_deref()).cloned()
+    }
+
+    /// The bot a link in the conversation of `page` (a session's key here) names, among the bots of
+    /// that session's Mac alone, as its Mac reads it, whether or not the list has `page` now.
+    pub fn bot_linked(&self, url: String, page: String) -> Option<BotRow> {
+        let (short, _) = split_remote(&page)?;
+        self.client.with_feeds(|feeds| {
+            let device = feeds.iter().find(|(d, _)| d.short == short)?.0.key.clone();
+            bot_named(&bot_rows(feeds, &crate::session_rows(feeds, true)), &url, Some(&device)).cloned()
+        })
     }
 
     /// The conversation of the bot whose key here this is, kept while the app runs.
@@ -728,10 +806,13 @@ mod tests {
         let feeds = [(device("m1", "Studio"), &one), (device("m2", "Air"), &other)];
         let mut working = crate::quick::tests::row("@m1:claude:atlas:s1", "Watch", Status::Working, 0);
         working.device = "key-m1".into();
+        working.mark = crate::Mark::Working;
         let rows = vec![working.clone(), crate::quick::tests::row("@m1:claude:atlas:s2", "atlas", Status::Idle, 0)];
         let bots = bot_rows(&feeds, &rows);
         let names: Vec<(&str, &str)> = bots.iter().map(|b| (b.name.as_str(), b.device_name.as_str())).collect();
         assert_eq!(names, [("atlas", "Studio"), ("Kestrel", "Studio"), ("Watch", "Air"), ("Watch", "Studio")]);
+        // Two Macs' bots of one name are told apart by their Macs.
+        assert_eq!(bots.iter().map(|b| b.named_twice).collect::<Vec<_>>(), [false, false, true, true]);
         let watch = &bots[3];
         assert_eq!((watch.key.as_str(), watch.session.as_deref(), watch.standing, watch.stands.as_str()), ("@m1:b-1", Some("@m1:claude:atlas:s1"), Status::Working, "Working · session 2"));
         assert_eq!((watch.status.as_deref(), watch.status_at, watch.project.as_str()), (Some("2 PRs wait on you"), Some(5), "Northwind"));
@@ -746,6 +827,7 @@ mod tests {
         assert!(!band_has(&bots, &working));
         let mut idle = working.clone();
         idle.status = Status::Idle;
+        idle.mark = crate::Mark::Quiet;
         let still = bot_rows(&feeds, &[idle.clone()]);
         assert!(band_has(&still, &idle));
         // One on a Mac that shares no bots isn't the band's.
@@ -767,6 +849,11 @@ mod tests {
         assert_eq!(named("codealong://bot/b-0a1b2c3d/", None).as_deref(), Some("@m1:b-0a1b2c3d"));
         assert_eq!(named("bot:Ops-Watch", None).as_deref(), Some("@m1:b-0a1b2c3d"));
         assert_eq!(named("ops watch", None).as_deref(), Some("@m1:b-0a1b2c3d"));
+        // A prefix of its slug or id, as the Mac reads one, when only it fits.
+        assert_eq!(named("codealong://bot/ops", None).as_deref(), Some("@m1:b-0a1b2c3d"));
+        assert_eq!(named("b-0a1b", None).as_deref(), Some("@m1:b-0a1b2c3d"));
+        assert_eq!(named("bot:tri", None), None);
+        assert_eq!(named("bot:tri", Some("key-m2")).as_deref(), Some("@m2:b-3"));
         // Two Macs' bots of one name: by the Mac whose conversation names it, else none.
         assert_eq!(named("bot:triage", None), None);
         assert_eq!(named("bot:triage", Some("key-m2")).as_deref(), Some("@m2:b-3"));
@@ -774,16 +861,86 @@ mod tests {
         assert_eq!(named("bot:nobody", None), None);
     }
 
+    /// What you wrote, as its Mac wrote it, shows once whichever comes first, it or a read that has
+    /// it, and isn't lost to a read that set out before and answers after, nor while the first read
+    /// is on its way.
     #[test]
-    fn a_snoozed_session_waits_on_nobody() {
-        let b = BotCard { id: "b".into(), session: Some("k".into()), ..BotCard::default() };
+    fn what_you_wrote_shows_once_whatever_the_order() {
+        let page = |start: u32, es: Vec<BotEntry>| BotConversation { start, entries: es };
+        let a = entry(BotEntryKind::Reply, 1, "Hello");
+        let e = entry(BotEntryKind::You, 2, "Go on");
+        let count = |st: &Shown| st.read.as_ref().map(|r| r.entries.iter().filter(|x| **x == e).count());
+        // Written while the first read is on its way: that read brings it.
+        let mut st = Shown::default();
+        let first = st.ask();
+        st.wrote(e.clone());
+        assert!(st.read.is_none());
+        st.take(first, page(0, vec![a.clone(), e.clone()]));
+        assert_eq!(count(&st), Some(1));
+        // A read that has it answers first: not added again.
+        let mut st = Shown::default();
+        let n = st.ask();
+        st.take(n, page(0, vec![a.clone()]));
+        let n = st.ask();
+        st.take(n, page(0, vec![a.clone(), e.clone()]));
+        st.wrote(e.clone());
+        assert_eq!(count(&st), Some(1));
+        // A read that set out before it answers after, without it: let go.
+        let mut st = Shown::default();
+        let n = st.ask();
+        st.take(n, page(0, vec![a.clone()]));
+        let late = st.ask();
+        st.wrote(e.clone());
+        st.take(late, page(0, vec![a.clone()]));
+        assert_eq!(count(&st), Some(1));
+        // The next read takes over from it.
+        let n = st.ask();
+        st.take(n, page(0, vec![a.clone(), e.clone(), entry(BotEntryKind::Reply, 3, "Done.")]));
+        assert_eq!(st.read.as_ref().map(|r| r.entries.len()), Some(3));
+    }
+
+    /// Its face says what its session's row draws (bots.ts `botBadge`), its question to you and its
+    /// helpers waiting on you first.
+    #[test]
+    fn its_face_says_what_its_sessions_mark_says() {
+        use crate::Mark;
+        let b = BotCard { id: "b".into(), session: Some("k".into()), n: 2, ..BotCard::default() };
         let mut r = crate::quick::tests::row("@m1:k", "k", Status::Needs, 0);
-        assert_eq!(standing(&b, Some(&r)), Status::Needs);
+        let marked = |r: &SessionRow, mark: Mark, helpers: bool| standing(&b, Some(&SessionRow { mark, ..r.clone() }), helpers);
+        assert_eq!(marked(&r, Mark::Needs, false), Status::Needs);
+        assert_eq!(marked(&r, Mark::Unread, false), Status::Unread);
+        // Set aside on its side conversation, or waiting on what it left running: listed working.
+        assert_eq!(marked(&r, Mark::Waiting, false), Status::Working);
+        assert_eq!(marked(&r, Mark::Quiet, false), Status::Idle);
+        // A reporting helper of its waits on you, though its own turn is over.
+        assert_eq!(marked(&r, Mark::Quiet, true), Status::Needs);
+        r.mark = Mark::Error;
+        assert_eq!(stands(&b, standing(&b, Some(&r), false), Some(&r)), "Stopped with an error · session 2");
+        // Snoozed, it waits on nobody, its helpers neither.
         r.snoozed_until = Some(1);
-        assert_eq!(standing(&b, Some(&r)), Status::Idle);
-        r.status = Status::Unread;
-        r.snoozed_until = None;
-        assert_eq!(standing(&b, Some(&r)), Status::Unread);
-        assert_eq!(standing(&BotCard { starting: true, ..BotCard::default() }, None), Status::Working);
+        assert_eq!(marked(&r, Mark::Quiet, true), Status::Idle);
+        r.status = Status::Stopped;
+        assert_eq!(marked(&r, Mark::Quiet, false), Status::Stopped);
+        assert_eq!(standing(&BotCard { starting: true, ..BotCard::default() }, None, false), Status::Working);
+        assert_eq!(standing(&BotCard { ask: Some(BotAsk::default()), ..b.clone() }, Some(&r), false), Status::Needs);
+    }
+
+    /// An orchestrator's session lives among the chats while it keeps watch over a project: its face
+    /// is listed under that project, where its session leads, and stands for its session there.
+    #[test]
+    fn a_bot_is_listed_where_its_session_leads() {
+        use codealong_peer::feed::Replica;
+        let one = Replica { bots: vec![BotCard { id: "b-1".into(), slug: "watch".into(), name: "Watch".into(), session: Some("claude:atlas:o1".into()), ..BotCard::default() }, BotCard { id: "b-2".into(), name: "Kestrel".into(), project: Some("Atlas".into()), ..BotCard::default() }], ..Replica::default() };
+        let feeds = [(device("m1", "Studio"), &one)];
+        let mut lead = crate::quick::tests::row("@m1:claude:atlas:o1", "Watch", Status::Idle, 0);
+        lead.device = "key-m1".into();
+        lead.project = "Elsewhere".into();
+        let bots = bot_rows(&feeds, std::slice::from_ref(&lead));
+        let keys = |bs: Vec<BotRow>| bs.into_iter().map(|b| b.key).collect::<Vec<_>>();
+        assert_eq!(keys(bots_in(bots.clone(), std::slice::from_ref(&lead), "Northwind")), ["@m1:b-1"]);
+        assert_eq!(keys(bots_in(bots.clone(), &[], "Northwind")), Vec::<String>::new());
+        assert_eq!(keys(bots_in(bots.clone(), &[], "atlas")), ["@m1:b-2"]);
+        assert_eq!(keys(bots_in(bots.clone(), &[], "")), ["@m1:b-2", "@m1:b-1"]);
+        assert!(band_has(&bots, &lead));
     }
 }
