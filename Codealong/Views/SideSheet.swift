@@ -619,11 +619,12 @@ struct SideSheet: View {
     }
 
     /// A question that didn't go back in a session's side box, before what's been written there
-    /// since, once.
+    /// since, as a paragraph of its own: not again where one already says it whole (`/side` and
+    /// it, put back once already, say), though one may say more around the same words.
     private static func putBack(_ question: String, store: Store, key: String) {
         let draft = draftPrefix + key
         let written = (store.drafts[draft] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !written.contains(question) else { return }
+        guard !written.components(separatedBy: "\n\n").contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == question }) else { return }
         store.drafts[draft] = written.isEmpty ? question : question + "\n\n" + written
     }
 
