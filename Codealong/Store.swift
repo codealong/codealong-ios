@@ -78,6 +78,11 @@ final class Store {
     /// kept as you go between its page and its session's, and as earlier pages read in, until
     /// it's answered.
     var askDrafts: [String: AskDraft] = [:]
+    /// The asks whose answers are on their way, by the same keys: every card of one holds still.
+    var askSending: Set<String> = []
+    /// The asks the feed last listed open, by the same keys: a draft goes once its ask leaves
+    /// them, not while the feed has yet to list one a conversation read first.
+    @ObservationIgnored private var asksOpen: Set<String> = []
     /// The images attached to each session's reply and not sent, by key, kept as its draft is.
     var attached: [String: [AttachedImage]] = [:]
     /// Your picks and words so far for the questions each session waits on you to answer, by key,
@@ -279,12 +284,11 @@ final class Store {
         if snap.projects != projects { projects = snap.projects }
         if snap.prProjects != prProjects { prProjects = snap.prProjects }
         if snap.github != github { github = snap.github }
-        // What was begun of answers to asks closed since (answered on their Macs, or withdrawn) goes.
-        if !askDrafts.isEmpty {
-            let open = Set(core.openAsks().map { AskDraft.key(bot: $0.bot, ask: $0.ask) })
-            let gone = askDrafts.keys.filter { !open.contains($0) }
-            for key in gone { askDrafts[key] = nil }
-        }
+        // What was begun of answers to asks the feed listed open and has closed since (answered on
+        // their Macs, or withdrawn) goes.
+        let open = Set(core.openAsks().map { AskDraft.key(bot: $0.bot, ask: $0.ask) })
+        for key in asksOpen.subtracting(open) where askDrafts[key] != nil { askDrafts[key] = nil }
+        asksOpen = open
         if let ended = endedFrom, !queue(after: EndView.key, project: "").contains(where: { $0.key == ended.key }) {
             endedFrom = nil
         }

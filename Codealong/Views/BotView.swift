@@ -695,13 +695,14 @@ struct AskCard: View {
     /// Sends the answer; what it comes to is what you answered, as its Mac wrote it.
     let answer: ([BotPick]) async throws -> String
     @Environment(Store.self) private var store
-    @State private var busy = false
     /// What you answered here, before its conversation has it.
     @State private var sent: String?
     @State private var failed: String?
 
     private var open: Bool { state == .open && sent == nil }
     private var draft: AskDraft { store.askDrafts[draftKey] ?? AskDraft() }
+    /// Its answer is on its way, from this card or another of the same ask.
+    private var busy: Bool { store.askSending.contains(draftKey) }
     /// A tap on a choice answers it: one question, one pick.
     private var quick: Bool { ask.questions.count == 1 && ask.questions.first?.multiSelect == false }
 
@@ -844,9 +845,10 @@ struct AskCard: View {
 
     private func go(_ answer: [BotPick]) async {
         guard !busy, whyNot == nil, answer.allSatisfy({ !$0.picks.isEmpty }) else { return }
-        busy = true
+        let key = draftKey
+        store.askSending.insert(key)
         failed = nil
-        defer { busy = false }
+        defer { store.askSending.remove(key) }
         do {
             sent = try await self.answer(answer)
             store.askDrafts[draftKey] = nil
