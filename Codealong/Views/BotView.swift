@@ -25,6 +25,8 @@ struct BotView: View {
     /// Why its conversation couldn't be read, the last time.
     @State private var problem: String?
     @State private var sending = false
+    /// Its menu's Start afresh or Pause waits on its Mac's answer.
+    @State private var acting = false
     /// Where what you wrote went, or why it didn't, until you write again.
     @State private var said: String?
     @State private var saidFailed = false
@@ -100,7 +102,8 @@ struct BotView: View {
     /// What a test asks to press here once the conversation is read (`PRESS=bot:<acts>
     /// scripts/run.sh`, with `OPEN=bot:<slug>`): acts split by `;`, `send:<words>` writes those to
     /// it as the box does, `answer:<words>` answers its open question with them as a choice's
-    /// button does, `earlier` reads the page before, and `wait:<seconds>` waits.
+    /// button does, `earlier` reads the page before, `fresh`, `pause` and `resume` do what its menu
+    /// does, and `wait:<seconds>` waits.
     private func pressForTest() async {
         guard lines?.loaded == true, let press = store.pressWhenOpen, press.hasPrefix(Self.prefix) else { return }
         store.pressWhenOpen = nil
@@ -117,6 +120,11 @@ struct BotView: View {
                 }
             } else if act == "earlier" {
                 await readEarlier()
+            } else if act == "fresh" {
+                await self.act { try $0.fresh() }
+            } else if act == "pause" || act == "resume" {
+                let paused = act == "pause"
+                await self.act { try $0.pause(paused: paused) }
             }
         }
     }
@@ -163,7 +171,49 @@ struct BotView: View {
             Button("Open its session", systemImage: "text.bubble") { follow(session) }
         }
         if let bot {
+            // Its Mac's own two (bots.ts `botActions`): a new session from its notes, or with none one
+            // that starts; and its schedules skipped or waking it again.
+            Section {
+                Button(bot.session != nil ? "Start afresh" : "Wake now", systemImage: bot.session != nil ? "arrow.clockwise" : "sunrise") {
+                    Task { await act { try $0.fresh() } }
+                }
+                Button(bot.paused ? "Resume its schedules" : "Pause its schedules", systemImage: bot.paused ? "play" : "pause") {
+                    let paused = !bot.paused
+                    Task { await act { try $0.pause(paused: paused) } }
+                }
+            }
+            .disabled(whyNot != nil || acting)
+            if !bot.past.isEmpty {
+                Menu("Earlier sessions", systemImage: "clock.arrow.circlepath") {
+                    ForEach(bot.past, id: \.key) { past in
+                        Button { follow(past.key) } label: {
+                            Text("Session \(past.n) · ended \(Self.ago(past.to))")
+                            Text(past.ended.prefix(1).uppercased() + past.ended.dropFirst())
+                        }
+                    }
+                }
+            }
             Button("Copy its handle", systemImage: "doc.on.doc") { UIPasteboard.general.string = "bot:\(bot.slug)" }
+        }
+    }
+
+    /// How long ago, as a menu says it once.
+    private static func ago(_ ms: Int64) -> String {
+        let ago = Clock.ago(ms, now: .now)
+        return ago == "now" ? "just now" : "\(ago) ago"
+    }
+
+    /// Does what its menu asks of its Mac, saying what it did, or why it didn't, over the box.
+    private func act(_ ask: @escaping @Sendable (BotTalk) throws -> String) async {
+        guard let talk, !acting else { return }
+        acting = true
+        defer { acting = false }
+        do {
+            said = try await Task.detached { try ask(talk) }.value
+            saidFailed = false
+        } catch {
+            said = words(error)
+            saidFailed = true
         }
     }
 
@@ -346,6 +396,12 @@ private struct BotHeader: View {
                     Text(status)
                         .font(.subheadline)
                         .accessibilityLabel("Its status: \(status)")
+                }
+                // With no session, where it stands says so already.
+                if bot.paused && bot.session != nil {
+                    Label("Its schedules are paused: each run is skipped.", systemImage: "pause.circle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 if let problem = bot.problem {
                     Label(problem, systemImage: "exclamationmark.triangle")

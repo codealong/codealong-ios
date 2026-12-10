@@ -32,7 +32,8 @@
 # Edit or Remove beside the first queued question), stop, or wait:<seconds>. PRESS=bot:<acts> acts on the
 # bot's page OPEN=bot: opens, once its conversation is read: acts split by `;`, each send:<words>
 # (written to it as its box does), answer:<words> (its open question answered with them, as a
-# choice's button does), earlier (the page before read), or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
+# choice's button does), earlier (the page before read), fresh, pause or resume (as its menu's Start
+# afresh or Wake now, and Pause or Resume its schedules), or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
 # New worktree on, where the account and place picked (`start.account`, `start.place`) take one.
 set -euo pipefail
 cd "$(dirname "$0")/.."

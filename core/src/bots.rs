@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use codealong_peer::api::{BotCard, BotConversation, BotEntry, BotEntryKind};
+use codealong_peer::api::{BotCard, BotConversation, BotEnded, BotEntry, BotEntryKind};
 use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
@@ -61,12 +61,42 @@ pub struct BotRow {
     pub kept: Option<String>,
     /// Its session's number among its sessions, the first being 1; 0 before its first.
     pub n: u32,
+    /// When its session took over.
+    pub since: Option<i64>,
+    /// How many schedules wake it.
+    pub schedules: u32,
+    /// Its earlier sessions, the latest first: each opened as any archived session is.
+    pub past: Vec<BotPastSession>,
     /// Why it can't start a session as it is.
     pub problem: Option<String>,
     /// When its conversation was last added to: its page reads it again once this moves on.
     pub said: Option<i64>,
     /// The project of the worktree it starts in, which lists it there.
     pub project: String,
+}
+
+/// One of a bot's earlier sessions, as the Mac's Earlier sessions menu lists it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotPastSession {
+    /// Its key here.
+    pub key: String,
+    /// Its number among the bot's sessions.
+    pub n: u32,
+    /// When it took over, and when another took over from it.
+    pub from: i64,
+    pub to: i64,
+    /// Why another took over, in a few words (bots.ts `endedWords`).
+    pub ended: String,
+}
+
+/// Why one of a bot's sessions was taken over from, in a few words (bots.ts `endedWords`).
+fn ended_words(e: BotEnded) -> &'static str {
+    match e {
+        BotEnded::Stale => "gone on long enough",
+        BotEnded::Fresh => "started afresh",
+        BotEnded::Done => "marked done",
+        BotEnded::Gone => "left the board",
+    }
 }
 
 /// A bot's question to you.
@@ -118,6 +148,9 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 kept: here(&b.kept),
                 session,
                 n: b.n,
+                since: b.since,
+                schedules: b.schedules,
+                past: b.past.iter().filter(|p| !p.key.is_empty()).map(|p| BotPastSession { key: remote_key(&d.short, &p.key), n: p.n, from: p.from, to: p.to, ended: ended_words(p.ended).into() }).collect(),
                 problem: b.problem.clone().filter(|p| !p.trim().is_empty()),
                 said: b.said,
                 // Its project as the list has it, lined up across Macs: what each Mac calls a
@@ -209,6 +242,9 @@ fn no_session_words(b: &BotCard) -> String {
     }
     if b.next_at.is_some() {
         return "No session · its schedules wake it".into();
+    }
+    if b.schedules > 0 {
+        return "No session · wakes when its schedules say".into();
     }
     "No session · writing to it starts one".into()
 }
@@ -615,6 +651,19 @@ impl BotTalk {
         Ok(sent.message)
     }
 
+    /// Pauses its schedules, so each run is skipped (what you write still reaches it), or lets them
+    /// wake it again. Says what it did, as its Mac's windows say it.
+    pub fn pause(&self, paused: bool) -> Result<String, CoreError> {
+        let to = if paused { "pause bots from here" } else { "resume bots from here" };
+        Ok(self.client.bot_pause(&self.device, &self.id, paused).map_err(|e| self.refused_to(e, to))?.message)
+    }
+
+    /// Starts its session afresh: a new one takes over now, going on from its notes; or, with none,
+    /// wakes it. Says what it did.
+    pub fn fresh(&self) -> Result<String, CoreError> {
+        Ok(self.client.bot_fresh(&self.device, &self.id).map_err(|e| self.refused_to(e, "start bots afresh from here"))?.message)
+    }
+
     /// Answers its question asked at `at` with `text`, one of its choices or words of your own.
     /// Its Mac refuses an answer to a question answered or asked again since.
     pub fn answer(&self, at: i64, text: String) -> Result<String, CoreError> {
@@ -842,6 +891,12 @@ mod tests {
                 },
                 BotCard { ask: Some(BotAsk { at: 7, question: "Merge it?".into(), choices: vec!["Yes".into()], session: String::new() }), session: Some("claude:atlas:s2".into()), ..card("b-2", "atlas") },
                 BotCard { waiting: 2, ..card("b-3", "Kestrel") },
+                BotCard {
+                    schedules: 2,
+                    since: Some(40),
+                    past: vec![codealong_peer::api::BotPast { key: "claude:atlas:s0".into(), n: 1, from: 10, to: 40, ended: BotEnded::Stale }],
+                    ..card("b-4", "Northwind")
+                },
             ],
             ..Replica::default()
         };
@@ -853,10 +908,15 @@ mod tests {
         let rows = vec![working.clone(), crate::quick::tests::row("@m1:claude:atlas:s2", "atlas", Status::Idle, 0)];
         let bots = bot_rows(&feeds, &rows);
         let names: Vec<(&str, &str)> = bots.iter().map(|b| (b.name.as_str(), b.device_name.as_str())).collect();
-        assert_eq!(names, [("atlas", "Studio"), ("Kestrel", "Studio"), ("Watch", "Air"), ("Watch", "Studio")]);
+        assert_eq!(names, [("atlas", "Studio"), ("Kestrel", "Studio"), ("Northwind", "Studio"), ("Watch", "Air"), ("Watch", "Studio")]);
         // Two Macs' bots of one name are told apart by their Macs.
-        assert_eq!(bots.iter().map(|b| b.named_twice).collect::<Vec<_>>(), [false, false, true, true]);
-        let watch = &bots[3];
+        assert_eq!(bots.iter().map(|b| b.named_twice).collect::<Vec<_>>(), [false, false, false, true, true]);
+        // Its earlier sessions, by their keys here, with why another took over; and with no
+        // session, that its schedules wake it.
+        let northwind = &bots[2];
+        assert_eq!(northwind.past, [BotPastSession { key: "@m1:claude:atlas:s0".into(), n: 1, from: 10, to: 40, ended: "gone on long enough".into() }]);
+        assert_eq!((northwind.since, northwind.schedules, northwind.stands.as_str()), (Some(40), 2, "No session · wakes when its schedules say"));
+        let watch = &bots[4];
         assert_eq!((watch.key.as_str(), watch.session.as_deref(), watch.standing, watch.stands.as_str()), ("@m1:b-1", Some("@m1:claude:atlas:s1"), Status::Working, "Working · session 2"));
         assert_eq!((watch.status.as_deref(), watch.status_at, watch.project.as_str()), (Some("2 PRs wait on you"), Some(5), "Northwind"));
         assert_eq!(watch.face.as_ref().and_then(|f| f.emoji.as_deref()), Some("🛡️"));
@@ -864,7 +924,7 @@ mod tests {
         assert_eq!((asks.standing, asks.stands.as_str()), (Status::Needs, "Asks you something"));
         assert_eq!(asks.ask.as_ref().map(|a| (a.at, a.question.as_str())), Some((7, "Merge it?")));
         assert_eq!((bots[1].standing, bots[1].stands.as_str()), (Status::Stopped, "No session · 2 messages wait"));
-        assert_eq!(bots[2].stands, "Its schedules paused: what you write still starts a session");
+        assert_eq!(bots[3].stands, "Its schedules paused: what you write still starts a session");
         // A working bot's session is listed in a row under the faces; an idle one's isn't, its face
         // standing for it.
         assert!(!band_has(&bots, &working));

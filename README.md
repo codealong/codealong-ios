@@ -59,7 +59,8 @@ sessions it watches (an orchestrator that's a bot, on a Mac of 0.42 or later, is
 the bots where they're listed, and can be archived as any bot's session can; one that isn't can't). The sessions your bots keep going (a Mac of 0.41 or later) lead them, under
 *Bots*, by the bot's name: its page says whose it is and which of its sessions (*bot:security,
 session 3*), and a search finds it by the bot's name or `bot:security`, first. A bot's earlier
-sessions are archived, and waking, pausing or starting a bot afresh is its Mac's. A Mac of 0.48 or
+sessions are archived, and waking, pausing or starting a bot afresh is its Mac's (on a Mac of 0.48
+or later, its page here does them too). A Mac of 0.48 or
 later shares its bots themselves: their faces lead *Bots*, each with where it stands at its corner,
 as the band of faces leads the Mac's Sessions, and of those bots only the sessions of the ones that
 need you, have something for you or are working are listed under them. A tap on a face opens the
@@ -68,7 +69,9 @@ Mac's panel shows it (what you wrote, its replies and what it said by itself, th
 else woke it for folded into a line you can open, where another of its sessions took over), its
 questions to you with their choices as buttons and a box for an answer of your own, and a box at
 the foot that writes to it, as yours (remote control on there, as for a reply). Its session is in
-the ⋯ menu and a tap away from each of its turns, and a link to a bot opens its page. An orchestrator's page says under its title when it last looked, or that it's off, and folds
+the ⋯ menu and a tap away from each of its turns, and a link to a bot opens its page. The ⋯ menu
+also starts it afresh (a new session takes over from its notes; *Wake now* with none), pauses its
+schedules or resumes them, and lists its earlier sessions to open. An orchestrator's page says under its title when it last looked, or that it's off, and folds
 each look that found nothing into a line (*Looked 3 times: nothing new*); it isn't marked done,
 archived, pinned or snoozed, since its next look would only start another, and it's turned off on
 its Mac. The pills under the box narrow the list to one project; a
