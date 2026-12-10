@@ -4743,7 +4743,7 @@ struct SessionGlance: View {
             }
             // Its bot's question over its box, as the page draws it, so nothing moves as it takes over.
             if let bot = row?.bot, bot.current, !movedOn, let over = store.sessionBotAsk(key, bot: bot.id) {
-                AskCard(name: over.name, at: over.ask.at, question: over.ask.question, choices: over.ask.choices, answered: nil, superseded: false, whyNot: nil, bounded: true) { _, _ in }
+                AskCard(name: over.name, at: over.ask.at, question: over.ask.question, choices: over.ask.choices, answered: nil, superseded: false, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { _, _ in }
                     .allowsHitTesting(false)
             }
             if let suggestions = row?.suggestions, !movedOn {

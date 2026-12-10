@@ -1086,7 +1086,10 @@ final class Store {
     /// The question to you still open of `bot` (its id), on the Mac of session `key`, for over
     /// that session's box.
     func sessionBotAsk(_ key: String, bot: String) -> BotAskOver? {
-        core?.sessionBotAsk(page: key, bot: bot)
+        // Read again as the core reports changes: a bot's card changes alone when it's answered
+        // elsewhere.
+        _ = tick
+        return core?.sessionBotAsk(page: key, bot: bot)
     }
 
     /// A bot's conversation, read from its Mac and kept while the app runs.
