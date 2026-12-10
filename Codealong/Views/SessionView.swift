@@ -303,6 +303,7 @@ struct SessionView: View {
         // The screen follows a swipe, and what it goes to comes in beside it.
         Paged(swipe: swipe, key: key, next: onward, back: before, leaves: [.done, .archive].contains(going(doing ?? swipeDoes)), ready: opened) {
             page.environment(\.imageMac, row?.device)
+                .environment(\.sentBy, key)
                 .environment(\.openURL, OpenURLAction { openLink($0) })
         }
         // What's next is in the menu and a swipe away; on a keyboard, ⌘] as on the Mac.
@@ -4364,7 +4365,7 @@ private struct ToolRun: View {
 /// A tool call as one quiet line, red when it failed, that opens to what went in and came out. A
 /// call that asked you questions says so and opens to them, with what you picked. The call the
 /// card below shows has none while it does (`cardLine`). A page on the web it made or opened (an
-/// artifact Claude Code published) is a link under it.
+/// artifact Claude Code published) is a link under it, and the files it handed you show there.
 private struct ToolLine: View {
     let item: Item
     @State private var open = false
@@ -4394,23 +4395,8 @@ private struct ToolLine: View {
                     }
                 }
             }
-            // The files it handed you, on its Mac, each by its name and folder, with what the
-            // agent said with them, as the Mac's line lists them.
             if !item.files.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    if let caption = item.caption, !caption.isEmpty {
-                        Text(caption).font(.caption)
-                    }
-                    ForEach(Array(item.files.enumerated()), id: \.offset) { _, file in
-                        HStack(spacing: 6) {
-                            Image(systemName: "doc").foregroundStyle(.secondary)
-                            Text(file.name).font(.caption.weight(.medium))
-                            Text(file.folder).font(.caption).foregroundStyle(.tertiary).truncationMode(.head)
-                        }
-                        .lineLimit(1)
-                        .accessibilityElement(children: .combine)
-                    }
-                }
+                SentFilesView(files: item.files, caption: item.caption)
             }
             if open {
                 if !item.questions.isEmpty {
@@ -4689,6 +4675,7 @@ struct SessionGlance: View {
 
     var body: some View {
         glance.environment(\.imageMac, row?.device)
+            .environment(\.sentBy, key)
     }
 
     @ViewBuilder

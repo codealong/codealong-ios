@@ -92,6 +92,8 @@ final class Store {
     @ObservationIgnored private var answers: [String: KeptAnswers] = [:]
     /// The images Macs keep for prompts, as read from them.
     @ObservationIgnored let images = ImageCache()
+    /// The files sessions handed you, as read from their Macs.
+    @ObservationIgnored let sentFiles = SentFiles()
     /// Messages on their way to each session, by key, oldest first: shown in its conversation at
     /// once, as the Mac's windows show theirs (ahead.ts), until its record has them.
     private(set) var outgoing: [String: [Outgoing]] = [:]
@@ -1382,6 +1384,15 @@ final class Store {
     func image(mac: String, path: String) async -> UIImage? {
         guard let core = try? running() else { return nil }
         return await images.image(path) { try await Task.detached { try core.readImage(device: mac, path: path) }.value }
+    }
+
+    /// Where a file a session handed you is on the phone, read from its Mac once and kept; `asked`
+    /// for one you tapped, which is read however big it is.
+    func sentFile(_ key: String, _ file: SentFile, asked: Bool) async throws -> URL {
+        let core = try running()
+        return try await sentFiles.file(file, of: key, asked: asked) { from in
+            try await Task.detached { try core.conversation(key: key).sentFile(file: file, from: from) }.value
+        }
     }
 
     private func running() throws -> Core {

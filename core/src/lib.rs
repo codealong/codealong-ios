@@ -3377,15 +3377,62 @@ pub struct QuestionAnswer {
 }
 
 /// A file an agent handed you, on its session's Mac, as its line in the Mac's conversation lists it:
-/// by its name and the folder it's in.
+/// by its name and the folder it's in. `Conversation::sent_file` reads it from there.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct SentFile {
     pub name: String,
     /// Its folder on its Mac, `~` for the home folder there.
     pub folder: String,
+    pub kind: FileKind,
+    /// The call that handed it over, by its place in the conversation, and which of the call's
+    /// files it is: how its Mac is asked for it (`api::params::SentFile`).
+    pub cursor: u64,
+    pub n: u32,
+    pub index: u32,
+}
+
+/// What a file an agent handed you is, by its name: a picture shows in place, and any other is a
+/// line that opens it.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Picture,
+    Film,
+    Recording,
+    Other,
+}
+
+impl FileKind {
+    /// As the Mac's conversation tells them apart (the main repo's src/sentFiles.ts `mediaKind`).
+    fn of(name: &str) -> FileKind {
+        let ext = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
+        match ext.as_str() {
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "heic" => FileKind::Picture,
+            "mp4" | "m4v" | "mov" | "webm" => FileKind::Film,
+            "mp3" | "m4a" | "aac" | "wav" | "flac" => FileKind::Recording,
+            _ => FileKind::Other,
+        }
+    }
+}
+
+/// A part of a file an agent handed you, as its Mac has it (`Conversation::sent_file`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct SentPart {
+    /// None past the file's end.
+    pub bytes: Vec<u8>,
+    /// How big the whole file is.
+    pub size: u64,
+    /// When it last changed there: another in a later part than in the first means it changed
+    /// while it was read, to read again from the start.
+    pub changed: i64,
 }
 
 impl SentFile {
+    /// The files the call `i` handed you, in its order.
+    fn of_call(i: &api::Item) -> Vec<SentFile> {
+        let files = i.sent.as_ref().map(|s| s.files.as_slice()).unwrap_or_default();
+        files.iter().zip(0..).map(|(path, index)| SentFile { cursor: i.cursor, n: i.n, index, ..SentFile::of(path) }).collect()
+    }
+
     fn of(path: &str) -> SentFile {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         // `/Users/<you>` as `~`, as the Mac writes a home folder.
@@ -3394,7 +3441,7 @@ impl SentFile {
             (Some(""), Some("Users"), Some(_), rest) => format!("~{}", rest.map(|r| format!("/{r}")).unwrap_or_default()),
             _ => folder.to_string(),
         };
-        SentFile { name: name.to_string(), folder }
+        SentFile { name: name.to_string(), folder, kind: FileKind::of(name), cursor: 0, n: 0, index: 0 }
     }
 }
 
@@ -4112,7 +4159,7 @@ impl Thread {
                     withdrawn: i.withdrawn,
                     questions: i.questions.iter().map(|q| question_of(q, answers)).collect(),
                     link: i.link.as_ref().or(result.and_then(|r| r.link.as_ref())).map(|l| WebLink { url: l.url.clone(), title: l.title.clone(), note: l.note.clone() }),
-                    files: i.sent.as_ref().map(|s| s.files.iter().map(|f| SentFile::of(f)).collect()).unwrap_or_default(),
+                    files: SentFile::of_call(i),
                     caption: i.sent.as_ref().and_then(|s| s.caption.clone()),
                     editable,
                     card: Card::of(i, last_at, named),
@@ -4651,6 +4698,15 @@ impl Conversation {
         let params = serde_json::to_value(params::Task { key: self.key.clone(), id }).map_err(|e| CoreError::Failed(e.to_string()))?;
         let said = self.client.ask(&self.device, api::SESSION_TASK_OUTPUT, params, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "read what a background command printed from here"))?;
         Ok(last_lines(said.as_str().unwrap_or_default(), TASK_OUTPUT_LINES))
+    }
+
+    /// A part of a file an agent handed you (`file`, one of its calls' `Item::files`), from the
+    /// byte `from`, as its Mac has it now. Any Mac answers it that knows it; Macs before 2026-12-11
+    /// refuse it.
+    pub fn sent_file(&self, file: SentFile, from: u64) -> Result<SentPart, CoreError> {
+        let asked = params::SentFile { key: self.key.clone(), cursor: file.cursor, n: file.n, file: file.index, from };
+        let (bytes, part) = self.client.sent_file(&self.device, &asked).map_err(|e| older_mac(e, &self.client, &self.device, "show the files it sends you here"))?;
+        Ok(SentPart { bytes, size: part.size, changed: part.changed })
     }
 
     /// Stops a command it left running in the background (`id`, one of its row's `background`):
@@ -5402,9 +5458,25 @@ mod tests {
 
     #[test]
     fn files_an_agent_sent_are_named_with_their_folder() {
-        assert_eq!(SentFile::of("/Users/me/app/shots/before.png"), SentFile { name: "before.png".into(), folder: "~/app/shots".into() });
-        assert_eq!(SentFile::of("/Users/me/notes.md"), SentFile { name: "notes.md".into(), folder: "~".into() });
-        assert_eq!(SentFile::of("/tmp/out.txt"), SentFile { name: "out.txt".into(), folder: "/tmp".into() });
+        let named = |path: &str| {
+            let f = SentFile::of(path);
+            (f.name, f.folder)
+        };
+        assert_eq!(named("/Users/me/app/shots/before.png"), ("before.png".to_string(), "~/app/shots".to_string()));
+        assert_eq!(named("/Users/me/notes.md"), ("notes.md".to_string(), "~".to_string()));
+        assert_eq!(named("/tmp/out.txt"), ("out.txt".to_string(), "/tmp".to_string()));
+    }
+
+    /// Each is asked for by its call's place and its own among the call's files, and shows as what
+    /// its name says it is.
+    #[test]
+    fn files_an_agent_sent_say_where_they_are_asked_for() {
+        let call = api::Item { cursor: 120, n: 1, sent: Some(api::SentFiles { files: vec!["/tmp/After.PNG".into(), "/tmp/teaser.mov".into(), "/tmp/notes.md".into()], caption: None }), ..item("tool", 120, None, None) };
+        let files = SentFile::of_call(&call);
+        assert_eq!(files.iter().map(|f| (f.cursor, f.n, f.index)).collect::<Vec<_>>(), [(120, 1, 0), (120, 1, 1), (120, 1, 2)]);
+        assert_eq!(files.iter().map(|f| f.kind).collect::<Vec<_>>(), [FileKind::Picture, FileKind::Film, FileKind::Other]);
+        assert_eq!(["voice.m4a", ".png", "png", "logo.svg", ""].map(FileKind::of), [FileKind::Recording, FileKind::Other, FileKind::Other, FileKind::Other, FileKind::Other]);
+        assert!(SentFile::of_call(&item("tool", 2, None, None)).is_empty());
     }
 
     /// A page that overlaps what's read has the Mac's later read of it: a message the session took

@@ -54,7 +54,7 @@ the core whenever `core/` isn't what it was last built from).
 - It never sends a feed and answers every request with a refusal.
 - It reads with `session-page`, `session-newer`, `session-pending`, `session-way`,
   `session-stream`, `session-watch`, `start-options`, `route`, `search`, `session-task-output`, `shell-commands`,
-  `side-get`, `side-past`, `pr-detail`, `pr-merge-box`, `image-read`, `bot-conversation` and `archived-sessions`
+  `side-get`, `side-past`, `pr-detail`, `pr-merge-box`, `image-read`, `session-sent-file`, `bot-conversation` and `archived-sessions`
   (core/src/archive.rs, whose query and answer mirror the main repo's archived.rs until
   `codealong-peer` carries them; asked only of a Mac that keeps archived sessions off the phone's
   feed, which it does only for a phone whose hello says `archived`, and the client's
