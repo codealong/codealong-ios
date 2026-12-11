@@ -22,10 +22,12 @@ final class SentFiles {
     private(set) var come: [String: Double] = [:]
     /// Reads under way, so two views of one file ask its Mac once.
     @ObservationIgnored private var reading: [String: Reading] = [:]
-    /// The last of the pictures waiting to be read: a conversation asks for all of its own at once,
-    /// and a Mac cuts off a device that asks too much of it at a time. What you tapped waits for
-    /// none of them.
-    @ObservationIgnored private var line: Task<Void, Never>?
+    /// The last of the pictures waiting to be read from each Mac: a conversation asks for all of
+    /// its own at once, and a Mac cuts off a device that asks too much of it at a time. What you
+    /// tapped waits for none of them.
+    @ObservationIgnored private var lines: [String: Task<Void, Never>] = [:]
+    /// The one open in Quick Look, which stays until it's closed.
+    @ObservationIgnored var open: URL?
     @ObservationIgnored private let pictures = NSCache<NSString, UIImage>()
     @ObservationIgnored private let folder = SentFiles.caches("sent")
     /// Where a file is until all of it has come.
@@ -59,9 +61,9 @@ final class SentFiles {
         return SHA256.hash(data: Data(said.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Where a file is on the phone, read from its Mac with `read` (from a byte on) unless it has
+    /// Where a file is on the phone, read from `mac` with `read` (from a byte on) unless it has
     /// been already. `asked` for one you tapped, which is read whatever its size.
-    func file(_ file: SentFile, of key: String, asked: Bool, read: @escaping @Sendable (UInt64) async throws -> SentPart) async throws -> URL {
+    func file(_ file: SentFile, of key: String, on mac: String, asked: Bool, read: @escaping @Sendable (UInt64) async throws -> SentPart) async throws -> URL {
         let place = Self.place(file, of: key)
         let url = folder.appendingPathComponent(place, isDirectory: true).appendingPathComponent(Self.fileName(file.name))
         if FileManager.default.fileExists(atPath: url.path) {
@@ -72,7 +74,7 @@ final class SentFiles {
         if let already = reading[place] {
             do { return try await wait(for: already, at: place) } catch is TooBig where asked {}
         }
-        let before = asked ? nil : line
+        let before = asked ? nil : lines[mac]
         let mine = Reading()
         let task = Task {
             defer { ended(mine, at: place) }
@@ -82,7 +84,7 @@ final class SentFiles {
         }
         mine.task = task
         reading[place] = mine
-        if !asked { line = Task { _ = try? await task.value } }
+        if !asked { lines[mac] = Task { _ = try? await task.value } }
         return try await wait(for: mine, at: place)
     }
 
@@ -120,6 +122,8 @@ final class SentFiles {
             try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? files.removeItem(at: url)
             try files.moveItem(at: part, to: url)
+            // One read before can have changed on its Mac since.
+            for side in [ImageCache.shown, Self.small] { pictures.removeObject(forKey: Self.drawing(url, side)) }
             letGo(besides: url)
             return url
         }
@@ -151,11 +155,15 @@ final class SentFiles {
     /// A picture read here, at no more than `side` pixels on a side: opened, it's shown from its
     /// file, whole. Nil for one the phone can't draw.
     func picture(_ url: URL, side: Int) async -> UIImage? {
-        let name = "\(side) \(url.path)" as NSString
+        let name = Self.drawing(url, side)
         if let image = pictures.object(forKey: name) { return image }
         guard let image = await Task.detached(operation: { Self.drawn(url, side: side) }).value else { return nil }
         pictures.setObject(image, forKey: name)
         return image
+    }
+
+    private static func drawing(_ url: URL, _ side: Int) -> NSString {
+        "\(side) \(url.path)" as NSString
     }
 
     nonisolated private static func drawn(_ url: URL, side: Int) -> UIImage? {
@@ -174,14 +182,14 @@ final class SentFiles {
         name.isEmpty || name.hasPrefix(".") || name.contains("/") ? "file-\(name.replacingOccurrences(of: "/", with: "-"))" : name
     }
 
-    /// Lets go of files until those kept besides `url` are no more than `kept`: the big ones, then
-    /// the ones looked at longest ago.
+    /// Lets go of files until those kept besides `url` and the one that's open are no more than
+    /// `kept`: the big ones, then the ones looked at longest ago.
     private func letGo(besides url: URL) {
         let files = FileManager.default
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
         let homes = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        let mine = url.deletingLastPathComponent().lastPathComponent
-        var others = homes.filter { $0.lastPathComponent != mine }.compactMap { home -> (home: URL, size: Int, at: Date)? in
+        let stay = [url, open].compactMap { $0?.deletingLastPathComponent().lastPathComponent }
+        var others = homes.filter { !stay.contains($0.lastPathComponent) }.compactMap { home -> (home: URL, size: Int, at: Date)? in
             guard let file = (try? files.contentsOfDirectory(at: home, includingPropertiesForKeys: Array(keys)))?.first,
                   let values = try? file.resourceValues(forKeys: keys) else { return nil }
             return (home, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)

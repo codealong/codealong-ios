@@ -1388,9 +1388,9 @@ final class Store {
 
     /// Where a file a session handed you is on the phone, read from its Mac once and kept; `asked`
     /// for one you tapped, which is read however big it is.
-    func sentFile(_ key: String, _ file: SentFile, asked: Bool) async throws -> URL {
+    func sentFile(_ key: String, _ file: SentFile, on mac: String?, asked: Bool) async throws -> URL {
         let core = try running()
-        return try await sentFiles.file(file, of: key, asked: asked) { from in
+        return try await sentFiles.file(file, of: key, on: mac ?? "", asked: asked) { from in
             try await Task.detached { try core.conversation(key: key).sentFile(file: file, from: from) }.value
         }
     }

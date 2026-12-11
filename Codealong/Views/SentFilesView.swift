@@ -22,6 +22,11 @@ struct SentFilesView: View {
     @State private var pictures: [UInt32: Picture] = [:]
     /// The one open in Quick Look.
     @State private var opened: URL?
+    /// What Quick Look goes between with a swipe: the pictures, or a file of another kind alone.
+    /// As it was when it opened, since it loses its place when another picture comes.
+    @State private var between: [URL] = []
+    /// The picture tapped last, whose file can have to be read again before it opens.
+    @State private var tapped: UInt32?
 
     private enum Picture {
         case here(URL, UIImage)
@@ -49,11 +54,13 @@ struct SentFilesView: View {
                 let next = lines.indices.contains(i + 1) ? why(lines[i + 1]) : nil
                 SentLine(file: file, said: why(file) == next ? nil : why(file)) { url in
                     if file.kind == .picture { await show(file, at: url) }
-                    opened = url
+                    // Not over another you've opened while it came.
+                    if opened == nil { present(url) }
                 }
             }
         }
         .quickLookPreview($opened, in: between)
+        .onChange(of: opened) { store.sentFiles.open = opened }
         // Again once its Mac connects: until then only what was read before shows.
         .task(id: "\(key ?? "") \(files.first.map { "\($0.cursor) \($0.n)" } ?? "") \(online)") { await load() }
     }
@@ -69,8 +76,11 @@ struct SentFilesView: View {
     /// Opens a picture that's shown, read again first if its file has been let go of since.
     private func open(_ file: SentFile) async {
         guard let key else { return }
+        tapped = file.index
         do {
-            opened = try await store.sentFile(key, file, asked: true)
+            let url = try await store.sentFile(key, file, on: mac, asked: true)
+            await show(file, at: url)
+            if tapped == file.index { present(url) }
         } catch {
             pictures[file.index] = .cant(words(error))
         }
@@ -81,13 +91,12 @@ struct SentFilesView: View {
         if case .cant(let why) = pictures[file.index] { why } else { nil }
     }
 
-    /// What Quick Look goes between with a swipe: the pictures, or a file of another kind alone.
-    private var between: [URL] {
-        guard let opened else { return [] }
+    private func present(_ url: URL) {
         let shown = files.compactMap { file -> URL? in
             if case .here(let url, _) = pictures[file.index], FileManager.default.fileExists(atPath: url.path) { url } else { nil }
         }
-        return shown.contains(opened) ? shown : [opened]
+        between = shown.contains(url) ? shown : [url]
+        opened = url
     }
 
     private func load() async {
@@ -96,7 +105,7 @@ struct SentFilesView: View {
             if Task.isCancelled { return }
             if case .here = pictures[file.index] { continue }
             do {
-                await show(file, at: try await store.sentFile(key, file, asked: false))
+                await show(file, at: try await store.sentFile(key, file, on: mac, asked: false))
             } catch let big as SentFiles.TooBig {
                 pictures[file.index] = .cant("\(ByteCountFormatStyle(style: .file).format(Int64(clamping: big.size))): tap to show it.")
             } catch {
@@ -181,6 +190,7 @@ private struct SentLine: View {
     let open: (URL) async -> Void
     @Environment(Store.self) private var store
     @Environment(\.sentBy) private var key
+    @Environment(\.imageMac) private var mac
     @State private var opening = false
     @State private var why: String?
 
@@ -237,7 +247,7 @@ private struct SentLine: View {
         opening = true
         defer { opening = false }
         do {
-            let url = try await store.sentFile(key, file, asked: true)
+            let url = try await store.sentFile(key, file, on: mac, asked: true)
             why = nil
             await open(url)
         } catch {
