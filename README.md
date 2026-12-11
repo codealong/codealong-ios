@@ -76,7 +76,9 @@ the ⋯ menu and a tap away from each of its turns, and a link to a bot opens it
 also starts it afresh (a new session takes over from its notes; *Wake now* with none), pauses its
 schedules or resumes them, and lists its earlier sessions to open. Its oldest open ask shows over the
 box of the session it keeps going too, answered or dismissed there the same way, as the Mac docks its asks over
-that session's box, with the way to its page where it has more. An orchestrator's page says under its title when it last looked, or that it's off, and folds
+that session's box, with the way to its page where it has more. A full session a bot started
+(not a helper) says *Started by* and the bot's face on its row, as the Mac's row does, and its ⋯ menu
+opens the bot. An orchestrator's page says under its title when it last looked, or that it's off, and folds
 each look that found nothing into a line (*Looked 3 times: nothing new*); it isn't marked done,
 archived, pinned or snoozed, since its next look would only start another, and it's turned off on
 its Mac. The pills under the box narrow the list to one project; a
