@@ -918,7 +918,7 @@ struct SessionView: View {
             // Its bot's question to you still open, over its box, as the Mac shows it there
             // (BotAsk.tsx `BotAskOver`): answered here as on the bot's page.
             if let over = botAsk, let ask = over.asks.first, !movedOn {
-                AskCard(name: over.name, draftKey: AskDraft.key(bot: over.key, ask: ask.key), ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { picks in
+                AskCard(name: over.name, draftKey: AskDraft.key(bot: over.key, ask: ask.key), ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true, dismiss: { try await dismissBot(over, ask) }) { picks in
                     try await answerBot(over, ask, picks)
                 }
                 .id(ask.key)
@@ -1406,6 +1406,13 @@ struct SessionView: View {
         let done = try await Task.detached { try talk.answer(ask: ask.key, at: ask.at, picks: picks) }.value
         said = done.message
         return done.answered
+    }
+
+    /// Dismisses `bot`'s ask from over this session's box, as on its page: what it did is said
+    /// over the box; why it didn't, on the ask.
+    private func dismissBot(_ over: BotAskOver, _ ask: BotAskView) async throws {
+        guard let talk = store.botTalk(over.key) else { return }
+        said = try await Task.detached { try talk.dismiss(ask: ask.key, at: ask.at) }.value
     }
 
     private func refresh() async {
@@ -2067,6 +2074,14 @@ struct SessionView: View {
                 let given = what.dropFirst("botanswer:".count).split(separator: "|").map(String.init)
                 let picks = zip(ask.questions, given).map { BotPick(question: $0.question, picks: [$1]) }
                 do { try await answerBot(over, ask, picks) } catch { said = words(error) }
+            }
+            return
+        }
+        // Its bot's ask over the box, dismissed as its Dismiss does.
+        if what == "botdismiss" {
+            for _ in 0..<20 where botAsk == nil { try? await Task.sleep(for: .milliseconds(500)) }
+            if let over = botAsk, let ask = over.asks.first {
+                do { try await dismissBot(over, ask) } catch { said = words(error) }
             }
             return
         }

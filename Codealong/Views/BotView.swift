@@ -120,8 +120,8 @@ struct BotView: View {
     /// What a test asks to press here once the conversation is read (`PRESS=bot:<acts>
     /// scripts/run.sh`, with `OPEN=bot:<slug>`): acts split by `;`, `send:<words>` writes those to
     /// it as the box does, `answer:<words>` answers its open question with them as a choice's
-    /// button does, `earlier` reads the page before, `fresh`, `pause` and `resume` do what its menu
-    /// does, and `wait:<seconds>` waits.
+    /// button does, `dismiss` dismisses it as its Dismiss does, `earlier` reads the page before,
+    /// `fresh`, `pause` and `resume` do what its menu does, and `wait:<seconds>` waits.
     private func pressForTest() async {
         guard lines?.loaded == true, let press = store.pressWhenOpen, press.hasPrefix(Self.prefix) else { return }
         store.pressWhenOpen = nil
@@ -136,6 +136,11 @@ struct BotView: View {
                 let given = act.dropFirst("answer:".count).split(separator: "|").map(String.init)
                 let picks = zip(ask.questions, given).map { BotPick(question: $0.question, picks: [$1]) }
                 do { try await answer(ask, picks) } catch {
+                    said = words(error)
+                    saidFailed = true
+                }
+            } else if act == "dismiss", let ask = bot?.asks.first {
+                do { try await dismiss(ask) } catch {
                     said = words(error)
                     saidFailed = true
                 }
@@ -170,12 +175,11 @@ struct BotView: View {
             }
             let name = bot?.name ?? "It"
             ForEach(lines.lines, id: \.id) { line in
-                BotLineView(line: line, bot: key, name: name, whyNot: whyNot, answer: answer, show: follow)
+                BotLineView(line: line, bot: key, name: name, whyNot: whyNot, answer: answer, dismiss: dismiss, show: follow)
             }
-            // Its open question, further back than what's read.
             // Its open asks further back than what's read, each its own, so a newer one starts afresh.
             ForEach(lines.asks, id: \.key) { ask in
-                AskCard(name: name, draftKey: AskDraft.key(bot: key, ask: ask.key), ask: ask, whyNot: whyNot) { picks in try await answer(ask, picks) }
+                AskCard(name: name, draftKey: AskDraft.key(bot: key, ask: ask.key), ask: ask, whyNot: whyNot, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
             }
             if let working = lines.working {
                 WorkingLine(working: working, show: follow)
@@ -393,6 +397,18 @@ struct BotView: View {
         lines = talk.lines()
         return done.answered
     }
+
+    /// Dismisses its ask, as Dismiss on it in its Mac's windows does: throws why it didn't go, for
+    /// the ask to say.
+    private func dismiss(_ ask: BotAskView) async throws {
+        guard let talk else { throw Busy() }
+        guard !sending && !acting && !answering else { throw Busy() }
+        answering = true
+        defer { answering = false }
+        said = try await Task.detached { try talk.dismiss(ask: ask.key, at: ask.at) }.value
+        saidFailed = false
+        lines = talk.lines()
+    }
 }
 
 /// What an answer says while something else asked of its Mac waits on its answer.
@@ -538,6 +554,7 @@ private struct BotLineView: View {
     /// Why it can't be answered from here now, if it can't.
     let whyNot: String?
     let answer: (BotAskView, [BotPick]) async throws -> String
+    let dismiss: (BotAskView) async throws -> Void
     let show: (String) -> Void
 
     var body: some View {
@@ -575,7 +592,7 @@ private struct BotLineView: View {
         case .quiet(let count, let what, let at, let turns):
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
         case .ask(let ask, let state, let answered, let dismissed):
-            AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, state: state, answered: answered, dismissed: dismissed, whyNot: whyNot) { picks in try await answer(ask, picks) }
+            AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, state: state, answered: answered, dismissed: dismissed, whyNot: whyNot, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
         case .tookOver(let text, let at):
             HStack(spacing: 8) {
                 VStack { Divider() }
@@ -692,14 +709,20 @@ struct AskCard: View {
     /// Over a box, out of the page's scroll: its questions scroll past a point, so a long ask
     /// leaves the page its room.
     var bounded = false
+    /// Dismisses it, as Dismiss on it in its Mac's windows does; none where it's only shown.
+    var dismiss: (() async throws -> Void)?
     /// Sends the answer; what it comes to is what you answered, as its Mac wrote it.
     let answer: ([BotPick]) async throws -> String
     @Environment(Store.self) private var store
     /// What you answered here, before its conversation has it.
     @State private var sent: String?
+    /// That you dismissed it here, before its conversation has it.
+    @State private var dismissedHere = false
+    /// Its dismissal is on its way from this card.
+    @State private var dismissing = false
     @State private var failed: String?
 
-    private var open: Bool { state == .open && sent == nil }
+    private var open: Bool { state == .open && sent == nil && !dismissedHere }
     private var draft: AskDraft { store.askDrafts[draftKey] ?? AskDraft() }
     /// Its answer is on its way, from this card or another of the same ask.
     private var busy: Bool { store.askSending.contains(draftKey) }
@@ -728,20 +751,33 @@ struct AskCard: View {
                 }
             } else if let dismissed, state == .dismissed {
                 Text(dismissed).font(.subheadline).foregroundStyle(.secondary)
+            } else if dismissedHere {
+                Text("You dismissed it.").font(.subheadline).foregroundStyle(.secondary)
             } else if state == .superseded {
                 Text("It asked again since: the newer question takes your answer.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                if !quick {
-                    Button(ask.questions.count > 1 ? "Answer all" : "Answer") { Task { await go(collected) } }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(busy || whyNot != nil || !complete)
+                if !quick || dismiss != nil {
+                    HStack(spacing: 8) {
+                        if !quick {
+                            Button(ask.questions.count > 1 ? "Answer all" : "Answer") { Task { await go(collected) } }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(busy || whyNot != nil || !complete)
+                        }
+                        // As the Mac's: it closes the ask, and the bot is told quietly to drop it.
+                        if dismiss != nil {
+                            Button("Dismiss") { Task { await dismissIt() } }
+                                .buttonStyle(.bordered)
+                                .disabled(busy || whyNot != nil)
+                                .accessibilityHint("Closes the ask and tells \(name) you're dropping it")
+                        }
+                    }
                 }
                 if let failed {
                     Text(failed).font(.footnote).foregroundStyle(.red)
                 }
-                Text(whyNot.map { "\($0): it can be answered once it's on." } ?? "It goes on with its other work until you answer; your answer goes to it as a message from you.")
+                Text(dismissing ? "Dismissing…" : whyNot.map { "\($0): it can be answered once it's on." } ?? "It goes on with its other work until you answer; your answer goes to it as a message from you.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -852,6 +888,25 @@ struct AskCard: View {
         do {
             sent = try await self.answer(answer)
             store.askDrafts[draftKey] = nil
+        } catch {
+            failed = words(error)
+        }
+    }
+
+    private func dismissIt() async {
+        guard let dismiss, !busy, whyNot == nil else { return }
+        let key = draftKey
+        store.askSending.insert(key)
+        dismissing = true
+        failed = nil
+        defer {
+            store.askSending.remove(key)
+            dismissing = false
+        }
+        do {
+            try await dismiss()
+            dismissedHere = true
+            store.askDrafts[key] = nil
         } catch {
             failed = words(error)
         }

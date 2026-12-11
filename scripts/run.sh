@@ -28,12 +28,13 @@
 # Codealong holds for it while it waits on you; PRESS=allow and PRESS=deny press Allow (Deliver,
 # Resume & send, Move) or Deny on the card of what it waits on; PRESS=pin presses Pin or Unpin in its
 # menu; PRESS=botanswer:<words>|<words> answers the ask its bot shows over its box, each question
-# with its words in turn. PRESS=side:<acts> acts in the side conversations SIDE opens, once it has asked: acts split by
+# with its words in turn, and PRESS=botdismiss dismisses it. PRESS=side:<acts> acts in the side conversations SIDE opens, once it has asked: acts split by
 # `;`, each ask:<words> (asked as Ask does), now:<words> (Send now), steer, edit or remove (Send now,
 # Edit or Remove beside the first queued question), stop, or wait:<seconds>. PRESS=bot:<acts> acts on the
 # bot's page OPEN=bot: opens, once its conversation is read: acts split by `;`, each send:<words>
 # (written to it as its box does), answer:<words>|<words> (its oldest open ask answered, each
-# question with its words in turn, as its buttons do), earlier (the page before read), fresh, pause or resume (as its menu's Start
+# question with its words in turn, as its buttons do), dismiss (that ask dismissed, as its Dismiss does),
+# earlier (the page before read), fresh, pause or resume (as its menu's Start
 # afresh or Wake now, and Pause or Resume its schedules), or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
 # New worktree on, where the account and place picked (`start.account`, `start.place`) take one.
 set -euo pipefail

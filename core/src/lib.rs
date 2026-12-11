@@ -5076,7 +5076,7 @@ mod tests {
     }
 
     fn item(kind: &str, cursor: u64, id: Option<&str>, output: Option<&str>) -> api::Item {
-        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, output: output.map(String::from), failed: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, earlier: false, cursor, n: 0 }
+        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, output: output.map(String::from), output_clipped: false, failed: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, earlier: false, cursor, n: 0 }
     }
 
     #[test]

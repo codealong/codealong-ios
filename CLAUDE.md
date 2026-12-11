@@ -64,7 +64,7 @@ the core whenever `core/` isn't what it was last built from).
   `pr-snooze`) with any Mac. It can only act (`session-send`, `session-answer`,
   `session-cancel`, `session-steer`, `session-unqueue`, `session-discard-held`, `session-use-held`, `session-task-stop`, `session-run-command`, `session-resume`,
   `session-model`, `session-effort`, `session-mode`, `session-fork`, `session-edit`,
-  `session-done`, `start`, `side-ask`, `side-close`, `side-forget`, `bot-send`, `bot-answer`, `bot-pause`, `bot-fresh`, `pr-review`, `pr-merge`,
+  `session-done`, `start`, `side-ask`, `side-close`, `side-forget`, `bot-send`, `bot-answer`, `bot-pause`, `bot-fresh`, `bot-dismiss`, `pr-review`, `pr-merge`,
   `image-keep`, `account-sign-in` with its `-code`, `-state` and `-cancel`) where the Mac has remote control on (Settings › Devices there), and each of those is written
   to that Mac's `devices.log`. Who may ask for what is the main repo's `api::REQUESTS`; a Mac of an older
   build refuses a request it doesn't know, and the phone says why.

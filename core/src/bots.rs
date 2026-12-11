@@ -869,7 +869,7 @@ impl BotTalk {
             bot: self.id.clone(),
             at,
             text: answer_text(&picks),
-            ask_id: (!ask.starts_with("at:") && !ask.is_empty()).then_some(ask),
+            ask_id: ask_id_of(&ask).map(str::to_string),
             answers: picks.into_iter().map(|p| (p.question, p.picks)).collect(),
         };
         let said = self.client.ask(&self.device, api::BOT_ANSWER, serde_json::to_value(params).unwrap_or_default(), crate::ACT_WAIT).map_err(|e| self.refused_to(e, "answer bots from here"))?;
@@ -878,6 +878,28 @@ impl BotTalk {
         self.wrote(sent.entry);
         Ok(BotAnswered { message: sent.message, answered })
     }
+
+    /// Dismisses its ask `ask` (`BotAskView::key`, asked at `at`), as Dismiss on it in its Mac's
+    /// windows does: it closes in its conversation, and the bot is told quietly to drop it. Its Mac
+    /// refuses one answered or dismissed since. Says what it did, and shows it closed at once.
+    pub fn dismiss(&self, ask: String, at: i64) -> Result<String, CoreError> {
+        let changed = self.client.bot_dismiss(&self.device, &self.id, ask_id_of(&ask), at, "").map_err(|e| self.refused_to(e, "dismiss bots' asks from here"))?;
+        self.wrote(dismissed_here(&ask, crate::now_ms()));
+        Ok(changed.message)
+    }
+}
+
+/// The id its Mac knows an ask by, from its key here (`BotAsk::target_key`): none for one from
+/// before asks had ids, which goes by when it was asked.
+fn ask_id_of(key: &str) -> Option<&str> {
+    (!key.is_empty() && !key.starts_with("at:")).then_some(key)
+}
+
+/// What its Mac writes in the conversation when you dismiss the ask `key` there (voice.rs
+/// `dismissed_in`, no session's, no reason), at `at` as this phone's clock has it: the answer
+/// doesn't carry the entry, and the next read brings its own.
+fn dismissed_here(key: &str, at: i64) -> BotEntry {
+    BotEntry { kind: BotEntryKind::Dismiss, at, reply_to: Some(key.into()), ..BotEntry::default() }
 }
 
 impl BotTalk {
@@ -1100,6 +1122,30 @@ mod tests {
         assert_eq!(answer_text(&[pick("Ship today?", &["Yes"])]), "Yes");
         assert_eq!(answer_text(&[pick("Which?", &["Beta", "Stable"])]), "Beta, Stable");
         assert_eq!(answer_text(&[pick("Ship today?", &["Yes"]), pick("Which channel?", &["Beta"])]), "- Ship today?: Yes\n- Which channel?: Beta");
+    }
+
+    /// An ask dismissed here goes to its Mac by its id, or by when it was asked for one from before
+    /// asks had ids, and shows closed as yours at once, until a read that set out after it brings
+    /// what its Mac wrote.
+    #[test]
+    fn an_ask_dismissed_here_closes_at_once_as_yours() {
+        assert_eq!((ask_id_of("ask-7"), ask_id_of("at:7"), ask_id_of("")), (Some("ask-7"), None, None));
+        let ask = |at: i64, id: &str| BotEntry { kind: BotEntryKind::Ask, at, id: id.into(), text: "Rotate the key?".into(), ..BotEntry::default() };
+        let asked = vec![ask(1, ""), ask(2, "ask-b")];
+        let mut shown = Shown { read: Some(BotConversation { entries: asked.clone(), start: 0 }), ..Shown::default() };
+        let states = |shown: &Shown| ask_states(&bot_lines(&shown.shown().unwrap().entries, "m1", None));
+        assert_eq!(states(&shown), [(BotAskState::Open, None, None), (BotAskState::Open, None, None)]);
+        shown.wrote(dismissed_here("ask-b", 30));
+        shown.wrote(dismissed_here("at:1", 31));
+        let closed = (BotAskState::Dismissed, None, Some("You dismissed it.".to_string()));
+        assert_eq!(states(&shown), [closed.clone(), closed.clone()]);
+        // Its Mac's own entry, at its own time, stands for the one by its key; one its Mac doesn't
+        // have goes with the read that set out after it.
+        let mac = BotEntry { kind: BotEntryKind::Dismiss, at: 29, reply_to: Some("ask-b".into()), ..BotEntry::default() };
+        let n = shown.ask();
+        shown.take(n, BotConversation { entries: [asked, vec![mac]].concat(), start: 0 });
+        assert_eq!(shown.shown().unwrap().entries.iter().filter(|e| e.kind == BotEntryKind::Dismiss).count(), 1);
+        assert_eq!(states(&shown), [(BotAskState::Open, None, None), closed]);
     }
 
     #[test]
