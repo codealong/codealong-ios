@@ -53,8 +53,9 @@ pub(crate) struct Saved {
 /// What of a conversation's items this build reads, as a number that goes up with what it adds:
 /// 1, the line a Codealong message's card shows and the key of the session another session's
 /// message came from (`api::Item::glance`, `from_key`); 2, which messages were said in the
-/// session a copy was copied from (`api::Item::earlier`), not to be edited from here.
-const READS: u32 = 2;
+/// session a copy was copied from (`api::Item::earlier`), not to be edited from here; 3, which
+/// outputs its Mac cut for the page (`api::Item::output_clipped`), whose whole is read from here.
+const READS: u32 = 3;
 
 impl Saved {
     /// What's saved of a conversation: its newest items, from where a record's line starts, so

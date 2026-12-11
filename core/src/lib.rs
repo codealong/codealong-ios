@@ -1678,6 +1678,8 @@ pub struct Core {
     yours: Mutex<vocab::Yours>,
     /// The bots' conversations read while the app runs, by their keys (`bots::BotTalk`).
     bot_talks: Mutex<std::collections::HashMap<String, Arc<bots::BotTalk>>>,
+    /// The wholes of cut outputs read, for every conversation (`Wholes`).
+    wholes: Arc<Wholes>,
 }
 
 /// The sessions each Mac is asked to send the replies of as they're written, by the Mac as a
@@ -1749,7 +1751,7 @@ impl Core {
                 std::thread::sleep(COALESCE);
             })
             .map_err(|e| CoreError::Failed(e.to_string()))?;
-        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge, put_back, yours, bot_talks: Mutex::default() }))
+        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge, put_back, yours, bot_talks: Mutex::default(), wholes: Arc::default() }))
     }
 
     /// This phone's device key, as hex.
@@ -1788,7 +1790,7 @@ impl Core {
             if let Some(s) = kept::load(&saved, &key, continues.as_deref(), &mac) {
                 thread = Thread { loaded: true, items: s.items, before: s.before, after: s.after, ..Thread::default() };
             }
-            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone(), put_back: self.put_back.clone(), sides_read: Mutex::new(Vec::new()) })
+            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone(), put_back: self.put_back.clone(), sides_read: Mutex::new(Vec::new()), wholes: self.wholes.clone() })
         }))
     }
 
@@ -3002,9 +3004,11 @@ pub struct Clipped {
 /// The whole of an output its Mac cut for the page, as `Conversation::full_output` reads it.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct FullOutput {
-    /// The output in pieces of whole lines (`output_pieces`), for a list to draw only those in
-    /// view: as much as a megabyte is too much to lay out at once. Joined, they're the output.
+    /// What it shows, in pieces of lines (`output_pieces`) for a list to lay out only those in
+    /// view: as much as a megabyte is too much to lay out at once.
     pub pieces: Vec<String>,
+    /// All of it, as its Mac sent it, for Copy.
+    pub output: String,
     /// What to say under it: how big it is, or that it's still only its start and end, the whole
     /// being more than its Mac sends.
     pub note: String,
@@ -3017,46 +3021,90 @@ impl FullOutput {
         } else {
             format!("The whole output · {}", output_size(said.output.chars().count()))
         };
-        FullOutput { pieces: output_pieces(&said.output), note }
+        FullOutput { pieces: output_pieces(&said.output), output: said.output, note }
     }
 }
 
 /// How many lines, and characters, a piece of a whole output holds at most (`output_pieces`).
 const PIECE_LINES: usize = 200;
 const PIECE_CHARS: usize = 16_000;
+/// How far back from where a long line would be cut a piece looks for a character no link runs
+/// across, to cut it there instead (`output_pieces`).
+const CUT_BACK: usize = 2_000;
 
-/// An output in pieces of whole lines, each ending on its newline, so they join back into it as
-/// it was: up to `PIECE_LINES` lines a piece, fewer where they'd be over `PIECE_CHARS`, and a line
-/// longer than that alone in pieces of its own.
+/// An output as pieces of whole lines, each without the line break that ends its last line,
+/// which the next piece's first line follows: up to `PIECE_LINES` lines a piece, fewer where
+/// they'd be over `PIECE_CHARS`. A line longer than that is in pieces of its own, each cut after
+/// a character that ends a link where there's one near, so its links are whole in one piece.
 fn output_pieces(output: &str) -> Vec<String> {
     let mut pieces = Vec::new();
+    let mut put = |piece: &str| {
+        let shown = piece.strip_suffix('\n').map_or(piece, |p| p.strip_suffix('\r').unwrap_or(p));
+        pieces.push(shown.to_string());
+    };
     let (mut piece, mut lines, mut chars) = (String::new(), 0, 0);
-    for line in output.split_inclusive('\n') {
+    for mut line in output.split_inclusive('\n') {
         let len = line.chars().count();
-        if !piece.is_empty() && (lines == PIECE_LINES || chars + len > PIECE_CHARS) {
-            pieces.push(std::mem::take(&mut piece));
+        if lines > 0 && (lines == PIECE_LINES || chars + len > PIECE_CHARS) {
+            put(&std::mem::take(&mut piece));
             (lines, chars) = (0, 0);
         }
-        if len > PIECE_CHARS {
-            let cut: Vec<char> = line.chars().collect();
-            let mut parts = cut.chunks(PIECE_CHARS).map(|c| c.iter().collect::<String>()).peekable();
-            while let Some(part) = parts.next() {
-                if parts.peek().is_some() {
-                    pieces.push(part);
-                } else {
-                    (piece, lines, chars) = (part.clone(), 1, part.chars().count());
-                }
-            }
-            continue;
+        // Too long for a piece: what fits goes alone, up to where no link runs across.
+        while let Some((end, _)) = line.char_indices().nth(PIECE_CHARS) {
+            let cut = line[..end].char_indices().rev().take(CUT_BACK).find(|(_, c)| md::ends_output_link(*c)).map_or(end, |(i, c)| i + c.len_utf8());
+            put(&line[..cut]);
+            line = &line[cut..];
         }
         piece.push_str(line);
         lines += 1;
-        chars += len;
+        chars += line.chars().count();
     }
-    if !piece.is_empty() {
-        pieces.push(piece);
+    if lines > 0 {
+        put(&piece);
     }
     pieces
+}
+
+/// The wholes of cut outputs read from the Macs (`Conversation::full_output`), shared by every
+/// conversation: the last few read, so one opened again isn't read again, and the reads going,
+/// so one opened again while it's read waits for that read rather than reading it twice.
+#[derive(Default)]
+struct Wholes {
+    kept: Mutex<Vec<(WholeOf, FullOutput)>>,
+    reading: Mutex<std::collections::HashMap<WholeOf, Arc<Mutex<()>>>>,
+}
+
+/// Which whole it is: the session's key here, the record it continues and its Mac's build, as its
+/// kept conversation is told apart (`kept::Kept::get`), and the output's place in that record.
+type WholeOf = (String, Option<String>, String, Clipped);
+
+impl Wholes {
+    /// How many it keeps: each can be a megabyte.
+    const KEEP: usize = 4;
+
+    /// The whole `of` is, kept or read with `read`.
+    fn get(&self, of: WholeOf, read: impl FnOnce() -> Result<FullOutput, CoreError>) -> Result<FullOutput, CoreError> {
+        let gate = self.reading.lock().unwrap_or_else(|e| e.into_inner()).entry(of.clone()).or_default().clone();
+        let one = gate.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(o, _)| *o == of).map(|(_, full)| full.clone());
+        let said = match kept {
+            Some(full) => Ok(full),
+            None => read().inspect(|full| {
+                let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+                kept.push((of.clone(), full.clone()));
+                if kept.len() > Self::KEEP {
+                    kept.remove(0);
+                }
+            }),
+        };
+        drop(one);
+        // The gate goes once nothing else waits at it: the map and this hold the only two.
+        let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&gate) == 2 {
+            reading.remove(&of);
+        }
+        said
+    }
 }
 
 /// An output's size as the Mac's conversation says it under one loaded whole (ThreadRows.tsx
@@ -4142,6 +4190,8 @@ pub struct Conversation {
     /// The side conversations the last read of its kept ones listed, by id (`earlier_sides`):
     /// what its Mac had told of each is noted before the next read asks.
     sides_read: Mutex<Vec<String>>,
+    /// The wholes of cut outputs read, the core's (`Wholes`).
+    wholes: Arc<Wholes>,
 }
 
 #[derive(Default)]
@@ -4795,10 +4845,12 @@ impl Conversation {
     /// to the megabyte it sends. Any Mac answers it that knows it; Macs before 2026-12-10 refuse
     /// it, and don't say an output was cut.
     pub fn full_output(&self, clipped: Clipped) -> Result<FullOutput, CoreError> {
-        let asked = serde_json::to_value(params::ToolOutput { key: self.key.clone(), cursor: clipped.cursor, n: clipped.n }).map_err(|e| CoreError::Failed(e.to_string()))?;
-        let said = self.client.ask(&self.device, api::SESSION_TOOL_OUTPUT, asked, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "show the whole of what a call printed here"))?;
-        let said: api::ToolOutput = serde_json::from_value(said).map_err(|e| CoreError::Failed(format!("The other device's answer didn't read: {e}")))?;
-        Ok(FullOutput::of(said))
+        self.wholes.get((self.remote.clone(), self.continues.clone(), self.mac.clone(), clipped), || {
+            let asked = serde_json::to_value(params::ToolOutput { key: self.key.clone(), cursor: clipped.cursor, n: clipped.n }).map_err(|e| CoreError::Failed(e.to_string()))?;
+            let said = self.client.ask(&self.device, api::SESSION_TOOL_OUTPUT, asked, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "show the whole of what a call printed here"))?;
+            let said: api::ToolOutput = serde_json::from_value(said).map_err(|e| CoreError::Failed(format!("The other device's answer didn't read: {e}")))?;
+            Ok(FullOutput::of(said))
+        })
     }
 
     /// A part of a file an agent handed you (`file`, one of its calls' `Item::files`), from the
@@ -5680,21 +5732,34 @@ mod tests {
         assert_eq!(odd.shown(&|_| None)[0].clipped, None);
     }
 
-    /// The whole of an output comes in pieces of whole lines that join back into it, a line too
-    /// long for one in pieces of its own, and says how big it is or that it's still cut.
+    /// The whole of an output comes in pieces of lines, each without the line break its last line
+    /// ends on (a Windows log's too), with the whole beside them for Copy; a line too long for one
+    /// in pieces of its own, cut where no link runs across; and says how big it is or that it's
+    /// still cut.
     #[test]
-    fn a_whole_output_comes_in_pieces_that_join_back_into_it() {
+    fn a_whole_output_comes_in_pieces_of_lines() {
         let lines: String = (0..450).map(|i| format!("line {i}\n")).collect();
-        let pieces = output_pieces(&lines);
-        assert_eq!(pieces.iter().map(|p| p.lines().count()).collect::<Vec<_>>(), [200, 200, 50]);
-        assert_eq!(pieces.concat(), lines);
-        assert!(pieces.iter().all(|p| p.ends_with('\n')));
-        // A long line alone, its end with what follows; no newline at the end stays so.
+        let full = FullOutput::of(api::ToolOutput { output: lines.clone(), clipped: false });
+        assert_eq!(full.output, lines);
+        assert_eq!(full.pieces.iter().map(|p| p.lines().count()).collect::<Vec<_>>(), [200, 200, 50]);
+        assert_eq!(full.pieces.join("\n") + "\n", lines);
+        let crlf: String = (0..201).map(|i| format!("row {i}\r\n")).collect();
+        let pieces = output_pieces(&crlf);
+        assert_eq!((pieces.len(), pieces[0].ends_with("\r\nrow 199"), pieces[1].as_str()), (2, true, "row 200"));
+        // A blank line at the end stays.
+        assert_eq!(output_pieces("a\n\n"), ["a\n"]);
+        // A long line with nowhere better to cut is cut where it must; what's left of it goes on
+        // with what follows.
         let long = "x".repeat(PIECE_CHARS * 2 + 10);
-        let text = format!("a\n{long}\nb");
-        let pieces = output_pieces(&text);
-        assert_eq!(pieces.iter().map(|p| p.chars().count()).collect::<Vec<_>>(), [2, PIECE_CHARS, PIECE_CHARS, 12]);
-        assert_eq!(pieces.concat(), text);
+        let pieces = output_pieces(&format!("a\n{long}\nb"));
+        assert_eq!(pieces.iter().map(|p| p.chars().count()).collect::<Vec<_>>(), [1, PIECE_CHARS, PIECE_CHARS, 12]);
+        // One line of JSON with a link across where it would be cut: cut after the quote before
+        // the link, which is whole in the next piece.
+        let url = "https://example.com/complete/path";
+        let json = format!("{{\"a\":\"{}\",\"u\":\"{url}\",\"b\":\"{}\"}}", "p".repeat(PIECE_CHARS - 20), "q".repeat(100));
+        let pieces = output_pieces(&json);
+        assert_eq!(pieces.concat(), json);
+        assert!(pieces[1].starts_with(url), "{:?}", pieces.iter().map(|p| p.len()).collect::<Vec<_>>());
         // Lines that together would be over the characters a piece holds go on in the next.
         let wide = format!("{}\n", "y".repeat(PIECE_CHARS / 2 - 1));
         assert_eq!(output_pieces(&wide.repeat(3)).len(), 2);
@@ -5707,6 +5772,56 @@ mod tests {
         assert_eq!(note(&"z".repeat(12_800), false), "The whole output · 12.5 KB");
         assert_eq!(note(&"z".repeat(300_000), false), "The whole output · 293 KB");
         assert_eq!(note("…", true), "Showing its start and end: the whole is over 1 MB.");
+    }
+
+    /// A whole read once is kept for the next time, for that record only; one asked for while
+    /// it's read waits for that read; one that failed is read again; and only the last few stay.
+    #[test]
+    fn a_whole_is_read_once_and_kept_for_its_record() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        let wholes = Arc::new(Wholes::default());
+        let of = |cursor: u64| ("mac/claude:me:s".to_string(), None, "0.47.0".to_string(), Clipped { cursor, n: 0 });
+        let full = |s: &str| FullOutput::of(api::ToolOutput { output: s.into(), clipped: false });
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (started, has_started) = mpsc::channel();
+        let (go, goes) = mpsc::channel::<()>();
+        let first = {
+            let (wholes, reads) = (wholes.clone(), reads.clone());
+            std::thread::spawn(move || {
+                wholes.get(of(10), || {
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    started.send(()).unwrap();
+                    goes.recv().unwrap();
+                    Ok(full("whole"))
+                })
+            })
+        };
+        has_started.recv().unwrap();
+        let second = {
+            let (wholes, reads) = (wholes.clone(), reads.clone());
+            std::thread::spawn(move || {
+                wholes.get(of(10), || {
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    Ok(full("again"))
+                })
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        go.send(()).unwrap();
+        assert_eq!(first.join().unwrap().unwrap().output, "whole");
+        assert_eq!(second.join().unwrap().unwrap().output, "whole");
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert!(wholes.reading.lock().unwrap().is_empty());
+        // The same place in the record the session continued is another output.
+        let before = (of(10).0, Some("claude:me:old".to_string()), of(10).2, of(10).3);
+        assert_eq!(wholes.get(before, || Ok(full("the old record's"))).unwrap().output, "the old record's");
+        assert!(wholes.get(of(11), || Err(CoreError::Failed("Offline.".into()))).is_err());
+        assert_eq!(wholes.get(of(11), || Ok(full("read again"))).unwrap().output, "read again");
+        for cursor in 20..20 + Wholes::KEEP as u64 {
+            wholes.get(of(cursor), || Ok(full("later"))).unwrap();
+        }
+        assert_eq!(wholes.get(of(10), || Ok(full("gone, read again"))).unwrap().output, "gone, read again");
     }
 
     #[test]

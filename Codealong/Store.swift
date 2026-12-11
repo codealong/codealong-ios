@@ -94,8 +94,6 @@ final class Store {
     @ObservationIgnored let images = ImageCache()
     /// The files sessions handed you, as read from their Macs.
     @ObservationIgnored let sentFiles = SentFiles()
-    /// The wholes of outputs read with `fullOutput`, the latest last.
-    @ObservationIgnored private var wholeOutputs: [(id: String, full: FullOutput)] = []
     /// Messages on their way to each session, by key, oldest first: shown in its conversation at
     /// once, as the Mac's windows show theirs (ahead.ts), until its record has them.
     private(set) var outgoing: [String: [Outgoing]] = [:]
@@ -1281,18 +1279,11 @@ final class Store {
         return try await Task.detached { try core.conversation(key: key).taskOutput(id: id) }.value
     }
 
-    /// The whole of an output a session's Mac cut for the page (the core's `fullOutput`), kept
-    /// once read for the next time it's opened.
+    /// The whole of an output a session's Mac cut for the page (the core's `fullOutput`, which
+    /// keeps the last few read).
     func fullOutput(_ key: String, _ clipped: Clipped) async throws -> FullOutput {
-        let id = "\(key) \(clipped.cursor) \(clipped.n)"
-        if let kept = wholeOutputs.first(where: { $0.id == id }) { return kept.full }
         let core = try running()
-        let full = try await Task.detached { try core.conversation(key: key).fullOutput(clipped: clipped) }.value
-        wholeOutputs.removeAll { $0.id == id }
-        wholeOutputs.append((id, full))
-        // Each can be a megabyte: the last few opened are enough to go back to.
-        if wholeOutputs.count > 4 { wholeOutputs.removeFirst() }
-        return full
+        return try await Task.detached { try core.conversation(key: key).fullOutput(clipped: clipped) }.value
     }
 
     /// Stops a command a session left running in the background: its Mac ends it and what it

@@ -4621,8 +4621,7 @@ private struct Block: View {
     }
 }
 
-/// A piece of a block's text, its links as the core finds them. Each but the last ends on its
-/// last line's newline, which the next piece's first line follows, so it isn't drawn.
+/// A piece of a block's text, its links as the core finds them.
 private struct BlockPiece: View, Equatable {
     let text: String
     let failed: Bool
@@ -4636,7 +4635,7 @@ private struct BlockPiece: View, Equatable {
 
     private var linked: AttributedString {
         var out = AttributedString()
-        for span in linkedOutput(text: text.hasSuffix("\n") ? String(text.dropLast()) : text) {
+        for span in linkedOutput(text: text) {
             var piece = AttributedString(span.text)
             if let url = span.url.flatMap(URL.init(string:)) { piece.link = url }
             out += piece
@@ -4662,14 +4661,13 @@ private struct OutputView: View {
     enum Whole {
         case reading
         case failed(String)
-        /// What it is, with the pieces joined for Copy.
-        case read(FullOutput, text: String)
+        case read(FullOutput)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if case .read(let full, let text) = whole {
-                Block(pieces: full.pieces, text: text, failed: item.failed)
+            if case .read(let full) = whole {
+                Block(pieces: full.pieces, text: full.output, failed: item.failed)
             } else {
                 Block(text: output, failed: item.failed)
             }
@@ -4703,7 +4701,7 @@ private struct OutputView: View {
                         .font(.caption.weight(.medium))
                         .buttonStyle(.borderless)
                 }
-            case .read(let full, _):
+            case .read(let full):
                 Text(full.note).foregroundStyle(.secondary)
             }
         }
@@ -4715,7 +4713,7 @@ private struct OutputView: View {
         whole = .reading
         do {
             let full = try await store.fullOutput(key, clipped)
-            whole = .read(full, text: full.pieces.joined())
+            whole = .read(full)
         } catch {
             whole = .failed(words(error))
         }

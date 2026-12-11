@@ -644,11 +644,16 @@ fn web_start(s: &str) -> Option<usize> {
 /// punctuation that ends a sentence around it. None when there's nothing after the scheme.
 fn web_len(s: &str, output: bool) -> Option<usize> {
     let scheme = scheme_len(s);
-    let stops = |c: char| c.is_whitespace() || "<>()`".contains(c) || (output && "\"'\\".contains(c));
+    let stops = |c: char| if output { ends_output_link(c) } else { c.is_whitespace() || "<>()`".contains(c) };
     let end = s[scheme..].find(stops).map_or(s.len(), |i| scheme + i);
     let trailing: &str = if output { ".,;:!?*_" } else { ".,;:!?'\"*_" };
     let body = s[..end].trim_end_matches(|c: char| trailing.contains(c));
     (body.len() > scheme).then_some(body.len())
+}
+
+/// Whether `c` ends a link in what a command printed (`linked_output`): none runs across it.
+pub(crate) fn ends_output_link(c: char) -> bool {
+    c.is_whitespace() || "<>()`\"'\\".contains(c)
 }
 
 /// How long the scheme is of the web link `s` starts with (`http://` or `https://`), read by bytes:
