@@ -44,6 +44,10 @@ struct Outcome: Equatable, Identifiable {
     /// One that didn't go as asked, said in full until something else is.
     static func problem(_ words: String) -> Outcome { Outcome(.problem, words, fades: false) }
 
+    /// One picked under a page's title that has gone from the list since that opened (`HeldMenu`):
+    /// a session archived, say, or a PR its Mac lists no more. Its page would be empty.
+    static func unlisted(_ picked: Waiting) -> Outcome { Outcome(.note, "No longer listed: “\(picked.title)”") }
+
     /// Marked done, as its Mac answered: by its name alone where it all went as asked, with its
     /// Mac's account of what ended and was cleaned up a tap away; in its Mac's words where work
     /// under way held it, or its Mac noted something.

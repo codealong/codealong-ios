@@ -331,6 +331,7 @@ struct PrView: View {
 
     /// Goes to one picked under the title, past any before it: this one comes round again.
     private func jump(to picked: Waiting) {
+        guard store.waiting(picked.key) != nil else { return withAnimation(.snappy) { outcomes.append(.unlisted(picked)) } }
         Task {
             guard await swipe.aim(at: picked, from: page, store: store) else { return }
             moveOn(to: .to(picked))
