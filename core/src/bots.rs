@@ -115,7 +115,7 @@ pub struct StartedBy {
 /// `earlierSession`), since an archived one isn't always read. None for a helper, whose own row
 /// says it's one, or a headless run, counted on the row of the session that started it.
 pub(crate) fn started_by(s: &codealong_peer::model::Session, by_key: &HashMap<&str, &codealong_peer::model::Session>, cards: &[BotCard], short: &str) -> Option<StartedBy> {
-    let o = s.origin.as_ref().filter(|o| o.how == codealong_peer::model::OriginHow::Started && o.key != s.key)?;
+    let o = s.origin.as_ref().filter(|o| o.how == codealong_peer::model::OriginHow::Started && !o.key.is_empty() && o.key != s.key)?;
     if s.helper.is_some() || s.headless || cards.is_empty() {
         return None;
     }

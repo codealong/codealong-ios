@@ -11,6 +11,9 @@ struct EmblemView: View {
     /// The Mac the session is on, which keeps its picture.
     let mac: String
     let size: CGFloat
+    /// What shows in its place once a picture with no emoji beside it can't be had (its Mac away,
+    /// say), where something must name what it stands for: a bot's name on a row's Started by.
+    var fallback: String? = nil
     /// Sized with the text beside it.
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
     @Environment(Store.self) private var store
@@ -35,6 +38,8 @@ struct EmblemView: View {
                 Text(emoji)
                     .font(.system(size: (side * 0.86).rounded()))
                     .frame(width: side, height: side)
+            } else if failed, let fallback {
+                Text(fallback).lineLimit(1)
             } else {
                 // Its room while the picture comes, none once it hasn't: the view stays, so the
                 // picture is asked for again when its Mac connects.

@@ -199,8 +199,9 @@ private struct Chip: View {
     }
 }
 
-/// "Started by" and the bot's face, or its name where it has none, as the Mac's row's chip
-/// (LaneRow.tsx `StartedByChip`). Short, so the row keeps room for where it is; its page's menu
+/// "Started by" and the bot's face, or its name where it has none (or its picture can't be had),
+/// as the Mac's row's chip (LaneRow.tsx `StartedByChip`). Short, so the row keeps room for where
+/// it is: a long name is cut short as that is, rather than pushing it off the row. Its page's menu
 /// opens the bot.
 private struct StartedByChip: View {
     let by: StartedBy
@@ -209,9 +210,9 @@ private struct StartedByChip: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            Text("Started by")
+            Text("Started by").fixedSize()
             if let face = by.face {
-                EmblemView(emblem: face, mac: mac, size: 12)
+                EmblemView(emblem: face, mac: mac, size: 12, fallback: by.name)
             } else {
                 Text(by.name)
             }
@@ -219,7 +220,6 @@ private struct StartedByChip: View {
         .font(.caption2.weight(.medium))
         .foregroundStyle(.secondary)
         .lineLimit(1)
-        .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(by.words)
     }
