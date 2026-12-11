@@ -195,9 +195,6 @@ struct QuickView: View {
             .sensoryFeedback(.selection, trigger: order)
             .sensoryFeedback(.impact(weight: .light), trigger: foldedLines)
             .sensoryFeedback(.success, trigger: started)
-            .alert(store.notice ?? "", isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) {
-                Button("OK", role: .cancel) { store.notice = nil }
-            }
             .modifier(DoneHelpersDialog(asked: $helpersAsk, ask: { $0.ask }) { asked, answer in markDone(asked.row, helpers: answer, stop: asked.stop) })
             .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Name", text: $newName)
@@ -209,18 +206,9 @@ struct QuickView: View {
             } message: {
                 Text("Its harness keeps the name, so it shows there too.")
             }
-            .alert("Link with this Mac?", isPresented: Binding(get: { store.offeredLink != nil }, set: { if !$0 { store.offeredLink = nil } })) {
-                Button("Link") {
-                    if let code = store.offeredLink {
-                        Task { await store.link(code) }
-                    }
-                    store.offeredLink = nil
-                }
-                Button("Cancel", role: .cancel) { store.offeredLink = nil }
-            } message: {
-                Text("This phone will see the sessions on the Mac that showed this code, and the Mac will list it as a phone.")
-            }
         }
+        // What the app tells you and asks you, over whatever page or sheet is showing.
+        .background { StoreAlerts() }
         // The Mac to start on and what it can start, read on the stack rather than the list,
         // whose tasks stop while a session covers it: back at the list, the chips are as they were.
         .onAppear { chooseDevice() }
@@ -1644,5 +1632,36 @@ enum Names {
             }
         }
         return name
+    }
+}
+
+/// What the app tells you (`Store.notice`), and its asking whether to link with a Mac whose code
+/// you opened (`Store.offeredLink`), over whatever is showing (`AlertOnTop`): over a session they
+/// came up only once you went back to the list.
+private struct StoreAlerts: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        AlertOnTop(alert: asked)
+    }
+
+    private var asked: OnTopAlert? {
+        if let code = store.offeredLink {
+            return OnTopAlert(id: "link:" + code, title: "Link with this Mac?", message: "This phone will see the sessions on the Mac that showed this code, and the Mac will list it as a phone.", actions: [
+                .init(title: "Cancel", style: .cancel) { store.offeredLink = nil },
+                .init(title: "Link") {
+                    store.offeredLink = nil
+                    // Said here, as the Macs sheet that says why otherwise is likely closed.
+                    Task {
+                        await store.link(code)
+                        if let why = store.linkError { store.notice = "This phone didn’t link with that Mac: \(why)" }
+                    }
+                },
+            ])
+        }
+        if let notice = store.notice {
+            return OnTopAlert(id: "notice", title: notice, actions: [.init(title: "OK", style: .cancel) { store.notice = nil }])
+        }
+        return nil
     }
 }
