@@ -2,8 +2,11 @@ import QuickLook
 import SwiftUI
 
 extension EnvironmentValues {
-    /// The session whose conversation this is, whose Mac has the files it handed you.
-    @Entry var sentBy: String?
+    /// The session whose conversation this is: its Mac has the files it handed you, and the whole
+    /// of an output it cut for the page.
+    @Entry var conversationKey: String?
+    /// The item whose output `PRESS=output` shows whole (scripts/run.sh), with what it's folded in.
+    @Entry var pressedOutput: String?
 }
 
 /// The files a call handed you (Claude Code's SendUserFile), under its line, with what the agent
@@ -16,7 +19,7 @@ struct SentFilesView: View {
     let files: [SentFile]
     let caption: String?
     @Environment(Store.self) private var store
-    @Environment(\.sentBy) private var key
+    @Environment(\.conversationKey) private var key
     @Environment(\.imageMac) private var mac
     /// How each picture went, by its place among the files; none yet for one on its way.
     @State private var pictures: [UInt32: Picture] = [:]
@@ -189,7 +192,7 @@ private struct SentLine: View {
     /// Shows it, once it's on the phone.
     let open: (URL) async -> Void
     @Environment(Store.self) private var store
-    @Environment(\.sentBy) private var key
+    @Environment(\.conversationKey) private var key
     @Environment(\.imageMac) private var mac
     @State private var opening = false
     @State private var why: String?

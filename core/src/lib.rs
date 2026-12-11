@@ -2985,6 +2985,92 @@ pub struct Item {
     /// (ThreadRows.tsx `RanCommand`, the result's text). A Mac of 0.47 or later says it of a
     /// command run in its terminal too, which it shows as one you ran (transcript.rs `ran_items`).
     pub ran_note: Option<String>,
+    /// `output` is the start and end of a longer one its Mac cut for the page
+    /// (`api::Item::output_clipped`): where it has the whole, which `Conversation::full_output`
+    /// reads. Macs before 2026-12-10 cut it without saying so.
+    pub clipped: Option<Clipped>,
+}
+
+/// The item in a conversation whose output its Mac cut for the page, by its place there: how its
+/// Mac is asked for the whole of it (`api::params::ToolOutput`).
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Clipped {
+    pub cursor: u64,
+    pub n: u32,
+}
+
+/// The whole of an output its Mac cut for the page, as `Conversation::full_output` reads it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct FullOutput {
+    /// The output in pieces of whole lines (`output_pieces`), for a list to draw only those in
+    /// view: as much as a megabyte is too much to lay out at once. Joined, they're the output.
+    pub pieces: Vec<String>,
+    /// What to say under it: how big it is, or that it's still only its start and end, the whole
+    /// being more than its Mac sends.
+    pub note: String,
+}
+
+impl FullOutput {
+    fn of(said: api::ToolOutput) -> FullOutput {
+        let note = if said.clipped {
+            "Showing its start and end: the whole is over 1 MB.".to_string()
+        } else {
+            format!("The whole output · {}", output_size(said.output.chars().count()))
+        };
+        FullOutput { pieces: output_pieces(&said.output), note }
+    }
+}
+
+/// How many lines, and characters, a piece of a whole output holds at most (`output_pieces`).
+const PIECE_LINES: usize = 200;
+const PIECE_CHARS: usize = 16_000;
+
+/// An output in pieces of whole lines, each ending on its newline, so they join back into it as
+/// it was: up to `PIECE_LINES` lines a piece, fewer where they'd be over `PIECE_CHARS`, and a line
+/// longer than that alone in pieces of its own.
+fn output_pieces(output: &str) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let (mut piece, mut lines, mut chars) = (String::new(), 0, 0);
+    for line in output.split_inclusive('\n') {
+        let len = line.chars().count();
+        if !piece.is_empty() && (lines == PIECE_LINES || chars + len > PIECE_CHARS) {
+            pieces.push(std::mem::take(&mut piece));
+            (lines, chars) = (0, 0);
+        }
+        if len > PIECE_CHARS {
+            let cut: Vec<char> = line.chars().collect();
+            let mut parts = cut.chunks(PIECE_CHARS).map(|c| c.iter().collect::<String>()).peekable();
+            while let Some(part) = parts.next() {
+                if parts.peek().is_some() {
+                    pieces.push(part);
+                } else {
+                    (piece, lines, chars) = (part.clone(), 1, part.chars().count());
+                }
+            }
+            continue;
+        }
+        piece.push_str(line);
+        lines += 1;
+        chars += len;
+    }
+    if !piece.is_empty() {
+        pieces.push(piece);
+    }
+    pieces
+}
+
+/// An output's size as the Mac's conversation says it under one loaded whole (ThreadRows.tsx
+/// `formatOutputSize`).
+fn output_size(chars: usize) -> String {
+    if chars < 1000 {
+        return format!("{chars} characters");
+    }
+    let kb = chars as f64 / 1024.0;
+    if kb >= 100.0 {
+        format!("{} KB", kb.round() as u64)
+    } else {
+        format!("{:.1} KB", kb).replace(".0 KB", " KB")
+    }
 }
 
 /// A message that's neither yours nor the agent's, as the Mac's conversation draws it
@@ -4144,6 +4230,8 @@ impl Thread {
                 let result = matches!(kind, ItemKind::Tool | ItemKind::You).then(|| i.id.as_deref().and_then(|id| results.get(id))).flatten();
                 // Your answers to its questions are on the call's result.
                 let answers = result.map(|r| &r.answers).filter(|a| !a.is_empty()).or(Some(&i.answers).filter(|a| !a.is_empty()));
+                // What has the output it shows: its result, where that has one.
+                let printed = result.copied().filter(|r| r.output.is_some()).unwrap_or(i);
                 Some(Item {
                     id: item_id(i),
                     call: i.id.clone().filter(|_| kind == ItemKind::Tool),
@@ -4152,7 +4240,7 @@ impl Thread {
                     text: i.text.clone(),
                     from: i.from.clone(),
                     input: i.input.clone(),
-                    output: result.and_then(|r| r.output.clone()).or_else(|| i.output.clone()),
+                    output: printed.output.clone(),
                     failed: i.failed || result.is_some_and(|r| r.failed),
                     done: kind != ItemKind::Tool || result.is_some() || i.output.is_some(),
                     result_at: result.map_or(0, |r| r.at),
@@ -4164,6 +4252,7 @@ impl Thread {
                     editable,
                     card: Card::of(i, last_at, named),
                     ran_note: result.filter(|_| kind == ItemKind::You && i.input.is_some()).map(|r| r.text.trim()).filter(|t| !t.is_empty()).map(String::from),
+                    clipped: (printed.output.is_some() && printed.output_clipped).then_some(Clipped { cursor: printed.cursor, n: printed.n }),
                 })
             })
             .collect()
@@ -4332,6 +4421,7 @@ fn prompt_in(page: &api::Page, opens: bool) -> Option<Item> {
         editable: false,
         card: None,
         ran_note: None,
+        clipped: None,
     })
 }
 
@@ -4407,6 +4497,7 @@ fn fold_quiet_runs(items: Vec<Item>, from_start: bool) -> Vec<Item> {
                     editable: false,
                     card: None,
                     ran_note: None,
+                    clipped: None,
                 });
             }
         }
@@ -4698,6 +4789,16 @@ impl Conversation {
         let params = serde_json::to_value(params::Task { key: self.key.clone(), id }).map_err(|e| CoreError::Failed(e.to_string()))?;
         let said = self.client.ask(&self.device, api::SESSION_TASK_OUTPUT, params, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "read what a background command printed from here"))?;
         Ok(last_lines(said.as_str().unwrap_or_default(), TASK_OUTPUT_LINES))
+    }
+
+    /// The whole of an output its Mac cut for the page (`clipped`, an item's `Item::clipped`), up
+    /// to the megabyte it sends. Any Mac answers it that knows it; Macs before 2026-12-10 refuse
+    /// it, and don't say an output was cut.
+    pub fn full_output(&self, clipped: Clipped) -> Result<FullOutput, CoreError> {
+        let asked = serde_json::to_value(params::ToolOutput { key: self.key.clone(), cursor: clipped.cursor, n: clipped.n }).map_err(|e| CoreError::Failed(e.to_string()))?;
+        let said = self.client.ask(&self.device, api::SESSION_TOOL_OUTPUT, asked, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "show the whole of what a call printed here"))?;
+        let said: api::ToolOutput = serde_json::from_value(said).map_err(|e| CoreError::Failed(format!("The other device's answer didn't read: {e}")))?;
+        Ok(FullOutput::of(said))
     }
 
     /// A part of a file an agent handed you (`file`, one of its calls' `Item::files`), from the
@@ -5545,6 +5646,69 @@ mod tests {
         assert_eq!(t.after, 70);
     }
 
+    /// An output its Mac cut for the page says where the whole is: the result's place where the
+    /// result has it, the item's own where it does, and none where nothing was cut.
+    #[test]
+    fn a_cut_output_says_where_its_whole_is() {
+        let cut = |i: api::Item| api::Item { output_clipped: true, ..i };
+        let mut ran = item("you", 50, Some("r1"), None);
+        ran.input = Some("cat big.log".into());
+        let mut t = Thread::default();
+        t.take(
+            api::Page {
+                items: vec![
+                    item("tool", 10, Some("c1"), None),
+                    api::Item { n: 2, ..cut(item("result", 20, Some("c1"), Some("head\n…\ntail"))) },
+                    cut(item("tool", 30, Some("c2"), Some("its own"))),
+                    item("tool", 40, Some("c3"), None),
+                    item("result", 41, Some("c3"), Some("whole")),
+                    ran,
+                    cut(item("result", 60, Some("r1"), Some("…\nlast lines"))),
+                ],
+                before: None,
+                after: 70,
+            },
+            false,
+        );
+        let shown = t.shown(&|_| None);
+        let clipped: Vec<_> = shown.iter().map(|i| (i.id.as_str(), i.clipped.map(|c| (c.cursor, c.n)))).collect();
+        assert_eq!(clipped, [("10:0", Some((20, 2))), ("30:0", Some((30, 0))), ("40:0", None), ("50:0", Some((60, 0)))]);
+        assert_eq!(shown[0].output.as_deref(), Some("head\n…\ntail"));
+        // A Mac that says it cut an output it didn't send names nothing to read.
+        let mut odd = Thread::default();
+        odd.take(api::Page { items: vec![cut(item("tool", 10, Some("c1"), None))], before: None, after: 20 }, false);
+        assert_eq!(odd.shown(&|_| None)[0].clipped, None);
+    }
+
+    /// The whole of an output comes in pieces of whole lines that join back into it, a line too
+    /// long for one in pieces of its own, and says how big it is or that it's still cut.
+    #[test]
+    fn a_whole_output_comes_in_pieces_that_join_back_into_it() {
+        let lines: String = (0..450).map(|i| format!("line {i}\n")).collect();
+        let pieces = output_pieces(&lines);
+        assert_eq!(pieces.iter().map(|p| p.lines().count()).collect::<Vec<_>>(), [200, 200, 50]);
+        assert_eq!(pieces.concat(), lines);
+        assert!(pieces.iter().all(|p| p.ends_with('\n')));
+        // A long line alone, its end with what follows; no newline at the end stays so.
+        let long = "x".repeat(PIECE_CHARS * 2 + 10);
+        let text = format!("a\n{long}\nb");
+        let pieces = output_pieces(&text);
+        assert_eq!(pieces.iter().map(|p| p.chars().count()).collect::<Vec<_>>(), [2, PIECE_CHARS, PIECE_CHARS, 12]);
+        assert_eq!(pieces.concat(), text);
+        // Lines that together would be over the characters a piece holds go on in the next.
+        let wide = format!("{}\n", "y".repeat(PIECE_CHARS / 2 - 1));
+        assert_eq!(output_pieces(&wide.repeat(3)).len(), 2);
+        assert!(output_pieces("").is_empty());
+        assert_eq!(output_pieces("é ünïcode"), ["é ünïcode"]);
+
+        let note = |output: &str, clipped: bool| FullOutput::of(api::ToolOutput { output: output.into(), clipped }).note;
+        assert_eq!(note("ok", false), "The whole output · 2 characters");
+        assert_eq!(note(&"z".repeat(10_240), false), "The whole output · 10 KB");
+        assert_eq!(note(&"z".repeat(12_800), false), "The whole output · 12.5 KB");
+        assert_eq!(note(&"z".repeat(300_000), false), "The whole output · 293 KB");
+        assert_eq!(note("…", true), "Showing its start and end: the whole is over 1 MB.");
+    }
+
     #[test]
     fn questions_show_what_was_picked_and_answers_go_as_a_session_takes_them() {
         let q = api::Question {
@@ -5902,7 +6066,7 @@ mod tests {
 
     #[test]
     fn an_orchestrators_runs_that_found_nothing_fold_into_a_line() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
         let first = "Look over the sessions.\n\nThis comes from the schedule \u{201c}Orchestrator\u{201d}: its 8:00 run.";
         let items = vec![
             // The run that started it, from the start of the conversation: nothing found.
@@ -5987,7 +6151,7 @@ mod tests {
 
     #[test]
     fn a_message_sent_shows_once_the_record_has_a_prompt_after_it() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
         let items = vec![said(ItemKind::You, 1_000, "old"), said(ItemKind::Agent, 9_000, "reply"), said(ItemKind::You, 10_000, "first"), said(ItemKind::Note, 12_000, "From another session: second")];
         // A message from Codealong comes as another session's: whole from Macs since 2026-10-14,
         // as a note of its first line from those before.
@@ -6011,7 +6175,7 @@ mod tests {
     /// `inRecord`). Which it is goes by the text as its Mac's build records it, however it went.
     #[test]
     fn codealongs_own_message_sent_now_is_found_as_codealongs() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
         let news = "On your PR #7: ken approved it.";
         let ours = |id: &str, at: i64, first: &str| SentAt { id: id.into(), at, text: format!("{first}\n{news}") };
         let items = vec![said(ItemKind::Agent, 5_000, "reply"), said(ItemKind::Codealong, 10_500, news)];

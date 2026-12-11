@@ -23,7 +23,9 @@
 # it in the conversation does (a `codealong://session/…` one, named as that session's Mac names
 # its sessions), PRESS=box opens its reply box as a tap on it does, and PRESS=mode:<id> picks
 # that mode (`acceptEdits`, say) in the menu beside Send; PRESS=turn opens the newest finished turn's
-# "Worked for …" line, as a tap on it does; PRESS=autosnooze presses Auto snooze, first in its Snooze
+# "Worked for …" line, as a tap on it does; PRESS=output opens the newest call whose output its Mac
+# cut, with the turn and run it's in, so its whole is read, or reads the whole under a command you
+# ran; PRESS=autosnooze presses Auto snooze, first in its Snooze
 # menu; PRESS=useheld presses Use as answer, and PRESS=discardheld Discard, on the first message
 # Codealong holds for it while it waits on you; PRESS=allow and PRESS=deny press Allow (Deliver,
 # Resume & send, Move) or Deny on the card of what it waits on; PRESS=pin presses Pin or Unpin in its

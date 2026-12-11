@@ -97,7 +97,8 @@ formatted text with tables, nested lists, code you can copy and slides to go thr
 Antigravity artifact's carousel) and the sessions and bots an agent names as links that open them
 (a bot's page, or on a Mac before 0.48 the session it keeps going there), your prompts with their images
 and their Markdown drawn too (kept as you typed them), the commands that ran and
-what they printed, and the questions an agent asked with what you picked. Calls in a row are one
+what they printed (the whole of it read from the Mac when you open one it cut to its start and
+end, up to a megabyte), and the questions an agent asked with what you picked. Calls in a row are one
 line that says what they did ("Edited 2 files and ran 3 commands"), and each finished turn's work
 folds into one "Worked for 2m · Ran 19 commands" line above the reply that ended it, as the Mac
 draws them by default: a tap opens either, and a turn still going, one where a call failed, and a

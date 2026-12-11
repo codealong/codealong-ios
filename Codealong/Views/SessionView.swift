@@ -74,6 +74,8 @@ struct SessionView: View {
     /// turns opened from their lines.
     @State private var laid = RowsMemo()
     @State private var turnsOpen: Set<String> = []
+    /// The item `PRESS=output` shows the whole output of.
+    @State private var pressedOutput: String?
     @State private var hasOlder = false
     @State private var loadingOlder = false
     /// Your prompt before the pages read, when the first doesn't start with one.
@@ -303,7 +305,8 @@ struct SessionView: View {
         // The screen follows a swipe, and what it goes to comes in beside it.
         Paged(swipe: swipe, key: key, next: onward, back: before, leaves: [.done, .archive].contains(going(doing ?? swipeDoes)), ready: opened) {
             page.environment(\.imageMac, row?.device)
-                .environment(\.sentBy, key)
+                .environment(\.conversationKey, key)
+                .environment(\.pressedOutput, pressedOutput)
                 .environment(\.openURL, OpenURLAction { openLink($0) })
         }
         // What's next is in the menu and a swipe away; on a keyboard, ⌘] as on the Mac.
@@ -2192,6 +2195,21 @@ struct SessionView: View {
         // Stop on the first command still running, said under the notes as the list says it.
         case "taskstop":
             if let first = row?.background?.commands.first(where: \.running) { said = await store.stopTask(key, id: first.id) }
+        // The newest call, or command you ran, whose output its Mac cut, shown whole: the turn it's
+        // in opened, and its run and line, as taps on them do; Show the whole output under a
+        // command you ran.
+        case "output":
+            var tries = 0
+            while tries < 60, !items.contains(where: { $0.clipped != nil }) {
+                tries += 1
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard let cut = items.last(where: { $0.clipped != nil }) else { return }
+            let shown = laid.rows(items, status: row?.status ?? .idle, inCard: cardLine)
+            if let turn = shown.first(where: { $0.row.kind == .turn && $0.inner.contains { $0.items.contains { $0.id == cut.id } } }) {
+                withAnimation(.snappy) { _ = turnsOpen.insert(turn.id) }
+            }
+            pressedOutput = cut.id
         // A tap on the newest finished turn's "Worked for …" line, which opens it.
         case "turn":
             if let turn = laid.rows(items, status: row?.status ?? .idle, inCard: cardLine).last(where: { $0.row.kind == .turn }) {
@@ -3814,7 +3832,7 @@ private struct ItemView: View {
             // it printed.
             VStack(alignment: .leading, spacing: 6) {
                 Block(text: "! \(item.input ?? "")")
-                if let output = item.output, !output.isEmpty { Block(text: output, failed: item.failed) }
+                if let output = item.output, !output.isEmpty { OutputView(item: item, output: output, auto: false) }
                 // What came of it, as its Mac says: how it exited, that it printed nothing, or
                 // that only its last lines are here (ThreadRows.tsx `RanCommand`).
                 if let note = item.ranNote {
@@ -4315,6 +4333,7 @@ private struct ToolRun: View {
     /// Its calls, in order.
     let calls: [Item]
     @State private var open = false
+    @Environment(\.pressedOutput) private var pressed
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -4347,6 +4366,9 @@ private struct ToolRun: View {
                 ToolLine(item: last)
             }
         }
+        .onChange(of: pressed, initial: true) {
+            if let pressed, calls.dropLast(row.lastShown ? 1 : 0).contains(where: { $0.id == pressed }) { open = true }
+        }
     }
 
     /// The Mac's icons for what a run mostly did (turnFolds.ts `summaryIcon`).
@@ -4369,6 +4391,7 @@ private struct ToolRun: View {
 private struct ToolLine: View {
     let item: Item
     @State private var open = false
+    @Environment(\.pressedOutput) private var pressed
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -4402,12 +4425,15 @@ private struct ToolLine: View {
                 if !item.questions.isEmpty {
                     AskedList(questions: item.questions)
                     // Declined, or refused: why, from its result. Answered, the picks say it all.
-                    if item.failed, let output = item.output, !output.isEmpty { Block(text: output, failed: true) }
+                    if item.failed, let output = item.output, !output.isEmpty { OutputView(item: item, output: output) }
                 } else {
                     if let input = item.input, !input.isEmpty { Block(text: input) }
-                    if let output = item.output, !output.isEmpty { Block(text: output, failed: item.failed) }
+                    if let output = item.output, !output.isEmpty { OutputView(item: item, output: output) }
                 }
             }
+        }
+        .onChange(of: pressed, initial: true) {
+            if pressed == item.id { open = true }
         }
     }
 
@@ -4551,36 +4577,148 @@ private struct WaitsOnLine: View {
 /// A tool's input or output as it was written, every character of it, its web links opening (the
 /// core's `linked_output`), scrolling both ways past a few lines, with a button that copies it.
 private struct Block: View {
+    /// What it shows, in pieces of whole lines laid out only as they scroll into view: the whole
+    /// of an output its Mac cut for the page can be a megabyte (the core's `FullOutput`). Text
+    /// the page has is one piece.
+    let pieces: [String]
+    /// All of it, for Copy.
     let text: String
     var failed = false
     /// How tall the text is: the box is as tall, up to a point, and scrolls past it.
     @State private var height: CGFloat = 0
+    /// How wide the box is: the text is at least as wide, from its leading edge, since a lazy
+    /// stack narrower than a box that scrolls both ways sits in its middle.
+    @State private var width: CGFloat = 0
+
+    init(text: String, failed: Bool = false) {
+        self.init(pieces: [text], text: text, failed: failed)
+    }
+
+    init(pieces: [String], text: String, failed: Bool = false) {
+        self.pieces = pieces
+        self.text = text
+        self.failed = failed
+    }
 
     var body: some View {
         ScrollView([.horizontal, .vertical]) {
-            Text(linked)
-                .font(.caption2.monospaced())
-                .foregroundStyle(failed ? .red : .primary)
-                .textSelection(.enabled)
-                .padding(8)
-                .padding(.trailing, 28)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(pieces.indices, id: \.self) { i in
+                    BlockPiece(text: pieces[i], failed: failed)
+                }
+            }
+            .frame(minWidth: max(width - 44, 0), alignment: .leading)
+            .padding(8)
+            .padding(.trailing, 28)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .frame(height: min(max(height, 32), 220))
         .frame(maxWidth: .infinity, alignment: .leading)
         .scrollBounceBehavior(.basedOnSize)
         .background(.background.secondary, in: .rect(cornerRadius: 8))
         .overlay(alignment: .topTrailing) { CopyButton(text: text) }
     }
+}
+
+/// A piece of a block's text, its links as the core finds them. Each but the last ends on its
+/// last line's newline, which the next piece's first line follows, so it isn't drawn.
+private struct BlockPiece: View, Equatable {
+    let text: String
+    let failed: Bool
+
+    var body: some View {
+        Text(linked)
+            .font(.caption2.monospaced())
+            .foregroundStyle(failed ? .red : .primary)
+            .textSelection(.enabled)
+    }
 
     private var linked: AttributedString {
         var out = AttributedString()
-        for span in linkedOutput(text: text) {
+        for span in linkedOutput(text: text.hasSuffix("\n") ? String(text.dropLast()) : text) {
             var piece = AttributedString(span.text)
             if let url = span.url.flatMap(URL.init(string:)) { piece.link = url }
             out += piece
         }
         return out
+    }
+}
+
+/// What a call printed, or a command you ran, in its block. Where its Mac cut it for the page to
+/// its start and end (`Item.clipped`), the whole is read from there, as the Mac's conversation
+/// reads it (ThreadRows.tsx `ToolOutputBlock`): at once for a call you opened (`auto`), and on a
+/// tap for a command you ran, which shows without being opened. What it has shows until the
+/// whole comes.
+private struct OutputView: View {
+    let item: Item
+    let output: String
+    var auto = true
+    @Environment(Store.self) private var store
+    @Environment(\.conversationKey) private var key
+    @Environment(\.pressedOutput) private var pressed
+    @State private var whole: Whole?
+
+    enum Whole {
+        case reading
+        case failed(String)
+        /// What it is, with the pieces joined for Copy.
+        case read(FullOutput, text: String)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if case .read(let full, let text) = whole {
+                Block(pieces: full.pieces, text: text, failed: item.failed)
+            } else {
+                Block(text: output, failed: item.failed)
+            }
+            if let clipped = item.clipped { status(clipped) }
+        }
+        .task(id: item.clipped) {
+            if auto, let clipped = item.clipped, whole == nil { await read(clipped) }
+        }
+        .onChange(of: pressed == item.id, initial: true) { _, now in
+            if now, !auto, let clipped = item.clipped, whole == nil { Task { await read(clipped) } }
+        }
+    }
+
+    @ViewBuilder
+    private func status(_ clipped: Clipped) -> some View {
+        Group {
+            switch whole {
+            case nil:
+                if !auto {
+                    Button("Show the whole output") { Task { await read(clipped) } }
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.borderless)
+                        .accessibilityHint("Its Mac cut it to its start and end here")
+                }
+            case .reading:
+                Text("Reading the whole output…").foregroundStyle(.secondary)
+            case .failed(let why):
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Couldn’t read the whole output. \(why)").foregroundStyle(.red)
+                    Button("Try again") { Task { await read(clipped) } }
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.borderless)
+                }
+            case .read(let full, _):
+                Text(full.note).foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption)
+    }
+
+    private func read(_ clipped: Clipped) async {
+        guard let key else { return }
+        whole = .reading
+        do {
+            let full = try await store.fullOutput(key, clipped)
+            whole = .read(full, text: full.pieces.joined())
+        } catch {
+            whole = .failed(words(error))
+        }
     }
 }
 
@@ -4675,7 +4813,7 @@ struct SessionGlance: View {
 
     var body: some View {
         glance.environment(\.imageMac, row?.device)
-            .environment(\.sentBy, key)
+            .environment(\.conversationKey, key)
     }
 
     @ViewBuilder
