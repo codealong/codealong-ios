@@ -187,24 +187,9 @@ struct TitleBlock: View {
             shown
                 .accessibilityHidden(true)
                 .overlay {
-                    GeometryReader { over in
-                        Menu {
-                            WaitingMenu(after: after, jump: jump)
-                            if let pr, let openPr {
-                                Divider()
-                                Button("Open PR #\(String(pr.number))", systemImage: "arrow.triangle.pull") { openPr(pr) }
-                            }
-                        } label: {
-                            // As big as the title: left to itself, it's 10 points wide to a tap.
-                            Color.clear
-                                .frame(width: over.size.width, height: over.size.height)
-                                .contentShape(.rect)
-                        }
-                        // The next at the top, wherever it opens.
-                        .menuOrder(.fixed)
+                    WaitingMenu(after: after, jump: jump, pr: pr, openPr: openPr)
                         .accessibilityLabel { _ in shown }
                         .accessibilityHint("Shows what else waits on you")
-                    }
                 }
         } else {
             title()
@@ -271,31 +256,38 @@ struct TitleBlock: View {
 }
 
 /// What else waits on you, dropped down from a page's title: the sessions and PRs a swipe goes
-/// through, in its order, the next first, each with its state, project and how long it has waited.
-/// Picking one goes straight to it.
+/// through, in its order, the next first, each with its state, project and how long it has waited;
+/// then a session's PR. Picking one goes straight to it. It stays as it stood when it was opened
+/// (`HeldMenu`): what waits changes every few seconds with several agents at work, and the list
+/// would move under your finger.
 private struct WaitingMenu: View {
     let after: [Waiting]
     let jump: (Waiting) -> Void
+    let pr: PrRow?
+    let openPr: ((PrRow) -> Void)?
     /// The inbox's project: with one picked, all of them are in it.
     @AppStorage("project") private var project = ""
 
     var body: some View {
-        if after.isEmpty {
-            Text("Nothing else waits on you")
-        } else {
-            Section(after.count == 1 ? "1 more waits on you" : "\(after.count) more wait on you") {
-                ForEach(after, id: \.key) { waiting in
-                    Button { jump(waiting) } label: {
-                        Label {
-                            Text(verbatim: name(waiting))
-                        } icon: {
-                            icon(waiting)
-                        }
-                        Text(verbatim: standing(waiting))
-                    }
-                }
+        HeldMenu { [waits, opensPr].compactMap { $0 } }
+    }
+
+    private var waits: UIMenuElement {
+        if after.isEmpty { return UIAction(title: "Nothing else waits on you", attributes: .disabled) { _ in } }
+        return UIMenu(
+            title: after.count == 1 ? "1 more waits on you" : "\(after.count) more wait on you",
+            options: .displayInline,
+            children: after.map { waiting in
+                UIAction(title: name(waiting), subtitle: standing(waiting), image: icon(waiting)) { _ in jump(waiting) }
             }
-        }
+        )
+    }
+
+    private var opensPr: UIMenuElement? {
+        guard let pr, let openPr else { return nil }
+        return UIMenu(options: .displayInline, children: [
+            UIAction(title: "Open PR #\(pr.number)", image: UIImage(systemName: "arrow.triangle.pull")) { _ in openPr(pr) },
+        ])
     }
 
     /// A session's title after its emoji, as its row has its emblem (a menu draws no picture an
@@ -317,14 +309,13 @@ private struct WaitingMenu: View {
     }
 
     /// A menu draws its icons in its own color: its state's mark, kept in its own.
-    private func icon(_ waiting: Waiting) -> Image {
+    private func icon(_ waiting: Waiting) -> UIImage? {
         let (symbol, color) = switch waiting {
         case .session(let row): ("circle.fill", row.mark.color)
         case .pr(let pr): (pr.mark.symbol, pr.mark.color)
         }
         let size = UIImage.SymbolConfiguration(scale: symbol == "circle.fill" ? .small : .medium)
-        let drawn = UIImage(systemName: symbol, withConfiguration: size)?.withTintColor(UIColor(color), renderingMode: .alwaysOriginal)
-        return drawn.map { Image(uiImage: $0) } ?? Image(systemName: symbol)
+        return UIImage(systemName: symbol, withConfiguration: size)?.withTintColor(UIColor(color), renderingMode: .alwaysOriginal)
     }
 }
 

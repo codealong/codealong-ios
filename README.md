@@ -160,7 +160,7 @@ helpers whose work isn't over, as the Mac does: make them sessions of your own, 
 (a swipe makes them yours). Swipe
 right to go back to the one you came from, leaving this one as it is. Tap the title to see
 everything else that waits, the next first, and go straight to any of it, which leaves this one as
-it is too. One you replied to, one
+it is too; the list stays as it was when you opened it, whatever changes meanwhile. One you replied to, one
 still working, and one waiting on you to allow something are left as they are, and holding *Send* sends and goes straight
 on. A PR's page has the same bar over its review box: swiping on from a review you haven't given
 brings it round again later, a tap on the bar snoozes it instead, and a review you give goes on by
