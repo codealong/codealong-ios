@@ -402,7 +402,12 @@ struct SessionView: View {
         .task(id: "\(row?.returned.map(\.id) ?? [])\(canAct)\(conversation != nil)\(sending)") { takeReturned() }
         // Its bot, if it's the session one keeps going, whose question to you shows over its box.
         .onChange(of: store.tick, initial: true) { _, _ in
-            let ask = stillOpen(row?.bot.flatMap { $0.current ? store.sessionBotAsk(key, bot: $0.id) : nil })
+            let listed = row?.bot.flatMap { $0.current ? store.sessionBotAsk(key, bot: $0.id) : nil }
+            // Those closed here are kept from it only while the feed is behind: once it has
+            // dropped one, what it says of it after is what stands.
+            let behind = botAsksClosed.intersection(listed?.asks.map(\.key) ?? [])
+            if behind != botAsksClosed { botAsksClosed = behind }
+            let ask = stillOpen(listed)
             if ask != botAsk { botAsk = ask }
         }
         // A reply being written comes as a change the core reports.

@@ -592,7 +592,7 @@ private struct BotLineView: View {
         case .quiet(let count, let what, let at, let turns):
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
         case .ask(let ask, let state, let answered, let dismissed):
-            AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, state: state, answered: answered, dismissed: dismissed, whyNot: whyNot, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
+            AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, state: state, answered: answered, dismissed: dismissed, whyNot: whyNot, inConversation: true, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
         case .tookOver(let text, let at):
             HStack(spacing: 8) {
                 VStack { Divider() }
@@ -709,6 +709,9 @@ struct AskCard: View {
     /// Over a box, out of the page's scroll: its questions scroll past a point, so a long ask
     /// leaves the page its room.
     var bounded = false
+    /// A row of its conversation, which says where it stands (`state`) and has what's done here
+    /// at once: that alone says it. Elsewhere what's done here shows until the feed drops it.
+    var inConversation = false
     /// Dismisses it, as Dismiss on it in its Mac's windows does; none where it's only shown.
     var dismiss: (() async throws -> Void)?
     /// Sends the answer; what it comes to is what you answered, as its Mac wrote it.
@@ -722,7 +725,7 @@ struct AskCard: View {
     @State private var dismissing = false
     @State private var failed: String?
 
-    private var open: Bool { state == .open && sent == nil && !dismissedHere }
+    private var open: Bool { state == .open && (inConversation || (sent == nil && !dismissedHere)) }
     private var draft: AskDraft { store.askDrafts[draftKey] ?? AskDraft() }
     /// Its answer is on its way, from this card or another of the same ask.
     private var busy: Bool { store.askSending.contains(draftKey) }
@@ -743,7 +746,7 @@ struct AskCard: View {
             } else {
                 asked
             }
-            if let done = answered ?? sent {
+            if let done = answered ?? (inConversation ? nil : sent) {
                 // As written: an answer of `---` is that, not a rule.
                 VStack(alignment: .leading, spacing: 2) {
                     Text("You answered:").font(.subheadline).foregroundStyle(.secondary)
@@ -751,7 +754,7 @@ struct AskCard: View {
                 }
             } else if let dismissed, state == .dismissed {
                 Text(dismissed).font(.subheadline).foregroundStyle(.secondary)
-            } else if dismissedHere {
+            } else if dismissedHere && !inConversation {
                 Text("You dismissed it.").font(.subheadline).foregroundStyle(.secondary)
             } else if state == .superseded {
                 Text("It asked again since: the newer question takes your answer.")
@@ -785,12 +788,6 @@ struct AskCard: View {
         .padding(12)
         .background(.orange.opacity(open ? 0.1 : 0.04), in: .rect(cornerRadius: 14))
         .accessibilityElement(children: .contain)
-        // Where its conversation has a say, what it says once it changes is what stands: closed
-        // as it was closed here, or open again where its Mac didn't keep what was done here.
-        .onChange(of: state) { _, _ in
-            sent = nil
-            dismissedHere = false
-        }
     }
 
     /// Its title, its words, its questions, and what it's about.
