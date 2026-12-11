@@ -2995,10 +2995,14 @@ pub struct Item {
 
 /// The item in a conversation whose output its Mac cut for the page, by its place there: how its
 /// Mac is asked for the whole of it (`api::params::ToolOutput`).
-#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Clipped {
     pub cursor: u64,
     pub n: u32,
+    /// The record the place is in, as the page was read: the session's whose record it showed
+    /// until it wrote its own (`Session::continues`), none for its own. Its Mac reads the place in
+    /// the record it has now, so one that has gone on in another since isn't asked.
+    pub record: Option<String>,
 }
 
 /// The whole of an output its Mac cut for the page, as `Conversation::full_output` reads it.
@@ -3028,39 +3032,40 @@ impl FullOutput {
 /// How many lines, and characters, a piece of a whole output holds at most (`output_pieces`).
 const PIECE_LINES: usize = 200;
 const PIECE_CHARS: usize = 16_000;
-/// How far back from where a long line would be cut a piece looks for a character no link runs
-/// across, to cut it there instead (`output_pieces`).
-const CUT_BACK: usize = 2_000;
 
 /// An output as pieces of whole lines, each without the line break that ends its last line,
 /// which the next piece's first line follows: up to `PIECE_LINES` lines a piece, fewer where
 /// they'd be over `PIECE_CHARS`. A line longer than that is in pieces of its own, each cut after
-/// a character that ends a link where there's one near, so its links are whole in one piece.
+/// the last character in it that ends a link (`md::ends_output_link`), so its links are whole in
+/// one piece; only a run of more than `PIECE_CHARS` with none is cut where it must be.
 fn output_pieces(output: &str) -> Vec<String> {
     let mut pieces = Vec::new();
-    let mut put = |piece: &str| {
-        let shown = piece.strip_suffix('\n').map_or(piece, |p| p.strip_suffix('\r').unwrap_or(p));
-        pieces.push(shown.to_string());
-    };
     let (mut piece, mut lines, mut chars) = (String::new(), 0, 0);
-    for mut line in output.split_inclusive('\n') {
-        let len = line.chars().count();
+    for line in output.split_inclusive('\n') {
+        let ends = if line.ends_with("\r\n") { 2 } else { usize::from(line.ends_with('\n')) };
+        let mut said = &line[..line.len() - ends];
+        let len = said.chars().count();
         if lines > 0 && (lines == PIECE_LINES || chars + len > PIECE_CHARS) {
-            put(&std::mem::take(&mut piece));
+            pieces.push(std::mem::take(&mut piece));
             (lines, chars) = (0, 0);
         }
         // Too long for a piece: what fits goes alone, up to where no link runs across.
-        while let Some((end, _)) = line.char_indices().nth(PIECE_CHARS) {
-            let cut = line[..end].char_indices().rev().take(CUT_BACK).find(|(_, c)| md::ends_output_link(*c)).map_or(end, |(i, c)| i + c.len_utf8());
-            put(&line[..cut]);
-            line = &line[cut..];
+        while let Some((end, _)) = said.char_indices().nth(PIECE_CHARS) {
+            let cut = said[..end].char_indices().rev().find(|(_, c)| md::ends_output_link(*c)).map_or(end, |(i, c)| i + c.len_utf8());
+            pieces.push(said[..cut].to_string());
+            said = &said[cut..];
         }
-        piece.push_str(line);
+        // The line break between this line and the one before goes in the piece; the one after
+        // its last line doesn't.
+        if lines > 0 {
+            piece.push('\n');
+        }
+        piece.push_str(said);
         lines += 1;
-        chars += line.chars().count();
+        chars += said.chars().count();
     }
     if lines > 0 {
-        put(&piece);
+        pieces.push(piece);
     }
     pieces
 }
@@ -3071,39 +3076,59 @@ fn output_pieces(output: &str) -> Vec<String> {
 #[derive(Default)]
 struct Wholes {
     kept: Mutex<Vec<(WholeOf, FullOutput)>>,
-    reading: Mutex<std::collections::HashMap<WholeOf, Arc<Mutex<()>>>>,
+    /// The reads going, each with where what came of it goes for those waiting on it.
+    reading: Mutex<std::collections::HashMap<WholeOf, Arc<Reading>>>,
 }
 
-/// Which whole it is: the session's key here, the record it continues and its Mac's build, as its
-/// kept conversation is told apart (`kept::Kept::get`), and the output's place in that record.
-type WholeOf = (String, Option<String>, String, Clipped);
+/// What came of a read, for those that asked while it went: a failed one too, which a later ask
+/// tries again.
+type Reading = Mutex<Option<Result<FullOutput, String>>>;
+
+/// Which whole it is: the session's key here and its Mac's build, as its kept conversation is told
+/// apart (`kept::Kept::get`), and the output's place, with the record that's in.
+type WholeOf = (String, String, Clipped);
 
 impl Wholes {
     /// How many it keeps: each can be a megabyte.
     const KEEP: usize = 4;
 
-    /// The whole `of` is, kept or read with `read`.
+    /// The whole `of` is: kept, what came of the read going for it, or read with `read`.
     fn get(&self, of: WholeOf, read: impl FnOnce() -> Result<FullOutput, CoreError>) -> Result<FullOutput, CoreError> {
-        let gate = self.reading.lock().unwrap_or_else(|e| e.into_inner()).entry(of.clone()).or_default().clone();
-        let one = gate.lock().unwrap_or_else(|e| e.into_inner());
-        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(o, _)| *o == of).map(|(_, full)| full.clone());
-        let said = match kept {
-            Some(full) => Ok(full),
-            None => read().inspect(|full| {
-                let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-                kept.push((of.clone(), full.clone()));
-                if kept.len() > Self::KEEP {
-                    kept.remove(0);
-                }
-            }),
-        };
-        drop(one);
-        // The gate goes once nothing else waits at it: the map and this hold the only two.
+        let kept = |wholes: &Wholes| wholes.kept.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(o, _)| *o == of).map(|(_, full)| full.clone());
+        if let Some(full) = kept(self) {
+            return Ok(full);
+        }
         let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
-        if Arc::strong_count(&gate) == 2 {
+        if let Some(going) = reading.get(&of).cloned() {
+            drop(reading);
+            let came = going.lock().unwrap_or_else(|e| e.into_inner());
+            return came.clone().unwrap_or_else(|| Err("The read stopped before it ended.".into())).map_err(CoreError::Failed);
+        }
+        let going: Arc<Reading> = Arc::default();
+        // Held from before it's listed, so whoever finds it waits for what comes of it.
+        let mut came = going.lock().unwrap_or_else(|e| e.into_inner());
+        reading.insert(of.clone(), going.clone());
+        drop(reading);
+        let said = match kept(self) {
+            Some(full) => Ok(full),
+            None => read().map_err(|e| e.to_string()),
+        };
+        if let Ok(full) = &said {
+            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            kept.push((of.clone(), full.clone()));
+            if kept.len() > Self::KEEP {
+                kept.remove(0);
+            }
+        }
+        *came = Some(said.clone());
+        // Unlisted while what came of it is held, so an ask after this reads afresh where it failed.
+        let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        if reading.get(&of).is_some_and(|listed| Arc::ptr_eq(listed, &going)) {
             reading.remove(&of);
         }
-        said
+        drop(reading);
+        drop(came);
+        said.map_err(CoreError::Failed)
     }
 }
 
@@ -4302,7 +4327,7 @@ impl Thread {
                     editable,
                     card: Card::of(i, last_at, named),
                     ran_note: result.filter(|_| kind == ItemKind::You && i.input.is_some()).map(|r| r.text.trim()).filter(|t| !t.is_empty()).map(String::from),
-                    clipped: (printed.output.is_some() && printed.output_clipped).then_some(Clipped { cursor: printed.cursor, n: printed.n }),
+                    clipped: (printed.output.is_some() && printed.output_clipped).then(|| Clipped { cursor: printed.cursor, n: printed.n, record: None }),
                 })
             })
             .collect()
@@ -4594,7 +4619,11 @@ impl Conversation {
     /// The items as the list shows them (`Thread::shown`), an orchestrator's runs that found
     /// nothing folded (`fold`).
     fn shown(&self, st: &Thread, fold: bool) -> Vec<Item> {
-        let items = st.shown(&self.named());
+        let mut items = st.shown(&self.named());
+        // What it read is in the record it was opened on (`Clipped::record`).
+        for clipped in items.iter_mut().filter_map(|i| i.clipped.as_mut()) {
+            clipped.record = self.continues.clone();
+        }
         if fold { fold_quiet_runs(items, st.before.is_none()) } else { items }
     }
 
@@ -4845,7 +4874,10 @@ impl Conversation {
     /// to the megabyte it sends. Any Mac answers it that knows it; Macs before 2026-12-10 refuse
     /// it, and don't say an output was cut.
     pub fn full_output(&self, clipped: Clipped) -> Result<FullOutput, CoreError> {
-        self.wholes.get((self.remote.clone(), self.continues.clone(), self.mac.clone(), clipped), || {
+        if clipped.record != self.continues {
+            return Err(CoreError::Failed("This session has gone on in another record since this was read. Open it again to read the whole output.".into()));
+        }
+        self.wholes.get((self.remote.clone(), self.mac.clone(), clipped.clone()), || {
             let asked = serde_json::to_value(params::ToolOutput { key: self.key.clone(), cursor: clipped.cursor, n: clipped.n }).map_err(|e| CoreError::Failed(e.to_string()))?;
             let said = self.client.ask(&self.device, api::SESSION_TOOL_OUTPUT, asked, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "show the whole of what a call printed here"))?;
             let said: api::ToolOutput = serde_json::from_value(said).map_err(|e| CoreError::Failed(format!("The other device's answer didn't read: {e}")))?;
@@ -5723,7 +5755,7 @@ mod tests {
             false,
         );
         let shown = t.shown(&|_| None);
-        let clipped: Vec<_> = shown.iter().map(|i| (i.id.as_str(), i.clipped.map(|c| (c.cursor, c.n)))).collect();
+        let clipped: Vec<_> = shown.iter().map(|i| (i.id.as_str(), i.clipped.as_ref().map(|c| (c.cursor, c.n)))).collect();
         assert_eq!(clipped, [("10:0", Some((20, 2))), ("30:0", Some((30, 0))), ("40:0", None), ("50:0", Some((60, 0)))]);
         assert_eq!(shown[0].output.as_deref(), Some("head\n…\ntail"));
         // A Mac that says it cut an output it didn't send names nothing to read.
@@ -5745,7 +5777,8 @@ mod tests {
         assert_eq!(full.pieces.join("\n") + "\n", lines);
         let crlf: String = (0..201).map(|i| format!("row {i}\r\n")).collect();
         let pieces = output_pieces(&crlf);
-        assert_eq!((pieces.len(), pieces[0].ends_with("\r\nrow 199"), pieces[1].as_str()), (2, true, "row 200"));
+        assert_eq!((pieces.len(), pieces[0].ends_with("row 198\nrow 199"), pieces[1].as_str()), (2, true, "row 200"));
+        assert!(!pieces[0].contains('\r'));
         // A blank line at the end stays.
         assert_eq!(output_pieces("a\n\n"), ["a\n"]);
         // A long line with nowhere better to cut is cut where it must; what's left of it goes on
@@ -5753,6 +5786,15 @@ mod tests {
         let long = "x".repeat(PIECE_CHARS * 2 + 10);
         let pieces = output_pieces(&format!("a\n{long}\nb"));
         assert_eq!(pieces.iter().map(|p| p.chars().count()).collect::<Vec<_>>(), [1, PIECE_CHARS, PIECE_CHARS, 12]);
+        // A line as long as a piece holds, then its line break: the next line starts the next
+        // piece, with no blank line before it.
+        let full_line = "z".repeat(PIECE_CHARS);
+        for ending in ["\n", "\r\n"] {
+            let pieces = output_pieces(&format!("{full_line}{ending}next"));
+            assert_eq!((pieces.len(), pieces[1].as_str()), (2, "next"));
+            let pieces = output_pieces(&format!("{full_line}z{ending}next"));
+            assert_eq!(pieces[1], "z\nnext");
+        }
         // One line of JSON with a link across where it would be cut: cut after the quote before
         // the link, which is whole in the next piece.
         let url = "https://example.com/complete/path";
@@ -5760,6 +5802,11 @@ mod tests {
         let pieces = output_pieces(&json);
         assert_eq!(pieces.concat(), json);
         assert!(pieces[1].starts_with(url), "{:?}", pieces.iter().map(|p| p.len()).collect::<Vec<_>>());
+        // However far back the last place to cut is.
+        let long_url = format!("https://example.com/{}", "v".repeat(4_000));
+        let pieces = output_pieces(&format!("{} {long_url} tail", "w".repeat(13_000)));
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces[1].starts_with(&long_url));
         // Lines that together would be over the characters a piece holds go on in the next.
         let wide = format!("{}\n", "y".repeat(PIECE_CHARS / 2 - 1));
         assert_eq!(output_pieces(&wide.repeat(3)).len(), 2);
@@ -5775,53 +5822,83 @@ mod tests {
     }
 
     /// A whole read once is kept for the next time, for that record only; one asked for while
-    /// it's read waits for that read; one that failed is read again; and only the last few stay.
+    /// it's read waits for what comes of that read, a failure too, which an ask after it tries
+    /// again; only the last few stay; and no read is left listed once they've all ended.
     #[test]
     fn a_whole_is_read_once_and_kept_for_its_record() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::mpsc;
-        let wholes = Arc::new(Wholes::default());
-        let of = |cursor: u64| ("mac/claude:me:s".to_string(), None, "0.47.0".to_string(), Clipped { cursor, n: 0 });
+        let of = |cursor: u64| ("mac/claude:me:s".to_string(), "0.47.0".to_string(), Clipped { cursor, n: 0, record: None });
         let full = |s: &str| FullOutput::of(api::ToolOutput { output: s.into(), clipped: false });
-        let reads = Arc::new(AtomicUsize::new(0));
-        let (started, has_started) = mpsc::channel();
-        let (go, goes) = mpsc::channel::<()>();
-        let first = {
-            let (wholes, reads) = (wholes.clone(), reads.clone());
-            std::thread::spawn(move || {
-                wholes.get(of(10), || {
-                    reads.fetch_add(1, Ordering::SeqCst);
-                    started.send(()).unwrap();
-                    goes.recv().unwrap();
-                    Ok(full("whole"))
+        // Two asks while one read goes: the second waits for what it comes to.
+        let both = |answer: Result<&'static str, &'static str>| {
+            let wholes = Arc::new(Wholes::default());
+            let reads = Arc::new(AtomicUsize::new(0));
+            let (started, has_started) = mpsc::channel();
+            let (go, goes) = mpsc::channel::<()>();
+            let first = {
+                let (wholes, reads) = (wholes.clone(), reads.clone());
+                std::thread::spawn(move || {
+                    wholes.get(of(10), || {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        started.send(()).unwrap();
+                        goes.recv().unwrap();
+                        answer.map(full).map_err(|e| CoreError::Failed(e.into()))
+                    })
                 })
-            })
-        };
-        has_started.recv().unwrap();
-        let second = {
-            let (wholes, reads) = (wholes.clone(), reads.clone());
-            std::thread::spawn(move || {
-                wholes.get(of(10), || {
-                    reads.fetch_add(1, Ordering::SeqCst);
-                    Ok(full("again"))
+            };
+            has_started.recv().unwrap();
+            let going = wholes.reading.lock().unwrap().get(&of(10)).cloned().unwrap();
+            let second = {
+                let (wholes, reads) = (wholes.clone(), reads.clone());
+                std::thread::spawn(move || {
+                    wholes.get(of(10), || {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        Ok(full("again"))
+                    })
                 })
-            })
+            };
+            // The second waits at the read once it holds it too.
+            while Arc::strong_count(&going) < 4 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            go.send(()).unwrap();
+            let said = |r: Result<FullOutput, CoreError>| r.map(|f| f.output).map_err(|e| e.to_string());
+            let (first, second) = (said(first.join().unwrap()), said(second.join().unwrap()));
+            assert!(wholes.reading.lock().unwrap().is_empty());
+            (first, second, reads.load(Ordering::SeqCst), wholes)
         };
-        std::thread::sleep(Duration::from_millis(50));
-        go.send(()).unwrap();
-        assert_eq!(first.join().unwrap().unwrap().output, "whole");
-        assert_eq!(second.join().unwrap().unwrap().output, "whole");
-        assert_eq!(reads.load(Ordering::SeqCst), 1);
-        assert!(wholes.reading.lock().unwrap().is_empty());
-        // The same place in the record the session continued is another output.
-        let before = (of(10).0, Some("claude:me:old".to_string()), of(10).2, of(10).3);
+        let (first, second, reads, wholes) = both(Ok("whole"));
+        assert_eq!((first.as_deref(), second.as_deref(), reads), (Ok("whole"), Ok("whole"), 1));
+        let (first, second, reads, failed) = both(Err("Offline."));
+        assert_eq!((first, second, reads), (Err("Offline.".to_string()), Err("Offline.".to_string()), 1));
+        assert_eq!(failed.get(of(10), || Ok(full("read again"))).unwrap().output, "read again");
+
+        // The same place in the record the session showed before its own is another output.
+        let before = (of(10).0, of(10).1, Clipped { record: Some("claude:me:old".into()), ..of(10).2 });
         assert_eq!(wholes.get(before, || Ok(full("the old record's"))).unwrap().output, "the old record's");
-        assert!(wholes.get(of(11), || Err(CoreError::Failed("Offline.".into()))).is_err());
-        assert_eq!(wholes.get(of(11), || Ok(full("read again"))).unwrap().output, "read again");
+        assert_eq!(wholes.get(of(10), || Ok(full("not read"))).unwrap().output, "whole");
         for cursor in 20..20 + Wholes::KEEP as u64 {
             wholes.get(of(cursor), || Ok(full("later"))).unwrap();
         }
         assert_eq!(wholes.get(of(10), || Ok(full("gone, read again"))).unwrap().output, "gone, read again");
+
+        // Many asks at once, of a few the same: none is left listed after.
+        let wholes = Arc::new(Wholes::default());
+        let asks: Vec<_> = (0..8)
+            .map(|_| {
+                let wholes = wholes.clone();
+                std::thread::spawn(move || {
+                    for cursor in 100..400 {
+                        wholes.get(of(cursor), || Ok(full("x"))).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for ask in asks {
+            ask.join().unwrap();
+        }
+        assert!(wholes.reading.lock().unwrap().is_empty());
     }
 
     #[test]
