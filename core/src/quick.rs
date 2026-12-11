@@ -1548,6 +1548,7 @@ pub(crate) mod tests {
             orchestrator: None,
             kept_by_orchestrator: false,
             bot: None,
+            started_by: None,
             held_stamp: None,
             browser_tabs: vec![],
         }

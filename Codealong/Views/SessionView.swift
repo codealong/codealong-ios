@@ -673,7 +673,11 @@ struct SessionView: View {
                 Label("Open in the Claude app", systemImage: "arrow.up.forward.app")
             }
         }
-        if let origin = row?.origin, origin.title != nil {
+        // A full session a bot started opens the bot, as the Mac's Started by chip shows it: its
+        // page has the session it keeps going and its earlier ones.
+        if let by = row?.startedBy {
+            Button(by.words, systemImage: "arrow.turn.left.up") { follow(BotView.prefix + by.bot) }
+        } else if let origin = row?.origin, origin.title != nil {
             Button(origin.words, systemImage: "arrow.turn.left.up") { follow(origin.key) }
         }
         if let moved = row?.movedTo {
@@ -2189,6 +2193,9 @@ struct SessionView: View {
         // The background line, and the first command's Output on its list.
         case "tasks":
             if row?.background != nil { background = BackgroundShown(showFirst: true) }
+        // The menu's Started by, which opens the bot that started it.
+        case "startedby":
+            if let by = row?.startedBy { follow(BotView.prefix + by.bot) }
         // Open PR under the title, which opens its worktree's.
         case "pr":
             if let pr = row?.worktreePr.flatMap({ store.pr($0.key) }) { openPr(pr) }

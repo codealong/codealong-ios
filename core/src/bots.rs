@@ -93,6 +93,48 @@ pub struct BotPastSession {
     pub ended: String,
 }
 
+/// The bot that started a full session of yours (`codealong start` without `--helper`), as its Mac's
+/// row says it on a chip (lineage.ts `botStarters`, LaneRow.tsx `StartedByChip`): listed on its own,
+/// as any of yours is, it would otherwise read as one you started, or as a helper of the bot's out
+/// of its place.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct StartedBy {
+    /// The bot's key here (`BotRow::key`), whose page it opens.
+    pub bot: String,
+    pub name: String,
+    /// Its face, as its row in the list shows it (`BotRow::face`): its name stands for it without.
+    pub face: Option<Emblem>,
+    /// "Started by Kestrel", as the Mac's chip says it on hovering.
+    pub words: String,
+}
+
+/// The bot that started `s` (the Mac's lineage.ts `botStarters`), among the bots its Mac shares
+/// (`cards`), found by the session that started it (`by_key` is its Mac's, archived ones read here
+/// too): the bot whose session that is, now or before, by the bot its record names, then the bot
+/// whose session it is now, then one that lists it among its earlier sessions (bots.ts
+/// `earlierSession`), since an archived one isn't always read. None for a helper, whose own row
+/// says it's one, or a headless run, counted on the row of the session that started it.
+pub(crate) fn started_by(s: &codealong_peer::model::Session, by_key: &HashMap<&str, &codealong_peer::model::Session>, cards: &[BotCard], short: &str) -> Option<StartedBy> {
+    let o = s.origin.as_ref().filter(|o| o.how == codealong_peer::model::OriginHow::Started && o.key != s.key)?;
+    if s.helper.is_some() || s.headless || cards.is_empty() {
+        return None;
+    }
+    let from = o.key.as_str();
+    let card = by_key
+        .get(from)
+        .and_then(|f| f.bot.as_ref())
+        .and_then(|b| cards.iter().find(|c| c.id == b.id))
+        .or_else(|| cards.iter().find(|c| c.session.as_deref() == Some(from)))
+        .or_else(|| cards.iter().find(|c| c.past.iter().any(|p| p.key == from)))?;
+    let name = name_of(card);
+    Some(StartedBy { bot: remote_key(short, &card.id), face: face(card), words: format!("Started by {name}"), name })
+}
+
+/// What a bot is called: its name, else its slug.
+fn name_of(b: &BotCard) -> String {
+    if b.name.trim().is_empty() { b.slug.clone() } else { b.name.clone() }
+}
+
 /// Why one of a bot's sessions was taken over from, in a few words (bots.ts `endedWords`).
 fn ended_words(e: BotEnded) -> &'static str {
     match e {
@@ -239,7 +281,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 named_twice: false,
                 id: b.id.clone(),
                 slug: b.slug.clone(),
-                name: if b.name.trim().is_empty() { b.slug.clone() } else { b.name.clone() },
+                name: name_of(b),
                 face: face(b),
                 status: b.status.as_ref().map(|s| s.line.clone()).filter(|l| !l.trim().is_empty()),
                 status_at: b.status.as_ref().filter(|s| !s.line.trim().is_empty()).map(|s| s.at),
@@ -1268,6 +1310,41 @@ mod tests {
         // One on a Mac that shares no bots isn't the band's.
         idle.device = "key-m3".into();
         assert!(!band_has(&still, &idle));
+    }
+
+    /// As the Mac's lineage.ts `botStarters`: a full session a bot started names the bot, found by
+    /// the bot its starter's record names, the bot whose session that is now, or one that lists it
+    /// among its earlier sessions; never a helper, a headless run, nor one of yours.
+    #[test]
+    fn a_full_session_a_bot_started_names_the_bot() {
+        use codealong_peer::model::{Harness, Helper, OriginHow, Session, SessionBot, SessionOrigin};
+        let from = |key: &str| Some(SessionOrigin { key: key.into(), how: OriginHow::Started });
+        let session = |id: &str| Session::new(Harness::Claude, "claude", id);
+        let cards = vec![
+            BotCard { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), emoji: Some("🪶".into()), session: Some("claude:claude:now".into()), past: vec![codealong_peer::api::BotPast { key: "claude:claude:before".into(), n: 1, from: 1, to: 2, ended: BotEnded::Fresh }], ..BotCard::default() },
+            BotCard { id: "b-2".into(), slug: "atlas".into(), ..BotCard::default() },
+        ];
+        let named = Session { bot: Some(SessionBot { id: "b-2".into(), slug: "atlas".into(), name: "Atlas".into(), current: false, n: 3, emoji: None, paused: false }), ..session("named") };
+        let yours = session("yours");
+        let by_key: HashMap<&str, &Session> = [("claude:claude:named", &named), ("claude:claude:yours", &yours)].into_iter().collect();
+        let of = |s: Session| started_by(&s, &by_key, &cards, "m1");
+        // By the bot its starter's record names, whose name is its slug where it has none.
+        let atlas = of(Session { origin: from("claude:claude:named"), ..session("a") }).expect("atlas");
+        assert_eq!((atlas.bot.as_str(), atlas.name.as_str(), atlas.words.as_str(), atlas.face.is_none()), ("@m1:b-2", "atlas", "Started by atlas", true));
+        // By the bot whose session it is now, though the board doesn't list that session here.
+        let kestrel = of(Session { origin: from("claude:claude:now"), ..session("b") }).expect("kestrel");
+        assert_eq!((kestrel.bot.as_str(), kestrel.words.as_str()), ("@m1:b-1", "Started by Kestrel"));
+        assert_eq!(kestrel.face.and_then(|f| f.emoji), Some("🪶".into()));
+        // By an earlier session of the bot's, which is archived and not always read.
+        assert_eq!(of(Session { origin: from("claude:claude:before"), ..session("c") }).map(|b| b.bot), Some("@m1:b-1".into()));
+        // Not a helper of the bot's, a headless run, a fork, one you started, nor one naming itself.
+        assert_eq!(of(Session { origin: from("claude:claude:now"), helper: Some(Helper::default()), ..session("d") }), None);
+        assert_eq!(of(Session { origin: from("claude:claude:now"), headless: true, ..session("e") }), None);
+        assert_eq!(of(Session { origin: Some(SessionOrigin { key: "claude:claude:now".into(), how: OriginHow::Fork }), ..session("f") }), None);
+        assert_eq!(of(Session { origin: from("claude:claude:yours"), ..session("g") }), None);
+        assert_eq!(of(Session { origin: from("claude:claude:now"), ..session("now") }), None);
+        // A Mac that shares no bots names none.
+        assert_eq!(started_by(&Session { origin: from("claude:claude:named"), ..session("h") }, &by_key, &[], "m1"), None);
     }
 
     #[test]

@@ -107,13 +107,18 @@ struct QuickSessionRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Its marks (Moved to, Top, On the side, Finished, Seen by agent, back and forth with
-    /// another), its labels with `labels`, and where it is.
+    /// Its marks (Moved to, Started by, Top, On the side, Finished, Seen by agent, back and forth
+    /// with another), its labels with `labels`, and where it is.
     private func whereLine(labels: Bool) -> some View {
         HStack(spacing: 6) {
             // Where it went, first, as the Mac's row has it; its page goes there.
             if let moved = row.movedTo {
                 Chip(words: moved.words, symbol: "arrow.up.right", tint: .secondary)
+            }
+            // A full session of yours a bot started, listed on its own as any of yours is, says
+            // which bot, as the Mac's row does: else it reads as one you started.
+            if let by = row.startedBy {
+                StartedByChip(by: by, mac: row.device)
             }
             if row.raised != nil {
                 Chip(words: "Top", symbol: "arrow.up", tint: .orange)
@@ -191,6 +196,32 @@ private struct Chip: View {
         .foregroundStyle(tint)
         .lineLimit(1)
         .fixedSize()
+    }
+}
+
+/// "Started by" and the bot's face, or its name where it has none, as the Mac's row's chip
+/// (LaneRow.tsx `StartedByChip`). Short, so the row keeps room for where it is; its page's menu
+/// opens the bot.
+private struct StartedByChip: View {
+    let by: StartedBy
+    /// The Mac the bot is on, which keeps its picture.
+    let mac: String
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Text("Started by")
+            if let face = by.face {
+                EmblemView(emblem: face, mac: mac, size: 12)
+            } else {
+                Text(by.name)
+            }
+        }
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(by.words)
     }
 }
 

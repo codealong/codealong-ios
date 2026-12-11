@@ -506,6 +506,10 @@ pub struct SessionRow {
     /// orchestrators' (lists.rs `orchestrator_sessions`), as the Mac's Sessions has it under Bots.
     /// None for every other session, and from Macs before 0.41.
     pub bot: Option<BotOf>,
+    /// The bot that started it, where it's a full session of yours a bot started, listed on its own
+    /// as any of yours is (bots.rs `started_by`): its row says so on a chip, and its page's menu
+    /// opens the bot. None from Macs that share no bots.
+    pub started_by: Option<bots::StartedBy>,
     /// Changes whenever what Codealong holds for it while it waits on you does
     /// (`Session::held_stamp`), so its page reads what it waits on again (`Pending::held`).
     pub held_stamp: Option<String>,
@@ -2524,6 +2528,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 orchestrator: s.orchestrator.as_ref().map(|o| orchestrator_of(o, |p| projects.orchestrated(&replica.lanes, p))),
                 kept_by_orchestrator: s.orchestrator.is_some() && s.bot.is_none(),
                 bot: s.bot.as_ref().map(BotOf::from),
+                started_by: bots::started_by(s, &by_key, &replica.bots, &d.short),
                 held_stamp: s.held_stamp.clone(),
                 browser_tabs: s.browser_tabs.iter().map(BrowserTab::from).collect(),
             };
@@ -7700,6 +7705,7 @@ mod order_tests {
             orchestrator: None,
             kept_by_orchestrator: false,
             bot: None,
+            started_by: None,
             held_stamp: None,
             browser_tabs: vec![],
             aside: false,
