@@ -736,8 +736,10 @@ struct Shown {
     written: Vec<(BotEntry, u64)>,
 }
 
+/// Whether `a` and `b` are one entry: two dismissals in one millisecond, with no reason, are of
+/// two asks where they reply to two.
 fn same_entry(a: &BotEntry, b: &BotEntry) -> bool {
-    a.kind == b.kind && a.at == b.at && a.text == b.text
+    a.kind == b.kind && a.at == b.at && a.text == b.text && a.reply_to == b.reply_to
 }
 
 impl Shown {
@@ -1135,8 +1137,9 @@ mod tests {
         let mut shown = Shown { read: Some(BotConversation { entries: asked.clone(), start: 0 }), ..Shown::default() };
         let states = |shown: &Shown| ask_states(&bot_lines(&shown.shown().unwrap().entries, "m1", None));
         assert_eq!(states(&shown), [(BotAskState::Open, None, None), (BotAskState::Open, None, None)]);
+        // Two in one millisecond are two.
         shown.wrote(dismissed_here("ask-b", 30));
-        shown.wrote(dismissed_here("at:1", 31));
+        shown.wrote(dismissed_here("at:1", 30));
         let closed = (BotAskState::Dismissed, None, Some("You dismissed it.".to_string()));
         assert_eq!(states(&shown), [closed.clone(), closed.clone()]);
         // Its Mac's own entry, at its own time, stands for the one by its key; one its Mac doesn't

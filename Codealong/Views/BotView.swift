@@ -785,6 +785,12 @@ struct AskCard: View {
         .padding(12)
         .background(.orange.opacity(open ? 0.1 : 0.04), in: .rect(cornerRadius: 14))
         .accessibilityElement(children: .contain)
+        // Where its conversation has a say, what it says once it changes is what stands: closed
+        // as it was closed here, or open again where its Mac didn't keep what was done here.
+        .onChange(of: state) { _, _ in
+            sent = nil
+            dismissedHere = false
+        }
     }
 
     /// Its title, its words, its questions, and what it's about.

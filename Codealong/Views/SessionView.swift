@@ -122,6 +122,10 @@ struct SessionView: View {
     /// Its bot's question to you still open, where it's the session its bot keeps going, read as
     /// the core reports changes: it shows over the box.
     @State private var botAsk: BotAskOver?
+    /// Its bot's asks answered or dismissed here, by their keys: they leave the box at once, the
+    /// next taking their place, as the Mac's tray goes on to it, before the feed brings the bot
+    /// without them.
+    @State private var botAsksClosed: Set<String> = []
     /// How many commands its Mac has said its shell takes, for Run on the blocks with no language
     /// in what its agent wrote: they look again as it changes.
     @State private var commands: UInt32 = 0
@@ -398,7 +402,7 @@ struct SessionView: View {
         .task(id: "\(row?.returned.map(\.id) ?? [])\(canAct)\(conversation != nil)\(sending)") { takeReturned() }
         // Its bot, if it's the session one keeps going, whose question to you shows over its box.
         .onChange(of: store.tick, initial: true) { _, _ in
-            let ask = row?.bot.flatMap { $0.current ? store.sessionBotAsk(key, bot: $0.id) : nil }
+            let ask = stillOpen(row?.bot.flatMap { $0.current ? store.sessionBotAsk(key, bot: $0.id) : nil })
             if ask != botAsk { botAsk = ask }
         }
         // A reply being written comes as a change the core reports.
@@ -1405,6 +1409,7 @@ struct SessionView: View {
         guard let talk = store.botTalk(over.key) else { return "" }
         let done = try await Task.detached { try talk.answer(ask: ask.key, at: ask.at, picks: picks) }.value
         said = done.message
+        closedHere(ask)
         return done.answered
     }
 
@@ -1413,6 +1418,20 @@ struct SessionView: View {
     private func dismissBot(_ over: BotAskOver, _ ask: BotAskView) async throws {
         guard let talk = store.botTalk(over.key) else { return }
         said = try await Task.detached { try talk.dismiss(ask: ask.key, at: ask.at) }.value
+        closedHere(ask)
+    }
+
+    /// An ask over the box answered or dismissed here goes from it now, for its bot's next.
+    private func closedHere(_ ask: BotAskView) {
+        botAsksClosed.insert(ask.key)
+        botAsk = stillOpen(botAsk)
+    }
+
+    /// Its bot's asks over the box, but those answered or dismissed here; none once they all are.
+    private func stillOpen(_ over: BotAskOver?) -> BotAskOver? {
+        guard var over else { return nil }
+        over.asks.removeAll { botAsksClosed.contains($0.key) }
+        return over.asks.isEmpty ? nil : over
     }
 
     private func refresh() async {
@@ -4787,7 +4806,7 @@ struct SessionGlance: View {
             if let bot = row?.bot, bot.current, !movedOn, let over = store.sessionBotAsk(key, bot: bot.id) {
                 if let ask = over.asks.first {
                     Group {
-                        AskCard(name: over.name, draftKey: AskDraft.key(bot: over.key, ask: ask.key), ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true) { _ in "" }
+                        AskCard(name: over.name, draftKey: AskDraft.key(bot: over.key, ask: ask.key), ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true, dismiss: {}) { _ in "" }
                         MoreAsks(over: over) {}
                     }
                     .allowsHitTesting(false)
