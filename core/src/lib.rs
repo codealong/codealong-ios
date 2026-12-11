@@ -3037,7 +3037,8 @@ const PIECE_CHARS: usize = 16_000;
 /// which the next piece's first line follows: up to `PIECE_LINES` lines a piece, fewer where
 /// they'd be over `PIECE_CHARS`. A line longer than that is in pieces of its own, each cut after
 /// the last character in it that ends a link (`md::ends_output_link`), so its links are whole in
-/// one piece; only a run of more than `PIECE_CHARS` with none is cut where it must be.
+/// one piece. A run of more than `PIECE_CHARS` with none is cut where it must be, but not in a
+/// link: before it, or after it where it starts the piece, however long that piece is then.
 fn output_pieces(output: &str) -> Vec<String> {
     let mut pieces = Vec::new();
     let (mut piece, mut lines, mut chars) = (String::new(), 0, 0);
@@ -3051,7 +3052,18 @@ fn output_pieces(output: &str) -> Vec<String> {
         }
         // Too long for a piece: what fits goes alone, up to where no link runs across.
         while let Some((end, _)) = said.char_indices().nth(PIECE_CHARS) {
-            let cut = said[..end].char_indices().rev().find(|(_, c)| md::ends_output_link(*c)).map_or(end, |(i, c)| i + c.len_utf8());
+            let cut = match said[..end].char_indices().rev().find(|(_, c)| md::ends_output_link(*c)) {
+                Some((i, c)) => i + c.len_utf8(),
+                None => match md::output_link_across(said, end) {
+                    Some((0, link_end)) => link_end,
+                    Some((start, _)) => start,
+                    None => end,
+                },
+            };
+            // A link to the line's end: it's the line's last piece.
+            if cut == said.len() {
+                break;
+            }
             pieces.push(said[..cut].to_string());
             said = &said[cut..];
         }
@@ -3092,12 +3104,10 @@ impl Wholes {
     /// How many it keeps: each can be a megabyte.
     const KEEP: usize = 4;
 
-    /// The whole `of` is: kept, what came of the read going for it, or read with `read`.
+    /// The whole `of` is: what came of the read going for it, kept, or read with `read`. It's
+    /// looked for in what's kept only once no read for it goes, so only one that was read is
+    /// kept.
     fn get(&self, of: WholeOf, read: impl FnOnce() -> Result<FullOutput, CoreError>) -> Result<FullOutput, CoreError> {
-        let kept = |wholes: &Wholes| wholes.kept.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(o, _)| *o == of).map(|(_, full)| full.clone());
-        if let Some(full) = kept(self) {
-            return Ok(full);
-        }
         let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(going) = reading.get(&of).cloned() {
             drop(reading);
@@ -3109,17 +3119,17 @@ impl Wholes {
         let mut came = going.lock().unwrap_or_else(|e| e.into_inner());
         reading.insert(of.clone(), going.clone());
         drop(reading);
-        let said = match kept(self) {
+        let was_kept = self.kept.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(o, _)| *o == of).map(|(_, full)| full.clone());
+        let said = match was_kept {
             Some(full) => Ok(full),
-            None => read().map_err(|e| e.to_string()),
+            None => read().map_err(|e| e.to_string()).inspect(|full| {
+                let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+                kept.push((of.clone(), full.clone()));
+                if kept.len() > Self::KEEP {
+                    kept.remove(0);
+                }
+            }),
         };
-        if let Ok(full) = &said {
-            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            kept.push((of.clone(), full.clone()));
-            if kept.len() > Self::KEEP {
-                kept.remove(0);
-            }
-        }
         *came = Some(said.clone());
         // Unlisted while what came of it is held, so an ask after this reads afresh where it failed.
         let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
@@ -5807,6 +5817,15 @@ mod tests {
         let pieces = output_pieces(&format!("{} {long_url} tail", "w".repeat(13_000)));
         assert_eq!(pieces.len(), 2);
         assert!(pieces[1].starts_with(&long_url));
+        // A link longer than a piece, with nothing in it to cut after, isn't cut: it's a piece
+        // of its own, from where it starts, so it opens whole.
+        let huge_url = format!("https://example.com/?q={}", "%41".repeat(5_670));
+        let pieces = output_pieces(&format!("abc{huge_url}\nnext"));
+        assert_eq!(pieces, ["abc".to_string(), huge_url.clone(), "next".to_string()]);
+        let pieces = output_pieces(&format!("{huge_url}{}", "\"tail".repeat(10)));
+        assert_eq!(pieces[0], huge_url);
+        assert!(md::output_link_across("see https://a.example/x and", 15) == Some((4, 23)));
+        assert_eq!(md::output_link_across("https://a.example/x and", 22), None);
         // Lines that together would be over the characters a piece holds go on in the next.
         let wide = format!("{}\n", "y".repeat(PIECE_CHARS / 2 - 1));
         assert_eq!(output_pieces(&wide.repeat(3)).len(), 2);
@@ -5878,6 +5897,9 @@ mod tests {
         let before = (of(10).0, of(10).1, Clipped { record: Some("claude:me:old".into()), ..of(10).2 });
         assert_eq!(wholes.get(before, || Ok(full("the old record's"))).unwrap().output, "the old record's");
         assert_eq!(wholes.get(of(10), || Ok(full("not read"))).unwrap().output, "whole");
+        // What's kept is each read once, however often it's asked for.
+        let kept = |wholes: &Wholes| wholes.kept.lock().unwrap().iter().map(|(o, _)| (o.2.cursor, o.2.record.clone())).collect::<Vec<_>>();
+        assert_eq!(kept(&wholes), [(10, None), (10, Some("claude:me:old".to_string()))]);
         for cursor in 20..20 + Wholes::KEEP as u64 {
             wholes.get(of(cursor), || Ok(full("later"))).unwrap();
         }

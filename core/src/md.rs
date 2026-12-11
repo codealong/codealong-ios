@@ -651,6 +651,21 @@ fn web_len(s: &str, output: bool) -> Option<usize> {
     (body.len() > scheme).then_some(body.len())
 }
 
+/// Where the link that runs across the byte `at` of `s` starts and ends, as `linked_output` finds
+/// the links in `s`; none where `at` isn't inside one.
+pub(crate) fn output_link_across(s: &str, at: usize) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while from < at {
+        let start = from + web_start(&s[from..at])?;
+        match web_len(&s[start..], true) {
+            Some(len) if start + len > at => return Some((start, start + len)),
+            Some(len) => from = start + len,
+            None => from = start + s[start..].find("://").map_or(1, |i| i + 3),
+        }
+    }
+    None
+}
+
 /// Whether `c` ends a link in what a command printed (`linked_output`): none runs across it.
 pub(crate) fn ends_output_link(c: char) -> bool {
     c.is_whitespace() || "<>()`\"'\\".contains(c)
