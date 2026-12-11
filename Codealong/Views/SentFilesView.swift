@@ -60,9 +60,20 @@ struct SentFilesView: View {
 
     private func picture(_ file: SentFile, alone: Bool) -> some View {
         var image: UIImage?
-        var url: URL?
-        if case .here(let at, let drawn) = pictures[file.index] { (url, image) = (at, drawn) }
-        return SentPicture(name: file.name, image: image, alone: alone) { opened = url }
+        if case .here(_, let drawn) = pictures[file.index] { image = drawn }
+        return SentPicture(name: file.name, image: image, alone: alone) {
+            Task { await open(file) }
+        }
+    }
+
+    /// Opens a picture that's shown, read again first if its file has been let go of since.
+    private func open(_ file: SentFile) async {
+        guard let key else { return }
+        do {
+            opened = try await store.sentFile(key, file, asked: true)
+        } catch {
+            pictures[file.index] = .cant(words(error))
+        }
     }
 
     /// Why a picture is a line.
@@ -72,11 +83,11 @@ struct SentFilesView: View {
 
     /// What Quick Look goes between with a swipe: the pictures, or a file of another kind alone.
     private var between: [URL] {
+        guard let opened else { return [] }
         let shown = files.compactMap { file -> URL? in
-            if case .here(let url, _) = pictures[file.index] { url } else { nil }
+            if case .here(let url, _) = pictures[file.index], FileManager.default.fileExists(atPath: url.path) { url } else { nil }
         }
-        guard let opened, !shown.contains(opened) else { return shown }
-        return [opened]
+        return shown.contains(opened) ? shown : [opened]
     }
 
     private func load() async {
@@ -89,14 +100,17 @@ struct SentFilesView: View {
             } catch let big as SentFiles.TooBig {
                 pictures[file.index] = .cant("\(ByteCountFormatStyle(style: .file).format(Int64(clamping: big.size))): tap to show it.")
             } catch {
+                // Left, or begun again: that's no word on the picture.
+                if Task.isCancelled { return }
                 pictures[file.index] = .cant(words(error))
             }
         }
     }
 
     private func show(_ file: SentFile, at url: URL) async {
+        let alone = files.count { $0.kind == .picture } == 1
         // Quick Look may have a way to show what can't be drawn in place.
-        pictures[file.index] = if let image = await store.sentFiles.picture(url) { .here(url, image) } else { .cant("It can’t be shown here: tap to open it.") }
+        pictures[file.index] = if let image = await store.sentFiles.picture(url, side: alone ? ImageCache.shown : SentFiles.small) { .here(url, image) } else { .cant("It can’t be shown here: tap to open it.") }
     }
 }
 

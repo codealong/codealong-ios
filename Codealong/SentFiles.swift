@@ -11,23 +11,46 @@ final class SentFiles {
     /// The biggest picture read without your asking for it: what its Mac's prompts may carry, and
     /// past what any screenshot is.
     static let unasked: UInt64 = 20 << 20
-    /// The most kept on disk, the one read longest ago going first.
+    /// The most kept on disk besides the one just read, the one looked at longest ago going first.
     private static let kept = 512 << 20
+    /// One this big goes before any other, so a film doesn't push out everything else.
+    private static let big = kept / 4
+    /// How big a picture shown beside others is read, in pixels on its longer side.
+    static let small = 600
 
     /// How much of each file being read has come, from 0 to 1, by its `place`.
     private(set) var come: [String: Double] = [:]
     /// Reads under way, so two views of one file ask its Mac once.
-    @ObservationIgnored private var reading: [String: Task<URL, Error>] = [:]
+    @ObservationIgnored private var reading: [String: Reading] = [:]
     /// The last of the pictures waiting to be read: a conversation asks for all of its own at once,
     /// and a Mac cuts off a device that asks too much of it at a time. What you tapped waits for
     /// none of them.
     @ObservationIgnored private var line: Task<Void, Never>?
     @ObservationIgnored private let pictures = NSCache<NSString, UIImage>()
-    @ObservationIgnored private let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("sent", isDirectory: true)
+    @ObservationIgnored private let folder = SentFiles.caches("sent")
+    /// Where a file is until all of it has come.
+    @ObservationIgnored private let coming = SentFiles.caches("sent-coming")
 
     /// A picture too big to read without your asking.
     struct TooBig: Error {
         let size: UInt64
+    }
+
+    /// A read under way.
+    @MainActor
+    private final class Reading {
+        var task: Task<URL, Error>?
+        /// How many views have asked for it, less those that have gone since.
+        var wanted = 0
+    }
+
+    init() {
+        // What was still coming when the app last ended.
+        try? FileManager.default.removeItem(at: coming)
+    }
+
+    private static func caches(_ name: String) -> URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(name, isDirectory: true)
     }
 
     /// A file as it's known here: one name for each a session hands you, fit for a folder's.
@@ -46,33 +69,57 @@ final class SentFiles {
             try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: url.path)
             return url
         }
-        if let task = reading[place] {
-            do { return try await task.value } catch is TooBig where asked {}
+        if let already = reading[place] {
+            do { return try await wait(for: already, at: place) } catch is TooBig where asked {}
         }
         let before = asked ? nil : line
+        let mine = Reading()
         let task = Task {
-            defer {
-                reading[place] = nil
-                come[place] = nil
-            }
+            defer { ended(mine, at: place) }
             await before?.value
+            try Task.checkCancellation()
             return try await fetch(to: url, place: place, most: asked ? nil : Self.unasked, read: read)
         }
-        reading[place] = task
+        mine.task = task
+        reading[place] = mine
         if !asked { line = Task { _ = try? await task.value } }
-        return try await task.value
+        return try await wait(for: mine, at: place)
+    }
+
+    /// Waits for a read, which stops once every view that asked for it has gone: a conversation
+    /// you've left doesn't keep the next one's pictures waiting.
+    private func wait(for read: Reading, at place: String) async throws -> URL {
+        guard let task = read.task else { throw CancellationError() }
+        read.wanted += 1
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            Task { @MainActor in
+                read.wanted -= 1
+                guard read.wanted == 0 else { return }
+                task.cancel()
+                ended(read, at: place)
+            }
+        }
+    }
+
+    /// A read that's over, unless another of the same file has begun since.
+    private func ended(_ read: Reading, at place: String) {
+        guard reading[place] === read else { return }
+        reading[place] = nil
+        come[place] = nil
     }
 
     private func fetch(to url: URL, place: String, most: UInt64?, read: (UInt64) async throws -> SentPart) async throws -> URL {
         let files = FileManager.default
-        let home = url.deletingLastPathComponent()
-        try files.createDirectory(at: home, withIntermediateDirectories: true)
-        let coming = home.appendingPathComponent(".coming-\(UUID().uuidString)")
-        defer { try? files.removeItem(at: coming) }
+        try files.createDirectory(at: coming, withIntermediateDirectories: true)
+        let part = coming.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: part) }
         // One that changes while it's read is read again from the start, a few times.
-        for _ in 0..<3 where try await fetchOnce(to: coming, place: place, most: most, read: read) {
+        for _ in 0..<3 where try await fetchOnce(to: part, place: place, most: most, read: read) {
+            try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? files.removeItem(at: url)
-            try files.moveItem(at: coming, to: url)
+            try files.moveItem(at: part, to: url)
             letGo(besides: url)
             return url
         }
@@ -88,24 +135,26 @@ final class SentFiles {
         var first: SentPart?
         while true {
             let part = try await read(at)
+            try Task.checkCancellation()
             if let first, first.changed != part.changed || first.size != part.size { return false }
             first = first ?? part
             if let most, part.size > most { throw TooBig(size: part.size) }
             try out.write(contentsOf: part.bytes)
             at += UInt64(part.bytes.count)
-            if at >= part.size { return true }
-            if part.bytes.isEmpty { return false }
+            if at == part.size { return true }
+            // More came than it says it holds: it grew as it was read.
+            if at > part.size || part.bytes.isEmpty { return false }
             come[place] = Double(at) / Double(part.size)
         }
     }
 
-    /// A picture read here, at no more than `ImageCache.shown` pixels on a side: opened, it's shown
-    /// from its file, whole. Nil for one the phone can't draw.
-    func picture(_ url: URL) async -> UIImage? {
-        if let image = pictures.object(forKey: url.path as NSString) { return image }
-        let side = ImageCache.shown
+    /// A picture read here, at no more than `side` pixels on a side: opened, it's shown from its
+    /// file, whole. Nil for one the phone can't draw.
+    func picture(_ url: URL, side: Int) async -> UIImage? {
+        let name = "\(side) \(url.path)" as NSString
+        if let image = pictures.object(forKey: name) { return image }
         guard let image = await Task.detached(operation: { Self.drawn(url, side: side) }).value else { return nil }
-        pictures.setObject(image, forKey: url.path as NSString)
+        pictures.setObject(image, forKey: name)
         return image
     }
 
@@ -125,19 +174,22 @@ final class SentFiles {
         name.isEmpty || name.hasPrefix(".") || name.contains("/") ? "file-\(name.replacingOccurrences(of: "/", with: "-"))" : name
     }
 
-    /// Lets go of the files looked at longest ago, until what's kept is no more than `kept`.
+    /// Lets go of files until those kept besides `url` are no more than `kept`: the big ones, then
+    /// the ones looked at longest ago.
     private func letGo(besides url: URL) {
+        let files = FileManager.default
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
-        let homes = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        var all = homes.compactMap { home -> (home: URL, size: Int, at: Date)? in
-            guard let file = (try? FileManager.default.contentsOfDirectory(at: home, includingPropertiesForKeys: Array(keys)))?.first(where: { !$0.lastPathComponent.hasPrefix(".coming") }),
+        let homes = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        let mine = url.deletingLastPathComponent().lastPathComponent
+        var others = homes.filter { $0.lastPathComponent != mine }.compactMap { home -> (home: URL, size: Int, at: Date)? in
+            guard let file = (try? files.contentsOfDirectory(at: home, includingPropertiesForKeys: Array(keys)))?.first,
                   let values = try? file.resourceValues(forKeys: keys) else { return nil }
             return (home, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)
         }
-        all.sort { $0.at < $1.at }
-        var total = all.reduce(0) { $0 + $1.size }
-        for old in all where total > Self.kept && old.home.lastPathComponent != url.deletingLastPathComponent().lastPathComponent {
-            try? FileManager.default.removeItem(at: old.home)
+        others.sort { ($0.size > Self.big ? 0 : 1, $0.at) < ($1.size > Self.big ? 0 : 1, $1.at) }
+        var total = others.reduce(0) { $0 + $1.size }
+        for old in others where total > Self.kept {
+            try? files.removeItem(at: old.home)
             total -= old.size
         }
     }
