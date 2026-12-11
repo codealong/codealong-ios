@@ -392,17 +392,23 @@ final class Store {
         return task
     }
 
-    func link(_ code: String) async {
-        guard let core else { return }
+    /// Links with the Mac whose code this is. Why it didn't, as this try found it (`linkError` is
+    /// the last try's, which another can have changed meanwhile).
+    @discardableResult
+    func link(_ code: String) async -> String? {
+        guard let core else { return nil }
         linking = true
         linkError = nil
+        var why: String?
         do {
             _ = try await Task.detached { try core.link(code: code) }.value
         } catch {
-            linkError = words(error)
+            why = words(error)
+            linkError = why
         }
         linking = false
         refresh()
+        return why
     }
 
     func unlink(_ device: DeviceRow) {

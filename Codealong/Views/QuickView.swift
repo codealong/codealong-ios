@@ -1653,8 +1653,9 @@ private struct StoreAlerts: View {
                     store.offeredLink = nil
                     // Said here, as the Macs sheet that says why otherwise is likely closed.
                     Task {
-                        await store.link(code)
-                        if let why = store.linkError { store.notice = "This phone didn’t link with that Mac: \(why)" }
+                        guard let why = await store.link(code) else { return }
+                        // After any notice still waiting, rather than in its place.
+                        store.notice = [store.notice, "This phone didn’t link with that Mac: \(why)"].compactMap { $0 }.joined(separator: "\n\n")
                     }
                 },
             ])
