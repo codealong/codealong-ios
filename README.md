@@ -104,9 +104,9 @@ end, up to a megabyte), and the questions an agent asked with what you picked. C
 line that says what they did ("Edited 2 files and ran 3 commands"), and each finished turn's work
 folds into one "Worked for 2m · Ran 19 commands" line above the reply that ended it, as the Mac
 draws them by default: a tap opens either, and a turn still going, one where a call failed, and a
-call that made a page, handed you files (pictures show in place, and a tap opens any picture, film,
-recording, PDF or text file in Quick Look, read from its Mac and kept here) or asked you questions
-stay in view. What Codealong sent a
+call that made a page, handed you files (pictures up to 20 MB show in place, and a tap opens them
+or any other file—films, recordings, PDFs, text—in Quick Look, read from its Mac and cached here)
+or asked you questions stay in view. What Codealong sent a
 session by itself (a PR's news, a helper's, a schedule's run, a review handed back) is a card that
 says it in a line ("ana requested changes on #397", "Main CI · new output", "2 reviews: #7, #8",
 the PR and each helper it names a link), and a tap opens it to the whole message;
