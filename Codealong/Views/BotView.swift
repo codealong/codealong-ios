@@ -958,7 +958,8 @@ private struct FlowChoices: View {
     }
 }
 
-/// A choice's button: bordered, filled in once picked.
+/// A choice's button: bordered, filled in once picked. A rounded rectangle, not a capsule: a long
+/// choice wraps, and a capsule several lines tall is an oval.
 private struct ChoiceStyle: ButtonStyle {
     let on: Bool
     @Environment(\.isEnabled) private var enabled
@@ -968,7 +969,7 @@ private struct ChoiceStyle: ButtonStyle {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.tint))
-            .background(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.secondary), in: .capsule)
+            .background(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.secondary), in: .rect(cornerRadius: 10, style: .continuous))
             .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.5)
     }
 }
