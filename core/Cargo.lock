@@ -426,7 +426,7 @@ dependencies = [
 [[package]]
 name = "codealong-peer"
 version = "0.1.0"
-source = "git+https://github.com/codealong/codealong.git?rev=4d30e48c8e3ad5a26a7cb03495b081f099937d2b#4d30e48c8e3ad5a26a7cb03495b081f099937d2b"
+source = "git+https://github.com/codealong/codealong.git?rev=342907e170abf2ec19653729b8faead0e6d28360#342907e170abf2ec19653729b8faead0e6d28360"
 dependencies = [
  "anyhow",
  "data-encoding",
