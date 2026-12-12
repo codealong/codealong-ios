@@ -3825,14 +3825,13 @@ private struct ConversationRows<Said: View>: View {
         case .tool: if let item = s.items.first { ToolLine(item: item) }
         case .tools: ToolRun(row: s.row, calls: s.items)
         case .turn: EmptyView()
-        case .answers: if let call = s.items.first, !call.answers.isEmpty { AnswersBubble(answers: call.answers) }
         }
     }
 }
 
 /// Your answers to the questions a call asked, where you gave them, as a message of yours, as the
-/// Mac's conversation has them (SessionThread.tsx, its answers row): the call's line above still
-/// opens to the questions with what you picked.
+/// Mac's conversation has them (SessionThread.tsx, its answers row): the call's line, where it's
+/// been read, still opens to the questions with what you picked.
 private struct AnswersBubble: View {
     let answers: [AnswerLine]
 
@@ -3939,6 +3938,8 @@ private struct ItemView: View {
             }
         case .agent:
             MarkdownText(text: item.text)
+        case .answers:
+            AnswersBubble(answers: item.answers)
         case .tool:
             ToolLine(item: item)
         case .note:

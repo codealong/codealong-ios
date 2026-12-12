@@ -23,9 +23,6 @@ pub enum RowKind {
     /// A finished turn's work, folded into one line (`label`) above the reply that ended it: the
     /// rows that follow with this one's id as their `turn` are what it holds.
     Turn,
-    /// Your answers to the questions a call asked, as a message of yours where you gave them (the
-    /// Mac's answers row): `items` holds the call, whose `answers` it shows.
-    Answers,
 }
 
 /// What a run of calls mostly did, for its line's icon (turnFolds.ts `summaryIcon`): the one of
@@ -131,18 +128,15 @@ enum Base<'a> {
     Said(At<'a>),
     Tool(At<'a>),
     Tools { calls: Vec<At<'a>>, last_shown: bool },
-    /// Where you answered the questions a call asked, when, and the call: your answers, as yours,
-    /// which start a turn there, as the Mac's answers row does where the call's result is: calls
-    /// made beside the question before you answered are the turn before it.
-    Answered(i64, At<'a>),
 }
 
 /// The items as rows: runs of two or more calls one line each, calls you need to see on their own
 /// (`stays_out`), and the rest as they are (turnFolds.ts `rowsOf`, folded). A run's last call shows
 /// under it while it's `pending`; the one `in_card` shows nowhere, nor, in a conversation that
-/// `listened`, a reply that says nothing (`undrawn`), which still ends a run as it did. Where you
-/// answered a call's questions is a row of its own (`Base::Answered`), where the answer comes in
-/// the conversation: before the first item that came at or after it, which ends a run too.
+/// `listened`, a reply that says nothing (`undrawn`), which still ends a run as it did. Your
+/// answers to a call's questions (`ItemKind::Answers`) are said where you gave them, at the call's
+/// result, as the Mac's answers row is: calls made beside the question before you answered are
+/// the turn before it.
 fn rows_of<'a>(items: &'a [Item], pending: Option<&str>, in_card: Option<&str>, listened: bool) -> Vec<Base<'a>> {
     let mut rows = Vec::new();
     let mut run: Vec<At> = Vec::new();
@@ -155,31 +149,10 @@ fn rows_of<'a>(items: &'a [Item], pending: Option<&str>, in_card: Option<&str>, 
             rows.extend(calls.into_iter().map(Base::Tool));
         }
     };
-    // Answers given to calls read so far and not yet placed: when, earliest first, and the call.
-    let mut answers: Vec<(i64, At<'a>)> = Vec::new();
     for (n, item) in items.iter().enumerate() {
         let it = At { n: n as u32, item };
-        if it.at > 0 {
-            while answers.first().is_some_and(|&(t, _)| t <= it.at) {
-                flush(&mut run, &mut rows);
-                let (t, c) = answers.remove(0);
-                rows.push(Base::Answered(t, c));
-            }
-        }
         if listened && undrawn(&it) {
             flush(&mut run, &mut rows);
-            continue;
-        }
-        if it.kind == ItemKind::Tool && it.questions.iter().any(|q| q.answered) {
-            flush(&mut run, &mut rows);
-            rows.push(Base::Tool(it));
-            // Where its Mac didn't say when, right after the call.
-            if it.result_at > 0 {
-                answers.push((it.result_at, it));
-                answers.sort_by_key(|&(t, _)| t);
-            } else {
-                rows.push(Base::Answered(it.at, it));
-            }
             continue;
         }
         if it.kind != ItemKind::Tool {
@@ -193,7 +166,6 @@ fn rows_of<'a>(items: &'a [Item], pending: Option<&str>, in_card: Option<&str>, 
         }
     }
     flush(&mut run, &mut rows);
-    rows.extend(answers.into_iter().map(|(t, c)| Base::Answered(t, c)));
     // The call the card shows stands in its place at the end, as the last of a run or on its own:
     // a run keeps its line for the calls before it.
     let in_card = |c: &At| Some(c.id.as_str()) == in_card;
@@ -226,8 +198,7 @@ fn undrawn(i: &Item) -> bool {
 /// your answers to questions it asked (turnFolds.ts `isBoundary`), and when it did.
 fn starts_turn(r: &Base) -> Option<i64> {
     match r {
-        Base::Said(i) if matches!(i.kind, ItemKind::You | ItemKind::Codealong | ItemKind::Peer | ItemKind::Note) => Some(i.at),
-        Base::Answered(at, _) => Some(*at),
+        Base::Said(i) if matches!(i.kind, ItemKind::You | ItemKind::Codealong | ItemKind::Peer | ItemKind::Note | ItemKind::Answers) => Some(i.at),
         _ => None,
     }
 }
@@ -237,7 +208,7 @@ fn calls_in<'a>(rows: &[Base<'a>]) -> Vec<At<'a>> {
         .flat_map(|r| match r {
             Base::Tool(c) => vec![*c],
             Base::Tools { calls, .. } => calls.clone(),
-            Base::Said(_) | Base::Answered(..) => vec![],
+            Base::Said(_) => vec![],
         })
         .collect()
 }
@@ -269,7 +240,7 @@ fn emit(seg: Vec<Base>, start_at: i64, going: bool, out: &mut Vec<ThreadRow>) {
     let failed = seg.iter().any(|r| match r {
         Base::Tool(c) => c.failed,
         Base::Tools { calls, .. } => calls.iter().any(|c| c.failed),
-        Base::Said(_) | Base::Answered(..) => false,
+        Base::Said(_) => false,
     });
     let reply = seg.iter().rposition(|r| matches!(r, Base::Said(i) if i.kind == ItemKind::Agent));
     let reply = match reply {
@@ -335,7 +306,6 @@ fn ids<'a>(r: &Base<'a>) -> Vec<At<'a>> {
     match r {
         Base::Said(i) | Base::Tool(i) => vec![*i],
         Base::Tools { calls, .. } => calls.clone(),
-        Base::Answered(..) => vec![],
     }
 }
 
@@ -343,7 +313,6 @@ fn row_id(r: &Base) -> String {
     match r {
         Base::Said(i) | Base::Tool(i) => i.id.clone(),
         Base::Tools { calls, .. } => format!("run:{}", calls.first().map_or("", |c| c.id.as_str())),
-        Base::Answered(_, c) => format!("answered:{}", c.id),
     }
 }
 
@@ -357,7 +326,6 @@ fn row(r: Base, turn: Option<String>) -> ThreadRow {
             let said = &calls[..if last_shown { calls.len() - 1 } else { calls.len() }];
             ThreadRow { id, kind: RowKind::Tools, label: summarize(said), icon: icon_of(said), items: calls.iter().map(|c| c.n).collect(), last_shown, turn }
         }
-        Base::Answered(_, c) => ThreadRow { id, kind: RowKind::Answers, items: vec![c.n], label: String::new(), icon: RunIcon::Other, last_shown: false, turn },
     }
 }
 
@@ -653,27 +621,32 @@ mod tests {
             laid(&thread_rows(made, Status::Idle, None)),
             ["Said p", "Turn turn:c2 “Worked for 2s · Ran 2 commands”", "Tools run:c1 “Ran 2 commands” in turn:c2", "Tool c3", "Turn turn:a1 “Worked for 1m · 1 earlier update”", "Said a1 in turn:a1", "Said a2"]
         );
-        // Questions you answered start a turn of their own.
+        // Your answers to questions, where you gave them, start a turn of their own.
         let asked = Question { question: "Which?".into(), header: None, options: vec![], multi_select: false, answered: true, picked: vec!["A".into()], own: vec![], only_choices: false, required: false, hint: None, secret: false };
-        let answered = vec![you("p", 1_000), agent("a1", 2_000, "Asking."), Item { questions: vec![asked.clone()], ..call("q", 3_000, "AskUserQuestion") }, call("c1", 4_000, "Bash · `ls`"), agent("a2", 9_000, "Done.")];
-        assert_eq!(laid(&thread_rows(answered, Status::Idle, None)), ["Said p", "Said a1", "Tool q", "Answers answered:q", "Turn turn:c1 “Worked for 6s · Ran 1 command”", "Tool c1 in turn:c1", "Said a2"]);
+        let q = Item { questions: vec![asked], ..call("q", 3_000, "AskUserQuestion") };
+        let answers = |id: &str, at: i64| item(ItemKind::Answers, id, at, "");
+        let answered = vec![you("p", 1_000), agent("a1", 2_000, "Asking."), q.clone(), answers("r", 3_500), call("c1", 4_000, "Bash · `ls`"), agent("a2", 9_000, "Done.")];
+        assert_eq!(laid(&thread_rows(answered, Status::Idle, None)), ["Said p", "Said a1", "Tool q", "Said r", "Turn turn:c1 “Worked for 6s · Ran 1 command”", "Tool c1 in turn:c1", "Said a2"]);
         // A reply with nothing before it, and a turn with no reply, stay as they are.
         assert_eq!(laid(&thread_rows(vec![you("p", 1), agent("a", 2, "Hi.")], Status::Idle, None)), ["Said p", "Said a"]);
         assert_eq!(laid(&thread_rows(vec![you("p", 1), call("c1", 2, "Bash · ls"), call("c2", 3, "Bash · ls")], Status::Idle, None)), ["Said p", "Tools run:c1 “Ran 2 commands”"]);
         // A call made beside the question before you answered is the turn before the answer, as
-        // the Mac's answers row is where the call's result is.
-        let beside = vec![you("p", 1_000), agent("a1", 2_000, "Asking."), Item { questions: vec![asked.clone()], result_at: 5_000, ..call("q", 3_000, "AskUserQuestion") }, call("c1", 3_500, "Bash · `ls`"), agent("a2", 9_000, "Done.")];
-        assert_eq!(laid(&thread_rows(beside, Status::Idle, None)), ["Said p", "Said a1", "Tool q", "Tool c1", "Answers answered:q", "Said a2"]);
+        // the Mac's answers row is where the call's result is: by where, not when, so a call of the
+        // same time, or answers that don't say when, stay where they came.
+        let beside = vec![you("p", 1_000), agent("a1", 2_000, "Asking."), q.clone(), call("c1", 5_000, "Bash · `ls`"), answers("r", 5_000), agent("a2", 9_000, "Done.")];
+        assert_eq!(laid(&thread_rows(beside, Status::Idle, None)), ["Said p", "Said a1", "Tool q", "Tool c1", "Said r", "Said a2"]);
+        let undated = vec![you("p", 1_000), q.clone(), call("c1", 3_500, "Bash · `ls`"), answers("r", 0), agent("a2", 9_000, "Done.")];
+        assert_eq!(laid(&thread_rows(undated, Status::Idle, None)), ["Said p", "Tool q", "Tool c1", "Said r", "Said a2"]);
         // A run doesn't cross the answer: the call before it is the turn before, the one after the
         // turn after.
-        let across = vec![you("p", 1_000), agent("a1", 2_000, "Asking."), Item { questions: vec![asked.clone()], result_at: 5_000, ..call("q", 3_000, "AskUserQuestion") }, call("A", 4_000, "Bash · `ls`"), call("B", 6_000, "Bash · `pwd`"), agent("a2", 9_000, "Done.")];
-        assert_eq!(laid(&thread_rows(across, Status::Idle, None)), ["Said p", "Said a1", "Tool q", "Tool A", "Answers answered:q", "Turn turn:B “Worked for 4s · Ran 1 command”", "Tool B in turn:B", "Said a2"]);
-        // Answered an hour on, the turn after goes from the answer, which is on the call's result.
-        let later = vec![you("p", 1_000), Item { questions: vec![asked], result_at: 3_602_000, ..call("q", 2_000, "AskUserQuestion") }, call("c1", 3_603_000, "Bash · `ls`"), agent("a", 3_607_000, "Done.")];
-        assert_eq!(laid(&thread_rows(later.clone(), Status::Idle, None))[2..4], ["Answers answered:q", "Turn turn:c1 “Worked for 5s · Ran 1 command”"]);
-        // The answers row shows the call, whose answers it draws.
-        let rows = thread_rows(later, Status::Idle, None);
-        assert_eq!(rows[2].items, [1]);
+        let across = vec![you("p", 1_000), agent("a1", 2_000, "Asking."), q.clone(), call("A", 4_000, "Bash · `ls`"), answers("r", 5_000), call("B", 6_000, "Bash · `pwd`"), agent("a2", 9_000, "Done.")];
+        assert_eq!(laid(&thread_rows(across, Status::Idle, None)), ["Said p", "Said a1", "Tool q", "Tool A", "Said r", "Turn turn:B “Worked for 4s · Ran 1 command”", "Tool B in turn:B", "Said a2"]);
+        // Answered an hour on, the turn after goes from the answer.
+        let later = vec![you("p", 1_000), Item { at: 2_000, ..q.clone() }, answers("r", 3_602_000), call("c1", 3_603_000, "Bash · `ls`"), agent("a", 3_607_000, "Done.")];
+        assert_eq!(laid(&thread_rows(later, Status::Idle, None))[2..4], ["Said r", "Turn turn:c1 “Worked for 5s · Ran 1 command”"]);
+        // Answers whose call is further back than what's read start their turn all the same.
+        let alone = vec![answers("r", 1_000), call("c1", 2_000, "Bash · `ls`"), agent("a", 3_000, "Done.")];
+        assert_eq!(laid(&thread_rows(alone, Status::Idle, None)), ["Said r", "Turn turn:c1 “Worked for 2s · Ran 1 command”", "Tool c1 in turn:c1", "Said a"]);
         // Undated, a turn just worked.
         assert_eq!(laid(&thread_rows(vec![you("p", 0), call("c1", 0, "Bash · ls"), agent("a", 0, "Done.")], Status::Idle, None)), ["Said p", "Turn turn:c1 “Worked · Ran 1 command”", "Tool c1 in turn:c1", "Said a"]);
     }

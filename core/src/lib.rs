@@ -2937,6 +2937,10 @@ pub enum ItemKind {
     Peer,
     /// What Codealong sent the session by itself: a review handed back, a PR's news.
     Codealong,
+    /// Your answers to the questions a call asked, where you gave them (the call's result, which
+    /// the Mac's conversation shows as a message of yours, its answers row), though the call is
+    /// further back than what's been read: `Item::answers` says them.
+    Answers,
 }
 
 /// One thing said or done in a session. A tool call carries its output once it's in: the Mac
@@ -2971,9 +2975,8 @@ pub struct Item {
     pub withdrawn: bool,
     /// The questions a call asks you, in place of its input, with what you answered once it's in.
     pub questions: Vec<Question>,
-    /// What you answered them, as you'd have said them: a line a question, in the order they're
-    /// asked, then any answered that it doesn't ask (`answer_lines`). The conversation shows it as
-    /// yours where you answered (`turns::RowKind::Answers`), as the Mac's does.
+    /// An `Answers` item's: what you answered, as you'd have said it, a line a question, in the
+    /// order its call asks them, then any answered that it doesn't ask (`answer_lines`).
     pub answers: Vec<AnswerLine>,
     /// A page on the web the call made or opened: an artifact Claude Code published.
     pub link: Option<WebLink>,
@@ -4334,6 +4337,8 @@ impl Thread {
                 results.insert(id.as_str(), i);
             }
         }
+        // The calls read, for the questions answers answer.
+        let calls: std::collections::HashMap<&str, &api::Item> = self.items.iter().filter(|i| i.kind == "tool").filter_map(|i| Some((i.id.as_deref()?, i))).collect();
         // Anything above what's been read may be the agent's.
         let mut answered = self.before.is_some();
         // When the last item that said when came: one that doesn't say goes by it, as the Mac's
@@ -4349,6 +4354,10 @@ impl Thread {
                     last_at = i.at;
                 }
                 let editable = i.kind == "you" && answered && !i.withdrawn && !i.earlier && i.input.is_none() && !i.text.trim().is_empty();
+                if i.kind == "result" && !i.answers.is_empty() {
+                    let asked = i.id.as_deref().and_then(|id| calls.get(id)).map_or(&[][..], |c| &c.questions[..]);
+                    return Some(Item::answers(i, answer_lines(asked, &i.answers)));
+                }
                 let kind = item_kind(&i.kind)?;
                 // A call's output is its result's; so is what a command you ran in the session's
                 // shell (`!`) printed, which comes as a result of your prompt.
@@ -4371,7 +4380,7 @@ impl Thread {
                     result_at: result.map_or(0, |r| r.at),
                     withdrawn: i.withdrawn,
                     questions: i.questions.iter().map(|q| question_of(q, answers)).collect(),
-                    answers: answers.filter(|_| kind == ItemKind::Tool).map(|a| answer_lines(&i.questions, a)).unwrap_or_default(),
+                    answers: Vec::new(),
                     link: i.link.as_ref().or(result.and_then(|r| r.link.as_ref())).map(|l| WebLink { url: l.url.clone(), title: l.title.clone(), note: l.note.clone() }),
                     files: SentFile::of_call(i),
                     caption: i.sent.as_ref().and_then(|s| s.caption.clone()),
@@ -4416,6 +4425,36 @@ pub struct ModeSwitch {
 
 /// What a conversation's item of `kind` (`api::Item::kind`) shows as; none for a result, which
 /// shows with its call, and one whose call is further back waits for it.
+impl Item {
+    /// Your answers (`lines`) on the call's result `r`, where it is: an `Answers` item, a message of
+    /// yours that says them, as the Mac's answers row does, though the call is further back.
+    fn answers(r: &api::Item, lines: Vec<AnswerLine>) -> Item {
+        Item {
+            id: item_id(r),
+            call: None,
+            at: r.at,
+            kind: ItemKind::Answers,
+            text: String::new(),
+            from: None,
+            input: None,
+            output: None,
+            failed: false,
+            done: true,
+            result_at: 0,
+            withdrawn: false,
+            questions: Vec::new(),
+            answers: lines,
+            link: None,
+            files: Vec::new(),
+            caption: None,
+            editable: false,
+            card: None,
+            ran_note: None,
+            clipped: None,
+        }
+    }
+}
+
 fn item_kind(kind: &str) -> Option<ItemKind> {
     Some(match kind {
         "you" => ItemKind::You,
@@ -4590,7 +4629,7 @@ fn fold_quiet_runs(items: Vec<Item>, from_start: bool) -> Vec<Item> {
         let run = &items[i..end];
         // Its last step: a reply that ends it, or a call it's still making.
         let last = run.iter().rev().find(|x| matches!(x.kind, ItemKind::Agent | ItemKind::Tool));
-        let asked = run.iter().any(|x| !x.questions.is_empty());
+        let asked = run.iter().any(|x| !x.questions.is_empty() || x.kind == ItemKind::Answers);
         let quiet = starts_run(&items[i], i) && !asked && last.is_some_and(|x| x.kind == ItemKind::Agent && says_nothing(&x.text));
         match (quiet, fold) {
             (false, _) => {
@@ -5987,9 +6026,18 @@ mod tests {
         let asked = &shown[0].questions[0];
         assert_eq!((asked.answered, asked.picked.clone(), asked.own.clone()), (true, vec!["Red".to_string(), "Blue".into()], vec!["green-ish".to_string()]));
         assert_eq!(shown[0].link.as_ref().map(|l| l.title.as_str()), Some("Dashboard"));
-        // What you answered, as you said it, for your answers' row: by the question's header,
-        // the answer as recorded.
-        assert_eq!(shown[0].answers, [AnswerLine { question: "Which?".into(), header: Some("Pick".into()), answer: "Red, Blue, green-ish".into() }]);
+        // What you answered, as you said it, where you gave it, after the call: by the question's
+        // header, the answer as recorded.
+        assert_eq!(shown.iter().map(|i| i.kind).collect::<Vec<_>>(), [ItemKind::Tool, ItemKind::Answers]);
+        assert_eq!(shown[1].answers, [AnswerLine { question: "Which?".into(), header: Some("Pick".into()), answer: "Red, Blue, green-ish".into() }]);
+        // With the call further back, by the question's words; read in above, by its header,
+        // and only once.
+        let mut t = Thread::default();
+        t.take(api::Page { items: vec![item("result", 30, Some("q1"), None)].into_iter().map(|mut r| { r.answers = [("Which?".to_string(), vec!["Red".to_string()])].into(); r }).collect(), before: Some(20), after: 40 }, false);
+        let lines = |t: &Thread| t.shown(&|_| None).iter().filter(|i| i.kind == ItemKind::Answers).map(|i| i.answers.clone()).collect::<Vec<_>>();
+        assert_eq!(lines(&t), [vec![AnswerLine { question: "Which?".into(), header: None, answer: "Red".into() }]]);
+        t.take(api::Page { items: vec![{ let mut c = item("tool", 20, Some("q1"), None); c.questions = vec![q.clone()]; c }], before: None, after: 30 }, true);
+        assert_eq!(lines(&t), [vec![AnswerLine { question: "Which?".into(), header: Some("Pick".into()), answer: "Red".into() }]]);
         // Still waiting, nothing is answered.
         assert!(!question_of(&q, None).answered);
 
