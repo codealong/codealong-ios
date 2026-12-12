@@ -216,7 +216,9 @@ long.
   Mac lists the copy, the page goes on as it), and answer its
   questions (what its Mac can't answer for you says where to go: "Answer in Ghostty on MacBook
   Pro", and why), folded to a line over the box while you read and brought up from that line: the card
-  over the box stands in for the call's line in the conversation until it's answered. Messages
+  over the box stands in for the call's line in the conversation until it's answered, and once
+  it is, what you answered stays in the conversation as yours, where you gave it, a question's
+  header beside each answer, as the Mac shows it. Messages
   Codealong holds for it meanwhile (another session's, its side conversation's; a Mac of 0.41 or
   later), which would answer what it asks if they went now, show on that card with who sent them
   and when, to *Discard* without sending, or, on questions that take words of your own, *Use as

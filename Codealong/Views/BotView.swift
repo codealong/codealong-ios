@@ -635,10 +635,10 @@ private struct Ago: View {
     }
 }
 
-/// Your answers to a bot's ask, a question to a line: its header, else its words, then what you
-/// picked or wrote, as the Mac's bubble of your answers lays them out (ThreadRows.tsx
-/// `YourAnswers`). As written: an answer of `---` is that, not a rule.
-private struct YourAnswers: View {
+/// Your answers to a bot's ask or a session's questions, a question to a line: its header, else
+/// its words, then what you picked or wrote, as the Mac's bubble of your answers lays them out
+/// (ThreadRows.tsx `YourAnswers`). As written: an answer of `---` is that, not a rule.
+struct YourAnswers: View {
     let answers: [AnswerLine]
 
     var body: some View {

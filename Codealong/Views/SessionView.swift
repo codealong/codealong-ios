@@ -3825,6 +3825,25 @@ private struct ConversationRows<Said: View>: View {
         case .tool: if let item = s.items.first { ToolLine(item: item) }
         case .tools: ToolRun(row: s.row, calls: s.items)
         case .turn: EmptyView()
+        case .answers: if let call = s.items.first, !call.answers.isEmpty { AnswersBubble(answers: call.answers) }
+        }
+    }
+}
+
+/// Your answers to the questions a call asked, where you gave them, as a message of yours, as the
+/// Mac's conversation has them (SessionThread.tsx, its answers row): the call's line above still
+/// opens to the questions with what you picked.
+private struct AnswersBubble: View {
+    let answers: [AnswerLine]
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 40)
+            YourAnswers(answers: answers)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 16))
+                .textSelection(.enabled)
         }
     }
 }

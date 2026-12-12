@@ -2971,6 +2971,10 @@ pub struct Item {
     pub withdrawn: bool,
     /// The questions a call asks you, in place of its input, with what you answered once it's in.
     pub questions: Vec<Question>,
+    /// What you answered them, as you'd have said them: a line a question, in the order they're
+    /// asked, then any answered that it doesn't ask (`answer_lines`). The conversation shows it as
+    /// yours where you answered (`turns::RowKind::Answers`), as the Mac's does.
+    pub answers: Vec<AnswerLine>,
     /// A page on the web the call made or opened: an artifact Claude Code published.
     pub link: Option<WebLink>,
     /// The files the call handed you to look at (Claude Code's `SendUserFile`), on its Mac.
@@ -3850,6 +3854,30 @@ fn pending_label(p: &api::Pending, named: Named) -> String {
     }
 }
 
+/// What you answered one question a session or a bot asked, as your answer's bubble has it
+/// (QuestionList.tsx `answeredOf`): its header where it has one (the whole question for
+/// VoiceOver), else its words, then what you picked or wrote, joined.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct AnswerLine {
+    pub question: String,
+    pub header: Option<String>,
+    pub answer: String,
+}
+
+/// Your answers (`answers`, by question) to the questions `asked` asks (a call's, or a bot's ask), those first in its order,
+/// then any it doesn't ask (QuestionList.tsx `answeredOf`); an answer with nothing in it is left out.
+pub(crate) fn answer_lines(asked: &[api::Question], answers: &std::collections::BTreeMap<String, Vec<String>>) -> Vec<AnswerLine> {
+    let given = |q: &str| answers.get(q).filter(|a| !a.is_empty()).map(|a| a.join(", "));
+    let listed = asked.iter().filter_map(|q| {
+        given(&q.question).map(|answer| AnswerLine { question: q.question.clone(), header: q.header.clone().filter(|h| !h.trim().is_empty()), answer })
+    });
+    let rest = answers
+        .iter()
+        .filter(|(q, a)| !a.is_empty() && !asked.iter().any(|k| &k.question == *q))
+        .map(|(q, a)| AnswerLine { question: q.clone(), header: None, answer: a.join(", ") });
+    listed.chain(rest).collect()
+}
+
 /// A question as the session asks it, with what was answered (`answers`, from the call's result)
 /// sorted into the choices picked and your own words, as the Mac's QuestionList.tsx `picksOf`
 /// does. Claude Code records several picks as a list, or, in older versions, as one string joined
@@ -4343,6 +4371,7 @@ impl Thread {
                     result_at: result.map_or(0, |r| r.at),
                     withdrawn: i.withdrawn,
                     questions: i.questions.iter().map(|q| question_of(q, answers)).collect(),
+                    answers: answers.filter(|_| kind == ItemKind::Tool).map(|a| answer_lines(&i.questions, a)).unwrap_or_default(),
                     link: i.link.as_ref().or(result.and_then(|r| r.link.as_ref())).map(|l| WebLink { url: l.url.clone(), title: l.title.clone(), note: l.note.clone() }),
                     files: SentFile::of_call(i),
                     caption: i.sent.as_ref().and_then(|s| s.caption.clone()),
@@ -4512,6 +4541,7 @@ fn prompt_in(page: &api::Page, opens: bool) -> Option<Item> {
         result_at: 0,
         withdrawn: i.withdrawn,
         questions: Vec::new(),
+        answers: Vec::new(),
         link: None,
         files: Vec::new(),
         caption: None,
@@ -4588,6 +4618,7 @@ fn fold_quiet_runs(items: Vec<Item>, from_start: bool) -> Vec<Item> {
                     result_at: 0,
                     withdrawn: false,
                     questions: Vec::new(),
+                    answers: Vec::new(),
                     link: None,
                     files: Vec::new(),
                     caption: None,
@@ -5956,6 +5987,9 @@ mod tests {
         let asked = &shown[0].questions[0];
         assert_eq!((asked.answered, asked.picked.clone(), asked.own.clone()), (true, vec!["Red".to_string(), "Blue".into()], vec!["green-ish".to_string()]));
         assert_eq!(shown[0].link.as_ref().map(|l| l.title.as_str()), Some("Dashboard"));
+        // What you answered, as you said it, for your answers' row: by the question's header,
+        // the answer as recorded.
+        assert_eq!(shown[0].answers, [AnswerLine { question: "Which?".into(), header: Some("Pick".into()), answer: "Red, Blue, green-ish".into() }]);
         // Still waiting, nothing is answered.
         assert!(!question_of(&q, None).answered);
 
@@ -6292,7 +6326,7 @@ mod tests {
 
     #[test]
     fn an_orchestrators_runs_that_found_nothing_fold_into_a_line() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
         let first = "Look over the sessions.\n\nThis comes from the schedule \u{201c}Orchestrator\u{201d}: its 8:00 run.";
         let items = vec![
             // The run that started it, from the start of the conversation: nothing found.
@@ -6377,7 +6411,7 @@ mod tests {
 
     #[test]
     fn a_message_sent_shows_once_the_record_has_a_prompt_after_it() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
         let items = vec![said(ItemKind::You, 1_000, "old"), said(ItemKind::Agent, 9_000, "reply"), said(ItemKind::You, 10_000, "first"), said(ItemKind::Note, 12_000, "From another session: second")];
         // A message from Codealong comes as another session's: whole from Macs since 2026-10-14,
         // as a note of its first line from those before.
@@ -6401,7 +6435,7 @@ mod tests {
     /// `inRecord`). Which it is goes by the text as its Mac's build records it, however it went.
     #[test]
     fn codealongs_own_message_sent_now_is_found_as_codealongs() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
         let news = "On your PR #7: ken approved it.";
         let ours = |id: &str, at: i64, first: &str| SentAt { id: id.into(), at, text: format!("{first}\n{news}") };
         let items = vec![said(ItemKind::Agent, 5_000, "reply"), said(ItemKind::Codealong, 10_500, news)];

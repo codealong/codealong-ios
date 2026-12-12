@@ -12,7 +12,7 @@ use codealong_peer::api::{self, params, BotAsk, BotCard, BotConversation, BotEnd
 use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
-use crate::{md, older_mac, Core, CoreError, Emblem, Feeds, Question, SessionRow, Status};
+use crate::{answer_lines, md, older_mac, AnswerLine, Core, CoreError, Emblem, Feeds, Question, SessionRow, Status};
 
 /// A bot on one of your Macs, as the list's faces and its page show it.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -524,30 +524,6 @@ pub enum BotLineKind {
     Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String> },
     /// Another of its sessions took over.
     TookOver { text: String, at: i64 },
-}
-
-/// What you answered one question of an ask, as your answer's bubble has it (QuestionList.tsx
-/// `answeredOf`): its header where it has one (the whole question for VoiceOver), else its words,
-/// then what you picked or wrote, joined.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
-pub struct AnswerLine {
-    pub question: String,
-    pub header: Option<String>,
-    pub answer: String,
-}
-
-/// Your answers (`answers`, by question) to the questions `asked` asks, those first in its order,
-/// then any it doesn't ask (QuestionList.tsx `answeredOf`); an answer with nothing in it is left out.
-fn answer_lines(asked: &[api::Question], answers: &std::collections::BTreeMap<String, Vec<String>>) -> Vec<AnswerLine> {
-    let given = |q: &str| answers.get(q).filter(|a| !a.is_empty()).map(|a| a.join(", "));
-    let listed = asked.iter().filter_map(|q| {
-        given(&q.question).map(|answer| AnswerLine { question: q.question.clone(), header: q.header.clone().filter(|h| !h.trim().is_empty()), answer })
-    });
-    let rest = answers
-        .iter()
-        .filter(|(q, a)| !a.is_empty() && !asked.iter().any(|k| &k.question == *q))
-        .map(|(q, a)| AnswerLine { question: q.clone(), header: None, answer: a.join(", ") });
-    listed.chain(rest).collect()
 }
 
 /// Where an ask in the conversation stands.
