@@ -233,7 +233,10 @@ struct QuickView: View {
             // A bot's is `bot:` and its key, opened from its face; it isn't among what waits.
             BotView(key: String(key.dropFirst(BotView.prefix.count)), follow: { path.append($0) }).id(key)
         } else {
-            SessionView(key: key, opening: store.slidIn.flatMap { $0.key == key ? $0.opening : nil }, go: { next in path = [next] }, follow: { path.append($0) }).id(key)
+            // Swapped for another in its own place, the pages under it stay (a move's copy).
+            SessionView(key: key, opening: store.slidIn.flatMap { $0.key == key ? $0.opening : nil }, go: { next in path = [next] }, follow: { path.append($0) }, swap: { next in
+                if let at = path.lastIndex(of: key) { path[at] = next } else { path = [next] }
+            }).id(key)
         }
     }
 

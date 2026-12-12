@@ -3854,7 +3854,14 @@ fn pending_label(p: &api::Pending, named: Named) -> String {
 /// sorted into the choices picked and your own words, as the Mac's QuestionList.tsx `picksOf`
 /// does. Claude Code records several picks as a list, or, in older versions, as one string joined
 /// with commas.
-pub(crate) fn question_of(q: &api::Question, answers: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> Question {
+fn question_of(q: &api::Question, answers: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> Question {
+    question_with(q, answers, true)
+}
+
+/// `question_of`, with `joined` saying whether an answer may be several picks joined with commas,
+/// as older Claude Code records them: a bot's answers come a pick or your words to a string, so
+/// words of yours with a comma in them stay whole (bots.rs).
+pub(crate) fn question_with(q: &api::Question, answers: Option<&std::collections::BTreeMap<String, Vec<String>>>, joined: bool) -> Question {
     let labels: std::collections::HashSet<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
     let given = answers.and_then(|a| a.get(&q.question));
     let (mut picked, mut own) = (Vec::<String>::new(), Vec::<String>::new());
@@ -3863,7 +3870,7 @@ pub(crate) fn question_of(q: &api::Question, answers: Option<&std::collections::
             picked.push(a.clone());
             continue;
         }
-        let parts: Vec<&str> = if q.multi_select { a.split(", ").collect() } else { Vec::new() };
+        let parts: Vec<&str> = if q.multi_select && joined { a.split(", ").collect() } else { Vec::new() };
         let known: Vec<&str> = parts.iter().copied().filter(|p| labels.contains(p)).collect();
         if known.is_empty() {
             own.push(a.clone());

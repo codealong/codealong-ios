@@ -52,6 +52,9 @@ struct SessionView: View {
     var go: (String) -> Void = { _ in }
     /// Opens another session over this one, to come back from: one a link in it names.
     var follow: (String) -> Void = { _ in }
+    /// Shows another session in this one's own place, the pages it was opened over kept: the copy
+    /// a move allowed here made.
+    var swap: (String) -> Void = { _ in }
     @Environment(Store.self) private var store
     /// The inbox's project: what's next stays in it.
     @AppStorage("project") private var project = ""
@@ -209,10 +212,11 @@ struct SessionView: View {
     private let nearTop: CGFloat = 900
 
     /// Opened by a swipe, it starts as the swipe drew it.
-    init(key: String, opening: Opening? = nil, go: @escaping (String) -> Void = { _ in }, follow: @escaping (String) -> Void = { _ in }) {
+    init(key: String, opening: Opening? = nil, go: @escaping (String) -> Void = { _ in }, follow: @escaping (String) -> Void = { _ in }, swap: @escaping (String) -> Void = { _ in }) {
         self.key = key
         self.go = go
         self.follow = follow
+        self.swap = swap
         if let opening {
             _items = State(initialValue: opening.kept.items)
             _hasOlder = State(initialValue: opening.kept.hasOlder)
@@ -435,6 +439,7 @@ struct SessionView: View {
         }
         .onDisappear {
             here = false
+            moveFollow = nil
             if store.showing == key { store.showing = nil }
             let gone = lease
             lease = UInt64.random(in: 1...UInt64.max)
@@ -1945,17 +1950,21 @@ struct SessionView: View {
     }
 
     /// Goes on as the copy a move allowed here made, once the row names it (the core's `moved_to`,
-    /// a copy on its Mac's board): in this page's place, as the Mac's window does. Given up a minute
-    /// on, as the Mac's is (`MOVE_FOLLOW_WAIT_MS`), and for a copy it named before the move.
+    /// a copy on its Mac's board): in this page's own place, as the Mac's window does, with what's
+    /// written in the box (where the copy's is empty, as Open it does) and how the move went said
+    /// there. Only while this page shows, as the Mac's wait ends when its window shows another;
+    /// given up a minute on (`MOVE_FOLLOW_WAIT_MS`); never for a copy it named before the move.
     private func followMove() {
         guard let wait = moveFollow else { return }
-        guard Date.now.timeIntervalSince(wait.at) < 60 else {
+        guard Date.now.timeIntervalSince(wait.at) < 60, store.showing == key else {
             moveFollow = nil
             return
         }
         guard let to = row?.movedTo?.key, to != wait.before, to != key else { return }
         moveFollow = nil
-        go(to)
+        store.carryDraft(from: key, to: to)
+        store.outcome = saidOn
+        swap(to)
     }
 
     /// What Codealong holds for it that its card shows: what its Mac lists, less what was

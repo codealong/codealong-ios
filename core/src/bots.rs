@@ -653,7 +653,7 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32,
                 let ask = BotAsk::from_entry(e).unwrap_or_default();
                 let (state, by, dismissed) = ask_state(e, &entries[i + 1..]);
                 let picked = by.map(|b| &b.answers).filter(|a| !a.is_empty());
-                let asked = if state == BotAskState::Open { Vec::new() } else { ask.questions.iter().map(|q| crate::question_of(q, picked)).collect() };
+                let asked = if state == BotAskState::Open { Vec::new() } else { ask.questions.iter().map(|q| crate::question_with(q, picked, false)).collect() };
                 asks.insert(ask.target_key(), ask.questions.clone());
                 BotLineKind::Ask { ask: ask_view(&ask), state, asked, dismissed }
             }
@@ -1225,6 +1225,13 @@ mod tests {
         let lines = answer_lines(&asked, &answers);
         let said: Vec<(Option<&str>, &str, &str)> = lines.iter().map(|l| (l.header.as_deref(), l.question.as_str(), l.answer.as_str())).collect();
         assert_eq!(said, [(Some("Regions"), "Which regions?", "eu, us"), (None, "When?", "Today"), (None, "Elsewhere?", "No")]);
+        // Words of yours with a comma in them are yours whole, though a choice is among them.
+        let days = api::Question { question: "Which days?".into(), header: None, options: vec![api::Choice { label: "Mon".into(), description: None, recommended: false }], multi_select: true, form: None };
+        let ask = BotEntry { kind: BotEntryKind::Ask, at: 1, id: "ask-d".into(), questions: vec![days], ..BotEntry::default() };
+        let picks: std::collections::BTreeMap<String, Vec<String>> = [("Which days?".to_string(), vec!["before lunch, Mon".to_string()])].into_iter().collect();
+        let answered = BotEntry { kind: BotEntryKind::You, at: 2, reply_to: Some("ask-d".into()), answers: picks, ..BotEntry::default() };
+        let BotLineKind::Ask { asked, .. } = &bot_lines(&[ask, answered], "m1", None)[0].kind else { panic!() };
+        assert_eq!((asked[0].picked.clone(), asked[0].own.clone()), (Vec::<String>::new(), vec!["before lunch, Mon".to_string()]));
         let further = BotEntry { kind: BotEntryKind::You, at: 5, text: "- When?: Today".into(), reply_to: Some("ask-gone".into()), answers: [("When?".to_string(), vec!["Today".to_string()])].into_iter().collect(), ..BotEntry::default() };
         assert_eq!(yours(&bot_lines(&[further], "m1", None)), ["When?: Today"]);
     }
