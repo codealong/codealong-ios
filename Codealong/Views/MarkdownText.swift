@@ -13,11 +13,14 @@ struct MarkdownText: View {
     /// were drawn as Markdown, and it's only as wide as it needs to be, in its bubble. Code and
     /// tables stand on the page's color there, the bubble's tint being theirs elsewhere.
     var written = false
+    /// Local files linked in this message (`Item.files`), so matching file links become clickable
+    /// `codealong://sent/…` links the phone can download and open in Quick Look.
+    var files: [SentFile] = []
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 20
 
     var body: some View {
         VStack(alignment: .leading, spacing: written ? lineHeight : 8) {
-            ForEach(Array(MarkdownCache.parts(text, written: written).enumerated()), id: \.offset) { _, part in
+            ForEach(Array(MarkdownCache.parts(text, written: written, files: files).enumerated()), id: \.offset) { _, part in
                 block(part.block, depth: Int(part.depth))
                     .padding(.leading, CGFloat(part.depth) * 18)
             }
@@ -60,7 +63,7 @@ struct MarkdownText: View {
         case .rule:
             Divider().padding(.vertical, 4)
         case .carousel(let slides):
-            CarouselView(slides: slides, written: written)
+            CarouselView(slides: slides, written: written, files: files)
         }
     }
 
@@ -77,6 +80,7 @@ private struct CarouselView: View {
     let slides: [String]
     /// In a prompt of yours, each slide is drawn as your prompt is (`MarkdownText.written`).
     var written = false
+    var files: [SentFile] = []
     @State private var at = 0
 
     var body: some View {
@@ -98,7 +102,7 @@ private struct CarouselView: View {
                 .buttonStyle(.borderless)
             }
             if slides.indices.contains(index) {
-                MarkdownText(text: slides[index], written: written)
+                MarkdownText(text: slides[index], written: written, files: files)
             }
         }
         .padding(10)
@@ -112,18 +116,29 @@ private struct CarouselView: View {
 @MainActor
 private enum MarkdownCache {
     private static var read: [String: [MdPart]] = [:]
+    private static var withFiles: [String: [MdPart]] = [:]
     private static var prompts: [String: [MdPart]] = [:]
 
-    static func parts(_ text: String, written: Bool) -> [MdPart] {
-        if let parts = written ? prompts[text] : read[text] { return parts }
-        let parts = written ? promptMarkdown(text: text) : markdown(text: text)
+    static func parts(_ text: String, written: Bool, files: [SentFile] = []) -> [MdPart] {
         if written {
+            if let parts = prompts[text] { return parts }
+            let parts = promptMarkdown(text: text)
             if prompts.count > 400 { prompts.removeAll() }
             prompts[text] = parts
-        } else {
-            if read.count > 400 { read.removeAll() }
-            read[text] = parts
+            return parts
         }
+        if !files.isEmpty {
+            let key = "\(files.map { "\($0.cursor):\($0.n):\($0.index):\($0.path)" }.joined(separator: "\n"))\0\(text)"
+            if let parts = withFiles[key] { return parts }
+            let parts = markdownWithFiles(text: text, files: files)
+            if withFiles.count > 400 { withFiles.removeAll() }
+            withFiles[key] = parts
+            return parts
+        }
+        if let parts = read[text] { return parts }
+        let parts = markdown(text: text)
+        if read.count > 400 { read.removeAll() }
+        read[text] = parts
         return parts
     }
 }

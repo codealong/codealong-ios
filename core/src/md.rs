@@ -57,19 +57,27 @@ pub struct MdPart {
 /// Markdown's blocks, each one's text as inline Markdown with its links settled (`inline`).
 #[uniffi::export]
 pub fn markdown(text: String) -> Vec<MdPart> {
+    markdown_with_files(text, Vec::new())
+}
+
+/// Markdown's blocks, settling local file links that match one of `files` (from an agent reply's
+/// `Item::sent`) into `codealong://sent/<cursor>/<n>/<index>` links the phone can download and
+/// open in Quick Look (`sent_link`).
+#[uniffi::export]
+pub fn markdown_with_files(text: String, files: Vec<crate::SentFile>) -> Vec<MdPart> {
     parts(&text)
         .into_iter()
-        .map(|(depth, b)| MdPart { depth, block: settled(b) })
+        .map(|(depth, b)| MdPart { depth, block: settled(b, &files) })
         .collect()
 }
 
-fn settled(b: MdBlock) -> MdBlock {
+fn settled(b: MdBlock, files: &[crate::SentFile]) -> MdBlock {
     match b {
-        MdBlock::Heading { level, text } => MdBlock::Heading { level, text: inline(&text) },
-        MdBlock::Paragraph { text } => MdBlock::Paragraph { text: inline(&text) },
-        MdBlock::List { ordered, start, items } => MdBlock::List { ordered, start, items: items.iter().map(|i| inline(i)).collect() },
-        MdBlock::Quote { text } => MdBlock::Quote { text: inline(&text) },
-        MdBlock::Table { align, head, rows } => MdBlock::Table { align, head: head.iter().map(|c| inline(c)).collect(), rows: rows.iter().map(|r| r.iter().map(|c| inline(c)).collect()).collect() },
+        MdBlock::Heading { level, text } => MdBlock::Heading { level, text: inline_with(&text, files) },
+        MdBlock::Paragraph { text } => MdBlock::Paragraph { text: inline_with(&text, files) },
+        MdBlock::List { ordered, start, items } => MdBlock::List { ordered, start, items: items.iter().map(|i| inline_with(i, files)).collect() },
+        MdBlock::Quote { text } => MdBlock::Quote { text: inline_with(&text, files) },
+        MdBlock::Table { align, head, rows } => MdBlock::Table { align, head: head.iter().map(|c| inline_with(c, files)).collect(), rows: rows.iter().map(|r| r.iter().map(|c| inline_with(c, files)).collect()).collect() },
         other => other,
     }
 }
@@ -82,7 +90,7 @@ fn settled(b: MdBlock) -> MdBlock {
 pub fn prompt_markdown(text: String) -> Vec<MdPart> {
     parts_as(&prompt_words(&text), true)
         .into_iter()
-        .map(|(depth, b)| MdPart { depth, block: settled(b) })
+        .map(|(depth, b)| MdPart { depth, block: settled(b, &[]) })
         .collect()
 }
 
@@ -762,6 +770,30 @@ pub struct SideLink {
     pub at: i64,
 }
 
+/// How a link to a file an agent linked in its reply starts: the phone's own, for
+/// `markdown_with_files`, which opens the file from its Mac via `session-sent-file` in Quick Look.
+const SENT_LINK: &str = "codealong://sent/";
+
+/// Which file in the shown conversation a `codealong://sent/<cursor>/<n>/<index>` link names.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct SentLink {
+    pub cursor: u64,
+    pub n: u32,
+    pub index: u32,
+}
+
+/// What a `codealong://sent/…` link names; None for any other link.
+#[uniffi::export]
+pub fn sent_link(url: String) -> Option<SentLink> {
+    let url = url.trim();
+    let head = url.get(..SENT_LINK.len()).filter(|h| h.eq_ignore_ascii_case(SENT_LINK))?;
+    let mut parts = url[head.len()..].trim_end_matches('/').split('/');
+    let cursor = parts.next()?.parse::<u64>().ok()?;
+    let n = parts.next()?.parse::<u32>().ok()?;
+    let index = parts.next()?.parse::<u32>().ok()?;
+    parts.next().is_none().then_some(SentLink { cursor, n, index })
+}
+
 /// What a link to a side conversation names; None for any other link.
 #[uniffi::export]
 pub fn side_link(url: String) -> Option<SideLink> {
@@ -852,8 +884,9 @@ fn bare_link(url: &str) -> String {
     format!("[{}]({url})", escaped(&pr_label(url).unwrap_or_else(|| url.to_string())))
 }
 
-/// `[words](target …)` at the start of `s`: the words, the target and how long it all is. A link
-/// in what an agent wrote has words; an image Codealong kept may not (`empty`).
+/// `[words](target …)` or `[words](<target> …)` at the start of `s`: the words, the target and
+/// how long it all is. A link in what an agent wrote has words; an image Codealong kept may not
+/// (`empty`).
 fn link_at(s: &str, empty: bool) -> Option<(&str, &str, usize)> {
     if !s.starts_with('[') {
         return None;
@@ -864,9 +897,144 @@ fn link_at(s: &str, empty: bool) -> Option<(&str, &str, usize)> {
         return None;
     }
     let rest = s[close + 1..].strip_prefix('(')?;
-    let end = rest.find(')')?;
-    let target = rest[..end].split_whitespace().next()?;
+    let (target, end) = if let Some(inner) = rest.strip_prefix('<') {
+        let gt = inner.find('>')?;
+        let close_paren = inner[gt + 1..].find(')')?;
+        (&inner[..gt], 1 + gt + 1 + close_paren)
+    } else {
+        let end = closing_paren(rest)?;
+        let target = rest[..end].split_whitespace().next()?;
+        (target, end)
+    };
     Some((words, target, close + 2 + end + 1))
+}
+
+/// Finds the matching `)` for an already-opened `(`, allowing balanced `(...)` inside a bare
+/// link destination (e.g. `brief%20(final).pdf` or Wikipedia URLs).
+fn closing_paren(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' if depth == 0 => return Some(i),
+            b')' => depth -= 1,
+            b'\n' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            if i + 2 >= b.len() {
+                return None;
+            }
+            let hi = (b[i + 1] as char).to_digit(16)?;
+            let lo = (b[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn is_line_anchor(frag: &str) -> bool {
+    let s = frag.strip_prefix('L').or_else(|| frag.strip_prefix('l')).unwrap_or(frag);
+    match s.split_once('-') {
+        Some((a, b)) => {
+            let b = b.strip_prefix('L').or_else(|| b.strip_prefix('l')).unwrap_or(b);
+            !a.is_empty() && !b.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit())
+        }
+        None => !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()),
+    }
+}
+
+fn strip_line_suffix(path: &str, win: bool) -> &str {
+    let min_prefix = if win { 3 } else { 1 };
+    let Some((head, tail)) = path.rsplit_once(':') else { return path };
+    if head.len() < min_prefix || tail.is_empty() || !tail.bytes().all(|c| c.is_ascii_digit()) {
+        return path;
+    }
+    if let Some((head2, line)) = head.rsplit_once(':') {
+        if head2.len() >= min_prefix && !line.is_empty() && line.bytes().all(|c| c.is_ascii_digit()) {
+            return head2;
+        }
+    }
+    head
+}
+
+fn is_windows_abs(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
+}
+
+/// Normalizes a local file link target so it can be matched against `SentFile::path` from the Mac.
+fn normalize_local_target(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() || t.len() > 2048 || t.contains('\n') {
+        return None;
+    }
+    if t.len() >= 7 && t[..7].eq_ignore_ascii_case("file://") {
+        let mut rest = &t[7..];
+        if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
+            rest = &rest[9..];
+        }
+        if !rest.starts_with('/') {
+            return None;
+        }
+        if let Some((head, _)) = rest.split_once('#') {
+            rest = head;
+        }
+        if let Some((head, _)) = rest.split_once('?') {
+            rest = head;
+        }
+        let decoded = percent_decode(rest)?;
+        let mut path = decoded.as_str();
+        if path.starts_with('/') && is_windows_abs(&path[1..]) {
+            path = &path[1..];
+        }
+        let path = strip_line_suffix(path, is_windows_abs(path));
+        return (!path.is_empty() && path != "/").then(|| path.to_string());
+    }
+    let mut rest = t;
+    if let Some((head, frag)) = rest.split_once('#') {
+        if is_line_anchor(frag) {
+            rest = head;
+        }
+    }
+    let win = is_windows_abs(rest);
+    if !win && rest.contains("//") {
+        return None;
+    }
+    let path = strip_line_suffix(rest, win);
+    if win || path.starts_with("~/") || path.starts_with('/') {
+        return Some(path.to_string());
+    }
+    None
+}
+
+/// Whether `tilde` (`~/rest`) refers to the same file as an expanded Mac/Linux home path
+/// (`/Users/<user>/rest` or `/home/<user>/rest`).
+fn tilde_matches(full: &str, tilde: &str) -> bool {
+    let Some(rest) = tilde.strip_prefix("~/") else { return false };
+    let mut parts = full.splitn(4, '/');
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()), (Some(""), Some("Users" | "home"), Some(u), Some(tail)) if !u.is_empty() && tail == rest)
+}
+
+fn match_sent_file<'a>(target: &str, files: &'a [crate::SentFile]) -> Option<&'a crate::SentFile> {
+    if files.is_empty() {
+        return None;
+    }
+    let norm = normalize_local_target(target)?;
+    files.iter().find(|f| f.path == norm || tilde_matches(&f.path, &norm))
 }
 
 /// A word's character, as JavaScript's `\w` has it, which the Mac's patterns go by.
@@ -1060,12 +1228,16 @@ pub(crate) fn keeps_entity(line: &str) -> bool {
 /// isn't sent, reads as its words in italics. Bold and italics are kept where the Mac draws them
 /// (`emphasis_at`), and any other `*` or `_` is escaped, so Swift's reading draws it as written.
 pub(crate) fn inline(text: &str) -> String {
-    inline_as(text, true)
+    inline_as(text, true, &[])
+}
+
+fn inline_with(text: &str, files: &[crate::SentFile]) -> String {
+    inline_as(text, true, files)
 }
 
 /// `inline`, with `links` false for a link's own words, where nothing more is a link: Markdown
 /// draws a link inside another as written.
-fn inline_as(text: &str, links: bool) -> String {
+fn inline_as(text: &str, links: bool, files: &[crate::SentFile]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     let b = text.as_bytes();
@@ -1111,9 +1283,11 @@ fn inline_as(text: &str, links: bool) -> String {
                 } else if links && own_link(target) {
                     // A session or bot an agent names, as the codealong skill has it written:
                     // `[its title](codealong://session/<key>)`, `[its name](codealong://bot/<slug>)`.
-                    out.push_str(&format!("[{}]({target})", inline_as(words, false)));
+                    out.push_str(&format!("[{}]({target})", inline_as(words, false, files)));
+                } else if let Some(f) = links.then(|| match_sent_file(target, files)).flatten() {
+                    out.push_str(&format!("[{}]({SENT_LINK}{}/{}/{})", inline_as(words, false, files), f.cursor, f.n, f.index));
                 } else {
-                    out.push_str(&inline_as(words, links));
+                    out.push_str(&inline_as(words, links, files));
                 }
                 i += len;
                 continue;
@@ -1141,7 +1315,7 @@ fn inline_as(text: &str, links: bool) -> String {
         } else if c == '*' || c == '_' {
             if let Some((mark, inner, len)) = emphasis_at(rest, text[..i].chars().next_back()) {
                 out.push_str(mark);
-                out.push_str(&inline_as(inner, links));
+                out.push_str(&inline_as(inner, links, files));
                 out.push_str(mark);
                 i += len;
                 continue;
@@ -1350,6 +1524,41 @@ mod tests {
         assert_eq!(side_link("codealong://side/".into()), Some(SideLink { id: None, at: 0 }));
         assert_eq!(side_link(side_link_to("a/b?c")), Some(SideLink { id: Some("abc".into()), at: 0 }));
         assert_eq!(side_link("codealong://session/claude:work:k".into()), None);
+    }
+
+    #[test]
+    fn local_file_links_resolve_against_sent_files_and_stay_plain_without_them() {
+        let brief = "/Users/me/Library/Application Support/Codealong/files/northwind/brief (final).pdf";
+        let zip = "/Users/me/Library/Application Support/Codealong/files/northwind/datasets.zip";
+        let guide = "/Users/me/guides/setup.md";
+        let files = vec![
+            crate::SentFile { path: brief.into(), name: "brief (final).pdf".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 0 },
+            crate::SentFile { path: zip.into(), name: "datasets.zip".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 1 },
+            crate::SentFile { path: guide.into(), name: "setup.md".into(), folder: "~/guides".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 2 },
+        ];
+        let src = format!(
+            "**[View comparison](<{brief}>)**\n[Download](<{zip}> \"ZIP\")\n[Notes](file:///Users/me/Library/Application%20Support/Codealong/files/northwind/brief%20(final).pdf#L1)\n[Guide](~/guides/setup.md)\n[Other](/Users/me/not-sent.pdf)"
+        );
+        // With `files`, matching local links rewrite to `codealong://sent/<cursor>/<n>/<index>`.
+        let parts = markdown_with_files(src.clone(), files);
+        assert_eq!(
+            parts,
+            vec![MdPart {
+                depth: 0,
+                block: MdBlock::Paragraph {
+                    text: "**[View comparison](codealong://sent/500/0/0)** [Download](codealong://sent/500/0/1) [Notes](codealong://sent/500/0/0) [Guide](codealong://sent/500/0/2) Other".into(),
+                },
+            }]
+        );
+        // Without `files` (e.g. an older Mac), local file links stay plain text.
+        assert_eq!(
+            markdown(src),
+            vec![MdPart { depth: 0, block: MdBlock::Paragraph { text: "**View comparison** Download Notes Guide Other".into() } }]
+        );
+        // `sent_link` parses `codealong://sent/<cursor>/<n>/<index>` and rejects everything else.
+        assert_eq!(sent_link("codealong://sent/500/0/1".into()), Some(SentLink { cursor: 500, n: 0, index: 1 }));
+        assert_eq!(sent_link("codealong://sent/500/0".into()), None);
+        assert_eq!(sent_link("codealong://session/claude:work:k".into()), None);
     }
 
     /// A bot an agent names, as the codealong skill has it written since 2026-12-06: a link to it,

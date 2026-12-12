@@ -3566,11 +3566,13 @@ pub struct QuestionAnswer {
 /// by its name and the folder it's in. `Conversation::sent_file` reads it from there.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct SentFile {
+    /// Its full path on its session's Mac, as the session's record gave it.
+    pub path: String,
     pub name: String,
     /// Its folder on its Mac, `~` for the home folder there.
     pub folder: String,
     pub kind: FileKind,
-    /// The call that handed it over, by its place in the conversation, and which of the call's
+    /// The item that handed it over, by its place in the conversation, and which of the item's
     /// files it is: how its Mac is asked for it (`api::params::SentFile`).
     pub cursor: u64,
     pub n: u32,
@@ -3627,7 +3629,7 @@ impl SentFile {
             (Some(""), Some("Users"), Some(_), rest) => format!("~{}", rest.map(|r| format!("/{r}")).unwrap_or_default()),
             _ => folder.to_string(),
         };
-        SentFile { name: name.to_string(), folder, kind: FileKind::of(name), cursor: 0, n: 0, index: 0 }
+        SentFile { path: path.to_string(), name: name.to_string(), folder, kind: FileKind::of(name), cursor: 0, n: 0, index: 0 }
     }
 }
 

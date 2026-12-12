@@ -1,4 +1,5 @@
 import PhotosUI
+import QuickLook
 import SwiftUI
 
 /// One session: its conversation, what it waits on you to allow, and a box to reply. It follows the
@@ -205,6 +206,10 @@ struct SessionView: View {
     @State private var picked: [PhotosPickerItem] = []
     /// Photos picked or pasted and still being read: the reply waits for them.
     @State private var loadingPhotos = 0
+    /// A linked local file currently being fetched from its Mac, its task, and the URL open in Quick Look.
+    @State private var openingFile: SentFile?
+    @State private var openingFileTask: Task<Void, Never>?
+    @State private var openedFile: URL?
     /// The send button's size, which a line of the reply box matches; it grows with the text size.
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
     /// Reads the page before once you're this close to the top, so it's usually in before you
@@ -260,6 +265,11 @@ struct SessionView: View {
             aside = side.id.map { SideAsk(reading: $0) } ?? SideAsk(sentAt: side.at)
             return .handled
         }
+        if let linked = sentLink(url: url.absoluteString) {
+            if fromSide { aside = nil }
+            openLinkedFile(linked)
+            return .handled
+        }
         if let pr = prKeyOf(url: url.absoluteString).flatMap({ store.pr($0) }), !pr.slug.isEmpty, URL(string: pr.url)?.host()?.lowercased() == url.host()?.lowercased() {
             if fromSide { aside = nil }
             openPr(pr)
@@ -308,6 +318,30 @@ struct SessionView: View {
         followNamed(asked.url, fromSide: asked.fromSide)
     }
 
+    /// Downloads a file an agent linked in its reply (`codealong://sent/…`) from its Mac and opens
+    /// it in Quick Look, showing live progress while it transfers.
+    private func openLinkedFile(_ ref: SentLink) {
+        guard let file = items.lazy.flatMap(\.files).first(where: { $0.cursor == ref.cursor && $0.n == ref.n && $0.index == ref.index }) else {
+            store.notice = "That file is no longer in the conversation."
+            return
+        }
+        openingFileTask?.cancel()
+        openingFile = file
+        openingFileTask = Task {
+            defer {
+                if openingFile == file { openingFile = nil }
+            }
+            do {
+                let url = try await store.sentFile(key, file, on: row?.device, asked: true)
+                guard !Task.isCancelled else { return }
+                openedFile = url
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { store.notice = words(error) }
+            }
+        }
+    }
+
     var body: some View {
         // The screen follows a swipe, and what it goes to comes in beside it.
         Paged(swipe: swipe, key: key, next: onward, back: before, leaves: [.done, .archive].contains(going(doing ?? swipeDoes)), ready: opened) {
@@ -315,6 +349,9 @@ struct SessionView: View {
                 .environment(\.conversationKey, key)
                 .environment(\.pressedOutput, pressedOutput)
                 .environment(\.openURL, OpenURLAction { openLink($0) })
+                .quickLookPreview($openedFile)
+                .onChange(of: openedFile) { store.sentFiles.open = openedFile }
+                .onDisappear { openingFileTask?.cancel() }
         }
         // What's next is in the menu and a swipe away; on a keyboard, ⌘] as on the Mac.
         .background {
@@ -611,8 +648,21 @@ struct SessionView: View {
                         .padding(.top, 4)
                         .transition(.move(edge: .top).combined(with: .opacity))
                     }
+                    if let file = openingFile {
+                        FileDownloadPill(
+                            name: file.name,
+                            progress: store.sentFiles.come[SentFiles.place(file, of: key)],
+                        ) {
+                            openingFileTask?.cancel()
+                            openingFile = nil
+                        }
+                        .padding(.horizontal)
+                        .padding(.top, 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                 }
                 .animation(.snappy, value: pinned)
+                .animation(.snappy, value: openingFile?.index)
             }
             // Over the foot of the conversation, above the box, while you read back up it.
             .overlay(alignment: .bottom) {
@@ -3710,6 +3760,39 @@ private struct ToNewest: View {
 
 /// Your prompt behind what's in view, two lines of it over the top of the conversation; a tap
 /// brings the whole of it up.
+/// Shown while a linked file is being read from its Mac to open in Quick Look, with live progress
+/// and a button to cancel.
+private struct FileDownloadPill: View {
+    let name: String
+    let progress: Double?
+    let cancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.mini)
+            Text(name)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if let progress {
+                Text(progress, format: .percent.precision(.fractionLength(0)))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button(action: cancel) {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel download")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+}
+
 private struct PinnedPrompt: View {
     let text: String
     let action: () -> Void
@@ -3937,7 +4020,7 @@ private struct ItemView: View {
                 }
             }
         case .agent:
-            MarkdownText(text: item.text)
+            MarkdownText(text: item.text, files: item.files)
         case .answers:
             AnswersBubble(answers: item.answers)
         case .tool:
