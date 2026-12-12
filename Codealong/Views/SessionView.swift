@@ -340,8 +340,8 @@ struct SessionView: View {
             do {
                 let url = try await store.sentFile(key, file, on: row?.device, asked: true)
                 guard !Task.isCancelled, openingFile?.id == attempt else { return }
-                // Not over another preview already open.
-                if openedFile == nil { openedFile = url }
+                // Not over another preview already open (here or in SentFilesView).
+                if openedFile == nil && store.sentFiles.open == nil { openedFile = url }
             } catch is CancellationError {
             } catch {
                 if !Task.isCancelled && openingFile?.id == attempt { store.notice = words(error) }
@@ -358,7 +358,10 @@ struct SessionView: View {
                 .environment(\.openURL, OpenURLAction { openLink($0) })
                 .quickLookPreview($openedFile)
                 .onChange(of: openedFile) { store.sentFiles.open = openedFile }
-                .onDisappear { openingFileTask?.cancel() }
+                .onDisappear {
+                    openingFileTask?.cancel()
+                    openingFile = nil
+                }
         }
         // What's next is in the menu and a swipe away; on a keyboard, ⌘] as on the Mac.
         .background {

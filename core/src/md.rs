@@ -908,33 +908,47 @@ fn link_at(s: &str, empty: bool) -> Option<(&str, &str, usize)> {
     Some((words, target, close + 2 + end + 1))
 }
 
-/// Finds the `)` closing a link after an optional quoted title (`"..."` or `'...'`), so a `)`
-/// inside a title like `"Data (v2)"` does not prematurely end the link.
+/// Matches optional whitespace, an optional quoted title (`"..."` or `'...'`), optional
+/// whitespace, and the closing `)` at the start of `s`, returning the byte offset of `)`.
+/// Rejects arbitrary unquoted words after whitespace so `[a](docs/My File's notes.md) is done.
+/// It's here (see the list) ok` does not drop reply text.
 fn close_after_title(s: &str) -> Option<usize> {
     let b = s.as_bytes();
     let mut i = 0;
-    let mut quote: Option<u8> = None;
-    while i < b.len() {
-        match b[i] {
-            b'\\' if quote.is_some() && i + 1 < b.len() => i += 2,
-            c if quote == Some(c) => {
-                quote = None;
-                i += 1;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+        let quote = b[i];
+        i += 1;
+        let mut closed = false;
+        while i < b.len() {
+            if b[i] == b'\\' && i + 1 < b.len() {
+                i += 1 + s[i + 1..].chars().next().map_or(0, char::len_utf8);
+                continue;
             }
-            c @ (b'"' | b'\'') if quote.is_none() => {
-                quote = Some(c);
+            if b[i] == quote {
                 i += 1;
+                closed = true;
+                break;
             }
-            b')' if quote.is_none() => return Some(i),
-            b'\n' => return None,
-            _ => i += 1,
+            if b[i] == b'\n' {
+                return None;
+            }
+            i += 1;
+        }
+        if !closed {
+            return None;
+        }
+        while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+            i += 1;
         }
     }
-    None
+    (i < b.len() && b[i] == b')').then_some(i)
 }
 
-/// Parses a bare link destination (before optional whitespace + title) up to its closing `)`,
-/// allowing balanced `(...)` in the destination and falling back to the first `)` if unbalanced.
+/// Parses a bare link destination (allowing balanced `(...)` in the destination) followed by
+/// optional whitespace + quoted title + `)`. Rejects unquoted spaces and unbalanced `(`.
 fn parse_bare_dest(s: &str) -> Option<(&str, usize)> {
     let b = s.as_bytes();
     let mut depth = 0usize;
@@ -945,22 +959,18 @@ fn parse_bare_dest(s: &str) -> Option<(&str, usize)> {
             b')' if depth == 0 => return (!s[..i].is_empty()).then_some((&s[..i], i)),
             b')' => depth -= 1,
             b' ' | b'\t' => {
-                let target = &s[..i];
-                if target.is_empty() {
+                if depth > 0 || i == 0 {
                     return None;
                 }
                 let close = close_after_title(&s[i..])?;
-                return Some((target, i + close));
+                return Some((&s[..i], i + close));
             }
             b'\n' => return None,
             _ => {}
         }
         i += 1;
     }
-    // Unbalanced `(` in destination: fall back to the first `)`.
-    let end = s.find(')')?;
-    let target = s[..end].split_whitespace().next()?;
-    Some((target, end))
+    None
 }
 
 /// Percent-decodes `%XX` escapes like the Mac's `urlencoding::decode`, leaving stray `%` literal.
@@ -1057,10 +1067,17 @@ fn normalize_local_target(raw: &str) -> Option<String> {
     None
 }
 
-/// Whether `tilde` (`~/rest`) refers to the same file as an expanded home path on the Mac or
-/// Linux machine (such as `/Users/<user>/rest`, `/home/<user>/rest`, or `/root/rest`).
-fn tilde_matches(full: &str, tilde: &str) -> bool {
-    let Some(rest) = tilde.strip_prefix("~/") else { return false };
+/// Whether `tilde` (`~/rest`) matches a standard home path (`/Users/<user>/rest`,
+/// `/home/<user>/rest`, or `/root/rest`).
+fn standard_home_matches(full: &str, rest: &str) -> bool {
+    if full.strip_prefix("/root/") == Some(rest) {
+        return true;
+    }
+    let mut parts = full.splitn(4, '/');
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()), (Some(""), Some("Users" | "home"), Some(u), Some(tail)) if !u.is_empty() && tail == rest)
+}
+
+fn suffix_matches(full: &str, rest: &str) -> bool {
     full.starts_with('/') && full.len() > rest.len() + 1 && full.ends_with(rest) && full.as_bytes()[full.len() - rest.len() - 1] == b'/'
 }
 
@@ -1069,7 +1086,17 @@ fn match_sent_file<'a>(target: &str, files: &'a [crate::SentFile]) -> Option<&'a
         return None;
     }
     let norm = normalize_local_target(target)?;
-    files.iter().find(|f| f.path == norm || tilde_matches(&f.path, &norm))
+    if let Some(exact) = files.iter().find(|f| f.path == norm) {
+        return Some(exact);
+    }
+    let rest = norm.strip_prefix("~/")?;
+    if let Some(home) = files.iter().find(|f| standard_home_matches(&f.path, rest)) {
+        return Some(home);
+    }
+    // Non-standard home directory: fall back to suffix matching only when it identifies a single file.
+    let mut matches = files.iter().filter(|f| suffix_matches(&f.path, rest));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 /// A word's character, as JavaScript's `\w` has it, which the Mac's patterns go by.
@@ -1640,7 +1667,7 @@ mod tests {
                             "[JP](codealong://sent/10/0/0) and Rel".into(),
                             "[Accented](codealong://sent/10/0/1)".into(),
                             "[Pct](codealong://sent/10/0/2)".into(),
-                            "[Web](https://example.com \"a (b\") and Unbal".into(),
+                            "[Web](https://example.com \"a (b\") and [Unbal](/tmp/a(1.pdf)".into(),
                         ],
                     },
                 },
@@ -1653,6 +1680,30 @@ mod tests {
                     },
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn malformed_links_preserve_reply_text_and_tilde_prefers_home_directory() {
+        // Unquoted spaces and unbalanced `(` must not swallow subsequent reply text.
+        assert_eq!(
+            inline("[a](docs/My File's notes.md) is done. It's here (see the list) ok"),
+            "[a](docs/My File's notes.md) is done. It's here (see the list) ok"
+        );
+        assert_eq!(
+            inline("[a](/tmp/a(1.pdf) and the rest (see below) ok"),
+            "[a](/tmp/a(1.pdf) and the rest (see below) ok"
+        );
+        // `~/README.md` must match `/Users/me/README.md`, not `/Users/me/projects/app/README.md`.
+        let app_readme = "/Users/me/projects/app/README.md";
+        let home_readme = "/Users/me/README.md";
+        let files = vec![
+            crate::SentFile { path: app_readme.into(), name: "README.md".into(), folder: "~/projects/app".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 0 },
+            crate::SentFile { path: home_readme.into(), name: "README.md".into(), folder: "~".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 1 },
+        ];
+        assert_eq!(
+            inline_with("[App](/Users/me/projects/app/README.md) and [Home](~/README.md)", &files),
+            "[App](codealong://sent/20/0/0) and [Home](codealong://sent/20/0/1)"
         );
     }
 
