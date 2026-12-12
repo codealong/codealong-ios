@@ -1802,7 +1802,7 @@ impl Core {
     /// one that's no session's: those of its conversation, as far as it's been read, and of the
     /// Macs' boards. It goes through all of them, so not while a key waits on it.
     pub fn vocabulary(&self, key: Option<String>) -> Arc<vocab::Vocabulary> {
-        let names = self.client.with_feeds(|feeds| vocab::names(feeds));
+        let names = self.client.with_feeds(vocab::names);
         let conv = key.and_then(|k| self.conversation(k).ok());
         let commands = conv.as_ref().and_then(|c| run::known(&self.commands, &c.device)).map(|(names, _)| names);
         let yours = self.yours.lock().unwrap_or_else(|e| e.into_inner()).words().to_vec();
@@ -4342,7 +4342,7 @@ impl Thread {
                     editable,
                     card: Card::of(i, last_at, named),
                     ran_note: result.filter(|_| kind == ItemKind::You && i.input.is_some()).map(|r| r.text.trim()).filter(|t| !t.is_empty()).map(String::from),
-                    clipped: (printed.output.is_some() && printed.output_clipped).then(|| Clipped { cursor: printed.cursor, n: printed.n, record: None }),
+                    clipped: (printed.output.is_some() && printed.output_clipped).then_some(Clipped { cursor: printed.cursor, n: printed.n, record: None }),
                 })
             })
             .collect()
@@ -5043,7 +5043,7 @@ impl Conversation {
     pub fn unqueue_side(&self, id: String) -> Result<String, CoreError> {
         let params = serde_json::to_value(params::SideTurnAct { key: self.key.clone(), id }).map_err(|e| CoreError::Failed(e.to_string()))?;
         let said = self.client.ask(&self.device, api::SIDE_UNQUEUE, params, ACT_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "take a question out of a side conversation's queue from here"))?;
-        Ok(serde_json::from_value(said).map_err(|e| CoreError::Failed(e.to_string()))?)
+        serde_json::from_value(said).map_err(|e| CoreError::Failed(e.to_string()))
     }
 
     /// Sends a queued question (`id`) into the turn its side conversation's copy is on, rather than
