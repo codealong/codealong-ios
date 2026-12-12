@@ -887,7 +887,7 @@ fn bare_link(url: &str) -> String {
 
 /// `[words](target …)` or `[words](<target> …)` at the start of `s`: the words, the target and
 /// how long it all is. A link in what an agent wrote has words; an image Codealong kept may not
-/// (`empty`).
+/// (`empty`, which also allows unquoted spaces in the path like `![shot](/Users/me/My Docs/a.png)`).
 fn link_at(s: &str, empty: bool) -> Option<(&str, &str, usize)> {
     if !s.starts_with('[') {
         return None;
@@ -902,6 +902,10 @@ fn link_at(s: &str, empty: bool) -> Option<(&str, &str, usize)> {
         let gt = inner.find('>')?;
         let close_paren = close_after_title(&inner[gt + 1..])?;
         (&inner[..gt], 1 + gt + 1 + close_paren)
+    } else if empty {
+        let end = rest.find(')')?;
+        let target = rest[..end].split_whitespace().next()?;
+        (target, end)
     } else {
         parse_bare_dest(rest)?
     };
@@ -1332,12 +1336,14 @@ fn inline_as(text: &str, links: bool, files: &[crate::SentFile]) -> String {
                 continue;
             }
         } else if c == '!' && rest[1..].starts_with('[') {
-            if let Some((words, _, len)) = link_at(&rest[1..], false) {
-                out.push('*');
-                out.push_str(&escaped(words));
-                out.push('*');
-                i += 1 + len;
-                continue;
+            if let Some((words, _, len)) = link_at(&rest[1..], true) {
+                if !words.is_empty() {
+                    out.push('*');
+                    out.push_str(&escaped(words));
+                    out.push('*');
+                    i += 1 + len;
+                    continue;
+                }
             }
         } else if c == '[' {
             if let Some((words, target, len)) = link_at(rest, false) {
@@ -1694,6 +1700,8 @@ mod tests {
             inline("[a](/tmp/a(1.pdf) and the rest (see below) ok"),
             "[a](/tmp/a(1.pdf) and the rest (see below) ok"
         );
+        // An image whose path contains spaces still renders its alt text in italics.
+        assert_eq!(inline("![shot](/Users/me/My Docs/shot.png) ok"), "*shot* ok");
         // `~/README.md` must match `/Users/me/README.md`, not `/Users/me/projects/app/README.md`.
         let app_readme = "/Users/me/projects/app/README.md";
         let home_readme = "/Users/me/README.md";
