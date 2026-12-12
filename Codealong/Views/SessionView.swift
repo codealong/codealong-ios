@@ -1923,8 +1923,11 @@ struct SessionView: View {
         answering = choice
         defer { answering = nil }
         guard await discardsLanded(for: p) else { return }
-        // The copy the row named before this answer: one it names after is the move's.
+        // The copy the row named before this answer: one it names after is the move's. And the
+        // page's lease as it went: an answer that comes once the page has gone (and come back,
+        // perhaps) follows nothing.
         let movedBefore = row?.movedTo?.key
+        let asked = lease
         do {
             let result = try await Task.detached {
                 if let questions { return try conv.answerQuestions(id: p.id, answers: questions) }
@@ -1936,7 +1939,7 @@ struct SessionView: View {
             }
             let outcome = questions != nil ? "Answered “\(title)”." : choice == .deny ? "Denied “\(title)”." : "Allowed “\(title)” to go on."
             done(result, outcome: outcome)
-            if p.moveTo != nil && choice == .allow && questions == nil {
+            if p.moveTo != nil && choice == .allow && questions == nil && here && lease == asked {
                 moveFollow = MoveFollow(before: movedBefore, at: .now)
                 followMove()
             }
@@ -1952,11 +1955,12 @@ struct SessionView: View {
     /// Goes on as the copy a move allowed here made, once the row names it (the core's `moved_to`,
     /// a copy on its Mac's board): in this page's own place, as the Mac's window does, with what's
     /// written in the box (where the copy's is empty, as Open it does) and how the move went said
-    /// there. Only while this page shows, as the Mac's wait ends when its window shows another;
-    /// given up a minute on (`MOVE_FOLLOW_WAIT_MS`); never for a copy it named before the move.
+    /// there. Only while this page shows (`here`, its own: another window's page is another's),
+    /// as the Mac's wait ends when its window shows another; given up a minute on
+    /// (`MOVE_FOLLOW_WAIT_MS`); never for a copy it named before the move.
     private func followMove() {
         guard let wait = moveFollow else { return }
-        guard Date.now.timeIntervalSince(wait.at) < 60, store.showing == key else {
+        guard Date.now.timeIntervalSince(wait.at) < 60, here else {
             moveFollow = nil
             return
         }
