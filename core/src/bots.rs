@@ -12,7 +12,7 @@ use codealong_peer::api::{self, params, BotAsk, BotCard, BotConversation, BotEnd
 use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
-use crate::{md, older_mac, Core, CoreError, Emblem, Feeds, SessionRow, Status};
+use crate::{md, older_mac, Core, CoreError, Emblem, Feeds, Question, SessionRow, Status};
 
 /// A bot on one of your Macs, as the list's faces and its page show it.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -487,8 +487,9 @@ pub struct BotLine {
 
 #[derive(uniffi::Enum, Clone, Debug, PartialEq)]
 pub enum BotLineKind {
-    /// What you wrote to it.
-    You { text: String, at: i64 },
+    /// What you wrote to it. An answer to one of its asks says what you answered each question a
+    /// line at a time (`answers`), as the Mac's bubble of your answers does; else it's `text`.
+    You { text: String, at: i64, answers: Vec<AnswerLine> },
     /// A reply, a post, or a turn that failed: what it says to you.
     Said {
         /// Its words, in Markdown.
@@ -516,12 +517,37 @@ pub enum BotLineKind {
         at: i64,
         turns: Vec<QuietTurn>,
     },
-    /// An ask of its: open, answered (with what you answered), dismissed (by you, or withdrawn by
-    /// it, in a sentence), or, for one from before asks had ids, superseded by the next such ask
-    /// (botConversation.ts `askState`).
-    Ask { ask: BotAskView, state: BotAskState, answered: Option<String>, dismissed: Option<String> },
+    /// An ask of its: open, answered, dismissed (by you, or withdrawn by it, in a sentence), or,
+    /// for one from before asks had ids, superseded by the next such ask (botConversation.ts
+    /// `askState`). Once it's no longer open, `asked` is its questions with what you picked, for
+    /// the line it folds to (BotAsk.tsx `PastBotAsk`); what you wrote is a row of its own after it.
+    Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String> },
     /// Another of its sessions took over.
     TookOver { text: String, at: i64 },
+}
+
+/// What you answered one question of an ask, as your answer's bubble has it (QuestionList.tsx
+/// `answeredOf`): its header where it has one (the whole question for VoiceOver), else its words,
+/// then what you picked or wrote, joined.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct AnswerLine {
+    pub question: String,
+    pub header: Option<String>,
+    pub answer: String,
+}
+
+/// Your answers (`answers`, by question) to the questions `asked` asks, those first in its order,
+/// then any it doesn't ask (QuestionList.tsx `answeredOf`); an answer with nothing in it is left out.
+fn answer_lines(asked: &[api::Question], answers: &std::collections::BTreeMap<String, Vec<String>>) -> Vec<AnswerLine> {
+    let given = |q: &str| answers.get(q).filter(|a| !a.is_empty()).map(|a| a.join(", "));
+    let listed = asked.iter().filter_map(|q| {
+        given(&q.question).map(|answer| AnswerLine { question: q.question.clone(), header: q.header.clone().filter(|h| !h.trim().is_empty()), answer })
+    });
+    let rest = answers
+        .iter()
+        .filter(|(q, a)| !a.is_empty() && !asked.iter().any(|k| &k.question == *q))
+        .map(|(q, a)| AnswerLine { question: q.clone(), header: None, answer: a.join(", ") });
+    listed.chain(rest).collect()
 }
 
 /// Where an ask in the conversation stands.
@@ -535,12 +561,13 @@ pub enum BotAskState {
 
 /// Where the ask `e` stands by what came after it (botConversation.ts `askState`): answered or
 /// dismissed by an entry that replies to it; else open, but for one from before asks had ids,
-/// which the first you wrote after it answers, or the next such ask supersedes.
-fn ask_state(e: &BotEntry, after: &[BotEntry]) -> (BotAskState, Option<String>, Option<String>) {
+/// which the first you wrote after it answers, or the next such ask supersedes. With it, the
+/// entry that answered it, whose picks its questions show, and the sentence its dismissal is.
+fn ask_state<'a>(e: &BotEntry, after: &'a [BotEntry]) -> (BotAskState, Option<&'a BotEntry>, Option<String>) {
     let key = BotAsk::from_entry(e).map(|a| a.target_key()).unwrap_or_default();
     if let Some(t) = after.iter().find(|n| matches!(n.kind, BotEntryKind::You | BotEntryKind::Dismiss) && n.reply_to.as_deref() == Some(key.as_str())) {
         if t.kind == BotEntryKind::You {
-            return (BotAskState::Answered, Some(t.text.clone()), None);
+            return (BotAskState::Answered, Some(t), None);
         }
         let who = if t.session.is_empty() { "You dismissed it" } else { "It withdrew it" };
         let why = t.text.trim();
@@ -550,7 +577,7 @@ fn ask_state(e: &BotEntry, after: &[BotEntry]) -> (BotAskState, Option<String>, 
         return (BotAskState::Open, None, None);
     }
     match after.iter().find(|n| (n.kind == BotEntryKind::You && n.reply_to.is_none()) || (n.kind == BotEntryKind::Ask && n.id.is_empty())) {
-        Some(n) if n.kind == BotEntryKind::You => (BotAskState::Answered, Some(n.text.clone()), None),
+        Some(n) if n.kind == BotEntryKind::You => (BotAskState::Answered, Some(n), None),
         Some(_) => (BotAskState::Superseded, None, None),
         None => (BotAskState::Open, None, None),
     }
@@ -603,20 +630,16 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32,
         });
         quiet.clear();
     };
-    // The ask just shown (quiet turns between them aside): an answer to it right after shows on its
-    // card alone, not again as what you wrote (botConversation.ts `botRows`).
-    let mut adjacent: Option<String> = None;
+    // The questions of the asks read so far, by their keys: an answer to one, which stays in the
+    // conversation as yours, says what it answered by them (botConversation.ts `botRows`).
+    let mut asks: HashMap<String, Vec<api::Question>> = HashMap::new();
     for (i, e) in entries.iter().enumerate() {
-        // What closes an ask without a word of yours shows on the ask's card.
+        // What closes an ask without a word of yours shows on the ask's line.
         if e.kind == BotEntryKind::Dismiss {
             continue;
         }
         if e.kind != BotEntryKind::Ask && is_quiet(e) {
             quiet.push(e);
-            continue;
-        }
-        if e.kind == BotEntryKind::You && e.reply_to.is_some() && e.reply_to == adjacent {
-            adjacent = None;
             continue;
         }
         fold(&mut quiet, &mut out);
@@ -625,16 +648,20 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32,
             Some(a) => format!("ask:{}", a.target_key()),
             None => format!("{}{}{}", kind_word(e.kind), e.at, kind_word(e.kind)),
         };
-        adjacent = None;
         let kind = match e.kind {
             BotEntryKind::Ask => {
-                let asked = BotAsk::from_entry(e).unwrap_or_default();
-                let (state, answered, dismissed) = ask_state(e, &entries[i + 1..]);
-                adjacent = Some(asked.target_key());
-                BotLineKind::Ask { ask: ask_view(&asked), state, answered, dismissed }
+                let ask = BotAsk::from_entry(e).unwrap_or_default();
+                let (state, by, dismissed) = ask_state(e, &entries[i + 1..]);
+                let picked = by.map(|b| &b.answers).filter(|a| !a.is_empty());
+                let asked = if state == BotAskState::Open { Vec::new() } else { ask.questions.iter().map(|q| crate::question_of(q, picked)).collect() };
+                asks.insert(ask.target_key(), ask.questions.clone());
+                BotLineKind::Ask { ask: ask_view(&ask), state, asked, dismissed }
             }
             BotEntryKind::Dismiss => continue,
-            BotEntryKind::You => BotLineKind::You { text: e.text.clone(), at: e.at },
+            BotEntryKind::You => {
+                let asked = e.reply_to.as_ref().and_then(|k| asks.get(k)).map(Vec::as_slice).unwrap_or_default();
+                BotLineKind::You { text: e.text.clone(), at: e.at, answers: answer_lines(asked, &e.answers) }
+            }
             BotEntryKind::TookOver => BotLineKind::TookOver { text: if e.text.trim().is_empty() { format!("Session {} took over", e.n) } else { e.text.clone() }, at: e.at },
             BotEntryKind::Reply | BotEntryKind::Post | BotEntryKind::Turn => {
                 let post = e.kind == BotEntryKind::Post;
@@ -1091,11 +1118,28 @@ mod tests {
         assert_eq!((count.as_str(), what.as_str()), ("1 quiet turn", "Something else"));
     }
 
+    /// Each ask's state, what its questions show you picked (each question's picks and own words
+    /// joined, none where nothing was), and its dismissal's sentence.
     fn ask_states(lines: &[BotLine]) -> Vec<(BotAskState, Option<String>, Option<String>)> {
         lines
             .iter()
             .filter_map(|l| match &l.kind {
-                BotLineKind::Ask { state, answered, dismissed, .. } => Some((*state, answered.clone(), dismissed.clone())),
+                BotLineKind::Ask { state, asked, dismissed, .. } => {
+                    let picks: Vec<String> = asked.iter().filter(|q| q.answered).map(|q| [q.picked.clone(), q.own.clone()].concat().join(", ")).collect();
+                    Some((*state, (!picks.is_empty()).then(|| picks.join(" / ")), dismissed.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What each of your rows says: its answers a line each where it has them, else its words.
+    fn yours(lines: &[BotLine]) -> Vec<String> {
+        lines
+            .iter()
+            .filter_map(|l| match &l.kind {
+                BotLineKind::You { text, answers, .. } if answers.is_empty() => Some(text.clone()),
+                BotLineKind::You { answers, .. } => Some(answers.iter().map(|a| format!("{}: {}", a.header.as_deref().unwrap_or(&a.question), a.answer)).collect::<Vec<_>>().join(" | ")),
                 _ => None,
             })
             .collect()
@@ -1109,7 +1153,15 @@ mod tests {
         let entries = vec![ask(1, "Rotate the key?"), ask(2, "Rotate it today?"), BotEntry { kind: BotEntryKind::Turn, at: 3, ..BotEntry::default() }, entry(BotEntryKind::You, 4, "Now"), ask(5, "Merge it?")];
         let lines = bot_lines(&entries, "m1", None);
         assert_eq!(kinds(&lines), ["ask", "ask", "quiet", "you", "ask"]);
-        assert_eq!(ask_states(&lines), [(BotAskState::Superseded, None, None), (BotAskState::Answered, Some("Now".into()), None), (BotAskState::Open, None, None)]);
+        // Answered in words alone, it picked nothing: what you wrote is its own row.
+        assert_eq!(ask_states(&lines), [(BotAskState::Superseded, None, None), (BotAskState::Answered, None, None), (BotAskState::Open, None, None)]);
+        assert_eq!(yours(&lines), ["Now"]);
+        // Its questions go with a closed one, for its folded line; none with an open one.
+        let asked = |l: &BotLine| match &l.kind {
+            BotLineKind::Ask { asked, .. } => asked.len(),
+            _ => panic!(),
+        };
+        assert_eq!((asked(&lines[0]), asked(&lines[1]), asked(&lines[4])), (1, 1, 0));
         let BotLineKind::Ask { ask, .. } = &lines[0].kind else { panic!() };
         assert_eq!((ask.key.as_str(), ask.headline.as_str()), ("at:1", "Rotate the key?"));
         assert_eq!(ask.questions.len(), 1);
@@ -1117,20 +1169,21 @@ mod tests {
     }
 
     /// Asks with ids stay open together until what replies to each answers or dismisses it, as
-    /// the Mac's `askState` has it: what you wrote otherwise answers none, an answer right after
-    /// its ask shows on the ask's card alone, and what closes one without a word of yours shows
-    /// there too, never as a row.
+    /// the Mac's `askState` has it: what you wrote otherwise answers none, an answer stays in the
+    /// conversation as yours, right after its ask or not (ab497393), and what closes one without a
+    /// word of yours shows on its line, never as a row.
     #[test]
     fn asks_with_ids_close_only_by_what_replies_to_them() {
         let q = |text: &str, labels: &[&str]| api::Question { question: text.into(), header: None, options: labels.iter().map(|l| api::Choice { label: l.to_string(), description: None, recommended: *l == "Yes" }).collect(), multi_select: false, form: None };
         let ask = |at: i64, id: &str, title: &str, qs: Vec<api::Question>| BotEntry { kind: BotEntryKind::Ask, at, id: id.into(), title: title.into(), questions: qs, ..BotEntry::default() };
         let you = |at: i64, text: &str, to: Option<&str>| BotEntry { kind: BotEntryKind::You, at, text: text.into(), reply_to: to.map(String::from), ..BotEntry::default() };
+        let answering = |e: BotEntry, picks: &[(&str, &[&str])]| BotEntry { answers: picks.iter().map(|(q, a)| (q.to_string(), a.iter().map(|p| p.to_string()).collect())).collect(), ..e };
         let dismiss = |at: i64, to: &str, why: &str, session: &str| BotEntry { kind: BotEntryKind::Dismiss, at, text: why.into(), reply_to: Some(to.into()), session: session.into(), ..BotEntry::default() };
         let entries = vec![
             ask(1, "ask-a", "Release", vec![q("Ship today?", &["Yes", "No"]), q("Which channel?", &["Beta", "Stable"])]),
             ask(2, "ask-b", "", vec![q("Rotate the key?", &["Yes", "Later"])]),
             you(3, "Not now, still looking", None),
-            you(4, "- Ship today?: Yes\n- Which channel?: Beta", Some("ask-a")),
+            answering(you(4, "- Ship today?: Yes\n- Which channel?: Beta", Some("ask-a")), &[("Ship today?", &["Yes"]), ("Which channel?", &["Beta", "Friday"])]),
             dismiss(5, "ask-b", "not needed", ""),
             ask(6, "ask-c", "", vec![q("Merge it?", &["Yes", "No"])]),
             you(7, "Yes", Some("ask-c")),
@@ -1139,18 +1192,19 @@ mod tests {
             ask(10, "ask-e", "", vec![q("Deploy?", &["Yes"])]),
         ];
         let lines = bot_lines(&entries, "m1", None);
-        // Ask c's answer comes right after it: on its card alone. Ask a's doesn't: shown as yours too.
-        assert_eq!(kinds(&lines), ["ask", "ask", "you", "you", "ask", "ask", "ask"]);
+        assert_eq!(kinds(&lines), ["ask", "ask", "you", "you", "ask", "you", "ask", "ask"]);
         assert_eq!(
             ask_states(&lines),
             [
-                (BotAskState::Answered, Some("- Ship today?: Yes\n- Which channel?: Beta".into()), None),
+                (BotAskState::Answered, Some("Yes / Beta, Friday".into()), None),
                 (BotAskState::Dismissed, None, Some("You dismissed it: not needed".into())),
-                (BotAskState::Answered, Some("Yes".into()), None),
+                (BotAskState::Answered, None, None),
                 (BotAskState::Dismissed, None, Some("It withdrew it.".into())),
                 (BotAskState::Open, None, None),
             ]
         );
+        // Picks it answers with go a question to a line; words alone, as they are.
+        assert_eq!(yours(&lines), ["Not now, still looking", "Ship today?: Yes | Which channel?: Beta, Friday", "Yes"]);
         let BotLineKind::Ask { ask: first, .. } = &lines[0].kind else { panic!() };
         assert_eq!((first.key.as_str(), first.title.as_deref(), first.headline.as_str(), first.questions.len()), ("ask-a", Some("Release"), "Release", 2));
         // Two asks in one millisecond are two rows.
@@ -1158,6 +1212,21 @@ mod tests {
         assert_eq!(twins.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["ask:ask-x", "ask:ask-y", "ask:at:1"]);
         assert!(first.questions[0].options[0].recommended);
         assert!(!first.questions[0].options[1].recommended);
+    }
+
+    /// Your answer's lines go by the questions its ask asks, in their order and by their headers,
+    /// then any it doesn't ask; an answer to an ask further back than what's read names each by
+    /// its words (QuestionList.tsx `answeredOf`).
+    #[test]
+    fn an_answer_says_each_question_by_its_header() {
+        let q = |text: &str, header: Option<&str>| api::Question { question: text.into(), header: header.map(String::from), options: vec![], multi_select: true, form: None };
+        let asked = [q("Which regions?", Some("Regions")), q("Notes?", Some(" ")), q("When?", None)];
+        let answers: std::collections::BTreeMap<String, Vec<String>> = [("When?", vec!["Today"]), ("Which regions?", vec!["eu", "us"]), ("Notes?", vec![]), ("Elsewhere?", vec!["No"])].into_iter().map(|(k, v)| (k.to_string(), v.into_iter().map(String::from).collect())).collect();
+        let lines = answer_lines(&asked, &answers);
+        let said: Vec<(Option<&str>, &str, &str)> = lines.iter().map(|l| (l.header.as_deref(), l.question.as_str(), l.answer.as_str())).collect();
+        assert_eq!(said, [(Some("Regions"), "Which regions?", "eu, us"), (None, "When?", "Today"), (None, "Elsewhere?", "No")]);
+        let further = BotEntry { kind: BotEntryKind::You, at: 5, text: "- When?: Today".into(), reply_to: Some("ask-gone".into()), answers: [("When?".to_string(), vec!["Today".to_string()])].into_iter().collect(), ..BotEntry::default() };
+        assert_eq!(yours(&bot_lines(&[further], "m1", None)), ["When?: Today"]);
     }
 
     #[test]

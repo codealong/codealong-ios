@@ -70,8 +70,10 @@ else woke it for folded into a line you can open, where another of its sessions 
 asks to you (several can be open at once, each with one question or more: its choices as
 buttons, the one it recommends marked, and a box for an answer of your own, one tap answering a
 single question, several answered together, or *Dismiss*, which closes it and tells the bot quietly
-to drop it, as the Mac's does), each saying once it's answered, dismissed or withdrawn, and a box at
-the foot that writes to it, as yours (remote control on there, as for a reply). Its session is in
+to drop it, as the Mac's does). One that's answered, dismissed or withdrawn folds to a line (*Asked
+you* or *Dismissed*, and what it asked) that opens to its questions with what you picked, and what
+you answered stays in the conversation as yours, a question's header beside each answer. A box at
+the foot writes to it, as yours (remote control on there, as for a reply). Its session is in
 the ⋯ menu and a tap away from each of its turns, and a link to a bot opens its page. The ⋯ menu
 also starts it afresh (a new session takes over from its notes; *Wake now* with none), pauses its
 schedules or resumes them, and lists its earlier sessions to open. Its oldest open ask shows over the

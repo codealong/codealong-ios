@@ -37,6 +37,8 @@ struct BotView: View {
     @State private var atBottom = true
     /// It has opened at the end of what was read.
     @State private var landed = false
+    /// A test asked for its closed asks' lines open (`PRESS=bot:past`).
+    @State private var pastOpen = false
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
 
     private var page: String { Self.prefix + key }
@@ -121,7 +123,8 @@ struct BotView: View {
     /// scripts/run.sh`, with `OPEN=bot:<slug>`): acts split by `;`, `send:<words>` writes those to
     /// it as the box does, `answer:<words>` answers its open question with them as a choice's
     /// button does, `dismiss` dismisses it as its Dismiss does, `earlier` reads the page before,
-    /// `fresh`, `pause` and `resume` do what its menu does, and `wait:<seconds>` waits.
+    /// `fresh`, `pause` and `resume` do what its menu does, `past` opens its closed asks' lines,
+    /// and `wait:<seconds>` waits.
     private func pressForTest() async {
         guard lines?.loaded == true, let press = store.pressWhenOpen, press.hasPrefix(Self.prefix) else { return }
         store.pressWhenOpen = nil
@@ -146,6 +149,8 @@ struct BotView: View {
                 }
             } else if act == "earlier" {
                 await readEarlier()
+            } else if act == "past" {
+                pastOpen = true
             } else if act == "fresh", bot?.fresh != nil {
                 await self.act { try $0.fresh() }
             } else if act == "pause" || act == "resume" {
@@ -175,7 +180,7 @@ struct BotView: View {
             }
             let name = bot?.name ?? "It"
             ForEach(lines.lines, id: \.id) { line in
-                BotLineView(line: line, bot: key, name: name, whyNot: whyNot, answer: answer, dismiss: dismiss, show: follow)
+                BotLineView(line: line, bot: key, name: name, whyNot: whyNot, pastOpen: pastOpen, answer: answer, dismiss: dismiss, show: follow)
             }
             // Its open asks further back than what's read, each its own, so a newer one starts afresh.
             ForEach(lines.asks, id: \.key) { ask in
@@ -553,16 +558,24 @@ private struct BotLineView: View {
     let name: String
     /// Why it can't be answered from here now, if it can't.
     let whyNot: String?
+    /// Its closed asks' lines open, for a test (`PRESS=bot:past`).
+    var pastOpen = false
     let answer: (BotAskView, [BotPick]) async throws -> String
     let dismiss: (BotAskView) async throws -> Void
     let show: (String) -> Void
 
     var body: some View {
         switch line.kind {
-        case .you(let text, _):
+        case .you(let text, _, let answers):
             HStack {
                 Spacer(minLength: 40)
-                PromptText(text: text)
+                Group {
+                    if answers.isEmpty {
+                        PromptText(text: text)
+                    } else {
+                        YourAnswers(answers: answers)
+                    }
+                }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 16))
@@ -591,8 +604,14 @@ private struct BotLineView: View {
             }
         case .quiet(let count, let what, let at, let turns):
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
-        case .ask(let ask, let state, let answered, let dismissed):
-            AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, state: state, answered: answered, dismissed: dismissed, whyNot: whyNot, inConversation: true, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
+        case .ask(let ask, let state, let asked, let dismissed):
+            // Open, it's answered here; closed, it folds to a line, what you wrote after it a row
+            // of its own, as the Mac's conversation has it since ab497393.
+            if state == .open {
+                AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, whyNot: whyNot, inConversation: true, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
+            } else {
+                PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, pressed: pastOpen)
+            }
         case .tookOver(let text, let at):
             HStack(spacing: 8) {
                 VStack { Divider() }
@@ -612,6 +631,91 @@ private struct Ago: View {
         TimelineView(.everyMinute) { context in
             let ago = Clock.ago(at, now: context.date)
             Text(ago == "now" ? "just now" : "\(ago) ago")
+        }
+    }
+}
+
+/// Your answers to a bot's ask, a question to a line: its header, else its words, then what you
+/// picked or wrote, as the Mac's bubble of your answers lays them out (ThreadRows.tsx
+/// `YourAnswers`). As written: an answer of `---` is that, not a rule.
+private struct YourAnswers: View {
+    let answers: [AnswerLine]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(answers.enumerated()), id: \.offset) { _, line in
+                if let header = line.header {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: header)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.08), in: .capsule)
+                            .accessibilityLabel(line.question)
+                        Text(verbatim: line.answer).font(.body)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: line.question).font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: line.answer).font(.body)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// An ask that's closed, as one quiet line (BotAsk.tsx `PastBotAsk`): that it asked you, or that
+/// it was dismissed, and what, with Superseded where a newer one took its place; it opens to its
+/// words, what it's about, its questions with what you picked, and why it was dismissed.
+private struct PastAskLine: View {
+    let ask: BotAskView
+    let state: BotAskState
+    let asked: [Question]
+    let dismissed: String?
+    /// A test asked for it open (`PRESS=bot:past`).
+    var pressed = false
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.snappy) { open.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right").imageScale(.small)
+                    Text(verbatim: (state == .dismissed ? "Dismissed · " : "Asked you · ") + ask.headline).lineLimit(1)
+                    if state == .superseded {
+                        Text("Superseded").fontWeight(.semibold).fixedSize()
+                    }
+                    Spacer(minLength: 0)
+                    Ago(at: ask.at).fixedSize()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "Open" : "Folded")
+            if open {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !ask.text.isEmpty { MarkdownText(text: ask.text).font(.subheadline) }
+                    if !ask.about.isEmpty { MarkdownText(text: ask.about).font(.subheadline) }
+                    AskedList(questions: asked)
+                    if let dismissed {
+                        Text(dismissed).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if state == .superseded {
+                        Text("It asked again since: the newer question takes your answer.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.leading, 18)
+            }
+        }
+        .onChange(of: pressed, initial: true) {
+            if pressed { open = true }
         }
     }
 }
@@ -680,10 +784,10 @@ private struct QuietLine: View {
 /// each question with the choices it offers as buttons (the one it recommends marked) and a box for
 /// words of your own, and what it's about. One question with plain choices is answered with a tap
 /// on one; several, or one that takes more than one pick, are picked and then answered together,
-/// every question needing a pick or words. It goes to the bot as yours. Once answered it says what
-/// you answered; dismissed or withdrawn, that it was; from before asks had ids and asked again
-/// before you answered, that the newer one takes your answer. On its page, and over the box of the
-/// session it keeps going (`BotAskOver`).
+/// every question needing a pick or words. It goes to the bot as yours. Answered here over a box,
+/// it says what you answered until the feed lets it go. On its page while it's open, where it folds
+/// to a line once it's closed (`PastAskLine`), and over the box of the session it keeps going
+/// (`BotAskOver`).
 /// Your picks and words so far for one bot ask: each question's, by its words.
 struct AskDraft: Equatable {
     var picks: [String: [String]] = [:]
@@ -698,18 +802,13 @@ struct AskCard: View {
     /// Where its draft is kept (`Store.askDrafts`): its bot's key and its own.
     let draftKey: String
     let ask: BotAskView
-    var state: BotAskState = .open
-    /// What you answered, once you have.
-    var answered: String?
-    /// That it was dismissed, or withdrawn, in a sentence.
-    var dismissed: String?
     /// Why it can't be answered from here now, if it can't: said in place of the note, its buttons
     /// off.
     let whyNot: String?
     /// Over a box, out of the page's scroll: its questions scroll past a point, so a long ask
     /// leaves the page its room.
     var bounded = false
-    /// A row of its conversation, which says where it stands (`state`) and has what's done here
+    /// A row of its conversation, which folds to a line once it's closed and has what's done here
     /// at once: that alone says it. Elsewhere what's done here shows until the feed drops it.
     var inConversation = false
     /// Dismisses it, as Dismiss on it in its Mac's windows does; none where it's only shown.
@@ -725,7 +824,7 @@ struct AskCard: View {
     @State private var dismissing = false
     @State private var failed: String?
 
-    private var open: Bool { state == .open && (inConversation || (sent == nil && !dismissedHere)) }
+    private var open: Bool { inConversation || (sent == nil && !dismissedHere) }
     private var draft: AskDraft { store.askDrafts[draftKey] ?? AskDraft() }
     /// Its answer is on its way, from this card or another of the same ask.
     private var busy: Bool { store.askSending.contains(draftKey) }
@@ -746,20 +845,14 @@ struct AskCard: View {
             } else {
                 asked
             }
-            if let done = answered ?? (inConversation ? nil : sent) {
+            if let done = inConversation ? nil : sent {
                 // As written: an answer of `---` is that, not a rule.
                 VStack(alignment: .leading, spacing: 2) {
                     Text("You answered:").font(.subheadline).foregroundStyle(.secondary)
                     Text(verbatim: done).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-            } else if let dismissed, state == .dismissed {
-                Text(dismissed).font(.subheadline).foregroundStyle(.secondary)
             } else if dismissedHere && !inConversation {
                 Text("You dismissed it.").font(.subheadline).foregroundStyle(.secondary)
-            } else if state == .superseded {
-                Text("It asked again since: the newer question takes your answer.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
             } else {
                 if !quick || dismiss != nil {
                     HStack(spacing: 8) {

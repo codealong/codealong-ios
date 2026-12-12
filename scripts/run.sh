@@ -37,7 +37,7 @@
 # (written to it as its box does), answer:<words>|<words> (its oldest open ask answered, each
 # question with its words in turn, as its buttons do), dismiss (that ask dismissed, as its Dismiss does),
 # earlier (the page before read), fresh, pause or resume (as its menu's Start
-# afresh or Wake now, and Pause or Resume its schedules), or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
+# afresh or Wake now, and Pause or Resume its schedules), past (its closed asks' lines opened), or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
 # New worktree on, where the account and place picked (`start.account`, `start.place`) take one.
 set -euo pipefail
 cd "$(dirname "$0")/.."

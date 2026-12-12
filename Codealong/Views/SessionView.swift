@@ -4452,9 +4452,9 @@ private struct ToolLine: View {
     }
 }
 
-/// Questions a session asked, with each choice and, once answered, what you picked, as the Mac's
-/// QuestionList.tsx lays them out.
-private struct AskedList: View {
+/// Questions a session or a bot asked, with each choice and, once answered, what you picked, as
+/// the Mac's QuestionList.tsx lays them out.
+struct AskedList: View {
     let questions: [Question]
 
     var body: some View {

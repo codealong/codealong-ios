@@ -3854,7 +3854,7 @@ fn pending_label(p: &api::Pending, named: Named) -> String {
 /// sorted into the choices picked and your own words, as the Mac's QuestionList.tsx `picksOf`
 /// does. Claude Code records several picks as a list, or, in older versions, as one string joined
 /// with commas.
-fn question_of(q: &api::Question, answers: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> Question {
+pub(crate) fn question_of(q: &api::Question, answers: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> Question {
     let labels: std::collections::HashSet<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
     let given = answers.and_then(|a| a.get(&q.question));
     let (mut picked, mut own) = (Vec::<String>::new(), Vec::<String>::new());
