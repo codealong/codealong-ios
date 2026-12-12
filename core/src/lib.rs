@@ -4329,7 +4329,8 @@ impl Thread {
     }
 
     /// The items as the list shows them: each result folded into the call it answers, when that
-    /// call has been read; a result whose call is further back waits for it.
+    /// call has been read; a result whose call is further back waits for it. Your answers on a
+    /// result are an item of their own where it is, the call read or not (`Item::answers`).
     fn shown(&self, named: Named) -> Vec<Item> {
         let mut results: std::collections::HashMap<&str, &api::Item> = std::collections::HashMap::new();
         for i in self.items.iter().filter(|i| i.kind == "result") {
@@ -4423,8 +4424,6 @@ pub struct ModeSwitch {
     pub mode: String,
 }
 
-/// What a conversation's item of `kind` (`api::Item::kind`) shows as; none for a result, which
-/// shows with its call, and one whose call is further back waits for it.
 impl Item {
     /// Your answers (`lines`) on the call's result `r`, where it is: an `Answers` item, a message of
     /// yours that says them, as the Mac's answers row does, though the call is further back.
@@ -4455,6 +4454,9 @@ impl Item {
     }
 }
 
+/// What a conversation's item of `kind` (`api::Item::kind`) shows as; none for a result, which
+/// shows with its call, and one whose call is further back waits for it (your answers on one
+/// are an item of their own, `Item::answers`).
 fn item_kind(kind: &str) -> Option<ItemKind> {
     Some(match kind {
         "you" => ItemKind::You,
@@ -6081,7 +6083,7 @@ mod tests {
             call.questions = qs.to_vec();
             let mut t = Thread::default();
             t.take(api::Page { items: [Some(call), result].into_iter().flatten().collect(), before: None, after: 40 }, false);
-            t.shown(&|_| None).pop().unwrap()
+            t.shown(&|_| None).into_iter().find(|i| i.kind == ItemKind::Tool).unwrap()
         };
         let which = ask("Which color?", &["Red", "Blue"], Some("Color"), false);
         // The same questions and choices, though the call's id isn't the card's, and its record
@@ -6130,7 +6132,7 @@ mod tests {
             call.input = input.map(String::from);
             let mut t = Thread::default();
             t.take(api::Page { items: [Some(call), result].into_iter().flatten().collect(), before: None, after: 40 }, false);
-            t.shown(&|_| None).pop().unwrap()
+            t.shown(&|_| None).into_iter().find(|i| i.kind == ItemKind::Tool).unwrap()
         };
         // Its label and input alike, whatever spaces end them, though the ids differ.
         assert!(card_shows(line("Bash · `npm test`", Some("npm test"), None), card(" Bash · `npm test` ", Some("npm test\n"))));
