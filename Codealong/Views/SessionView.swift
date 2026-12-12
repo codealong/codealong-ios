@@ -100,6 +100,9 @@ struct SessionView: View {
     /// An answer on its way to the Mac: the card takes no other until it's there, so a second tap
     /// can't send another whose failure hides how the first went.
     @State private var answering: Choice?
+    /// You allowed its agent's move here: the page goes on as the copy once its Mac lists it, as
+    /// the Mac's window follows a move confirmed there (c6cd11d8, useMoveFollow.ts).
+    @State private var moveFollow: MoveFollow?
     /// The call last answered here (`asking`). The Mac can still say it waits on it for a moment
     /// after, and it isn't offered again.
     @State private var answered: String?
@@ -527,6 +530,8 @@ struct SessionView: View {
                         Text(problem).font(.footnote).foregroundStyle(.red)
                     }
                     Color.clear.frame(height: 1).id("end")
+                        // A move allowed here: on as the copy once the row names it.
+                        .onChange(of: row?.movedTo?.key) { _, _ in followMove() }
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 12)
@@ -1913,6 +1918,8 @@ struct SessionView: View {
         answering = choice
         defer { answering = nil }
         guard await discardsLanded(for: p) else { return }
+        // The copy the row named before this answer: one it names after is the move's.
+        let movedBefore = row?.movedTo?.key
         do {
             let result = try await Task.detached {
                 if let questions { return try conv.answerQuestions(id: p.id, answers: questions) }
@@ -1924,6 +1931,10 @@ struct SessionView: View {
             }
             let outcome = questions != nil ? "Answered “\(title)”." : choice == .deny ? "Denied “\(title)”." : "Allowed “\(title)” to go on."
             done(result, outcome: outcome)
+            if p.moveTo != nil && choice == .allow && questions == nil {
+                moveFollow = MoveFollow(before: movedBefore, at: .now)
+                followMove()
+            }
         } catch {
             said = words(error)
             // What it waits on may have changed under the card with nothing the row shows moving
@@ -1931,6 +1942,20 @@ struct SessionView: View {
             // old one's id: read it again, so a retry answers what's there now.
             await readPending()
         }
+    }
+
+    /// Goes on as the copy a move allowed here made, once the row names it (the core's `moved_to`,
+    /// a copy on its Mac's board): in this page's place, as the Mac's window does. Given up a minute
+    /// on, as the Mac's is (`MOVE_FOLLOW_WAIT_MS`), and for a copy it named before the move.
+    private func followMove() {
+        guard let wait = moveFollow else { return }
+        guard Date.now.timeIntervalSince(wait.at) < 60 else {
+            moveFollow = nil
+            return
+        }
+        guard let to = row?.movedTo?.key, to != wait.before, to != key else { return }
+        moveFollow = nil
+        go(to)
     }
 
     /// What Codealong holds for it that its card shows: what its Mac lists, less what was
@@ -3381,6 +3406,13 @@ private struct AccountLimitLine: View {
             }
         }
     }
+}
+
+/// A move allowed here that the page waits to follow: the copy the row named before it, if any,
+/// and when it was allowed.
+private struct MoveFollow: Equatable {
+    let before: String?
+    let at: Date
 }
 
 /// In place of the box of a session its Mac says moved to another account or harness and goes on

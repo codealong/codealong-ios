@@ -212,7 +212,8 @@ long.
   Codealong holds because the session isn't running (a Mac of 0.45 or later: it says where it
   resumes, and warns where the session skips the permission prompts its sender asks), *Move* a session whose own agent asks to go on under
   another account (a Mac of 0.38 or later: it says whether the conversation carries over or is
-  handed off, and warns where that account skips the permission prompts this one asks), and answer its
+  handed off, and warns where that account skips the permission prompts this one asks; once its
+  Mac lists the copy, the page goes on as it), and answer its
   questions (what its Mac can't answer for you says where to go: "Answer in Ghostty on MacBook
   Pro", and why), folded to a line over the box while you read and brought up from that line: the card
   over the box stands in for the call's line in the conversation until it's answered. Messages
