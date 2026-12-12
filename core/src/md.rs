@@ -2,7 +2,8 @@
 //! `src/ui/Markdown.tsx`): headings, lists, quotes, fenced code, tables and rules, with each
 //! block's text left as inline Markdown for Swift's `AttributedString` to draw (emphasis, code
 //! spans, links). Links are settled here, as the Mac settles them: a web link, written as a link or
-//! bare, opens; a bare link to a GitHub PR reads `name#123`, as GitHub shortens it; a link to
+//! bare, opens; a bare link to a GitHub PR reads `name#123`, as GitHub shortens it; a local file
+//! link matching one of the item's `SentFile`s becomes a `codealong://sent/…` link; a link to
 //! anything else shows as its text. Bold and italics open where the Mac's emphasis.ts has them
 //! open, so a glob or a path written without backticks (`apps/*, libs/*`, `*.ts`) reads as written
 //! (`emphasis_at`). Your prompts are read as Markdown too, kept as you typed them: their line breaks
@@ -899,49 +900,84 @@ fn link_at(s: &str, empty: bool) -> Option<(&str, &str, usize)> {
     let rest = s[close + 1..].strip_prefix('(')?;
     let (target, end) = if let Some(inner) = rest.strip_prefix('<') {
         let gt = inner.find('>')?;
-        let close_paren = inner[gt + 1..].find(')')?;
+        let close_paren = close_after_title(&inner[gt + 1..])?;
         (&inner[..gt], 1 + gt + 1 + close_paren)
     } else {
-        let end = closing_paren(rest)?;
-        let target = rest[..end].split_whitespace().next()?;
-        (target, end)
+        parse_bare_dest(rest)?
     };
     Some((words, target, close + 2 + end + 1))
 }
 
-/// Finds the matching `)` for an already-opened `(`, allowing balanced `(...)` inside a bare
-/// link destination (e.g. `brief%20(final).pdf` or Wikipedia URLs).
-fn closing_paren(s: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    for (i, b) in s.bytes().enumerate() {
-        match b {
-            b'(' => depth += 1,
-            b')' if depth == 0 => return Some(i),
-            b')' => depth -= 1,
+/// Finds the `)` closing a link after an optional quoted title (`"..."` or `'...'`), so a `)`
+/// inside a title like `"Data (v2)"` does not prematurely end the link.
+fn close_after_title(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < b.len() {
+        match b[i] {
+            b'\\' if quote.is_some() && i + 1 < b.len() => i += 2,
+            c if quote == Some(c) => {
+                quote = None;
+                i += 1;
+            }
+            c @ (b'"' | b'\'') if quote.is_none() => {
+                quote = Some(c);
+                i += 1;
+            }
+            b')' if quote.is_none() => return Some(i),
             b'\n' => return None,
-            _ => {}
+            _ => i += 1,
         }
     }
     None
 }
 
+/// Parses a bare link destination (before optional whitespace + title) up to its closing `)`,
+/// allowing balanced `(...)` in the destination and falling back to the first `)` if unbalanced.
+fn parse_bare_dest(s: &str) -> Option<(&str, usize)> {
+    let b = s.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' if depth == 0 => return (!s[..i].is_empty()).then_some((&s[..i], i)),
+            b')' => depth -= 1,
+            b' ' | b'\t' => {
+                let target = &s[..i];
+                if target.is_empty() {
+                    return None;
+                }
+                let close = close_after_title(&s[i..])?;
+                return Some((target, i + close));
+            }
+            b'\n' => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    // Unbalanced `(` in destination: fall back to the first `)`.
+    let end = s.find(')')?;
+    let target = s[..end].split_whitespace().next()?;
+    Some((target, end))
+}
+
+/// Percent-decodes `%XX` escapes like the Mac's `urlencoding::decode`, leaving stray `%` literal.
 fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' {
-            if i + 2 >= b.len() {
-                return None;
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(hi), Some(lo)) = ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16)) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
             }
-            let hi = (b[i + 1] as char).to_digit(16)?;
-            let lo = (b[i + 2] as char).to_digit(16)?;
-            out.push(((hi << 4) | lo) as u8);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
         }
+        out.push(b[i]);
+        i += 1;
     }
     String::from_utf8(out).ok()
 }
@@ -982,9 +1018,9 @@ fn normalize_local_target(raw: &str) -> Option<String> {
     if t.is_empty() || t.len() > 2048 || t.contains('\n') {
         return None;
     }
-    if t.len() >= 7 && t[..7].eq_ignore_ascii_case("file://") {
+    if t.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("file://")) {
         let mut rest = &t[7..];
-        if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
+        if rest.get(..10).is_some_and(|h| h.eq_ignore_ascii_case("localhost/")) {
             rest = &rest[9..];
         }
         if !rest.starts_with('/') {
@@ -1021,12 +1057,11 @@ fn normalize_local_target(raw: &str) -> Option<String> {
     None
 }
 
-/// Whether `tilde` (`~/rest`) refers to the same file as an expanded Mac/Linux home path
-/// (`/Users/<user>/rest` or `/home/<user>/rest`).
+/// Whether `tilde` (`~/rest`) refers to the same file as an expanded home path on the Mac or
+/// Linux machine (such as `/Users/<user>/rest`, `/home/<user>/rest`, or `/root/rest`).
 fn tilde_matches(full: &str, tilde: &str) -> bool {
     let Some(rest) = tilde.strip_prefix("~/") else { return false };
-    let mut parts = full.splitn(4, '/');
-    matches!((parts.next(), parts.next(), parts.next(), parts.next()), (Some(""), Some("Users" | "home"), Some(u), Some(tail)) if !u.is_empty() && tail == rest)
+    full.starts_with('/') && full.len() > rest.len() + 1 && full.ends_with(rest) && full.as_bytes()[full.len() - rest.len() - 1] == b'/'
 }
 
 fn match_sent_file<'a>(target: &str, files: &'a [crate::SentFile]) -> Option<&'a crate::SentFile> {
@@ -1223,10 +1258,11 @@ pub(crate) fn keeps_entity(line: &str) -> bool {
 }
 
 /// Inline Markdown with its links settled, as the Mac's `inline` draws them: code spans as they
-/// are; a link to the web kept, and its words not made links again; a link to anything else as
-/// its words; `<https://…>` and bare web links as links. An image (`![alt](…)`), which the phone
-/// isn't sent, reads as its words in italics. Bold and italics are kept where the Mac draws them
-/// (`emphasis_at`), and any other `*` or `_` is escaped, so Swift's reading draws it as written.
+/// are; a link to the web kept, and its words not made links again; a local file link matching
+/// `files` rewritten to `codealong://sent/…`; a link to anything else as its words; `<https://…>`
+/// and bare web links as links. An image (`![alt](…)`), which the phone isn't sent, reads as its
+/// words in italics. Bold and italics are kept where the Mac draws them (`emphasis_at`), and any
+/// other `*` or `_` is escaped, so Swift's reading draws it as written.
 pub(crate) fn inline(text: &str) -> String {
     inline_as(text, true, &[])
 }
@@ -1559,6 +1595,65 @@ mod tests {
         assert_eq!(sent_link("codealong://sent/500/0/1".into()), Some(SentLink { cursor: 500, n: 0, index: 1 }));
         assert_eq!(sent_link("codealong://sent/500/0".into()), None);
         assert_eq!(sent_link("codealong://session/claude:work:k".into()), None);
+    }
+
+    #[test]
+    fn local_file_links_handle_unicode_percent_titles_root_home_and_blocks() {
+        let jp = "/tmp/日本.pdf";
+        let accented = "/tmp/aé.pdf";
+        let pct = "/tmp/100%.pdf";
+        let root_doc = "/root/docs/spec.md";
+        let src_file = "/Users/me/app/src/main.rs";
+        let files = vec![
+            crate::SentFile { path: jp.into(), name: "日本.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 0 },
+            crate::SentFile { path: accented.into(), name: "aé.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 1 },
+            crate::SentFile { path: pct.into(), name: "100%.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 2 },
+            crate::SentFile { path: root_doc.into(), name: "spec.md".into(), folder: "/root/docs".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 3 },
+            crate::SentFile { path: src_file.into(), name: "main.rs".into(), folder: "~/app/src".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 4 },
+        ];
+        // Non-ASCII targets (both matched and unmatched), stray `%`, titles with `)`, `/root` home,
+        // `:line:col` suffixes, and unbalanced `(` inside titles or destinations must never panic.
+        let md = [
+            "# [Spec](~/docs/spec.md)",
+            "",
+            "- [JP](/tmp/日本.pdf) and [Rel](docs/日本語.md)",
+            "- [Accented](</tmp/aé.pdf> \"Data (v2)\")",
+            "- [Pct](file:///tmp/100%.pdf)",
+            "- [Web](https://example.com \"a (b\") and [Unbal](/tmp/a(1.pdf)",
+            "",
+            "| File | Link |",
+            "| --- | --- |",
+            "| Code | [main.rs](/Users/me/app/src/main.rs:12:4) |",
+        ]
+        .join("\n");
+        let got = markdown_with_files(md, files);
+        assert_eq!(
+            got,
+            vec![
+                MdPart { depth: 0, block: MdBlock::Heading { level: 1, text: "[Spec](codealong://sent/10/0/3)".into() } },
+                MdPart {
+                    depth: 0,
+                    block: MdBlock::List {
+                        ordered: false,
+                        start: 1,
+                        items: vec![
+                            "[JP](codealong://sent/10/0/0) and Rel".into(),
+                            "[Accented](codealong://sent/10/0/1)".into(),
+                            "[Pct](codealong://sent/10/0/2)".into(),
+                            "[Web](https://example.com \"a (b\") and Unbal".into(),
+                        ],
+                    },
+                },
+                MdPart {
+                    depth: 0,
+                    block: MdBlock::Table {
+                        align: vec![MdAlign::Plain, MdAlign::Plain],
+                        head: vec!["File".into(), "Link".into()],
+                        rows: vec![vec!["Code".into(), "[main.rs](codealong://sent/10/0/4)".into()]],
+                    },
+                },
+            ]
+        );
     }
 
     /// A bot an agent names, as the codealong skill has it written since 2026-12-06: a link to it,

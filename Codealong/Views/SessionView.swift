@@ -206,8 +206,10 @@ struct SessionView: View {
     @State private var picked: [PhotosPickerItem] = []
     /// Photos picked or pasted and still being read: the reply waits for them.
     @State private var loadingPhotos = 0
-    /// A linked local file currently being fetched from its Mac, its task, and the URL open in Quick Look.
-    @State private var openingFile: SentFile?
+    /// A linked local file currently being fetched from its Mac (tagged by attempt id so a second
+    /// tap or cancellation never races with an earlier task's cleanup), its task, and the URL open
+    /// in Quick Look.
+    @State private var openingFile: (id: UUID, file: SentFile)?
     @State private var openingFileTask: Task<Void, Never>?
     @State private var openedFile: URL?
     /// The send button's size, which a line of the reply box matches; it grows with the text size.
@@ -256,10 +258,12 @@ struct SessionView: View {
     /// sheet goes away for it: one to a session an agent named (`codealong://session/…`) opens it,
     /// named as this session's Mac names its sessions (the core's `sessionNamed`, the Mac's
     /// codealongLinks.ts), and one to a bot (`codealong://bot/…`) the session it keeps going on
-    /// that Mac, as a Mac opens one in another Mac's conversation; one to a PR this phone lists (on its host) opens its page here, as the
-    /// Mac shows one it lists (PrLink.tsx); one to its side conversation (a message one sent's
-    /// head, the core's `side_link`) shows it, as the Mac shows it above the box; the web's open as
-    /// they would anywhere.
+    /// that Mac, as a Mac opens one in another Mac's conversation; one to a local file linked in an
+    /// agent reply (`codealong://sent/…`) downloads it from its Mac and opens it in Quick Look; one
+    /// to a PR this phone lists (on its host) opens its page here, as the Mac shows one it lists
+    /// (PrLink.tsx); one to its side conversation (a message one sent's head, the core's
+    /// `side_link`) shows it, as the Mac shows it above the box; the web's open as they would
+    /// anywhere.
     private func openLink(_ url: URL, fromSide: Bool = false) -> OpenURLAction.Result {
         if let side = sideLink(url: url.absoluteString) {
             aside = side.id.map { SideAsk(reading: $0) } ?? SideAsk(sentAt: side.at)
@@ -325,19 +329,22 @@ struct SessionView: View {
             store.notice = "That file is no longer in the conversation."
             return
         }
+        if openingFile?.file == file { return }
         openingFileTask?.cancel()
-        openingFile = file
+        let attempt = UUID()
+        openingFile = (attempt, file)
         openingFileTask = Task {
             defer {
-                if openingFile == file { openingFile = nil }
+                if openingFile?.id == attempt { openingFile = nil }
             }
             do {
                 let url = try await store.sentFile(key, file, on: row?.device, asked: true)
-                guard !Task.isCancelled else { return }
-                openedFile = url
+                guard !Task.isCancelled, openingFile?.id == attempt else { return }
+                // Not over another preview already open.
+                if openedFile == nil { openedFile = url }
             } catch is CancellationError {
             } catch {
-                if !Task.isCancelled { store.notice = words(error) }
+                if !Task.isCancelled && openingFile?.id == attempt { store.notice = words(error) }
             }
         }
     }
@@ -648,11 +655,8 @@ struct SessionView: View {
                         .padding(.top, 4)
                         .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                    if let file = openingFile {
-                        FileDownloadPill(
-                            name: file.name,
-                            progress: store.sentFiles.come[SentFiles.place(file, of: key)],
-                        ) {
+                    if let opening = openingFile {
+                        FileDownloadPill(file: opening.file, key: key) {
                             openingFileTask?.cancel()
                             openingFile = nil
                         }
@@ -662,7 +666,7 @@ struct SessionView: View {
                     }
                 }
                 .animation(.snappy, value: pinned)
-                .animation(.snappy, value: openingFile?.index)
+                .animation(.snappy, value: openingFile?.id)
             }
             // Over the foot of the conversation, above the box, while you read back up it.
             .overlay(alignment: .bottom) {
@@ -3758,19 +3762,20 @@ private struct ToNewest: View {
     }
 }
 
-/// Your prompt behind what's in view, two lines of it over the top of the conversation; a tap
-/// brings the whole of it up.
 /// Shown while a linked file is being read from its Mac to open in Quick Look, with live progress
-/// and a button to cancel.
+/// and a button to cancel. Reads `store.sentFiles.come` inside its own body so each 1 MB chunk
+/// redraws only the pill rather than the whole conversation.
 private struct FileDownloadPill: View {
-    let name: String
-    let progress: Double?
+    let file: SentFile
+    let key: String
     let cancel: () -> Void
+    @Environment(Store.self) private var store
 
     var body: some View {
+        let progress = store.sentFiles.come[SentFiles.place(file, of: key)]
         HStack(spacing: 8) {
             ProgressView().controlSize(.mini)
-            Text(name)
+            Text(file.name)
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -3793,6 +3798,8 @@ private struct FileDownloadPill: View {
     }
 }
 
+/// Your prompt behind what's in view, two lines of it over the top of the conversation; a tap
+/// brings the whole of it up.
 private struct PinnedPrompt: View {
     let text: String
     let action: () -> Void

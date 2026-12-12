@@ -2985,7 +2985,8 @@ pub struct Item {
     pub answers: Vec<AnswerLine>,
     /// A page on the web the call made or opened: an artifact Claude Code published.
     pub link: Option<WebLink>,
-    /// The files the call handed you to look at (Claude Code's `SendUserFile`), on its Mac.
+    /// The files the call handed you to look at (Claude Code's `SendUserFile`, Antigravity
+    /// artifacts) or local files linked in an agent reply's Markdown, on its Mac.
     pub files: Vec<SentFile>,
     /// What the agent said with them.
     pub caption: Option<String>,
@@ -4986,9 +4987,9 @@ impl Conversation {
         })
     }
 
-    /// A part of a file an agent handed you (`file`, one of its calls' `Item::files`), from the
-    /// byte `from`, as its Mac has it now. Any Mac answers it that knows it; Macs before 2026-12-11
-    /// refuse it.
+    /// A part of a file an agent handed you or linked in its reply (`file`, one of `Item::files`),
+    /// from the byte `from`, as its Mac has it now. Any Mac answers it that knows it; Macs before
+    /// 2026-12-11 refuse it.
     pub fn sent_file(&self, file: SentFile, from: u64) -> Result<SentPart, CoreError> {
         let asked = params::SentFile { key: self.key.clone(), cursor: file.cursor, n: file.n, file: file.index, from };
         let (bytes, part) = self.client.sent_file(&self.device, &asked).map_err(|e| older_mac(e, &self.client, &self.device, "show the files it sends you here"))?;
@@ -5773,6 +5774,11 @@ mod tests {
         assert_eq!(files.iter().map(|f| f.kind).collect::<Vec<_>>(), [FileKind::Picture, FileKind::Film, FileKind::Other]);
         assert_eq!(["voice.m4a", ".png", "png", "logo.svg", ""].map(FileKind::of), [FileKind::Recording, FileKind::Other, FileKind::Other, FileKind::Other, FileKind::Other]);
         assert!(SentFile::of_call(&item("tool", 2, None, None)).is_empty());
+        // An agent reply with local file links populates `files` with each path preserved.
+        let reply = api::Item { cursor: 240, n: 0, sent: Some(api::SentFiles { files: vec!["/Users/me/Library/Application Support/Codealong/files/demo/brief.pdf".into()], caption: None }), ..item("agent", 240, None, None) };
+        let linked = SentFile::of_call(&reply);
+        assert_eq!(linked.len(), 1);
+        assert_eq!((linked[0].cursor, linked[0].n, linked[0].index, linked[0].name.as_str(), linked[0].path.as_str()), (240, 0, 0, "brief.pdf", "/Users/me/Library/Application Support/Codealong/files/demo/brief.pdf"));
     }
 
     /// A page that overlaps what's read has the Mac's later read of it: a message the session took
