@@ -34,6 +34,16 @@ fi
 
 TARGET_DIR=$(cd core && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 
+# Every worktree builds there under the same names, so one run at a time has it from its build to
+# the framework it copies the libraries into: another's build in between would put its core in
+# this one's bindings or framework. Cargo itself tells the worktrees apart (.cargo/config.toml).
+if [ -z "${CORE_LOCKED:-}" ]; then
+  mkdir -p "$TARGET_DIR"
+  lock="$TARGET_DIR/build-core.lock"
+  lockf -k -s -t 0 "$lock" true || echo "Waiting for another worktree's build of the core…"
+  CORE_LOCKED=1 exec lockf -k "$lock" scripts/build-core.sh "$@"
+fi
+
 rm -f build/core.stamp
 for t in "${TARGETS[@]}"; do
   (cd core && cargo build --release --lib -p codealong-mobile --target "$t")

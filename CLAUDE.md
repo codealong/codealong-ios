@@ -18,7 +18,10 @@ scripts/install-device.sh      # a release build on a paired iPhone or iPad, sig
 (cd core && cargo test)        # the core's tests
 ```
 
-Rust builds go to `../codealong-ios-target` (`.cargo/config.toml`), shared by every worktree.
+Rust builds go to `../codealong-ios-target` (`.cargo/config.toml`), shared by every worktree: cargo
+rebuilds the core when another worktree built it last, and build-core.sh runs take turns. Don't
+build in a target directory of your own (`CARGO_TARGET_DIR`) or a clone of the shared one: each
+costs gigabytes and nothing cleans it up while your session lives.
 `Codealong.xcodeproj` and `Codealong/Info.plist` are generated from `project.yml` by XcodeGen:
 change the spec, never a pbxproj.
 

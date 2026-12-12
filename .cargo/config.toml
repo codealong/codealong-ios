@@ -4,5 +4,11 @@
 [build]
 target-dir = "../codealong-ios-target"
 
+# The checkout's own folder, wherever cargo runs in it: the core reads it, so cargo rebuilds it when
+# another worktree built it there last, rather than going by file times and handing this one that
+# worktree's library (core/src/lib.rs, `_CHECKOUT`).
+[env]
+CODEALONG_IOS_CHECKOUT = { value = ".", relative = true }
+
 [net]
 git-fetch-with-cli = true

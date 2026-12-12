@@ -16,6 +16,11 @@ use codealong_peer::{net, proto};
 
 uniffi::setup_scaffolding!();
 
+/// The checkout this core was built from, which `.cargo/config.toml` sets. Every worktree builds
+/// into one folder under the same names, and cargo rebuilds a crate when a variable it reads
+/// changes: without this it can take another worktree's core for this one's, by its file times.
+const _CHECKOUT: Option<&str> = option_env!("CODEALONG_IOS_CHECKOUT");
+
 mod github;
 mod archive;
 mod bots;
@@ -5301,6 +5306,16 @@ impl From<api::Way> for Way {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cargo says which checkout it runs the tests in, and the core which it was built from: they
+    /// differ when cargo took another worktree's build for this one's.
+    #[test]
+    fn the_core_is_built_from_the_checkout_cargo_runs_in() {
+        let core = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it for tests");
+        let here = std::path::Path::new(&core).parent().expect("core/ is in a checkout");
+        let built = _CHECKOUT.expect("run cargo inside the checkout, where .cargo/config.toml names it");
+        assert_eq!(std::fs::canonicalize(built).ok(), std::fs::canonicalize(here).ok());
+    }
 
     /// Where to answer what can't be answered from here names its Mac, and the app or terminal
     /// it's in where there's one, as the Mac's composer does for another device's session.
