@@ -26,6 +26,7 @@ struct TodosView<Header: View>: View {
     /// Don't copy every description across the bridge when unrelated sessions change.
     private struct PageInputs: Equatable {
         let project: String
+        let projects: [String]
         let selection: Selection
         let answers: [String: ObjectIdentifier]
     }
@@ -38,7 +39,8 @@ struct TodosView<Header: View>: View {
 
     var body: some View {
         let current = answers[done] ?? [:]
-        let inputs = PageInputs(project: project, selection: selection, answers: current.mapValues(ObjectIdentifier.init))
+        let inputs = PageInputs(project: project, projects: store.projects, selection: selection, answers: current.mapValues(ObjectIdentifier.init))
+        let connected = store.devices.filter { $0.online && $0.linkedBack }
         List {
             header(pills ?? store.projects)
             HStack(spacing: 16) {
@@ -67,7 +69,7 @@ struct TodosView<Header: View>: View {
             if let problem { warning(problem) }
             ForEach(page.problems.indices, id: \.self) { i in warning(page.problems[i]) }
             if !page.macs.isEmpty && pending.isEmpty {
-                if page.problems.isEmpty && !page.macs.contains(where: \.writable) {
+                if !connected.isEmpty && !connected.contains(where: \.remoteControl) {
                     Text("Turn on remote control in Codealong’s Settings › Devices on your Mac to add or edit todos.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -251,13 +253,15 @@ private struct TodoEditor: View {
     }
 
     private var device: String { mac.key }
+    private var projects: [String] { macs.first { $0.key == device }?.projects ?? mac.projects }
     private var choices: [TodoMac] {
         guard edit.row == nil else { return [mac] }
         let options = macs.filter(\.writable)
         return options.contains { $0.key == device } ? options : options + [mac]
     }
     private var writable: Bool {
-        macs.contains { $0.key == device && $0.writable }
+        // A refresh can time out mid-edit. The Mac checks the draft's version on save.
+        store.devices.contains { $0.key == device && $0.online && $0.linkedBack && $0.remoteControl }
     }
     private var changed: Bool {
         if let row = edit.row { return draft != row.draft }
@@ -296,10 +300,10 @@ private struct TodoEditor: View {
                     }
                     Picker("Project", selection: $draft.project) {
                         Text("No project").tag("")
-                        if !draft.project.isEmpty && !mac.projects.contains(draft.project) {
+                        if !draft.project.isEmpty && !projects.contains(draft.project) {
                             Text(draft.project).tag(draft.project)
                         }
-                        ForEach(mac.projects, id: \.self) { Text($0).tag($0) }
+                        ForEach(projects, id: \.self) { Text($0).tag($0) }
                     }
                     .disabled(!writable)
                     if let row = edit.row {
