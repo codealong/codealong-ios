@@ -46,7 +46,7 @@ pub(crate) fn lead(row: &SessionRow) -> &SessionRow {
 
 /// Group within the selected project, before applying any age or status cutoff. A pin or a
 /// session hearing a meeting heads its own family. A search skips this altogether.
-pub(crate) fn families<'a>(rows: &[&'a SessionRow]) -> Vec<Cow<'a, SessionRow>> {
+pub(crate) fn families<'a>(rows: &[&'a SessionRow], recent: impl Fn(&SessionRow) -> bool) -> Vec<Cow<'a, SessionRow>> {
     fn parent_of(r: &SessionRow) -> Option<&str> {
         r.helper_of.as_deref().filter(|_| !r.headless && !r.listening && r.pinned.is_none() && r.snoozed_until.is_none())
     }
@@ -98,8 +98,9 @@ pub(crate) fn families<'a>(rows: &[&'a SessionRow]) -> Vec<Cow<'a, SessionRow>> 
                 continue;
             }
             ancestors.truncate(depth - 1);
-            // A helper you've talked to is still yours after you've read its reply.
-            let folded = row.unattended && !active(row);
+            // A helper you've talked to stays after you've read its reply, for as long
+            // as this list would keep it on its own.
+            let folded = !active(row) && (row.unattended || !recent(row));
             if !folded {
                 for &i in ancestors.iter().rev() {
                     if !family.helpers[i].folded {
@@ -248,6 +249,17 @@ mod tests {
         assert!(quick_list(&rows, &[], "", "", &[], &[], false, NOW + DAY).sections.is_empty());
         assert_eq!(lists::recent_sessions(&rows, "", NOW + DAY).len(), 1);
         assert!(lists::recent_sessions(&rows, "", NOW + 3 * DAY).is_empty());
+    }
+
+    #[test]
+    fn a_new_prompt_to_the_parent_does_not_reset_an_idle_helpers_age() {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let mine = |key, days| SessionRow { helper_of: Some("parent".into()), ..row(key, key, Status::Idle, NOW - days * DAY) };
+        let rows = [row("parent", "Map", Status::Working, NOW), mine("two", 2), mine("four", 4)];
+        let list = quick(&rows);
+        assert_eq!(first(&list).helpers.iter().filter(|h| h.folded).count(), 2);
+        let recent = lists::recent_sessions(&rows, "", NOW);
+        assert_eq!(recent[0].helpers.iter().map(|h| (h.row.key.as_str(), h.folded)).collect::<Vec<_>>(), [("two", false), ("four", true)]);
     }
 
     #[test]

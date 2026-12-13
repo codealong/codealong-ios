@@ -293,7 +293,8 @@ fn status_rank(s: Status) -> u8 {
 /// of their helpers still gets its own row.
 fn listed<'a>(rows: &'a [SessionRow], project: &str, now: i64) -> impl Iterator<Item = std::borrow::Cow<'a, SessionRow>> {
     let these: Vec<_> = rows.iter().filter(|r| !r.archived && !keeps_watch(r) && (project.is_empty() || r.project == project)).collect();
-    helpers::families(&these).into_iter().filter(move |r| helpers::visible(r).any(|s| in_inbox(s, now)))
+    let recent = move |s: &SessionRow| in_inbox(s, now);
+    helpers::families(&these, recent).into_iter().filter(move |r| helpers::visible(r).any(recent))
 }
 
 /// The ones among `rows` hearing a meeting now, which lead every order, above the pinned ones,

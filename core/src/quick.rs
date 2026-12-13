@@ -784,7 +784,8 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
     let mut sections = Vec::new();
 
     if words.is_empty() {
-        let families = crate::helpers::families(&rows);
+        let recent_enough = |r: &SessionRow| now - r.started_at.unwrap_or(r.last_activity) <= RECENT_MS;
+        let families = crate::helpers::families(&rows, recent_enough);
         let rows: Vec<&SessionRow> = families.iter().map(|r| r.as_ref()).collect();
         // What's hearing a meeting leads, then what's pinned, whatever its state, helpers too: a
         // pin is yours to make.
@@ -835,7 +836,6 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
                 sections.push(QuickSection { group: QuickGroup::Reviews, count: reviews.len() as u32, rows: reviews.iter().map(|p| QuickRow::Pr { pr: (*p).clone() }).collect() });
             }
         }
-        let recent_enough = |r: &SessionRow| now - r.started_at.unwrap_or(r.last_activity) <= RECENT_MS;
         let mut recent: Vec<&SessionRow> = rows.iter().copied().filter(|r| !shown.contains(&r.key) && crate::helpers::visible(r).any(recent_enough)).collect();
         recent.sort_by(|a, b| status_time(b).cmp(&status_time(a)).then_with(|| a.key.cmp(&b.key)));
         if !recent.is_empty() {
