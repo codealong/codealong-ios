@@ -1105,14 +1105,14 @@ final class Store {
 
     /// Report each Mac as it answers. A Mac that went to sleep can take the whole
     /// timeout, so keep its blocking read off the threads that run Swift tasks.
-    func readTodos(devices: [String], done: Bool, received: (String, TodoAnswer) -> Void) async throws {
+    func readTodos(devices: [String], done: Bool, previous: [String: TodoAnswer], received: (String, TodoAnswer) -> Void) async throws {
         let core = try running()
         await withTaskGroup(of: (String, TodoAnswer).self) { group in
             for key in devices {
                 group.addTask {
                     await withCheckedContinuation { continuation in
                         DispatchQueue.global(qos: .userInitiated).async {
-                            continuation.resume(returning: (key, core.readTodos(device: key, done: done)))
+                            continuation.resume(returning: (key, core.readTodos(device: key, done: done, previous: previous[key])))
                         }
                     }
                 }

@@ -66,7 +66,20 @@ pub struct TodoPage {
 #[derive(uniffi::Object)]
 pub struct TodoAnswer {
     done: bool,
-    cards: Result<Vec<TodoCard>, String>,
+    cards: Option<Arc<Vec<TodoCard>>>,
+    problem: Option<String>,
+}
+
+impl TodoAnswer {
+    /// A timeout shouldn't take away the last good list. Keep just its cards,
+    /// not a chain of every failed read.
+    fn from_read(done: bool, result: Result<Vec<TodoCard>, String>, previous: Option<Arc<Self>>) -> Arc<Self> {
+        let (cards, problem) = match result {
+            Ok(cards) => (Some(Arc::new(cards)), None),
+            Err(error) => (previous.filter(|a| a.done == done).and_then(|a| a.cards.clone()), Some(error)),
+        };
+        Arc::new(Self { done, cards, problem })
+    }
 }
 
 fn page(feeds: &Feeds, answers: &HashMap<String, Arc<TodoAnswer>>, project: &str, done: bool) -> TodoPage {
@@ -80,25 +93,21 @@ fn page(feeds: &Feeds, answers: &HashMap<String, Arc<TodoAnswer>>, project: &str
     for (d, feed) in feeds {
         // The header already offers to link a Mac again when it forgot this phone.
         if !d.linked_back { continue; }
+        let answer = answers.get(&d.key).filter(|a| a.done == done);
         if !d.online {
             problems.push(format!("{} isn’t connected.", d.name));
-            continue;
-        }
-        let Some(answer) = answers.get(&d.key).filter(|a| a.done == done) else {
+        } else if let Some(e) = answer.and_then(|a| a.problem.as_ref()) {
+            problems.push(if e.contains(&d.name) { e.clone() } else { format!("{}: {e}", d.name) });
+        } else if answer.is_none() {
             pending = true;
-            continue;
-        };
-        let cards = match &answer.cards {
-            Ok(cards) => cards,
-            Err(e) => {
-                problems.push(if e.contains(&d.name) { e.clone() } else { format!("{}: {e}", d.name) });
-                continue;
-            }
-        };
+        }
+        let Some(answer) = answer else { continue };
+        let Some(cards) = answer.cards.as_deref() else { continue };
         let here = |p: &str| if p.is_empty() { ELSEWHERE.into() } else { projects.orchestrated(&feed.lanes, p) };
         let choices = project_list(feed.lanes.iter().map(|l| l.project.as_str()).chain(cards.iter().map(|t| t.project.as_str())).filter(|p| !p.is_empty() && *p != ELSEWHERE));
         let selected = if project == ELSEWHERE { String::new() } else { choices.iter().find(|p| here(p) == project).cloned().unwrap_or_else(|| project.into()) };
-        macs.push(TodoMac { key: d.key.clone(), name: d.name.clone(), writable: d.remote_control, projects: choices, selected });
+        let writable = d.online && d.remote_control && answer.problem.is_none();
+        macs.push(TodoMac { key: d.key.clone(), name: d.name.clone(), writable, projects: choices, selected });
         for t in cards {
             let name = here(&t.project);
             names.push(name.clone());
@@ -165,8 +174,8 @@ fn change(draft: TodoDraft, original: Option<TodoRow>) -> TodoChange {
 
 #[uniffi::export]
 impl Core {
-    pub fn read_todos(&self, device: String, done: bool) -> Arc<TodoAnswer> {
-        Arc::new(TodoAnswer { done, cards: self.client.todo_list(&device, done) })
+    pub fn read_todos(&self, device: String, done: bool, previous: Option<Arc<TodoAnswer>>) -> Arc<TodoAnswer> {
+        TodoAnswer::from_read(done, self.client.todo_list(&device, done), previous)
     }
 
     pub fn todo_page(&self, answers: HashMap<String, Arc<TodoAnswer>>, project: String, done: bool) -> TodoPage {
@@ -194,7 +203,7 @@ mod tests {
     }
 
     fn answer(cards: Vec<TodoCard>) -> Arc<TodoAnswer> {
-        Arc::new(TodoAnswer { done: false, cards: Ok(cards) })
+        TodoAnswer::from_read(false, Ok(cards), None)
     }
 
     #[test]
@@ -207,7 +216,7 @@ mod tests {
         let answers = HashMap::from([
             ("one".into(), answer(vec![card("b", Waiting), card("c", Review), card("a", Review)])),
             ("two".into(), answer(vec![card("a", Review), TodoCard { project: String::new(), ..card("d", Ready) }])),
-            ("old".into(), Arc::new(TodoAnswer { done: false, cards: Err("Update Codealong on old to use Todos.".into()) })),
+            ("old".into(), TodoAnswer::from_read(false, Err("Update Codealong on old to use Todos.".into()), None)),
         ]);
         let list = page(&feeds, &answers, "Atlas", false);
         assert_eq!(list.projects, ["Atlas", ELSEWHERE]);
@@ -220,6 +229,25 @@ mod tests {
         let unfiled = page(&feeds, &answers, ELSEWHERE, false);
         assert_eq!(unfiled.groups[0].rows[0].id, "d");
         assert_eq!(unfiled.macs[0].selected, "");
+    }
+
+    #[test]
+    fn a_lost_connection_or_failed_refresh_keeps_the_last_list_read_only() {
+        let r = Replica::default();
+        let list = |d: Device, a| page(&[(d, &r)], &HashMap::from([("one".into(), a)]), "", false);
+        let good = answer(vec![card("a", TodoSection::Ready)]);
+        let away = list(Device { online: false, ..device("one") }, good.clone());
+        assert_eq!(away.groups[0].rows[0].id, "a");
+        assert_eq!(away.new_on, None);
+        assert!(!away.macs[0].writable);
+        let failed = TodoAnswer::from_read(false, Err("Timed out.".into()), Some(good));
+        let stale = list(device("one"), failed.clone());
+        assert_eq!(stale.groups, away.groups);
+        assert_eq!(stale.problems, ["one: Timed out."]);
+        assert!(!stale.macs[0].writable);
+        assert!(list(Device { linked_back: false, ..device("one") }, failed.clone()).groups.is_empty());
+        let fresh = list(device("one"), TodoAnswer::from_read(false, Ok(vec![]), Some(failed)));
+        assert!(fresh.groups.is_empty() && fresh.problems.is_empty() && fresh.macs[0].writable);
     }
 
     #[test]
@@ -251,8 +279,8 @@ mod tests {
         let feeds = [(device("one"), &r), (device("two"), &r), (device("three"), &r)];
         let finished = |id: &str, at| TodoCard { status: api::TodoStatus::Done, done_at: Some(at), ..card(id, TodoSection::Done) };
         let answers = HashMap::from([
-            ("two".into(), Arc::new(TodoAnswer { done: true, cards: Ok(vec![finished("b", 20)]) })),
-            ("one".into(), Arc::new(TodoAnswer { done: true, cards: Ok(vec![finished("a", 10), finished("c", 30)]) })),
+            ("two".into(), TodoAnswer::from_read(true, Ok(vec![finished("b", 20)]), None)),
+            ("one".into(), TodoAnswer::from_read(true, Ok(vec![finished("a", 10), finished("c", 30)]), None)),
             ("three".into(), answer(vec![card("open", TodoSection::Ready)])),
         ]);
         let list = page(&feeds, &answers, "", true);
