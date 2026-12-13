@@ -784,17 +784,19 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
     let mut sections = Vec::new();
 
     if words.is_empty() {
+        let families = crate::helpers::families(&rows);
+        let rows: Vec<&SessionRow> = families.iter().map(|r| r.as_ref()).collect();
         // What's hearing a meeting leads, then what's pinned, whatever its state, helpers too: a
         // pin is yours to make.
         let listening = crate::lists::listening_of(&rows);
         let pinned = crate::lists::pinned_of(&rows);
-        // A helper or a headless run that doesn't need you is out of the rest, as it's off the
-        // Mac's bar: its agent or script reads what it writes. Searching finds it.
-        let rows: Vec<&SessionRow> = rows.iter().copied().filter(|r| !r.unattended).collect();
-        let mut attention: Vec<&SessionRow> = rows.iter().copied().filter(|r| matches!(r.section, InboxSection::NeedsYou | InboxSection::YourTurn | InboxSection::Working)).collect();
-        attention.sort_by(|a, b| inbox_order(a, b));
-        let working = attention.iter().filter(|r| r.section == InboxSection::Working).count() as u32;
-        let waiting = attention.iter().any(|r| r.section != InboxSection::Working);
+        // Rank the whole family before putting Working away. The row that needs you might
+        // be several levels down, even under an old session or a snoozed pin.
+        let mut attention: Vec<_> = rows.iter().copied().map(|r| (r, crate::helpers::lead(r)))
+            .filter(|(_, lead)| crate::helpers::active(lead)).collect();
+        attention.sort_by(|a, b| inbox_order(a.1, b.1));
+        let working = attention.iter().filter(|(_, lead)| lead.section == InboxSection::Working).count() as u32;
+        let waiting = attention.iter().any(|(_, lead)| lead.section != InboxSection::Working);
         // PRs that wait on your review, the longest wait first, as the Mac's queue takes them.
         let mut reviews: Vec<&PrRow> = prs.iter().filter(|p| p.waits && inp(&p.project)).collect();
         reviews.sort_by(|a, b| crate::lists::by_wait(a, b));
@@ -812,19 +814,18 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
         // What's moved to the top, in the order the queue takes it (`raised_order`), ahead of the
         // rest whatever it waits as: under their statuses' headings, one waiting as Your turn
         // went first while those under Needs you were listed before it.
-        let top: Vec<&SessionRow> = attention.iter().copied().filter(|r| r.raised.is_some() && r.section != InboxSection::Working && !shown.contains(&r.key)).collect();
+        let mut top: Vec<_> = attention.iter().copied().filter(|(r, lead)| lead.raised.is_some() && lead.section != InboxSection::Working && !shown.contains(&r.key)).collect();
         if !top.is_empty() {
-            let mut top = top;
-            top.sort_by(|a, b| crate::raised_order(a.raised.as_ref(), b.raised.as_ref()).then_with(|| inbox_order(a, b)));
-            shown.extend(top.iter().map(|r| r.key.clone()));
-            sections.push(QuickSection { group: QuickGroup::Top, count: top.len() as u32, rows: top.into_iter().map(session).collect() });
+            top.sort_by(|(_, a), (_, b)| crate::raised_order(a.raised.as_ref(), b.raised.as_ref()).then_with(|| inbox_order(a, b)));
+            shown.extend(top.iter().map(|(r, _)| r.key.clone()));
+            sections.push(QuickSection { group: QuickGroup::Top, count: top.len() as u32, rows: top.into_iter().map(|(r, _)| session(r)).collect() });
         }
         for (group, section) in [(QuickGroup::NeedsYou, InboxSection::NeedsYou), (QuickGroup::YourTurn, InboxSection::YourTurn), (QuickGroup::Working, InboxSection::Working)] {
             // With something waiting on you, what's working stays out of the way, as on the Mac.
             if waiting && section == InboxSection::Working {
                 continue;
             }
-            let these: Vec<&SessionRow> = attention.iter().copied().filter(|r| r.section == section && !shown.contains(&r.key)).collect();
+            let these: Vec<_> = attention.iter().filter(|(r, lead)| lead.section == section && !shown.contains(&r.key)).map(|(r, _)| *r).collect();
             if !these.is_empty() {
                 shown.extend(these.iter().map(|r| r.key.clone()));
                 sections.push(QuickSection { group, count: these.len() as u32, rows: these.into_iter().map(session).collect() });
@@ -1522,6 +1523,8 @@ pub(crate) mod tests {
             sign_in: None,
             quiet: false,
             unattended: false,
+            helper_of: None,
+            helpers: Vec::new(),
             headless: false,
             runs: None,
             suggestions: None,

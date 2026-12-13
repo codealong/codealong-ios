@@ -193,9 +193,14 @@ a swipe away. Replies an
 agent suggested for a session (a supervisor going over what waits on you, with `codealong session
 suggest`) show above its box, in a card of suggestions' color whose sparkle says who suggested
 them: tap one to send it, or hold it to change it first. What's said of a session over its box
-(cut off, signed out, a usage limit, seen by its agent) is said in a whole sentence. Helper sessions
-(ones an agent started to help it, and automatic PR reviews) stay out of your lists unless they
-need you, as on the Mac. A session whose turn is over while helpers it started to report back
+(cut off, signed out, a usage limit, seen by its agent) is said in a whole sentence.
+
+**Follow helpers.** In *Sessions*, helpers appear under the session they work for. Tap one to
+open its conversation, or *Show finished helpers* to see the ones whose turns ended. A helper
+that needs you shows its question and brings the group to *Needs you*. Pinned sessions keep
+their places, and a helper that needs you stays in sight even when its parent is snoozed or
+outside the selected project. Search finds helpers individually.
+A session whose turn is over while helpers it started to report back
 still work or wait on you (a Mac of 0.46 or later) is listed with what's working, with a clock
 for its mark, and its row and the end of its conversation say how many it waits on and for how
 long.

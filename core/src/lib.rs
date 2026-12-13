@@ -24,6 +24,7 @@ const _CHECKOUT: Option<&str> = option_env!("CODEALONG_IOS_CHECKOUT");
 mod github;
 mod archive;
 mod bots;
+mod helpers;
 mod kept;
 mod limits;
 mod md;
@@ -42,6 +43,7 @@ mod todos;
 mod turns;
 mod vocab;
 pub use limits::AccountLimitNote;
+pub use helpers::HelperLine;
 pub use lists::*;
 pub use md::*;
 pub use quick::*;
@@ -410,11 +412,16 @@ pub struct SessionRow {
     pub quiet: bool,
     /// A helper or a headless run that doesn't need you: started by another session's agent to
     /// help it, an automatic review of a PR, or a `claude -p` or `codex exec` run a script or an
-    /// agent reads itself. It stays out of the inbox's lists and what waits on you, as it stays off
-    /// the Mac's bar (`Session::unattended`), and is found by searching. A headless run whose
+    /// agent reads itself. It stays out of the queue, as it stays off the Mac's bar
+    /// (`Session::unattended`), and is found by searching. A headless run whose
     /// session isn't on a linked Mac's board isn't: it's listed as a session of its own, as the
     /// Mac's Sessions view lists it.
     pub unattended: bool,
+    /// The session it helps on its Mac. A fork or an ordinary session another agent started
+    /// can have the same origin without being a helper.
+    pub helper_of: Option<String>,
+    /// Only on the Sessions list, in display order. Search and the queue use individual rows.
+    pub helpers: Vec<HelperLine>,
     /// A run of its harness that nobody is at (`claude -p`, `codex exec`): the Mac counts it on the
     /// row of the session that ran it (its `origin`) rather than listing it.
     pub headless: bool,
@@ -2509,6 +2516,8 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 sign_in,
                 quiet: s.quiet,
                 unattended: s.unattended(),
+                helper_of: s.helper.as_ref().and_then(|h| h.parent.as_deref()).map(|key| remote_key(&d.short, key)),
+                helpers: Vec::new(),
                 headless: s.headless,
                 runs: None,
                 suggestions: s.suggestions.as_ref().filter(|g| !g.replies.is_empty()).map(|g| SuggestedReplies { replies: g.replies.clone(), note: g.note.clone(), by: g.by_title.clone() }),
@@ -7804,6 +7813,8 @@ mod order_tests {
             sign_in: None,
             quiet: false,
             unattended: false,
+            helper_of: None,
+            helpers: Vec::new(),
             headless: false,
             runs: None,
             suggestions: None,
@@ -9235,6 +9246,10 @@ mod order_tests {
         assert_eq!(came("forked-helper"), Some(("@m:codex:codex:copy", "Helper of “Lead the docs”")));
         assert_eq!(came("unwritten"), Some(("@m:codex:codex:copy", "Helper of “Lead the docs”")));
         assert_eq!(came("review"), Some(("@m:claude:claude:lead", "Started by “Lead the docs”")));
+        // The tree follows the Mac's current parent, including reviews, independent of origin.
+        assert_eq!(row("review").helper_of.as_deref(), Some("@m:codex:codex:copy"));
+        assert_eq!(row("unwritten").helper_of.as_deref(), Some("@m:codex:codex:copy"));
+        assert_eq!(row("kept-copy").helper_of, None);
         assert_eq!(came("orphan-helper"), Some(("@m:claude:claude:lead", "Started by “Lead the docs”")));
     }
 

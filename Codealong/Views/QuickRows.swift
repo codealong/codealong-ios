@@ -1,5 +1,48 @@
 import SwiftUI
 
+/// The lines to draw beside one helper. Looking back from the last visible row tells us
+/// which branches continue below each one, including when finished helpers are folded.
+struct HelperBranch: Identifiable {
+    let line: HelperLine
+    let continuing: Set<Int>
+    var id: String { line.row.key }
+
+    static func branches(_ lines: [HelperLine], expanded: Bool) -> [Self] {
+        var below = Set<Int>()
+        var result = [Self]()
+        for line in lines.reversed() where expanded || !line.folded {
+            let depth = Int(line.depth)
+            below = below.filter { $0 <= depth }
+            result.append(Self(line: line, continuing: below))
+            below.insert(depth)
+        }
+        return result.reversed()
+    }
+
+    // Keep the title readable even when a helper has started several generations of helpers.
+    var inset: CGFloat { 20 + 22 * CGFloat(min(line.depth, 3)) }
+
+    func thread() -> some View {
+        Canvas { context, size in
+            var path = Path()
+            for level in continuing where level <= 3 {
+                let x = 25 + CGFloat(level - 1) * 22
+                path.move(to: CGPoint(x: x, y: 0))
+                path.addLine(to: CGPoint(x: x, y: size.height))
+            }
+            let x = inset - 17
+            let y = line.row.section == .needsYou && line.row.listDetail?.isEmpty == false ? 22 : size.height / 2
+            path.move(to: CGPoint(x: x, y: 0))
+            path.addLine(to: CGPoint(x: x, y: y - 8))
+            path.addQuadCurve(to: CGPoint(x: x + 8, y: y), control: CGPoint(x: x, y: y))
+            path.addLine(to: CGPoint(x: x + 12, y: y))
+            context.stroke(path, with: .color(.primary.opacity(0.25)), lineWidth: 1)
+        }
+        .flipsForRightToLeftLayoutDirection(true)
+        .accessibilityHidden(true)
+    }
+}
+
 /// A session in the list, as the Mac's panel lists one: its state, its title with the words that
 /// matched, what it's doing or asking (or the line of what was said that matched), and where it
 /// is, with how long its state has lasted (or, at work, how long it has worked on what you last
@@ -13,12 +56,21 @@ struct QuickSessionRow: View {
     let showDevice: Bool
     var showProject = true
     var compact = false
+    var helper = false
     /// Its worktree's PR, as the PRs listed have it; none on that PR's own page.
     var pr: PrRow? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            StatusMark(mark: row.mark)
+            if helper && row.mark == .quiet {
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 10)
+                    .accessibilityLabel("Finished")
+            } else {
+                StatusMark(mark: row.mark)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if let emblem = row.emblem {
@@ -27,7 +79,8 @@ struct QuickSessionRow: View {
                             .padding(.trailing, -2)
                     }
                     Text(Marked.text(row.title, words: words))
-                        .font(.body.weight(wantsYou ? .semibold : .regular))
+                        .font((helper ? Font.callout : .body).weight(wantsYou ? .semibold : .regular))
+                        .foregroundStyle(helper && row.mark == .quiet ? .secondary : .primary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     // A compact row has no line for its chips.
@@ -68,7 +121,7 @@ struct QuickSessionRow: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 }
-                if !compact {
+                if !compact || (helper && row.section == .needsYou) {
                     if let said {
                         Text("\(said.you ? "You: " : "")\(Marked.text(said.snippet, words: words))")
                             .font(.subheadline)
@@ -82,6 +135,8 @@ struct QuickSessionRow: View {
                                 .lineLimit(2)
                         }
                     }
+                }
+                if !compact {
                     if row.labels.isEmpty {
                         whereLine(labels: false)
                     } else {
@@ -102,7 +157,7 @@ struct QuickSessionRow: View {
                 }
             }
         }
-        .padding(.vertical, compact ? 6 : 3)
+        .padding(.vertical, helper ? 10 : compact ? 6 : 3)
         .opacity(row.deviceOnline ? 1 : 0.55)
         .accessibilityElement(children: .combine)
     }

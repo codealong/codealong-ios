@@ -35,6 +35,8 @@ struct QuickView: View {
     /// app opens, as the Mac's do (the core's `asleep_pins`, `asleep_pr_pins`).
     @State private var snoozedPinsShown = false
     @State private var snoozedPrPinsShown = false
+    /// By the parent session's key, so the choice follows it as it moves between sections.
+    @State private var expandedHelpers = Set<String>()
     /// How tall the list is, which the start bar over it mustn't outgrow.
     @State private var listHeight: CGFloat = 0
 
@@ -834,7 +836,6 @@ struct QuickView: View {
                     if !folded.contains(w.id) {
                         ForEach(w.sessions, id: \.key) { s in
                             sessionRow(s, compact: true)
-                                .listRowInsets(EdgeInsets(top: 0, leading: 48, bottom: 0, trailing: 16))
                         }
                     }
                 }
@@ -967,11 +968,60 @@ struct QuickView: View {
 
     // MARK: Rows
 
+    /// Each helper has a tap, menu and swipes of its own. The disclosure only changes which
+    /// finished helpers are in sight, so a question can never fold away with them.
+    @ViewBuilder
+    private func sessionRow(_ r: SessionRow, said hit: SaidHit? = nil, compact: Bool = false) -> some View {
+        let insets = EdgeInsets(top: 0, leading: compact ? 48 : 16, bottom: 0, trailing: 16)
+        sessionButton(r, said: hit, compact: compact)
+            .listRowInsets(compact ? insets : nil)
+            .listRowSeparator(r.helpers.isEmpty ? .automatic : .hidden, edges: .bottom)
+        if !r.helpers.isEmpty {
+            let expanded = expandedHelpers.contains(r.key)
+            let branches = HelperBranch.branches(r.helpers, expanded: expanded)
+            let count = r.helpers.count(where: \.folded)
+            ForEach(branches) { branch in
+                sessionButton(branch.line.row, compact: true, branch: branch)
+                    .listRowInsets(insets)
+                    .listRowBackground(branch.thread().padding(.leading, insets.leading))
+                    .accessibilityHint("Opens the helper’s conversation")
+                    .alignmentGuide(.listRowSeparatorLeading) { _ in 20 }
+                    .listRowSeparator(.hidden, edges: .top)
+                    .listRowSeparator(count == 0 && branches.last?.id == branch.id ? .automatic : .hidden, edges: .bottom)
+            }
+            if count > 0 {
+                Button {
+                    withAnimation(.snappy) {
+                        if expanded { expandedHelpers.remove(r.key) } else { expandedHelpers.insert(r.key) }
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.bold))
+                            .accessibilityHidden(true)
+                        Text(expanded ? (count == 1 ? "Hide finished helper" : "Hide finished helpers") :
+                                (count == 1 ? "Show 1 finished helper" : "Show \(count) finished helpers"))
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .padding(.leading, 40)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .listRowInsets(insets)
+                .alignmentGuide(.listRowSeparatorLeading) { _ in 20 }
+                .listRowSeparator(.hidden, edges: .top)
+            }
+        }
+    }
+
     /// A session's row: a tap opens it; its menu and swipes are a session's right-click menu on
     /// the Mac.
-    private func sessionRow(_ r: SessionRow, said hit: SaidHit? = nil, compact: Bool = false) -> some View {
+    private func sessionButton(_ r: SessionRow, said hit: SaidHit? = nil, compact: Bool = false, branch: HelperBranch? = nil) -> some View {
         Button { path.append(r.key) } label: {
-            QuickSessionRow(row: r, said: hit, words: matching, showDevice: store.devices.count > 1, showProject: project.isEmpty, compact: compact, pr: r.worktreePr.flatMap { store.pr($0.key) })
+            QuickSessionRow(row: r, said: hit, words: matching, showDevice: store.devices.count > 1, showProject: project.isEmpty, compact: compact, helper: branch != nil, pr: r.worktreePr.flatMap { store.pr($0.key) })
+                .padding(.leading, branch?.inset ?? 0)
+                .frame(minHeight: branch == nil ? nil : 44)
                 .contentShape(.rect)
         }
         .tint(.primary)

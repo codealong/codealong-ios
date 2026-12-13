@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use codealong_peer::feed::remote_key;
 
-use crate::{all_rows, all_worktrees, in_inbox, inbox_order, now_ms, project_list, Core, Feeds, PrRow, SessionRow, Status, Worktree};
+use crate::{all_rows, all_worktrees, helpers, in_inbox, inbox_order, now_ms, project_list, Core, Feeds, PrRow, SessionRow, Status, Worktree};
 
 /// Merged and closed PRs stay on the page this long after their last change.
 const DONE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -148,11 +148,11 @@ fn review_snoozed(p: &PrRow) -> bool {
 /// snoozed beside its heading, which still counts them), as the Mac's Pinned has them since 0.47
 /// (b25e8ff2, 2ab6a9e2, boardLists.ts `asleepPins`): the ones snoozed and not working
 /// (`snoozed_until`), which took the room of the pins at work. A search lists them anyway. The Mac
-/// keeps one in sight while a helper listed under it waits on you; the phone lists no helpers under
-/// their session, and lists one that waits on you among what does.
+/// keeps one in sight while a helper listed under it waits on you.
 #[uniffi::export]
 pub fn asleep_pins(rows: Vec<SessionRow>) -> Vec<String> {
-    rows.into_iter().filter(|r| r.pinned.is_some() && r.snoozed_until.is_some()).map(|r| r.key).collect()
+    let asks = |h: &crate::HelperLine| !h.row.unattended && matches!(h.row.section, crate::InboxSection::NeedsYou | crate::InboxSection::YourTurn);
+    rows.into_iter().filter(|r| r.pinned.is_some() && r.snoozed_until.is_some() && !r.helpers.iter().any(asks)).map(|r| r.key).collect()
 }
 
 /// The pinned PRs among `rows` the PRs page's Pinned lists only once you ask for them, as
@@ -288,11 +288,12 @@ fn status_rank(s: Status) -> u8 {
     }
 }
 
-/// The list's sessions in `project` (empty for all): what the inbox lists, without the helpers
-/// and headless runs that don't need you (`SessionRow::unattended`), as the quick search leaves
-/// them out.
-fn listed<'a>(rows: &'a [SessionRow], project: &'a str, now: i64) -> impl Iterator<Item = &'a SessionRow> {
-    rows.iter().filter(move |r| in_inbox(r, now) && !r.unattended && (project.is_empty() || r.project == project))
+/// By project and Recent keep a session with active helpers, however long since its own turn.
+/// Bots and orchestrators have their own list, sometimes just a face, so a question from one
+/// of their helpers still gets its own row.
+fn listed<'a>(rows: &'a [SessionRow], project: &str, now: i64) -> impl Iterator<Item = std::borrow::Cow<'a, SessionRow>> {
+    let these: Vec<_> = rows.iter().filter(|r| !r.archived && !keeps_watch(r) && (project.is_empty() || r.project == project)).collect();
+    helpers::families(&these).into_iter().filter(move |r| in_inbox(r, now) || r.helpers.iter().any(|h| !h.folded))
 }
 
 /// The ones among `rows` hearing a meeting now, which lead every order, above the pinned ones,
@@ -353,22 +354,34 @@ pub(crate) fn orchestrator_sessions(rows: &[SessionRow], project: &str) -> Vec<S
 /// hearing a meeting leads above them instead (`listening_of`).
 pub(crate) fn pinned_of<'a>(rows: &[&'a SessionRow]) -> Vec<&'a SessionRow> {
     let mut out: Vec<&SessionRow> = rows.iter().copied().filter(|r| r.pinned.is_some() && !r.listening).collect();
-    out.sort_by(|a, b| a.pinned.cmp(&b.pinned).then_with(|| a.device_name.cmp(&b.device_name)).then_with(|| a.key.cmp(&b.key)));
+    out.sort_by(|a, b| pin_order(a, b));
     out
+}
+
+fn pin_order(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
+    a.pinned.cmp(&b.pinned).then_with(|| a.device_name.cmp(&b.device_name)).then_with(|| a.key.cmp(&b.key))
 }
 
 /// The list's sessions in `project` (empty for all) hearing a meeting now, which lead every order
 /// above the pinned ones (`listening_of`): helpers too, as the pinned ones.
 pub(crate) fn listening_sessions(rows: &[SessionRow], project: &str, now: i64) -> Vec<SessionRow> {
-    let these: Vec<&SessionRow> = rows.iter().filter(|r| in_inbox(r, now) && !keeps_watch(r) && (project.is_empty() || r.project == project)).collect();
-    listening_of(&these).into_iter().cloned().collect()
+    if !rows.iter().any(|r| r.listening) {
+        return Vec::new();
+    }
+    let mut out: Vec<_> = listed(rows, project, now).filter(|r| r.listening).map(|r| r.into_owned()).collect();
+    out.sort_by(inbox_order);
+    out
 }
 
 /// The list's pinned sessions in `project` (empty for all), which lead every order: helpers too,
 /// whom the rest of the list leaves out, since a pin is yours to make.
 pub(crate) fn pinned_sessions(rows: &[SessionRow], project: &str, now: i64) -> Vec<SessionRow> {
-    let these: Vec<&SessionRow> = rows.iter().filter(|r| in_inbox(r, now) && !keeps_watch(r) && (project.is_empty() || r.project == project)).collect();
-    pinned_of(&these).into_iter().cloned().collect()
+    if !rows.iter().any(|r| r.pinned.is_some()) {
+        return Vec::new();
+    }
+    let mut out: Vec<_> = listed(rows, project, now).filter(|r| r.pinned.is_some() && !r.listening).map(|r| r.into_owned()).collect();
+    out.sort_by(pin_order);
+    out
 }
 
 /// Sessions by project and worktree, the pinned ones left to lead apart (`pinned_sessions`): the
@@ -384,12 +397,15 @@ pub(crate) fn project_groups(rows: &[SessionRow], worktrees: &HashMap<String, Wo
             let group = WorktreeGroup { id: id.clone(), name: r.worktree.clone(), branch: r.branch.clone(), device: r.device.clone(), device_name: r.device_name.clone(), worktree: worktrees.get(&id).cloned(), sessions: Vec::new() };
             (r.project.clone(), group)
         });
-        group.sessions.push(r.clone());
+        group.sessions.push(r.into_owned());
     }
     let latest = |g: &WorktreeGroup| g.sessions.iter().map(|s| s.last_activity).max().unwrap_or(0);
     let mut projects: Vec<ProjectGroup> = Vec::new();
     for (project, mut group) in by_worktree.into_values() {
-        group.sessions.sort_by(|a, b| status_rank(a.status).cmp(&status_rank(b.status)).then_with(|| crate::raised_order(a.raised.as_ref(), b.raised.as_ref())).then(b.last_activity.cmp(&a.last_activity)).then_with(|| a.key.cmp(&b.key)));
+        group.sessions.sort_by(|a, b| {
+            let (a, b) = (helpers::lead(a), helpers::lead(b));
+            status_rank(a.status).cmp(&status_rank(b.status)).then_with(|| crate::raised_order(a.raised.as_ref(), b.raised.as_ref())).then(b.last_activity.cmp(&a.last_activity)).then_with(|| a.key.cmp(&b.key))
+        });
         match projects.iter_mut().find(|p| p.project == project) {
             Some(p) => p.worktrees.push(group),
             None => projects.push(ProjectGroup { project, worktrees: vec![group] }),
@@ -406,7 +422,7 @@ pub(crate) fn project_groups(rows: &[SessionRow], worktrees: &HashMap<String, Wo
 /// The list's sessions in `project` (empty for all), the last active first, the pinned ones left
 /// to lead apart.
 pub(crate) fn recent_sessions(rows: &[SessionRow], project: &str, now: i64) -> Vec<SessionRow> {
-    let mut out: Vec<SessionRow> = listed(rows, project, now).filter(|r| !leads(r)).cloned().collect();
+    let mut out: Vec<SessionRow> = listed(rows, project, now).filter(|r| !leads(r)).map(|r| r.into_owned()).collect();
     out.sort_by(|a, b| b.last_activity.cmp(&a.last_activity).then_with(|| a.key.cmp(&b.key)));
     out
 }

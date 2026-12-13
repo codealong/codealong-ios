@@ -463,9 +463,8 @@ final class Store {
     /// What waits on you in `project` (empty for all), in no order: the sessions that need you or
     /// whose turn ended, and the PRs waiting on your review.
     private func waitingNow(project: String) -> [Waiting] {
-        // A helper or a headless run that doesn't need you isn't waiting on you, as it's out of
-        // the lists: a pin keeps one listed (in Pinned), and a Mac from before the helpers' rule
-        // calls its turns Your turn.
+        // A helper can be listed under its session without waiting on you. A Mac from before
+        // the helpers' rule calls its turns Your turn, so the queue checks unattended too.
         let rows = sessions.filter { row in
             !row.unattended && (row.section == .needsYou || row.section == .yourTurn) && (project.isEmpty || row.project == project)
         }
