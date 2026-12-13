@@ -1093,6 +1093,21 @@ final class Store {
         return core?.botLeads(project: project) ?? BotLeads(bots: [], rows: [])
     }
 
+    func botList(project: String) -> BotLeads {
+        _ = tick
+        return core?.botList(project: project) ?? BotLeads(bots: [], rows: [])
+    }
+
+    func todoPage(project: String, done: Bool) async throws -> TodoPage {
+        let core = try running()
+        return await Task.detached { core.todoPage(project: project, done: done) }.value
+    }
+
+    func saveTodo(device: String, draft: TodoDraft, original: TodoRow?) async throws {
+        let core = try running()
+        try await Task.detached { try core.saveTodo(device: device, draft: draft, original: original) }.value
+    }
+
     /// The bot whose key here this is (`BotRow.key`), or that a link to one or its handle names
     /// among the bots of the Mac `on`, or every Mac's without one.
     func bot(_ key: String, on mac: String? = nil) -> BotRow? {

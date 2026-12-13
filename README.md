@@ -50,7 +50,21 @@ sessions' heading lists the older ones as well, after the others that match as c
 stays on until you turn it off. A Mac that keeps its
 archived sessions off what it sends here is asked for them as they're wanted: the ones a
 search finds there, and the ones a PR, a link or a page
-open here names, which stay here for while that Mac is away. The menu at the top left orders the sessions *By project* instead,
+open here names, which stay here for while that Mac is away.
+
+The menu at the top left switches between *Sessions*, *PRs*, *Bots* and *Todos*. *Bots* lists
+each bot by name with its face and status. Tap one for its conversation. On a Mac that only
+shares its bots' sessions, the row opens the session instead.
+
+*Todos* reads the open todos on your connected Macs, in each Mac's order under *In progress*,
+*In review*, *Ready* and *Waiting*. Pick *Done* for completed ones, most recent first. Archived
+todos stay on their Mac. Pull down to refresh. Tap a todo to see its description, due date,
+labels, what it waits on and the sessions linked to it. With remote control on there, you can
+edit the title, description, project and status, swipe left to mark it done or reopen it, or
+tap *New todo* and choose which Mac keeps it. If your Mac changed it while you were editing,
+refresh and open it again. Older versions of Codealong on a Mac need an update to share todos.
+
+On *Sessions*, the menu orders the sessions *By project* instead,
 worktree by worktree (tap a worktree to fold it away, or its ✎ to start a session in it), or
 *Recent*, the last active first. Both lead with your orchestrators' sessions (*Orchestrator*), as
 the Mac's Sessions does: the one that keeps watch over the project picked, or under All every one,

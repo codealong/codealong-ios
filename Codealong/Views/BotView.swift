@@ -422,8 +422,9 @@ private struct Busy: LocalizedError {
 }
 
 /// A bot's face, its name and where it stands, its status line, and what's in its way.
-private struct BotHeader: View {
+struct BotHeader: View {
     let bot: BotRow
+    var compact = false
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -431,7 +432,7 @@ private struct BotHeader: View {
                 HStack(spacing: 12) {
                     BotFace(bot: bot, size: 44)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(bot.name).font(.title3.weight(.semibold))
+                        Text(bot.name).font(compact ? .headline : .title3.weight(.semibold))
                         // Another Mac has a bot of this name: this one's Mac tells them apart.
                         if bot.namedTwice {
                             Text("On \(bot.deviceName)")
@@ -452,6 +453,7 @@ private struct BotHeader: View {
                 if let status = bot.status {
                     Text(status)
                         .font(.subheadline)
+                        .lineLimit(compact ? 2 : nil)
                         .accessibilityLabel("Its status: \(status)")
                 }
                 // With no session, where it stands says so already.

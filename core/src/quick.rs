@@ -1337,7 +1337,7 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, rows: &HashMap<String
                 add(to_session(s1, prob(Action::Send) * pp(s1), false));
             }
         }
-        // Todos are each Mac's own, and the phone doesn't keep them: new work starts instead.
+        // The prompt bar starts sessions. A todo is added explicitly on the Todos page.
         Action::Todo => add(start_in(l1, prob(Action::Start).max(prob(Action::Todo)))),
     }
     out

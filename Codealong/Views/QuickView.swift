@@ -5,7 +5,7 @@ import SwiftUI
 /// you can do next. With nothing typed it lists the sessions that need you, then the ones whose
 /// turn ended (the ones working when nothing waits), then the rest started in the last day; the
 /// page menu over the input orders them by project or the last active first instead, or lists
-/// PRs, and the pills narrow the list to one project. Typed words find sessions (by what was said
+/// PRs, bots or todos. The pills narrow the list to one project. Typed words find sessions (by what was said
 /// in them too) and PRs, a Mac suggests where what's typed goes, over the row at the bottom that
 /// starts a new session with it as the prompt, on the Mac, in the worktree, on the account and
 /// where the chips under it say, with the photos attached under the input. The core has the rules.
@@ -83,7 +83,27 @@ struct QuickView: View {
 
     @Namespace private var pills
 
-    enum Page: String { case sessions, prs }
+    enum Page: String, CaseIterable {
+        case sessions, prs, bots, todos
+
+        var title: String {
+            switch self {
+            case .sessions: "Sessions"
+            case .prs: "PRs"
+            case .bots: "Bots"
+            case .todos: "Todos"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .sessions: "bubble.left.and.text.bubble.right"
+            case .prs: "arrow.triangle.pull"
+            case .bots: "cpu"
+            case .todos: "checklist"
+            }
+        }
+    }
     enum Order: String { case needs, project, recent }
     /// The PRs page's tab as it's kept (the core's `PrTab`).
     enum PrTabPick: String, CaseIterable {
@@ -354,18 +374,20 @@ struct QuickView: View {
         }
     }
 
-    /// Sessions or PRs, and how Sessions are ordered.
+    /// The page, and the choices for that page.
     private var pageMenu: some View {
-        Menu {
+        let reviews = reviewCount
+        return Menu {
             Picker("Page", selection: animated($page)) {
-                Label("Sessions", systemImage: "bubble.left.and.text.bubble.right").tag(Page.sessions)
-                Label {
-                    Text("PRs")
-                    if reviewCount > 0 { Text("\(reviewCount) waiting on your review") }
-                } icon: {
-                    Image(systemName: "arrow.triangle.pull")
+                ForEach(Page.allCases, id: \.self) { choice in
+                    Label {
+                        Text(choice.title)
+                        if choice == .prs && reviews > 0 { Text("\(reviews) waiting on your review") }
+                    } icon: {
+                        Image(systemName: choice.symbol)
+                    }
+                    .tag(choice)
                 }
-                .tag(Page.prs)
             }
             .pickerStyle(.inline)
             if page == .sessions {
@@ -377,7 +399,7 @@ struct QuickView: View {
                     }
                     .pickerStyle(.inline)
                 }
-            } else if store.github.count > 1 {
+            } else if page == .prs && store.github.count > 1 {
                 // Macs signed in as other accounts, a bot's say: which ones are you.
                 Section("Your GitHub accounts") {
                     ForEach(store.github, id: \.login) { a in
@@ -391,14 +413,14 @@ struct QuickView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: page == .sessions ? "bubble.left.and.text.bubble.right" : "arrow.triangle.pull")
+                Image(systemName: page.symbol)
                     .font(.subheadline)
-                Text(page == .sessions ? "Sessions" : "PRs")
+                Text(page.title)
                     .font(.subheadline.weight(.semibold))
                     .contentTransition(.interpolate)
                 // Reviews waiting on you, while the PRs that list them are out of sight.
-                if page == .sessions && reviewCount > 0 {
-                    Text(verbatim: "\(reviewCount)")
+                if page != .prs && reviews > 0 {
+                    Text(verbatim: "\(reviews)")
                         .font(.caption2.weight(.bold))
                         .monospacedDigit()
                         .foregroundStyle(.white)
@@ -416,8 +438,8 @@ struct QuickView: View {
             .foregroundStyle(.primary)
         }
         .tint(.primary)
-        .accessibilityLabel(page == .sessions ? (reviewCount > 0 ? "Sessions, \(reviewCount == 1 ? "a PR waits" : "\(reviewCount) PRs wait") on your review" : "Sessions") : "PRs")
-        .accessibilityHint("Switches between sessions and PRs, orders the sessions, and picks which GitHub accounts are yours")
+        .accessibilityLabel(page != .prs && reviews > 0 ? "\(page.title), \(reviews == 1 ? "a PR waits" : "\(reviews) PRs wait") on your review" : page.title)
+        .accessibilityHint("Switches between sessions, PRs, bots and todos")
     }
 
     /// A binding whose changes animate, so a menu's pick moves the list rather than swapping it.
@@ -438,20 +460,35 @@ struct QuickView: View {
     @ViewBuilder
     private var list: some View {
         let content = listed
+        if case .todos = content, !store.devices.isEmpty {
+            TodosView(project: project, open: { path.append($0) }) { names in
+                listHeader(names)
+            }
+        } else {
+            feedList(content)
+        }
+    }
+
+    @ViewBuilder
+    private func listHeader(_ names: [String]) -> some View {
+        if !store.devices.isEmpty {
+            pillsRow(names)
+        }
+        // A Mac that dropped this phone still shows what it last sent, so say why it's old.
+        if !forgotten.isEmpty {
+            Button { showingMacs = true } label: {
+                Label("\(forgotten.map { Names.short($0.name) }.formatted()) no longer has this phone linked. Link again", systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.orange)
+            }
+            .listRowSeparator(.hidden)
+        }
+    }
+
+    private func feedList(_ content: Listed) -> some View {
         let suggested = routedFor == query ? suggestions(route) : []
-        List {
-            if !store.devices.isEmpty {
-                pillsRow
-            }
-            // A Mac that dropped this phone still shows what it last sent, so say why it's old.
-            if !forgotten.isEmpty {
-                Button { showingMacs = true } label: {
-                    Label("\(forgotten.map { Names.short($0.name) }.formatted()) no longer has this phone linked. Link again", systemImage: "exclamationmark.triangle.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(.orange)
-                }
-                .listRowSeparator(.hidden)
-            }
+        return List {
+            listHeader(projects)
             if !store.devices.isEmpty {
                 notes(content, suggested: suggested)
             }
@@ -473,6 +510,15 @@ struct QuickView: View {
             case let .prs(page):
                 prTabsRow(page.moves)
                 prSections(page.sections)
+            case let .bots(list):
+                ForEach(list.bots, id: \.key) { bot in
+                    NavigationLink(value: BotView.prefix + bot.key) {
+                        BotHeader(bot: bot, compact: true)
+                    }
+                }
+                ForEach(list.rows, id: \.key) { sessionRow($0) }
+            case .todos:
+                EmptyView()
             }
         }
         .listStyle(.plain)
@@ -506,6 +552,8 @@ struct QuickView: View {
         case projects(Leads, [ProjectGroup])
         case recent(Leads, [SessionRow])
         case prs(PrPage)
+        case bots(BotLeads)
+        case todos
 
         var ids: [String] {
             switch self {
@@ -513,6 +561,8 @@ struct QuickView: View {
             case let .projects(leads, p): leads.keys + p.flatMap { $0.worktrees.flatMap { [$0.id] + $0.sessions.map(\.key) } }
             case let .recent(leads, r): leads.keys + r.map(\.key)
             case let .prs(p): p.sections.flatMap { $0.rows.map(\.key) }
+            case let .bots(list): list.bots.map { BotView.prefix + $0.key } + list.rows.map(\.key)
+            case .todos: []
             }
         }
 
@@ -524,7 +574,12 @@ struct QuickView: View {
         if !query.isEmpty {
             return .quick(store.quick(project: project, query: query, said: said, ranked: routedFor == query ? route?.ranked ?? [] : [], archived: withArchived))
         }
-        if page == .prs { return .prs(store.prList(project: project, tab: prTab.tab)) }
+        switch page {
+        case .prs: return .prs(store.prList(project: project, tab: prTab.tab))
+        case .bots: return .bots(store.botList(project: project))
+        case .todos: return .todos
+        case .sessions: break
+        }
         switch order {
         case .needs: return .quick(store.quick(project: project, query: "", said: [], ranked: []))
         case .project: return .projects(leads, store.byProject(project: project))
@@ -534,8 +589,9 @@ struct QuickView: View {
 
     /// The projects as pills that scroll sideways, the one picked lit, the light sliding over as
     /// you pick another.
-    private var pillsRow: some View {
-        ScrollView(.horizontal) {
+    private func pillsRow(_ names: [String]) -> some View {
+        let projects = project.isEmpty || names.contains(project) ? names : [project] + names
+        return ScrollView(.horizontal) {
             HStack(spacing: 4) {
                 pill("All", value: "")
                 ForEach(projects, id: \.self) { name in
@@ -1203,6 +1259,9 @@ struct QuickView: View {
             }
         } else if content.isEmpty, query.isEmpty {
             switch content {
+            case .bots:
+                ContentUnavailableView("No bots", systemImage: Page.bots.symbol, description: Text(project.isEmpty ? "Your Macs haven’t shared any bots." : "No bots in \(project)."))
+                    .allowsHitTesting(false)
             case .prs:
                 // Under the tabs, which stay to be picked through it.
                 let whose = prTab == .mine ? " of yours" : prTab == .others ? " of others" : ""
@@ -1210,7 +1269,7 @@ struct QuickView: View {
                     .allowsHitTesting(false)
             case .projects, .recent:
                 ContentUnavailableView("No sessions", systemImage: "bubble.left.and.text.bubble.right", description: Text(project.isEmpty ? "No session has been active in the last three days." : "No session in \(project) has been active in the last three days."))
-            case .quick:
+            case .quick, .todos:
                 EmptyView()
             }
         }
@@ -1502,11 +1561,8 @@ struct QuickView: View {
     }
 
     /// The projects the page can narrow to, as the core lists them: the PRs page's are its PRs'.
-    /// One narrowed to stays while it has nothing to show, so its pill is still there to go back
-    /// from.
     private var projects: [String] {
-        let all = page == .prs && query.isEmpty ? store.prProjects : store.projects
-        return project.isEmpty || all.contains(project) ? all : [project] + all
+        page == .prs && query.isEmpty ? store.prProjects : store.projects
     }
 }
 

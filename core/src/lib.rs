@@ -38,6 +38,7 @@ mod run;
 mod signin;
 mod snooze;
 mod sounds;
+mod todos;
 mod turns;
 mod vocab;
 pub use limits::AccountLimitNote;
@@ -9438,7 +9439,7 @@ mod start_tests {
     /// list, and none from a Mac before, or where nothing sets one.
     #[test]
     fn a_start_says_the_effort_it_goes_on_by_default() {
-        let level = |id: &str, label: &str| api::ModelOption { id: id.into(), label: label.into() };
+        let level = |id: &str, label: &str| api::ModelOption::new(id, label);
         let with = |default: Option<&str>| {
             let mut a = account(&[api::Place::Terminal], None);
             a.default_effort = default.map(String::from);
@@ -9467,8 +9468,8 @@ mod start_tests {
         let mut codex = account(&[api::Place::Terminal], None);
         codex.name = "codex".into();
         codex.harness = Harness::Codex;
-        codex.models = vec![api::ModelOption { id: "gpt-5.5".into(), label: "GPT-5.5".into() }];
-        let o = api::StartOptions { accounts: vec![claude, codex], codex_projects: vec![], claude_models: vec![api::ModelOption { id: "opus".into(), label: "Opus".into() }], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default() };
+        codex.models = vec![api::ModelOption::new("gpt-5.5", "GPT-5.5")];
+        let o = api::StartOptions { accounts: vec![claude, codex], codex_projects: vec![], claude_models: vec![api::ModelOption::new("opus", "Opus")], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default() };
         let c = start_choices(o);
         // A Mac that lists no models for Claude Code's account lists them for all of Claude Code,
         // which makes a new worktree from a terminal there; nobody makes Codex one on such a Mac.
@@ -9514,7 +9515,7 @@ mod start_tests {
         use api::Place::*;
         let all = [Terminal, Background, CodexApp, Codealong];
         let by = |a: api::StartAccount| start_choices(api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default() }).accounts[0].places.iter().map(|p| p.new_worktree_by.clone()).collect::<Vec<_>>();
-        let codex = |codealong_worktree: bool| api::StartAccount { name: "codex".into(), harness: Harness::Codex, models: vec![api::ModelOption { id: "gpt-5.5".into(), label: "GPT-5.5".into() }], codealong_worktree, ..account(&all, None) };
+        let codex = |codealong_worktree: bool| api::StartAccount { name: "codex".into(), harness: Harness::Codex, models: vec![api::ModelOption::new("gpt-5.5", "GPT-5.5")], codealong_worktree, ..account(&all, None) };
         let codealong = || Some("Codealong".to_string());
         // Codex makes none on its command line: Codealong does, there and for its own sessions,
         // and the app has its own choice.
@@ -9522,7 +9523,7 @@ mod start_tests {
         // A Mac before 2026-11-20 makes none for it.
         assert_eq!(by(codex(false)), [None, None, None, None]);
         // Claude Code makes its own on its command line; Codealong makes its own sessions'.
-        let claude = api::StartAccount { worktree: true, codealong_worktree: true, models: vec![api::ModelOption { id: "opus".into(), label: "Opus".into() }], ..account(&[Terminal, Background, ClaudeApp, Codealong], None) };
+        let claude = api::StartAccount { worktree: true, codealong_worktree: true, models: vec![api::ModelOption::new("opus", "Opus")], ..account(&[Terminal, Background, ClaudeApp, Codealong], None) };
         assert_eq!(by(claude), [Some("Claude Code".into()), Some("Claude Code".into()), None, codealong()]);
         // A session going on never takes one.
         let mut resumes = codex(true);

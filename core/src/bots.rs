@@ -987,6 +987,13 @@ pub struct BotLeads {
     pub rows: Vec<SessionRow>,
 }
 
+/// The Bots page opens each bot itself, even when its session is active. An older Mac
+/// shares only the session, so keep that row as the way in.
+fn bots_page(bots: Vec<BotRow>, mut rows: Vec<SessionRow>) -> BotLeads {
+    rows.retain(|r| crate::lists::bots_now(r) && !bots.iter().any(|b| b.device == r.device && r.bot.as_ref().is_some_and(|bot| bot.id == b.id)));
+    BotLeads { bots, rows }
+}
+
 #[uniffi::export]
 impl Core {
     /// What leads the list under `project` (empty for all), worked out once (`listed`): the bots'
@@ -994,6 +1001,11 @@ impl Core {
     pub fn bot_leads(&self, project: String) -> BotLeads {
         let (bots, rows) = self.client.with_feeds(|feeds| listed(feeds, &project));
         BotLeads { bots, rows }
+    }
+
+    pub fn bot_list(&self, project: String) -> BotLeads {
+        let (bots, rows) = self.client.with_feeds(|feeds| listed(feeds, &project));
+        bots_page(bots, rows)
     }
 
     /// The bot whose key here this is (`BotRow::key`), or that a link to one or its handle names
@@ -1555,6 +1567,20 @@ mod tests {
         assert_eq!(marked(&r, Mark::Quiet, false), Status::Stopped);
         assert_eq!(standing(&BotCard { starting: true, ..BotCard::default() }, None, false), Status::Working);
         assert_eq!(standing(&BotCard { ask: Some(BotAsk::default()), ..b.clone() }, Some(&r), false), Status::Needs);
+    }
+
+    #[test]
+    fn bots_page_lists_each_bot_once_and_keeps_an_older_macs_session() {
+        let replica = codealong_peer::feed::Replica { bots: vec![BotCard { id: "b-1".into(), name: "Watch".into(), ..BotCard::default() }], ..Default::default() };
+        let bots = bot_rows(&[(device("m1", "Studio"), &replica)], &[]);
+        let mut row = crate::quick::tests::row("@m1:claude:atlas:s1", "Watch", Status::Working, 0);
+        row.device = "key-m1".into();
+        let plain = row.clone();
+        row.bot = Some(crate::BotOf { id: "b-1".into(), handle: "bot:watch".into(), name: "Watch".into(), current: true, session: "session 1".into() });
+        let older = SessionRow { key: "@m2:claude:atlas:s1".into(), device: "key-m2".into(), ..row.clone() };
+        let page = bots_page(bots.clone(), vec![row, plain, older.clone()]);
+        assert_eq!(page.bots, bots);
+        assert_eq!(page.rows, [older]);
     }
 
     /// An orchestrator's session lives among the chats while it keeps watch over a project: its face
