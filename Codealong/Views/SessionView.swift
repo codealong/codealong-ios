@@ -184,6 +184,10 @@ struct SessionView: View {
     /// What its agent left running in the background is listed (`BackgroundSheet`); with the
     /// first's output shown, for a test (`PRESS=tasks`).
     @State private var background: BackgroundShown?
+    /// Its terminals on its Mac as this phone watches them, for the card over the box and the
+    /// Terminal sheet, and the sheet when it's up.
+    @State private var terminals = TerminalFeed()
+    @State private var terminalShown: TerminalShown?
     /// The mode picked here, until its Mac's feed says the one it's in.
     @State private var modePicked: String?
     /// A queued message Send now, Edit or Remove didn't do what it says for, and why.
@@ -414,6 +418,9 @@ struct SessionView: View {
             }
         }
         .sheet(item: $background) { BackgroundSheet(key: key, showFirst: $0.showFirst) }
+        .sheet(item: $terminalShown) { shown in
+            TerminalSheet(feed: terminals, mac: Names.short(row?.deviceName ?? ""), canAct: canAct, why: whyNot, picked: shown.first)
+        }
         .alert("Rename", isPresented: $renaming) {
             TextField("Name", text: $newName)
             Button("Rename") { Task { await rename() } }
@@ -727,6 +734,10 @@ struct SessionView: View {
             Button("Ask on the side", systemImage: "bubble.left.and.text.bubble.right") { aside = SideAsk() }
                 .disabled(!online)
         }
+        // Its terminals of Codealong's own there, from a Mac that can show them.
+        if online && terminals.known {
+            Button("Terminal", systemImage: "terminal") { terminalShown = TerminalShown() }
+        }
         // Where its harness keeps a name Codealong can set, as the Mac's menu offers it.
         if row?.renames == true {
             Button("Rename…", systemImage: "pencil") {
@@ -925,7 +936,7 @@ struct SessionView: View {
                 }
             }
             if let asked = row?.inputAsked {
-                SessionNote(words: asked, symbol: "keyboard", tint: .orange, code: true)
+                TerminalAsk(feed: terminals, asked: asked, mac: Names.short(row?.deviceName ?? ""), online: online, canAct: canAct, why: whyNot) { terminalShown = TerminalShown(first: $0) }
             }
             // Its terminal's screen, as read: plain words, not code or markdown.
             if let waits = row?.helperWaits {
@@ -1273,6 +1284,7 @@ struct SessionView: View {
             return
         }
         conversation = conv
+        terminals.use(conv)
         // Read before (opened, or prefetched as the next that waits on you): it shows at once,
         // and its Mac is asked only for what came since.
         let kept = conv.kept()
@@ -2218,6 +2230,12 @@ struct SessionView: View {
         if what.hasPrefix("mode:") {
             let id = String(what.dropFirst("mode:".count))
             if canAct && rules.switchesMode && row?.modes.contains(where: { $0.id == id }) == true { await switchMode(id) }
+            return
+        }
+        // Its terminals' sheet, on the one it waits on.
+        if what == "terminal" {
+            for _ in 0..<20 where !terminals.known { try? await Task.sleep(for: .milliseconds(500)) }
+            terminalShown = TerminalShown()
             return
         }
         if what.hasPrefix("send:") {
@@ -3238,7 +3256,7 @@ private struct QuestionsCard: View {
 /// it doesn't show through (it did, and a long question was hard to read over the reply it came
 /// with), in the orange of a session that needs you, lifted a little off the page. Suggested
 /// replies sit in one too, untinted: they only offer.
-private struct WaitingCard: ViewModifier {
+struct WaitingCard: ViewModifier {
     var tint: Color? = .orange
     var padding: CGFloat = 14
 
@@ -3260,7 +3278,7 @@ private struct WaitingCard: ViewModifier {
 /// Something about the session's last turn, above the box, as the Mac's header says it, in a
 /// whole sentence rather than a few words with the rest a tap away: what happened and what to do
 /// read without a tap.
-private struct SessionNote: View {
+struct SessionNote: View {
     let words: String
     let symbol: String
     let tint: Color

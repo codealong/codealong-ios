@@ -57,7 +57,8 @@ the core whenever `core/` isn't what it was last built from).
 - It never sends a feed and answers every request with a refusal.
 - It reads with `session-page`, `session-newer`, `session-pending`, `session-way`,
   `session-stream`, `session-watch`, `start-options`, `route`, `search`, `session-task-output`, `session-tool-output`, `shell-commands`,
-  `side-get`, `side-past`, `pr-detail`, `pr-merge-box`, `image-read`, `session-sent-file`, `bot-conversation`, `todo-list` and `archived-sessions`
+  `side-get`, `side-past`, `session-terminals`, `terminal-watch` (its screen then comes as `terminal`
+  messages, from a Mac whose hello says `terminals`), `pr-detail`, `pr-merge-box`, `image-read`, `session-sent-file`, `bot-conversation`, `todo-list` and `archived-sessions`
   (core/src/archive.rs, whose query and answer mirror the main repo's archived.rs until
   `codealong-peer` carries them; asked only of a Mac that keeps archived sessions off the phone's
   feed, which it does only for a phone whose hello says `archived`, and the client's
@@ -68,7 +69,7 @@ the core whenever `core/` isn't what it was last built from).
   `session-cancel`, `session-steer`, `session-unqueue`, `session-discard-held`, `session-use-held`, `session-task-stop`, `session-run-command`, `session-resume`,
   `session-model`, `session-effort`, `session-mode`, `session-fork`, `session-edit`,
   `session-done`, `start`, `side-ask`, `side-stop`, `side-steer`, `side-unqueue`, `side-close`, `side-forget`, `bot-send`, `bot-answer`, `bot-pause`, `bot-fresh`, `bot-dismiss`, `pr-review`, `pr-merge`,
-  `image-keep`, `todo-change`, `account-sign-in` with its `-code`, `-state` and `-cancel`) where the Mac has remote control on (Settings › Devices there), and each of those is written
+  `image-keep`, `todo-change`, `terminal-input`, `terminal-open`, `terminal-resize`, `account-sign-in` with its `-code`, `-state` and `-cancel`) where the Mac has remote control on (Settings › Devices there), and each of those is written
   to that Mac's `devices.log`. Who may ask for what is the main repo's `api::REQUESTS`; a Mac of an older
   build refuses a request it doesn't know, and the phone says why.
 - A Mac takes what the phone sends as yours, as it takes what you type in its windows (a phone

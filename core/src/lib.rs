@@ -39,6 +39,7 @@ mod run;
 mod signin;
 mod snooze;
 mod sounds;
+mod terminals;
 mod todos;
 mod turns;
 mod vocab;
@@ -51,6 +52,7 @@ pub use run::{bang_command, CodeRun};
 pub use signin::{MacAccount, SignInRun, SignInStep};
 pub use snooze::{snooze_ends, AutoSnooze, SnoozeClock, SnoozeWake};
 pub use sounds::Sound;
+pub use terminals::*;
 pub use turns::*;
 
 /// Changes reach Swift at most this often: a busy Mac sends a feed a second, and each can come
