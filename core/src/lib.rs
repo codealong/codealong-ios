@@ -1567,6 +1567,15 @@ pub struct HeldMessage {
     pub not_yours: Option<HeldCard>,
 }
 
+/// Of what a bot's session holds until its turn ends (`SessionRow::queued`), what you wrote, which
+/// the bot's page shows under its conversation with Send now, Edit and Remove: not Codealong's own
+/// nor another session's (`HeldMessage::not_yours`), nor a schedule's run (`from_schedule`), which
+/// stay on its session's page (the Mac's QueuedMessages.tsx `isUserQueued`, since 3ed049a0).
+#[uniffi::export]
+pub fn yours_queued(queued: Vec<HeldMessage>) -> Vec<HeldMessage> {
+    queued.into_iter().filter(|m| m.not_yours.is_none() && !from_schedule(&m.text)).collect()
+}
+
 /// A message a session's harness holds that isn't yours (`HeldMessage::not_yours`), as the Mac's
 /// thread shows one (ThreadRows.tsx `heldItem`, `HeldCard`).
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -3713,6 +3722,13 @@ pub struct Pending {
     /// Mac or from a phone. A phone older than this shows it as a held message to deliver, which
     /// comes to the same, its label saying it resumes the session.
     pub wake: Option<WakeAsk>,
+    /// It's the session's own agent asking to read another session a boundary group keeps from it,
+    /// or to send a message out of the boundary group it's in to a session outside
+    /// (`api::Pending::read`, `leaves`, Macs from 0.50): Allow lets it read that one from then on,
+    /// or Send lets the message (`input`, to read as prose) out in Codealong's name, and Deny keeps
+    /// it in the group. Only you allow it, at its Mac or from a phone. A phone older than this
+    /// shows it as a call to allow, which comes to the same.
+    pub crossing: Option<CrossingAsk>,
     /// Messages Codealong holds for it while it waits on you (`api::Pending::held`, Macs from
     /// 0.41): another session's, its side conversation's or Codealong's, which would answer what
     /// it asks if typed into it now. They go once it's answered, as they'd have gone then; until
@@ -3787,6 +3803,53 @@ pub struct WakeAsk {
     pub escalates: bool,
 }
 
+/// A read or a message that would cross a boundary group, held for you (`Pending::crossing`), as
+/// the Mac's approval box says it (SessionApproval.tsx `approvalCopy`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct CrossingAsk {
+    /// It's a message to let out of the group (`Pending::input`), not a read.
+    pub sends: bool,
+    /// The boundary group between them.
+    pub group: String,
+    /// What answering it comes to, in a sentence, for under the buttons.
+    pub says: String,
+    /// Allow's label: "Allow" for a read, "Send" for a message.
+    pub button: String,
+    /// Allow's label while the answer goes.
+    pub busy: String,
+    /// What Allow does, for its hint.
+    pub does: String,
+    /// What Deny does, for its hint.
+    pub denies: String,
+}
+
+/// What an agent's ask to read across a boundary group (`sends` false), or to send a message out of
+/// its own (`sends`), comes to (the Mac's SessionApproval.tsx `approvalCopy`).
+fn crossing_ask(c: &api::Crossing, sends: bool) -> CrossingAsk {
+    let group = c.group.clone();
+    if sends {
+        CrossingAsk {
+            sends,
+            says: format!("It\u{2019}s outside the boundary group {group} this session is in. Send lets this message out to it, in Codealong\u{2019}s name."),
+            button: "Send".into(),
+            busy: "Sending\u{2026}".into(),
+            does: "Sends this message out of the group to that session".into(),
+            denies: "Keeps it in the group: its agent is told it wasn\u{2019}t sent, or write below what to do instead".into(),
+            group,
+        }
+    } else {
+        CrossingAsk {
+            sends,
+            says: format!("It\u{2019}s in the boundary group {group}, which this session isn\u{2019}t in. Allow lets this session read it from now on."),
+            button: "Allow".into(),
+            busy: "Allowing\u{2026}".into(),
+            does: "Lets this session read that session\u{2019}s conversation, from now on".into(),
+            denies: "Keeps it in the group: its agent is told no, or write below what to do instead".into(),
+            group,
+        }
+    }
+}
+
 /// What a held wake comes to (`WakeAsk`), for a session that's `live` (running again since it was
 /// held) or not, as the Mac's SessionApproval.tsx `approvalCopy` says it. `place` is the Mac's
 /// phrase for where resuming opens it ("in the background", "in Codealong").
@@ -3831,7 +3894,7 @@ fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pendin
     // As the Mac's engine takes it (actions/prompts.rs `is_answerable_question`), which refuses
     // any other: a form field with a hint at all, even a blank one, wants particular words.
     let takes_words = |q: &api::Question| q.form.as_ref().is_none_or(|f| !f.choices_only && !f.secret && f.hint.is_none());
-    let held_answers = !p.questions.is_empty() && p.cannot.is_none() && !p.exiting && !p.dialog && !p.no_message_answer && p.terminal.is_none() && p.move_to.is_none() && p.wake.is_none() && !p.plan && !p.message && p.questions.iter().all(takes_words);
+    let held_answers = !p.questions.is_empty() && p.cannot.is_none() && !p.exiting && !p.dialog && !p.no_message_answer && p.terminal.is_none() && p.move_to.is_none() && p.wake.is_none() && p.read.is_none() && p.leaves.is_none() && !p.plan && !p.message && p.questions.iter().all(takes_words);
     Pending {
         held: p.held.iter().map(|m| held_of(m, named)).collect(),
         held_answers,
@@ -3844,6 +3907,7 @@ fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pendin
         label: pending_label(&p, named),
         move_to: p.move_to.as_ref().map(move_ask),
         wake: p.wake.as_ref().map(|w| wake_ask(w, live)),
+        crossing: p.read.as_ref().map(|c| crossing_ask(c, false)).or_else(|| p.leaves.as_ref().map(|c| crossing_ask(c, true))),
         id: p.id,
         input: p.input,
         cannot: p.cannot,
@@ -3860,7 +3924,8 @@ fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pendin
 /// What a request asks, as its card says it: a held message's label with the session it's from
 /// (what's from its first quote on, “its title”) a link to that session, where its Mac named it
 /// (`api::Pending::from_key`) and this phone lists it, as the Mac's SessionReply.tsx
-/// `PendingLabel` does.
+/// `PendingLabel` does; the same for the session across a boundary group from this one, that its
+/// agent asks to read or send to (`read`, `leaves`).
 fn pending_label(p: &api::Pending, named: Named) -> String {
     let Some(at) = p.label.find('“') else { return p.label.clone() };
     // The name ends at its closing quote: a held wake's label goes on after it (" · skips
@@ -3869,7 +3934,8 @@ fn pending_label(p: &api::Pending, named: Named) -> String {
     let from = at + '“'.len_utf8();
     let end = p.label[from..].rfind('”').map_or(p.label.len(), |i| from + i + '”'.len_utf8());
     let (head, name, tail) = (&p.label[..at], &p.label[at..end], &p.label[end..]);
-    match p.from_key.as_deref().filter(|key| named(key).is_some()) {
+    let across = p.read.as_ref().or(p.leaves.as_ref()).map(|c| c.key.as_str());
+    match p.from_key.as_deref().or(across).filter(|key| named(key).is_some()) {
         Some(key) => format!("{head}[{}]({}){tail}", md::escaped(name), session_link(key)),
         // Its sender's name as written, though not a link.
         None if p.message => format!("{head}{}{tail}", md::escaped(name)),
@@ -5701,6 +5767,59 @@ mod tests {
         assert!(pending_of(api::Pending { wake: None, ..wake(false) }, false, false, none).wake.is_none());
     }
 
+    /// A bot's page shows only what you wrote of what its session holds: not Codealong's own, nor
+    /// another session's, nor a schedule's run.
+    #[test]
+    fn a_bots_page_shows_only_the_queued_messages_you_wrote() {
+        let held = |id: &str, text: &str, not_yours: bool| HeldMessage {
+            id: id.into(),
+            at: 1,
+            text: text.into(),
+            words: Some(text.into()),
+            not_yours: not_yours.then(|| HeldCard { card: Card::peer("Done", Sender { from: Some("Fix"), from_key: None, from_side: None }, 1, false, &|_| None), said: "Done".into() }),
+        };
+        let queued = vec![
+            held("1", "Look at the logs too", false),
+            held("2", "Done", true),
+            held("3", "Look over the sessions.\n\nThis comes from the schedule \u{201c}Watch\u{201d}: its 8:00 run.", false),
+            held("4", "And the schedule \u{201c}Watch\u{201d} too", false),
+        ];
+        assert_eq!(yours_queued(queued).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["1", "4"]);
+    }
+
+    /// An agent's ask to read a session across a boundary group, or to send one a message out of
+    /// its own, says what Allow or Send lets through and Deny keeps in, as the Mac's card does,
+    /// with the session across a link where this phone lists it; a message reads as prose, and
+    /// neither is answered with a held message.
+    #[test]
+    fn a_crossing_says_what_it_lets_out_and_links_the_session_across() {
+        let across = api::Crossing { key: "claude:work:k7".into(), title: "Astra review".into(), group: "authorized".into() };
+        let read = api::Pending { id: "x-1".into(), label: "Read “Astra review” · kept in authorized".into(), read: Some(across.clone()), ..Default::default() };
+        let leaves = api::Pending { id: "x-2".into(), label: "Send to “Astra review” · leaves authorized".into(), input: Some("The fix is on *main*.".into()), leaves: Some(across), ..Default::default() };
+        let listed = |key: &str| (key == "claude:work:k7").then(|| "Astra review".to_string());
+        let none: Named = &|_| None;
+        let r = pending_of(read.clone(), false, false, &listed);
+        assert_eq!(r.label, "Read [“Astra review”](codealong://session/claude:work:k7) · kept in authorized");
+        let c = r.crossing.unwrap();
+        assert!(!c.sends);
+        assert_eq!((c.button.as_str(), c.busy.as_str(), c.group.as_str()), ("Allow", "Allowing…", "authorized"));
+        assert_eq!(c.says, "It’s in the boundary group authorized, which this session isn’t in. Allow lets this session read it from now on.");
+        assert_eq!(c.denies, "Keeps it in the group: its agent is told no, or write below what to do instead");
+        let l = pending_of(leaves.clone(), false, false, &listed);
+        assert_eq!(l.label, "Send to [“Astra review”](codealong://session/claude:work:k7) · leaves authorized");
+        assert_eq!(l.input.as_deref(), Some("The fix is on *main*."));
+        let c = l.crossing.unwrap();
+        assert!(c.sends);
+        assert_eq!((c.button.as_str(), c.busy.as_str()), ("Send", "Sending…"));
+        assert_eq!(c.says, "It’s outside the boundary group authorized this session is in. Send lets this message out to it, in Codealong’s name.");
+        assert_eq!(c.does, "Sends this message out of the group to that session");
+        // A session this phone doesn't list is named as its Mac wrote it, not a link.
+        assert_eq!(pending_of(read.clone(), false, false, none).label, "Read “Astra review” · kept in authorized");
+        // A held message never answers it (it asks no questions), and one that's neither has none.
+        assert!(!l.held_answers && l.questions.is_empty());
+        assert!(pending_of(api::Pending { read: None, ..read }, false, false, none).crossing.is_none());
+    }
+
     /// What Codealong holds for a session while it waits on you says who sent it and when, the
     /// sender a link where this phone lists it, and is offered as the answer only to questions
     /// that take words of your own, as the Mac's card offers it.
@@ -6109,6 +6228,7 @@ mod tests {
             says: None,
             move_to: None,
             wake: None,
+            crossing: None,
             held: vec![],
             held_answers: false,
             instance: None,
@@ -6157,6 +6277,7 @@ mod tests {
             says: None,
             move_to: None,
             wake: None,
+            crossing: None,
             held: vec![],
             held_answers: false,
             instance: None,
@@ -6594,7 +6715,7 @@ mod tests {
 
     #[test]
     fn models_are_named_as_people_say_them() {
-        let listed = vec![StartModel { id: "opus".into(), label: "Opus 5.5 (1M context)".into() }];
+        let listed = vec![StartModel { id: "opus".into(), label: "Opus 5.5 (1M context)".into(), efforts: vec![] }];
         assert_eq!(model_name("opus".into(), listed), "Opus 5.5 1M");
         assert_eq!(model_name("claude-opus-5-5".into(), vec![]), "Opus 5.5");
         assert_eq!(model_name("claude-fable-5-1[1m]".into(), vec![]), "Fable 5.1 1M");
@@ -6827,10 +6948,15 @@ pub struct StartAccount {
     /// in Codealong, else its harness's, else what the harness's own settings say. None from Macs
     /// before 2026-12-06, and where nothing sets one. `default_effort_for` says it for a model.
     pub default_effort: Option<String>,
+    /// That effort as its harness names the level (`xhigh`), and where it's set: `account`,
+    /// `harness` (Codealong's settings) or `native` (the harness's own), for `default_effort_for`.
+    pub default_effort_level: Option<String>,
+    pub default_effort_from: Option<String>,
     pub preferred: bool,
     /// The models a start on its command line can ask for; none when it takes none.
     pub models: Vec<StartModel>,
-    /// The effort levels a start on its command line can ask for, lowest first.
+    /// The effort levels a start on its command line can ask for, lowest first: all its account
+    /// takes, which a model can narrow (`efforts_for`).
     pub efforts: Vec<StartModel>,
     /// Of `places`, where one of its sessions that isn't running can go on; empty from Macs
     /// before 2026-10-06, which resume one only in a terminal.
@@ -6853,6 +6979,10 @@ pub struct StartAccount {
 pub struct StartModel {
     pub id: String,
     pub label: String,
+    /// For a model, the effort levels (by id) it takes where they're fewer than its account's
+    /// (Codex's `supported_reasoning_levels`: only newer models take Ultra or Persistent), from
+    /// Macs since 0.50; empty where it takes them all, and for a level itself.
+    pub efforts: Vec<String>,
 }
 
 /// What a Mac can start: its accounts, where each can start, and the models Claude Code can ask for.
@@ -7603,10 +7733,69 @@ fn done_anyway(title: &str, live: bool, mac: &str, why: &str) -> DoneOutcome {
 /// what the harness's own settings say can differ by model (Claude Code's `modelSettings`), and a
 /// model that doesn't take a level starts on the nearest it does (the Mac's `effort_for`: Codex's
 /// Ultra is Max on a model whose highest is Max).
+///
+/// Where the model it starts on takes fewer levels than its account does, a default it doesn't take
+/// is said as the nearest it does where Codealong's settings set it, which it then goes on, and not
+/// at all where the harness's own do, which leave it to the harness (the Mac's start.ts
+/// `defaultEffortForModel`, since 0.50).
 #[uniffi::export]
 pub fn default_effort_for(account: StartAccount, model: Option<String>) -> Option<String> {
     let other = model.is_some_and(|m| account.default_model.as_deref() != Some(m.as_str()));
-    (!other).then_some(account.default_effort).flatten()
+    if other {
+        return None;
+    }
+    // A Mac before 0.50 hands the level's label alone.
+    let Some(level) = account.default_effort_level.as_deref().map(str::trim).filter(|l| !l.is_empty()) else { return account.default_effort };
+    let taken = efforts_for(account.clone(), None, None);
+    if taken.iter().any(|e| e.id == level) {
+        return account.default_effort;
+    }
+    match account.default_effort_from.as_deref() {
+        Some("account" | "harness") => nearest_effort(&account.efforts, &taken, level).map(|id| effort_label(&account.efforts, Some(&id)).unwrap_or(id)),
+        _ => None,
+    }
+}
+
+/// The effort levels a start or a switch on `account` offers on `model` (None for the one it starts
+/// on unless you pick one): its account's, but for a model that takes fewer, as its Mac lists them,
+/// those it takes, and `keep` (the level a session is on) where its account has it; all of them
+/// where that would leave none (the Mac's start.ts `effortsForModel`).
+#[uniffi::export]
+pub fn efforts_for(account: StartAccount, model: Option<String>, keep: Option<String>) -> Vec<StartModel> {
+    let model = model.or(account.default_model.clone());
+    let taken = model.and_then(|m| account.models.iter().find(|o| o.id == m)).map(|m| m.efforts.clone()).unwrap_or_default();
+    if taken.is_empty() {
+        return account.efforts;
+    }
+    let narrowed: Vec<StartModel> = account.efforts.iter().filter(|e| taken.contains(&e.id) || keep.as_deref() == Some(e.id.as_str())).cloned().collect();
+    if narrowed.is_empty() { account.efforts } else { narrowed }
+}
+
+/// The level of `taken` nearest to `level` along `all` (lowest first): itself where taken, else the
+/// nearest below, else the nearest above, as the Mac's engine goes on it (codex/models.rs
+/// `nearest_effort`, start.ts `nearestEffort`); None for a level `all` doesn't list.
+fn nearest_effort(all: &[StartModel], taken: &[StartModel], level: &str) -> Option<String> {
+    let takes = |id: &str| taken.iter().any(|e| e.id == id);
+    if takes(level) {
+        return Some(level.to_string());
+    }
+    let at = all.iter().position(|e| e.id == level)?;
+    all[..at].iter().rev().chain(all[at + 1..].iter()).find(|e| takes(&e.id)).map(|e| e.id.clone())
+}
+
+/// An effort level as a line says what a session goes on with: "Persistent" (Codex's mode, which
+/// isn't a depth of reasoning), else "<level> effort" (the Mac's start.ts `effortPhrase`).
+#[uniffi::export]
+pub fn effort_phrase(word: String) -> String {
+    if word.eq_ignore_ascii_case("persistent") { "Persistent".to_string() } else { format!("{word} effort") }
+}
+
+/// The model a session goes on with when it's resumed at `place` (by its id) with `picked` picked:
+/// that, else in Codealong the one it was on (`session_model`), which Codealong keeps, else its
+/// account's default (the Mac's start.ts `startChoice` with `sessionModel`, since 0.50).
+#[uniffi::export]
+pub fn resume_model(account: StartAccount, place: Option<String>, picked: Option<String>, session_model: Option<String>) -> Option<String> {
+    picked.or_else(|| session_model.filter(|m| place.as_deref() == Some("codealong") && !m.trim().is_empty())).or(account.default_model)
 }
 
 /// An effort level as it's named among `efforts` ("xhigh" is "Extra"), else as written (the Mac's
@@ -7618,7 +7807,7 @@ fn effort_label(efforts: &[StartModel], id: Option<&str>) -> Option<String> {
 
 /// What a Mac can start, as the phone offers it.
 fn start_choices(o: api::StartOptions) -> StartChoices {
-    let listed = |m: &[api::ModelOption]| -> Vec<StartModel> { m.iter().map(|m| StartModel { id: m.id.clone(), label: m.label.clone() }).collect() };
+    let listed = |m: &[api::ModelOption]| -> Vec<StartModel> { m.iter().map(|m| StartModel { id: m.id.clone(), label: m.label.clone(), efforts: m.efforts.clone() }).collect() };
     let (claude, claude_efforts) = (listed(&o.claude_models), listed(&o.claude_efforts));
     let accounts = o
         .accounts
@@ -7648,6 +7837,8 @@ fn start_choices(o: api::StartOptions) -> StartChoices {
                 unavailable: a.unavailable.clone(),
                 default_model: a.default_model.clone(),
                 default_effort: effort_label(&efforts, a.default_effort.as_deref()),
+                default_effort_level: a.default_effort.clone(),
+                default_effort_from: a.default_effort_from.clone(),
                 preferred: a.preferred,
                 models: if older { claude.clone() } else { listed(&a.models) },
                 efforts,
@@ -9476,6 +9667,56 @@ mod start_tests {
         assert_eq!(default_effort_for(a.clone(), None).as_deref(), Some("Extra"));
         assert_eq!(default_effort_for(a.clone(), Some("opus".into())).as_deref(), Some("Extra"));
         assert_eq!(default_effort_for(a, Some("sonnet".into())), None);
+    }
+
+    /// A model that takes fewer effort levels than its account (Codex's older ones: no Ultra or
+    /// Persistent) offers only those, keeping the one a session is on; a default it doesn't take
+    /// is said as the nearest it does where Codealong's settings set it, and not where the
+    /// harness's own do (the Mac's start.ts `effortsForModel`, `defaultEffortForModel`).
+    #[test]
+    fn a_model_offers_the_effort_levels_it_takes() {
+        let levels = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+        let mut a = account(&[api::Place::Terminal, api::Place::Codealong], None);
+        a.name = "codex".into();
+        a.harness = Harness::Codex;
+        a.efforts = levels.iter().map(|l| api::ModelOption::new(*l, &l.to_uppercase())).collect();
+        let mut astra = api::ModelOption::new("gpt-6.3-astra", "GPT-6.3 Astra");
+        astra.efforts = levels.iter().map(|l| l.to_string()).collect();
+        let mut luna = api::ModelOption::new("gpt-6.1-luna", "GPT-6.1 Luna");
+        luna.efforts = ["low", "medium", "high", "max"].map(String::from).to_vec();
+        a.models = vec![astra, luna, api::ModelOption::new("gpt-5.5", "GPT-5.5")];
+        (a.default_model, a.default_effort, a.default_effort_from) = (Some("gpt-6.1-luna".into()), Some("ultra".into()), Some("account".into()));
+        let o = |a: api::StartAccount| api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default() };
+        let c = start_choices(o(a.clone())).accounts.remove(0);
+        let ids = |e: Vec<StartModel>| e.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(efforts_for(c.clone(), Some("gpt-6.1-luna".into()), None)), ["low", "medium", "high", "max"]);
+        // The one it starts on unless you pick one is the default model's.
+        assert_eq!(ids(efforts_for(c.clone(), None, None)), ["low", "medium", "high", "max"]);
+        assert_eq!(ids(efforts_for(c.clone(), Some("gpt-6.3-astra".into()), None)).len(), 7);
+        // A model that lists none, or one not listed, takes them all.
+        assert_eq!(ids(efforts_for(c.clone(), Some("gpt-5.5".into()), None)).len(), 7);
+        assert_eq!(ids(efforts_for(c.clone(), Some("gpt-9".into()), None)).len(), 7);
+        // A session on a level its model doesn't list keeps it among them.
+        assert_eq!(ids(efforts_for(c.clone(), Some("gpt-6.1-luna".into()), Some("xhigh".into()))), ["low", "medium", "high", "xhigh", "max"]);
+        // Ultra on Luna goes on Max, the nearest below it, as Codealong's settings set it.
+        assert_eq!(default_effort_for(c.clone(), None).as_deref(), Some("MAX"));
+        assert_eq!(default_effort_for(c.clone(), Some("gpt-6.3-astra".into())), None);
+        a.default_effort_from = Some("native".into());
+        assert_eq!(default_effort_for(start_choices(o(a.clone())).accounts.remove(0), None), None);
+        a.default_effort = Some("high".into());
+        assert_eq!(default_effort_for(start_choices(o(a.clone())).accounts.remove(0), None).as_deref(), Some("HIGH"));
+        // Below it all, the nearest above.
+        let only_high = [StartModel { id: "high".into(), label: "High".into(), efforts: vec![] }];
+        assert_eq!(nearest_effort(&c.efforts, &only_high, "low").as_deref(), Some("high"));
+        assert_eq!(nearest_effort(&c.efforts, &only_high, "turbo"), None);
+        assert_eq!(effort_phrase("Persistent".into()), "Persistent");
+        assert_eq!(effort_phrase("High".into()), "High effort");
+        // Resumed in Codealong with no model picked, a session goes on with its own; elsewhere on
+        // the account's default.
+        let model = |place: &str, picked: Option<&str>| resume_model(c.clone(), Some(place.into()), picked.map(String::from), Some("gpt-6.3-astra".into()));
+        assert_eq!(model("codealong", None).as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(model("terminal", None).as_deref(), Some("gpt-6.1-luna"));
+        assert_eq!(model("codealong", Some("gpt-5.5")).as_deref(), Some("gpt-5.5"));
     }
 
     #[test]

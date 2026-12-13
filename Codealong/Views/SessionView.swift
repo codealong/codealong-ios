@@ -1870,7 +1870,9 @@ struct SessionView: View {
         if !denying {
             let how: Outgoing.How
             if resuming, let place = resumeAt {
-                let (model, effort) = resumeTakesModel ? (resumeModel, resumeEffort) : (nil, nil)
+                // A level the model it goes on with doesn't take isn't sent: the menu dropped it.
+                let taken = resumeEffort.flatMap { e in rules.goesOnEfforts(picked: resumeModel).contains { $0.id == e } ? e : nil }
+                let (model, effort) = resumeTakesModel ? (resumeModel, taken) : (nil, nil)
                 how = .resume(place: place.id, model: model, effort: effort)
             } else {
                 how = .send(now: now)
@@ -1996,6 +1998,9 @@ struct SessionView: View {
             }
             let outcome = questions != nil ? "Answered “\(title)”." : choice == .deny ? "Denied “\(title)”." : "Allowed “\(title)” to go on."
             done(result, outcome: outcome)
+            // Another message its harness holds can be next, with nothing on its row to say so,
+            // as the Mac's card reads it again after one is answered.
+            if p.message { await readPending() }
             if p.moveTo != nil && choice == .allow && questions == nil && here && lease == asked {
                 moveFollow = MoveFollow(before: movedBefore, at: .now)
                 followMove()
@@ -2673,7 +2678,10 @@ private struct HeldMessages: View {
 /// `pending_label`) and reads as prose, or its own agent's ask to move it to another account
 /// (`Pending.moveTo`), which says what moving carries and Moves or keeps it where it is. Another
 /// session's message held because this one isn't running (`Pending.wake`) is a held message whose
-/// Allow is Resume & send (Deliver once it's running again). A call its agent offers no way to
+/// Allow is Resume & send (Deliver once it's running again). Its agent's ask to read a session a
+/// boundary group keeps from it, or to send a message out of the group it's in
+/// (`Pending.crossing`), names that session as a link and Allows or Sends it, or keeps it in. A
+/// held message that can be delivered from now on too has Always deliver. A call its agent offers no way to
 /// allow just this once has no Allow, only Always where it can be allowed from now on. As on the
 /// Mac, its head is only what it wants (a plan's, Plan), and what each answer does is in that
 /// button's hint: the line under them says only what changes how you'd answer, a call that can't
@@ -2736,13 +2744,13 @@ private struct ApprovalCard: View {
                     Spacer()
                     // With no Allow, Always is the answer that lets it go on.
                     if pending.always && pending.noOnce {
-                        Button(answering == .always ? "Allowing…" : "Always allow") { answer(.always) }
+                        Button(alwaysLabel) { answer(.always) }
                             .buttonStyle(.borderedProminent)
-                            .accessibilityHint(pending.alwaysRule ?? "Allows this call, and calls like it from now on")
+                            .accessibilityHint(pending.alwaysRule ?? alwaysDoes)
                     } else if pending.always {
-                        Button(answering == .always ? "Allowing…" : "Always allow") { answer(.always) }
+                        Button(alwaysLabel) { answer(.always) }
                             .buttonStyle(.bordered)
-                            .accessibilityHint(pending.alwaysRule ?? "Allows this call, and calls like it from now on")
+                            .accessibilityHint(pending.alwaysRule ?? alwaysDoes)
                     }
                     if !pending.noOnce {
                         Button(allowLabel) { answer(.allow) }
@@ -2761,6 +2769,10 @@ private struct ApprovalCard: View {
                     Text(wake.says)
                         .font(.footnote)
                         .foregroundStyle(wake.escalates ? Color.red : Color.secondary)
+                } else if let crossing = pending.crossing {
+                    Text(crossing.says)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 } else if pending.noOnce {
                     Text(pending.always ? "Its agent allows calls like this only from now on" : "Its agent offers no way to allow this")
                         .font(.footnote)
@@ -2773,12 +2785,13 @@ private struct ApprovalCard: View {
         .modifier(WaitingCard())
     }
 
-    /// What it shows: what a message, a plan or a move's next step says is prose to read; anything
-    /// else is a command or a change, shown as is.
-    private var prose: Bool { pending.plan || pending.message || pending.moveTo != nil }
+    /// What it shows: what a message, a plan or a move's next step says is prose to read, as is a
+    /// message to let out of a boundary group; anything else is a command or a change, shown as is.
+    private var prose: Bool { pending.plan || pending.message || pending.moveTo != nil || pending.crossing?.sends == true }
 
     private var symbol: String {
         if let move = pending.moveTo { return move.escalates ? "exclamationmark.triangle.fill" : "arrow.up.right" }
+        if pending.crossing != nil { return "lock.fill" }
         if pending.wake?.escalates == true { return "exclamationmark.triangle.fill" }
         return pending.message ? "bubble.left.fill" : pending.plan ? "list.bullet.clipboard" : "hand.raised.fill"
     }
@@ -2786,6 +2799,7 @@ private struct ApprovalCard: View {
     /// What Deny does, as the Mac's button says it under the pointer.
     private var denies: String {
         if pending.moveTo != nil { return "Keeps it on this account, or write below what to do instead" }
+        if let crossing = pending.crossing { return crossing.denies }
         if pending.plan { return "Keeps it planning, or write below what to change" }
         if pending.wake != nil { return "Drops it: its sender is told it was declined, or write below to send your own words instead" }
         if pending.message { return "Drops it: its sender is told it was declined" }
@@ -2795,6 +2809,7 @@ private struct ApprovalCard: View {
     /// What Allow (or Approve, or Deliver) does, as the Mac's button says it.
     private var allows: String {
         if let move = pending.moveTo { return "Moves this session to \(move.account)" }
+        if let crossing = pending.crossing { return crossing.does }
         if pending.plan { return "Approves the plan" }
         if let wake = pending.wake { return wake.does }
         if pending.message { return "Gives it to the session as that session’s message" }
@@ -2804,10 +2819,25 @@ private struct ApprovalCard: View {
     private var allowLabel: String {
         let busy = answering == .allow
         if pending.moveTo != nil { return busy ? "Moving…" : "Move" }
+        if let crossing = pending.crossing { return busy ? crossing.busy : crossing.button }
         if let wake = pending.wake { return busy ? wake.busy : wake.button }
         if pending.message { return busy ? "Delivering…" : "Deliver" }
         if pending.plan { return busy ? "Approving…" : "Approve" }
         return busy ? "Allowing…" : "Allow"
+    }
+
+    /// Always's label: another session's message held for you is delivered from now on, as the
+    /// Mac's card has it (its account's settings take messages from other sessions); anything else
+    /// is allowed.
+    private var alwaysLabel: String {
+        let busy = answering == .always
+        if pending.message && pending.wake == nil { return busy ? "Delivering…" : "Always deliver" }
+        return busy ? "Allowing…" : "Always allow"
+    }
+
+    /// What Always does, where its Mac doesn't say.
+    private var alwaysDoes: String {
+        pending.message && pending.wake == nil ? "Delivers it, and messages from other sessions from now on" : "Allows this call, and calls like it from now on"
     }
 }
 
@@ -4319,8 +4349,8 @@ private struct OutgoingView: View {
 /// end of the conversation after that turn, as the Mac's thread shows one (SessionThread.tsx
 /// `NotYetSaid`): faint, saying so, with Send now while the turn would take it sooner, as Steer
 /// beside one in the Codex app does, then Edit, as ↑ in Claude Code's box, and Remove, as the trash
-/// in the Codex app.
-private struct HeldView: View {
+/// in the Codex app. A bot's page shows what you wrote of what its session holds the same way.
+struct HeldView: View {
     let message: HeldMessage
     /// Another is being taken out: wait for that.
     let busy: Bool
@@ -5326,6 +5356,26 @@ private struct ReplyRules {
         resumeAt?.takesModel == true
     }
 
+    /// The model it goes on with where it's resumed, with `picked` picked: in Codealong, the one it
+    /// was on unless you pick another (the core's `resume_model`).
+    func goesOnModel(picked: String?) -> String? {
+        guard let account else { return picked }
+        return resumeModel(account: account, place: resumeAt?.id, picked: picked, sessionModel: row?.model)
+    }
+
+    /// The effort levels that model takes (the core's `efforts_for`).
+    func goesOnEfforts(picked: String?) -> [StartModel] {
+        guard let account else { return [] }
+        return effortsFor(account: account, model: goesOnModel(picked: picked), keep: nil)
+    }
+
+    /// The effort levels it can be switched to on the model it's on, the one it's on among them
+    /// (the core's `efforts_for`).
+    var switchEfforts: [StartModel] {
+        guard let account else { return [] }
+        return effortsFor(account: account, model: row?.model, keep: row?.effort)
+    }
+
     /// What its Mac sends it goes to an app that runs it on its own model and effort (the Codex
     /// app, Cursor, OpenCode), running or not.
     var goesOnWithIt: Bool {
@@ -5444,8 +5494,9 @@ private struct ModelMenu: View {
     private var menu: some View {
         if rules.resuming, let account = rules.account {
             let takesModel = rules.resumeTakesModel && !account.models.isEmpty
-            let model = (resumeModel ?? account.defaultModel).map { modelName(model: $0, models: account.models) } ?? "Default model"
-            let effort = account.efforts.first { $0.id == resumeEffort }?.label
+            let model = rules.goesOnModel(picked: resumeModel).map { modelName(model: $0, models: account.models) } ?? "Default model"
+            let efforts = rules.goesOnEfforts(picked: resumeModel)
+            let effort = efforts.first { $0.id == resumeEffort }?.label
             let place = rules.resumeAt?.label ?? "a terminal"
             Menu {
                 // Each with what it is under its name, as the Mac's place chip lists them; a
@@ -5463,15 +5514,16 @@ private struct ModelMenu: View {
                 if takesModel {
                     Section("Model") {
                         Picker("Model", selection: $resumeModel) {
-                            Text(account.defaultModel.map { "Default (\(modelName(model: $0, models: account.models)))" } ?? "Default").tag(String?.none)
+                            // What it goes on with unless you pick one: in Codealong, its own.
+                            Text(rules.goesOnModel(picked: nil).map { "Default (\(modelName(model: $0, models: account.models)))" } ?? "Default").tag(String?.none)
                             ForEach(account.models, id: \.id) { m in Text(m.label).tag(Optional(m.id)) }
                         }
                     }
-                    if !account.efforts.isEmpty {
+                    if !efforts.isEmpty {
                         Section("Effort") {
                             Picker("Effort", selection: $resumeEffort) {
                                 Text("Default effort").tag(String?.none)
-                                ForEach(account.efforts, id: \.id) { e in Text(e.label).tag(Optional(e.id)) }
+                                ForEach(efforts, id: \.id) { e in Text(e.label).tag(Optional(e.id)) }
                             }
                         }
                     }
@@ -5484,7 +5536,12 @@ private struct ModelMenu: View {
                     label(Text("in \(place)"))
                 }
             }
-            .accessibilityLabel(takesModel ? "Goes on in \(place) on \(model)\(effort.map { ", \($0) effort" } ?? "")" : "Goes on in \(place)")
+            .accessibilityLabel(takesModel ? "Goes on in \(place) on \(model)\(effort.map { ", " + effortPhrase(word: $0) } ?? "")" : "Goes on in \(place)")
+            // Another model, or another place to go on in, can take fewer levels: one it doesn't
+            // goes, as the Mac's menu drops it.
+            .onChange(of: "\(resumeModel ?? "") \(rules.resumeAt?.id ?? "")") { _, _ in
+                if let e = resumeEffort, !rules.goesOnEfforts(picked: resumeModel).contains(where: { $0.id == e }) { resumeEffort = nil }
+            }
         } else if rules.showsModel {
             let model = rules.row?.model.map { modelName(model: $0, models: rules.account?.models ?? []) }
             let effort = rules.row?.effort
@@ -5499,7 +5556,7 @@ private struct ModelMenu: View {
             let modeText = mode.map { Text($0.label).italic($0.expected) }
             let words = shown.isEmpty ? (modeText ?? Text("Model")) : Text(shown)
             let under = shown.isEmpty ? nil : modeText
-            let spoken = "\(model.map { "Model: \($0)" } ?? "Model")\(effort.map { ", \($0) effort" } ?? "")\(mode.map { ", \($0.label) mode\($0.expected ? ", as its Mac expects until your next message" : "")" } ?? "")"
+            let spoken = "\(model.map { "Model: \($0)" } ?? "Model")\(effort.map { ", " + effortPhrase(word: $0) } ?? "")\(mode.map { ", \($0.label) mode\($0.expected ? ", as its Mac expects until your next message" : "")" } ?? "")"
             if let account = rules.account, rules.switchesModel || rules.switchesEffort || rules.switchesMode {
                 // A switch of model or effort waits while the command would go in as a prompt or
                 // answer what it asks (`switchWaits`); an app takes one for its next turn, and a
@@ -5520,7 +5577,7 @@ private struct ModelMenu: View {
                     if rules.switchesEffort {
                         // The levels as the Mac's chip says them (`xhigh`), the one it's on checked.
                         Section(!switching ? why.map { "Effort, \($0)" } ?? "Effort" : "Effort") {
-                            ForEach(account.efforts, id: \.id) { e in
+                            ForEach(rules.switchEfforts, id: \.id) { e in
                                 Button {
                                     if e.id != effort { switchEffort(e.id) }
                                 } label: {

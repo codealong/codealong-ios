@@ -16,7 +16,11 @@ struct Composer {
     var choicesProblem: String?
     var account: String?
     var place: String?
-    var model: String?
+    /// Another model can take fewer effort levels (Codex's older ones): a level it doesn't take
+    /// goes, as the Mac's menu drops it.
+    var model: String? {
+        didSet { if let effort, !efforts.contains(where: { $0.id == effort }) { self.effort = nil } }
+    }
     var effort: String?
 
     var chosenAccount: StartAccount? { choices?.accounts.first { $0.name == account } }
@@ -63,9 +67,14 @@ struct Composer {
         chosenAccount?.defaultModel.map { modelName(model: $0, models: chosenAccount?.models ?? []) }
     }
 
+    /// The effort levels the account picked takes on the model picked (the core's `efforts_for`).
+    var efforts: [StartModel] {
+        chosenAccount.map { effortsFor(account: $0, model: model, keep: nil) } ?? []
+    }
+
     var effortLabel: String? {
         guard let effort, takesModel else { return nil }
-        return chosenAccount?.efforts.first { $0.id == effort }?.label ?? effort
+        return efforts.first { $0.id == effort }?.label ?? effort
     }
 
     /// The worktree to start in: the one picked; else where new work goes in the repo picked, else
@@ -120,7 +129,7 @@ struct Composer {
 
     /// What starting does, in a sentence, as the Mac's panel says it (start.ts `startDoes`).
     func happens(in w: Worktree, newWorktree tree: Bool) -> String {
-        let on = [modelLabel, effortLabel.map { "\($0) effort" }].compactMap { $0 }.joined(separator: ", ")
+        let on = [modelLabel, effortLabel.map { effortPhrase(word: $0) }].compactMap { $0 }.joined(separator: ", ")
         let who = (account ?? "a session") + (on.isEmpty ? "" : " on \(on)")
         // A chat goes in a folder of its own, in no project.
         let name = w.chat ? "a folder of its own" : w.main ? "\(w.name) (main)" : w.name

@@ -39,6 +39,14 @@ struct BotView: View {
     @State private var landed = false
     /// A test asked for its closed asks' lines open (`PRESS=bot:past`).
     @State private var pastOpen = false
+    /// Its session's conversation, by its key, for Run beside a shell block in what it said: the
+    /// commands run as its session's do, in its folder, as the Mac's bot panel has them since
+    /// 442e0d52.
+    @State private var session: (key: String, conversation: Conversation)?
+    /// Which commands its Mac's shell takes, for Run on a block with no language.
+    @State private var commands: UInt32 = 0
+    /// A queued message whose Send now, Edit or Remove didn't do what it says, and why.
+    @State private var unheld: (id: String, why: String)?
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
 
     private var page: String { Self.prefix + key }
@@ -96,6 +104,7 @@ struct BotView: View {
             .safeAreaBar(edge: .bottom) { box }
         }
         .environment(\.openURL, OpenURLAction { openLink($0) })
+        .environment(\.runPlace, runPlace)
         .navigationTitle(bot?.name ?? "Bot")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -173,7 +182,7 @@ struct BotView: View {
                 .foregroundStyle(.red)
         }
         if let lines {
-            if lines.loaded && lines.lines.isEmpty {
+            if lines.loaded && lines.lines.isEmpty && queued.isEmpty {
                 Text("Nothing said yet. What you write below goes to \(bot?.name ?? "it"), and its replies show here; what else wakes it shows only when it has something to tell you.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -189,6 +198,9 @@ struct BotView: View {
             if let working = lines.working {
                 WorkingLine(working: working, show: follow)
             }
+            // What you wrote that waits for its turn to end, as the Mac's panel shows it under the
+            // conversation (QueuedMessages.tsx, since 3ed049a0).
+            ForEach(queued, id: \.id) { m in heldView(m) }
         } else if problem == nil {
             ProgressView().frame(maxWidth: .infinity)
         }
@@ -358,6 +370,91 @@ struct BotView: View {
             problem = words(error)
         }
         lines = talk.lines()
+        await learnCommands()
+    }
+
+    /// Its session's row, listed or not: a bot's session can be in a worktree the list leaves out.
+    private var sessionRow: SessionRow? {
+        bot?.session.flatMap { store.rows([$0]).first }
+    }
+
+    /// What you wrote that its session holds until its turn ends (the core's `yours_queued`): not
+    /// Codealong's own, another session's or a schedule's, which stay on its session's page; less
+    /// those sent into the turn or taken out from here, as a session's page leaves them out.
+    private var queued: [HeldMessage] {
+        guard let key = bot?.session, let row = sessionRow else { return [] }
+        let steered = Set((store.outgoing[key] ?? []).compactMap { o -> String? in
+            if case .steer(let id) = o.how { id } else { nil }
+        })
+        let removed = Set((store.removals[key] ?? []).map(\.id))
+        return yoursQueued(queued: row.queued).filter { !steered.contains($0.id) && !removed.contains($0.id) }
+    }
+
+    /// A message its session holds, with what can be done to it from here, as a session's page has
+    /// it: Send now while the turn would take it sooner, Edit and Remove then too, or wherever
+    /// Codealong holds it (`unqueues`). Edit puts its words in this page's box, which writes to the
+    /// bot as the Mac's bot panel's box does.
+    private func heldView(_ m: HeldMessage) -> HeldView {
+        guard let key = bot?.session, let row = sessionRow else { return HeldView(message: m, busy: true, why: nil) }
+        let removing = store.removals[key]?.contains(where: \.going) == true
+        var view = HeldView(message: m, busy: removing, why: unheld?.id == m.id ? unheld?.why : nil)
+        guard store.cannotReach(row) == nil else { return view }
+        if row.steerable {
+            view.sendNow = { Task { await steer(m, in: key) } }
+        }
+        guard row.unqueues else { return view }
+        view.remove = { Task { await removeHeld(m, in: key) } }
+        if let words = store.heldWords(key, m) {
+            view.edit = { Task { await editHeld(m, in: key, words: words) } }
+        }
+        return view
+    }
+
+    private func steer(_ m: HeldMessage, in key: String) async {
+        unheld = nil
+        if let why = await store.steer(key, message: m) { unheld = (m.id, why) }
+    }
+
+    private func removeHeld(_ m: HeldMessage, in key: String) async {
+        unheld = nil
+        if let why = await store.unqueue(key, message: m) { unheld = (m.id, why) }
+    }
+
+    /// Takes it out and puts its words in the box, after what's written there: out first, so one
+    /// the turn took meanwhile isn't there to send twice, as a session's Edit does.
+    private func editHeld(_ m: HeldMessage, in key: String, words: String) async {
+        unheld = nil
+        if let why = await store.unqueue(key, message: m) {
+            said = why
+            saidFailed = true
+            return
+        }
+        let written = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = written.isEmpty ? words : written + "\n\n" + words
+        typing = true
+    }
+
+    /// Where the commands in what it said run, for Run beside a shell block: its session, on its
+    /// Mac, where it can be acted on from here.
+    private var runPlace: RunPlace? {
+        guard whyNot == nil, let session, session.key == bot?.session, let row = store.rows([session.key]).first else { return nil }
+        return RunPlace(conversation: session.conversation, mac: Names.short(row.deviceName), account: row.account, commandsKnown: commands > 0) {
+            said = $0
+            saidFailed = false
+        }
+    }
+
+    /// Its session's conversation, and which commands its Mac's shell takes, for Run on a block
+    /// with no language: asked whenever it's read, as a session's page asks. The core asks its Mac
+    /// once a minute at most.
+    private func learnCommands() async {
+        guard whyNot == nil, let key = bot?.session else { return }
+        if session?.key != key {
+            guard let conv = store.conversation(key) else { return }
+            session = (key, conv)
+        }
+        guard let conv = session?.conversation else { return }
+        commands = await Task.detached { conv.learnCommands() }.value
     }
 
     private func readEarlier() async {

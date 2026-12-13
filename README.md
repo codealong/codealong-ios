@@ -87,7 +87,10 @@ single question, several answered together, or *Dismiss*, which closes it and te
 to drop it, as the Mac's does). One that's answered, dismissed or withdrawn folds to a line (*Asked
 you* or *Dismissed*, and what it asked) that opens to its questions with what you picked, and what
 you answered stays in the conversation as yours, a question's header beside each answer. A box at
-the foot writes to it, as yours (remote control on there, as for a reply). Its session is in
+the foot writes to it, as yours (remote control on there, as for a reply), and what you wrote that
+waits for its session's turn to end shows under the conversation with *Send now*, *Edit* and
+*Remove*, as a session's page has them; *Run* beside a shell block in what it said runs it as its
+session's do. Its session is in
 the ⋯ menu and a tap away from each of its turns, and a link to a bot opens its page. The ⋯ menu
 also starts it afresh (a new session takes over from its notes; *Wake now* with none), pauses its
 schedules or resumes them, and lists its earlier sessions to open. Its oldest open ask shows over the
@@ -228,12 +231,15 @@ long.
 - *Carry on* a session Codealong runs whose last turn was cut off (a Mac of 0.41 or later): its Mac
   takes it up again and tells it to carry on;
 - allow or deny what it wants to run (or deny it and say what to do instead), deliver or drop
-  another session's message it holds for you, *Resume & send* or drop another session's message
+  another session's message it holds for you (or *Always deliver*, a Mac of 0.50 or later, which
+  lets that account's sessions take other sessions' messages from now on), *Resume & send* or drop another session's message
   Codealong holds because the session isn't running (a Mac of 0.45 or later: it says where it
   resumes, and warns where the session skips the permission prompts its sender asks), *Move* a session whose own agent asks to go on under
   another account (a Mac of 0.38 or later: it says whether the conversation carries over or is
   handed off, and warns where that account skips the permission prompts this one asks; once its
-  Mac lists the copy, the page goes on as it), and answer its
+  Mac lists the copy, the page goes on as it), let its agent read a session a boundary group keeps
+  from it, or *Send* its message out of the group it's in to a session outside (a Mac of 0.50 or
+  later: the card names that session, as a link, and the group, and *Deny* keeps it in), and answer its
   questions (what its Mac can't answer for you says where to go: "Answer in Ghostty on MacBook
   Pro", and why), folded to a line over the box while you read and brought up from that line: the card
   over the box stands in for the call's line in the conversation until it's answered, and once
@@ -254,7 +260,8 @@ long.
   without, and *Decline* tells the agent, which goes on;
 - stop its turn, with the square that takes send's place while it runs, or a command its agent
   left running in the background, from the list above its box;
-- switch a running session's model, effort or mode (a Claude Code background job's too, from a Mac
+- switch a running session's model, effort or mode (the levels its model takes: from a Mac of 0.50
+  or later, a Codex model older than the newest offers no *Ultra* or *Persistent*; a Claude Code background job's too, from a Mac
   of 0.18 or later, and a Codex app thread's from its next turn, as one Codealong runs takes a
   switch made while its turn runs or waits on you, from a Mac of 0.32 or later, and its model and
   effort while it isn't running, from a Mac of 0.33 or later): the mode of one in a terminal by
@@ -268,7 +275,7 @@ long.
   terminal shows in the conversation as one you ran, led by its `!`, with what it printed and a
   line saying how it exited, that it printed nothing, or that only its last lines are there;
 - resume one that isn't running, where and on what model you pick: in Codealong where its account
-  offers that, as its Mac does, unless you pick another place, each saying what it is (a new tab
+  offers that, as its Mac does (there on the model it was on unless you pick another), unless you pick another place, each saying what it is (a new tab
   in front, no window, on the app's own model) as the Mac's place chip lists them;
 - fork it, go on from before one of your prompts with an edit of it (hold the prompt, *Edit from
   here*), or mark it done (closing it where its Mac can);
@@ -341,7 +348,7 @@ which says where it starts: its menu picks the Mac (each saying how busy it is, 
 their projects, each saying where a session would start in it) and the worktree in it (the main
 checkout first, then *New worktree* and the ones ready for new work), or *General chat*, in a folder of its own and
 no repo, and the account, model, effort (its *Default* saying what it comes to, from a Mac of 0.44
-or later) and place, each place saying what it is as the Mac's Runs
+or later, and only the levels the model picked takes, from a Mac of 0.50 or later) and place, each place saying what it is as the Mac's Runs
 in row does (a start in the Codex app goes on the model picked, as its Mac makes the thread on it). A new worktree is made by the harness on its
 command line where it can (Claude Code's and Cursor's `--worktree`), and by Codealong otherwise, in the repo's
 `.codealong/worktrees` from its default branch: for Codex, OpenCode and Antigravity from a

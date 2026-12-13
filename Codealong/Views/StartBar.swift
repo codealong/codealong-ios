@@ -209,12 +209,12 @@ struct StartBar: View {
                         }
                         .pickerStyle(.menu)
                     }
-                    if let a = composer.chosenAccount, composer.takesModel, !a.efforts.isEmpty {
+                    if let a = composer.chosenAccount, composer.takesModel, !composer.efforts.isEmpty {
                         Picker(selection: $composer.effort) {
                             // What the default comes to, where its Mac says, as the Mac's
-                            // effort row has it, for the model picked.
+                            // effort row has it, for the model picked; the levels it takes.
                             Text(defaultEffortFor(account: a, model: composer.model).map { "Default (\($0))" } ?? "Default effort").tag(String?.none)
-                            ForEach(a.efforts, id: \.id) { e in
+                            ForEach(composer.efforts, id: \.id) { e in
                                 Text(e.label).tag(Optional(e.id))
                             }
                         } label: {
