@@ -26,7 +26,7 @@ struct TodosView<Header: View>: View {
     /// Don't copy every description across the bridge when unrelated sessions change.
     private struct PageInputs: Equatable {
         let project: String
-        let projects: [String]
+        let projectVersion: UInt64
         let selection: Selection
         let answers: [String: ObjectIdentifier]
     }
@@ -39,7 +39,7 @@ struct TodosView<Header: View>: View {
 
     var body: some View {
         let current = answers[done] ?? [:]
-        let inputs = PageInputs(project: project, projects: store.projects, selection: selection, answers: current.mapValues(ObjectIdentifier.init))
+        let inputs = PageInputs(project: project, projectVersion: store.todoProjectVersion, selection: selection, answers: current.mapValues(ObjectIdentifier.init))
         let connected = store.devices.filter { $0.online && $0.linkedBack }
         List {
             header(pills ?? store.projects)

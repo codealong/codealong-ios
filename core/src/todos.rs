@@ -3,6 +3,7 @@
 //! editing separate from the ones that line up across Macs on the phone.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use codealong_peer::api::{self, params::TodoChange, TodoCard, TodoSection};
@@ -80,6 +81,20 @@ impl TodoAnswer {
         };
         Arc::new(Self { done, cards, problem })
     }
+}
+
+/// The picker includes worktrees with no listed sessions. Track the inputs to
+/// Projects::of_feeds and orchestrated in Mac and lane order, since the first match wins.
+pub(crate) fn project_version(feeds: &Feeds) -> u64 {
+    let mut version = DefaultHasher::new();
+    for (device, feed) in feeds {
+        device.key.hash(&mut version);
+        feed.lanes.len().hash(&mut version);
+        for lane in &feed.lanes {
+            (&lane.project, &lane.repo_slug, &lane.repo_slug_now).hash(&mut version);
+        }
+    }
+    version.finish()
 }
 
 fn page(feeds: &Feeds, answers: &HashMap<String, Arc<TodoAnswer>>, project: &str, done: bool) -> TodoPage {
@@ -248,6 +263,35 @@ mod tests {
         assert!(list(Device { linked_back: false, ..device("one") }, failed.clone()).groups.is_empty());
         let fresh = list(device("one"), TodoAnswer::from_read(false, Ok(vec![]), Some(failed)));
         assert!(fresh.groups.is_empty() && fresh.problems.is_empty() && fresh.macs[0].writable);
+    }
+
+    #[test]
+    fn projects_without_sessions_refresh_the_picker_and_line_up_by_repo() {
+        let mut first = Replica::default();
+        let second = Replica {
+            lanes: vec![Lane { repo_slug: Some("northwind/app".into()), ..Lane::new("/src/app", "Atlas", "app") }],
+            ..Default::default()
+        };
+        let answers = HashMap::from([
+            ("one".into(), answer(vec![])),
+            ("two".into(), answer(vec![card("a", TodoSection::Ready)])),
+        ]);
+        let snapshot = |first: &Replica| {
+            let feeds = [(device("one"), first), (device("two"), &second)];
+            (project_version(&feeds), page(&feeds, &answers, "", false))
+        };
+        let (empty, _) = snapshot(&first);
+        first.lanes.push(Lane::new("/src/guide", "Northwind", "guide"));
+        let (added, list) = snapshot(&first);
+        assert_ne!(added, empty);
+        assert_eq!(list.macs[0].projects, ["Northwind"]);
+        assert_eq!(list.projects, ["Atlas"]);
+        first.lanes[0].repo_slug_now = Some("northwind/app".into());
+        let (linked, list) = snapshot(&first);
+        assert_ne!(linked, added);
+        assert_eq!(list.projects, ["Northwind"]);
+        first.lanes[0].branch = Some("draft".into());
+        assert_eq!(snapshot(&first).0, linked);
     }
 
     #[test]

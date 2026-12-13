@@ -27,6 +27,7 @@ final class Store {
     /// How many reads of each PR's page have been asked for: the latest is the one kept.
     @ObservationIgnored private var prReads: [String: Int] = [:]
     private(set) var projects: [String] = []
+    private(set) var todoProjectVersion: UInt64 = 0
     /// The projects of the PRs page's PRs, for its pills.
     private(set) var prProjects: [String] = []
     /// The GitHub accounts the Macs are signed in as, and which of them the PRs page counts as yours.
@@ -284,6 +285,7 @@ final class Store {
         }
         if waits { keepPlace() }
         if snap.projects != projects { projects = snap.projects }
+        if snap.todoProjectVersion != todoProjectVersion { todoProjectVersion = snap.todoProjectVersion }
         if snap.prProjects != prProjects { prProjects = snap.prProjects }
         if snap.github != github { github = snap.github }
         // What was begun of answers to asks the feed listed open and has closed since (answered on
