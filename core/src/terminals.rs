@@ -8,7 +8,7 @@
 //! one need remote control there (`api::TERMINAL_INPUT`).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use codealong_peer::terminal::{self as term, Input, Mods, Screen, Tab};
 
@@ -177,6 +177,16 @@ pub(crate) fn is_held(device: &str, id: &str) -> bool {
     held().as_ref().is_some_and(|m| m.contains_key(&(device.to_string(), id.to_string())))
 }
 
+/// Each terminal's watch changes take turns (`turn`): a watch said again as the last view lets
+/// it go would otherwise reach its Mac after the stop, and have it send to nobody until it
+/// lapses.
+static TURNS: Mutex<Option<HashMap<(String, String), Arc<Mutex<()>>>>> = Mutex::new(None);
+
+pub(crate) fn turn(device: &str, id: &str) -> Arc<Mutex<()>> {
+    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    turns.get_or_insert_default().entry((device.to_string(), id.to_string())).or_default().clone()
+}
+
 /// A kept screen to draw: every row, or with `tail` only the last rows down to the cursor or the
 /// last that isn't blank, whichever is lower, as a card shows what a command asks.
 pub(crate) fn screen_of(s: &Screen, tail: Option<u16>) -> TerminalScreen {
@@ -305,6 +315,12 @@ impl Conversation {
     /// (`terminal::WATCH_FOR`), or its Mac stops sending it. A view that shows it holds it first
     /// (`terminal_hold`), and lets it go (`terminal_release`) rather than saying to stop.
     pub fn terminal_watch(&self, id: String, on: bool) -> Result<(), CoreError> {
+        let turn = turn(&self.device, &id);
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        // Said again after the last view let it go: nothing shows it any more.
+        if on && !is_held(&self.device, &id) {
+            return Ok(());
+        }
         Ok(self.client.terminal_watch(&self.device, &self.key, &id, on).map_err(|e| older_mac(e, &self.client, &self.device, "use its terminals from here"))?)
     }
 
@@ -319,10 +335,11 @@ impl Conversation {
         if !release(&self.device, &id) {
             return;
         }
-        let _ = self.client.terminal_watch(&self.device, &self.key, &id, false);
-        // Held again while it was let go: watched again, after the stop, so the stop doesn't win.
-        if is_held(&self.device, &id) {
-            let _ = self.client.terminal_watch(&self.device, &self.key, &id, true);
+        let turn = turn(&self.device, &id);
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        // Held again before its turn came: it's still shown, and said again as it is.
+        if !is_held(&self.device, &id) {
+            let _ = self.client.terminal_watch(&self.device, &self.key, &id, false);
         }
     }
 
@@ -422,6 +439,9 @@ mod tests {
         assert!(release("studio", "t-held"));
         // Let go again, it's nobody's: said once more to stop does no harm.
         assert!(release("studio", "t-held"));
+        // One terminal's watch changes take turns; another's don't wait on them.
+        assert!(Arc::ptr_eq(&turn("mini", "t-held"), &turn("mini", "t-held")));
+        assert!(!Arc::ptr_eq(&turn("mini", "t-held"), &turn("mini", "t-other")));
     }
 
     #[test]

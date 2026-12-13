@@ -28,8 +28,15 @@ final class TerminalFeed {
     private var revs: [String: UInt64] = [:]
     private var saidAt: [String: Date] = [:]
     private var loop: Task<Void, Never>?
-    private var typed: [(id: String, what: Typed)] = []
+    private var typed: [(id: String, what: Typed, era: Int)] = []
     private var typing = false
+    /// The card and the sheet read the tabs each on their own: a read takes effect only when no
+    /// read that started after it has, nor a shell opened since it started.
+    private var readsStarted = 0
+    private var readTaken = 0
+    /// Goes up as the sheet closes: a paste its Mac holds back after that isn't asked about in
+    /// a later sheet.
+    private(set) var pasteEra = 0
 
     /// What goes to a terminal, in the order it was typed: a paste waits for the keys before it,
     /// and the keys after it wait for it, as its Mac takes each request as it comes.
@@ -55,12 +62,22 @@ final class TerminalFeed {
 
     func readTabs() async {
         guard let conv = conversation else { return }
+        readsStarted += 1
+        let mine = readsStarted
         do {
-            tabs = try await Task.detached { try conv.terminals() }.value
-            unread = nil
+            let read = try await Task.detached { try conv.terminals() }.value
+            guard mine > readTaken else { return }
+            (tabs, unread, readTaken) = (read, nil, mine)
         } catch {
+            guard mine > readTaken else { return }
             unread = words(error)
         }
+    }
+
+    /// The sheet closed: what it was asking about goes with it.
+    func sheetClosed() {
+        pasteEra += 1
+        (heldPaste, told) = (nil, nil)
     }
 
     func watch(_ id: String, tail: Bool) {
@@ -146,7 +163,7 @@ final class TerminalFeed {
 
     private func send(_ id: String, _ what: Typed) {
         guard let conv = conversation else { return }
-        typed.append((id, what))
+        typed.append((id, what, pasteEra))
         guard !typing else { return }
         typing = true
         Task {
@@ -164,14 +181,15 @@ final class TerminalFeed {
                     case .paste(let text, let force):
                         let pasted = try await Task.detached { try conv.terminalPaste(id: first.id, text: text, force: force) }.value
                         if !pasted {
-                            heldPaste = HeldPaste(terminal: first.id, text: text)
+                            if first.era == pasteEra { heldPaste = HeldPaste(terminal: first.id, text: text) }
                             typed.removeAll { $0.id == first.id }
                         }
                     }
                     told = nil
                 } catch {
+                    // What was typed for that terminal goes, not what was for another.
                     told = words(error)
-                    typed.removeAll()
+                    typed.removeAll { $0.id == first.id }
                 }
             }
             typing = false
@@ -193,7 +211,9 @@ final class TerminalFeed {
         guard let conv = conversation else { return nil }
         do {
             let tab = try await Task.detached { try conv.terminalOpen(cols: cols, rows: rows) }.value
-            tabs.append(tab)
+            // Reads that started before it may not list it.
+            readTaken = readsStarted
+            if !tabs.contains(where: { $0.id == tab.id }) { tabs.append(tab) }
             return tab
         } catch {
             told = words(error)
@@ -359,6 +379,9 @@ private struct TerminalCard: View {
     let why: String?
     let open: () -> Void
     @State private var line = ""
+    /// What's typed in the line is a password: kept hidden until it's sent or cleared, though
+    /// its terminal stops saying so (its cursor scrolled off, say).
+    @State private var secret = false
 
     var body: some View {
         let tail = feed.tails[tab.id]
@@ -383,9 +406,10 @@ private struct TerminalCard: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    // A password its terminal doesn't show isn't shown here either.
+                    // A password its terminal doesn't show isn't shown here either; before its
+                    // screen comes, nothing says whether it asks for one, so nothing's typed yet.
                     Group {
-                        if tail?.password == true {
+                        if secret || tail?.password == true {
                             SecureField("Type the password", text: $line)
                         } else {
                             TextField("Type into its terminal", text: $line)
@@ -396,6 +420,15 @@ private struct TerminalCard: View {
                     .autocorrectionDisabled()
                     .submitLabel(.send)
                     .onSubmit(send)
+                    .disabled(tail == nil)
+                    .onChange(of: tail?.password) { _, password in
+                        if password == true { secret = true }
+                    }
+                    .onChange(of: line) { _, now in
+                        if now.isEmpty { secret = tail?.password == true }
+                    }
+                    // Another question in the same terminal starts with nothing typed.
+                    .onChange(of: tab.asks) { (line, secret) = ("", false) }
                     Button("Send", systemImage: "return", action: send)
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderedProminent)
@@ -472,6 +505,8 @@ struct TerminalSheet: View {
     @State private var opened: Set<String> = []
     @State private var area: CGSize = .zero
     @State private var wheeled: CGFloat = 0
+    /// The last resize asked for, which the next waits on: a terminal's sizes go in order.
+    @State private var resizing: Task<Void, Never>?
 
     private static let reading = TerminalCell(size: 12)
 
@@ -508,24 +543,32 @@ struct TerminalSheet: View {
         }
         // One sized to this phone follows it, as the keyboard comes and goes or the phone turns.
         .task(id: "\(picked ?? "")\(Int(area.width))x\(Int(area.height))") {
-            guard let picked, fitted[picked] != nil || opened.contains(picked), area != .zero else { return }
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
+            // Still sized to the phone after the wait: Fit may have been turned off meanwhile.
+            guard !Task.isCancelled, let picked, fitted[picked] != nil || opened.contains(picked), area != .zero else { return }
             let size = Self.reading.cells(in: area)
             if let screen = feed.screens[picked], screen.cols == size.cols && screen.rows == size.rows { return }
-            await feed.resize(picked, cols: size.cols, rows: size.rows)
+            await resize(picked, size.cols, size.rows)
+        }
+        // A paste held back is asked about over the terminal it was for, shown.
+        .onChange(of: feed.heldPaste?.id) {
+            if let held = feed.heldPaste, picked != held.terminal { picked = held.terminal }
         }
         .onChange(of: typable) { _, can in
             if !can { (keyboard, ctrl) = (false, false) }
         }
         .onDisappear {
-            // What was fitted to this phone goes back to its Mac's size, and what's scrolled back
-            // to the bottom, for the card's rows.
-            for (id, size) in fitted { Task { await feed.resize(id, cols: size.cols, rows: size.rows) } }
-            if typable, let picked, feed.screens[picked]?.scrolledBack == true { feed.toBottom(picked) }
-            feed.told = nil
+            // What was fitted to this phone goes back to its Mac's size, after any resize under
+            // way, and what's scrolled back to the bottom, for the card's rows.
+            let (before, restore, feed) = (resizing, fitted, feed)
+            Task {
+                await before?.value
+                for (id, size) in restore { await feed.resize(id, cols: size.cols, rows: size.rows) }
+            }
+            if controllable, let picked, feed.screens[picked]?.scrolledBack == true { feed.toBottom(picked) }
+            feed.sheetClosed()
         }
-        .confirmationDialog("Paste lines that run as they're pasted?", isPresented: .init(get: { feed.heldPaste != nil }, set: { if !$0 { feed.heldPaste = nil } }), titleVisibility: .visible, presenting: feed.heldPaste) { held in
+        .confirmationDialog(Text(pasteTitle), isPresented: .init(get: { feed.heldPaste != nil }, set: { if !$0 { feed.heldPaste = nil } }), titleVisibility: .visible, presenting: feed.heldPaste) { held in
             Button("Paste") { feed.paste(held.terminal, held.text, force: true) }
         } message: { _ in
             Text("What you copied has more than one line, so its shell would run each as it's pasted.")
@@ -537,11 +580,33 @@ struct TerminalSheet: View {
     /// What's typed here reaches the terminal shown: its Mac takes it from here, and it takes it.
     private var typable: Bool { canAct && tab?.takesInput == true }
 
+    /// The terminal shown can be scrolled and sized from here: one Codealong runs commands in
+    /// can between them, though it drops what's typed.
+    private var controllable: Bool { canAct && tab?.running == true }
+
+    private var pasteTitle: String {
+        let name = feed.heldPaste.flatMap { held in feed.tabs.first { $0.id == held.terminal }?.name } ?? "its terminal"
+        return "Paste lines into \(name) that run as they're pasted?"
+    }
+
     /// The terminal it shows went (one opened from here closes as its shell ends), or none was
-    /// picked yet: the one the session waits on, else the last.
+    /// picked yet: the one the session waits on, else the last. What was typed for the one that
+    /// went doesn't go on to another: the keyboard goes down and Control lets go.
     private func pickAgain() {
         guard feed.unread == nil, picked == nil || !feed.tabs.contains(where: { $0.id == picked }) else { return }
+        if picked != nil { (keyboard, ctrl) = (false, false) }
         picked = feed.tabs.first { $0.waits }?.id ?? feed.tabs.last?.id
+    }
+
+    /// Sizes terminal `id`, after the resizes asked for before it.
+    private func resize(_ id: String, _ cols: UInt16, _ rows: UInt16) async {
+        let (before, feed) = (resizing, feed)
+        let next = Task {
+            await before?.value
+            await feed.resize(id, cols: cols, rows: rows)
+        }
+        resizing = next
+        await next.value
     }
 
     @ToolbarContentBuilder
@@ -566,11 +631,11 @@ struct TerminalSheet: View {
             ToolbarItem(placement: .topBarLeading) {
                 Button("New shell", systemImage: "plus") { Task { await newShell() } }
             }
-            if let picked, typable {
+            if let picked, controllable {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu("More", systemImage: "ellipsis.circle") {
                         Button("Paste", systemImage: "doc.on.clipboard") { paste(into: picked) }
-                            .disabled(!UIPasteboard.general.hasStrings)
+                            .disabled(!typable || !UIPasteboard.general.hasStrings)
                         if !opened.contains(picked) {
                             Toggle(isOn: .init(get: { fitted[picked] != nil }, set: { on in Task { await fit(picked, on) } })) {
                                 Label("Fit to this phone", systemImage: "arrow.down.right.and.arrow.up.left")
@@ -626,7 +691,7 @@ struct TerminalSheet: View {
                     // Drawn whole, a drag up or down goes back in what it printed, as the wheel,
                     // which its Mac takes as typing.
                     .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { drag in
-                        guard typable, fits, abs(drag.translation.height) > abs(drag.translation.width) else { return }
+                        guard controllable, fits, abs(drag.translation.height) > abs(drag.translation.width) else { return }
                         let rows = ((drag.translation.height - wheeled) / cell.height).rounded(.towardZero)
                         guard rows != 0 else { return }
                         wheeled += rows * cell.height
@@ -636,7 +701,7 @@ struct TerminalSheet: View {
                         withAnimation { fitWidth = pinch.magnification < 1 }
                     })
                     .overlay(alignment: .bottomTrailing) {
-                        if screen.scrolledBack && typable {
+                        if screen.scrolledBack && controllable {
                             Button("Back to the bottom", systemImage: "arrow.down.to.line") { feed.toBottom(picked) }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
@@ -747,9 +812,9 @@ struct TerminalSheet: View {
             fitted[id] = (screen.cols, screen.rows)
             let size = Self.reading.cells(in: area)
             fitWidth = false
-            await feed.resize(id, cols: size.cols, rows: size.rows)
+            await resize(id, size.cols, size.rows)
         } else if let size = fitted.removeValue(forKey: id) {
-            await feed.resize(id, cols: size.cols, rows: size.rows)
+            await resize(id, size.cols, size.rows)
         }
     }
 }
