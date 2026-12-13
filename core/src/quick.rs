@@ -754,7 +754,7 @@ fn status_rank(s: Status) -> u8 {
 }
 
 fn status_time(s: &SessionRow) -> i64 {
-    s.status_since.unwrap_or(s.last_activity)
+    crate::helpers::visible(s).map(|r| r.status_since.unwrap_or(r.last_activity)).max().unwrap_or(s.last_activity)
 }
 
 fn session(row: &SessionRow) -> QuickRow {
@@ -835,7 +835,8 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
                 sections.push(QuickSection { group: QuickGroup::Reviews, count: reviews.len() as u32, rows: reviews.iter().map(|p| QuickRow::Pr { pr: (*p).clone() }).collect() });
             }
         }
-        let mut recent: Vec<&SessionRow> = rows.iter().copied().filter(|r| !shown.contains(&r.key) && now - r.started_at.unwrap_or(r.last_activity) <= RECENT_MS).collect();
+        let recent_enough = |r: &SessionRow| now - r.started_at.unwrap_or(r.last_activity) <= RECENT_MS;
+        let mut recent: Vec<&SessionRow> = rows.iter().copied().filter(|r| !shown.contains(&r.key) && crate::helpers::visible(r).any(recent_enough)).collect();
         recent.sort_by(|a, b| status_time(b).cmp(&status_time(a)).then_with(|| a.key.cmp(&b.key)));
         if !recent.is_empty() {
             sections.push(QuickSection { group: QuickGroup::Recent, count: recent.len() as u32, rows: recent.into_iter().take(RECENT_SESSIONS).map(session).collect() });

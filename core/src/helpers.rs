@@ -21,13 +21,25 @@ pub(crate) fn active(row: &SessionRow) -> bool {
     matches!(row.section, InboxSection::NeedsYou | InboxSection::Working) || (row.section == InboxSection::YourTurn && !row.unattended)
 }
 
+/// Age limits and activity order apply to the whole family. Expanding finished helpers shouldn't
+/// change where the family appears or bring back a session that aged out of the list.
+pub(crate) fn visible(row: &SessionRow) -> impl Iterator<Item = &SessionRow> {
+    std::iter::once(row).chain(row.helpers.iter().filter(|h| !h.folded).map(|h| &h.row))
+}
+
+pub(crate) fn last_activity(row: &SessionRow) -> i64 {
+    visible(row).map(|r| r.last_activity).max().unwrap_or(row.last_activity)
+}
+
 /// Which session gives this family its place. A raised question goes first, then what needs
 /// you, your turns, and work in progress. An old Mac can still call a helper's own report unread.
 pub(crate) fn lead(row: &SessionRow) -> &SessionRow {
     fn raised(r: &SessionRow) -> Option<&crate::Raised> {
         r.raised.as_ref().filter(|_| matches!(r.section, InboxSection::NeedsYou | InboxSection::YourTurn))
     }
-    row.helpers.iter().map(|h| &h.row).filter(|h| active(h)).fold(row, |best, h| {
+    // Only something that waits on you can bring a snoozed session back up.
+    let promotes = |h: &&SessionRow| active(h) && (row.section != InboxSection::Snoozed || h.section != InboxSection::Working);
+    visible(row).skip(1).filter(promotes).fold(row, |best, h| {
         if !active(best) || raised_order(raised(h), raised(best)).then_with(|| inbox_order(h, best)).is_lt() { h } else { best }
     })
 }
@@ -35,9 +47,13 @@ pub(crate) fn lead(row: &SessionRow) -> &SessionRow {
 /// Group within the selected project, before applying any age or status cutoff. A pin or a
 /// session hearing a meeting heads its own family. A search skips this altogether.
 pub(crate) fn families<'a>(rows: &[&'a SessionRow]) -> Vec<Cow<'a, SessionRow>> {
+    fn parent_of(r: &SessionRow) -> Option<&str> {
+        r.helper_of.as_deref().filter(|_| !r.headless && !r.listening && r.pinned.is_none() && r.snoozed_until.is_none())
+    }
+
     let mut under: HashMap<&str, Vec<&SessionRow>> = HashMap::new();
     for r in rows {
-        if let Some(parent) = r.helper_of.as_deref().filter(|_| !r.headless && !r.listening && r.pinned.is_none() && r.snoozed_until.is_none()) {
+        if let Some(parent) = parent_of(r) {
             under.entry(parent).or_default().push(r);
         }
     }
@@ -45,19 +61,31 @@ pub(crate) fn families<'a>(rows: &[&'a SessionRow]) -> Vec<Cow<'a, SessionRow>> 
     if under.is_empty() {
         return rows.iter().copied().filter(listed).map(Cow::Borrowed).collect();
     }
-    let mut nested = HashSet::new();
+    let by_key: HashMap<_, _> = rows.iter().map(|&r| (r.key.as_str(), r)).collect();
     for kids in under.values_mut() {
         kids.sort_by(|a, b| inbox_order(a, b));
-        nested.extend(kids.iter().map(|r| r.key.as_str()));
     }
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    // Start at the roots. A helper whose parent isn't listed (filtered out, archived, or a
-    // loop in the feed) still gets a row of its own when it needs you.
-    for head in rows.iter().copied().filter(|r| !nested.contains(r.key.as_str())).chain(rows.iter().copied()).filter(listed) {
-        if !seen.insert(head.key.as_str()) {
+    // Find the highest listed ancestor even if the Mac sent the leaf first and the session
+    // above the family is archived or filtered out. Stop at a pin, a meeting, or a loop.
+    for row in rows.iter().copied().filter(listed) {
+        if seen.contains(row.key.as_str()) {
             continue;
         }
+        let mut head = row;
+        let mut at = row;
+        let mut path = HashSet::new();
+        while let Some(&parent) = parent_of(at).and_then(|key| by_key.get(key)) {
+            if !path.insert(at.key.as_str()) || seen.contains(parent.key.as_str()) {
+                break;
+            }
+            if listed(&parent) {
+                head = parent;
+            }
+            at = parent;
+        }
+        seen.insert(head.key.as_str());
         let Some(kids) = under.get(head.key.as_str()) else {
             out.push(Cow::Borrowed(head));
             continue;
@@ -70,7 +98,8 @@ pub(crate) fn families<'a>(rows: &[&'a SessionRow]) -> Vec<Cow<'a, SessionRow>> 
                 continue;
             }
             ancestors.truncate(depth - 1);
-            let folded = !active(row);
+            // A helper you've talked to is still yours after you've read its reply.
+            let folded = row.unattended && !active(row);
             if !folded {
                 for &i in ancestors.iter().rev() {
                     if !family.helpers[i].folded {
@@ -204,5 +233,59 @@ mod tests {
         asleep.snoozed_until = Some(NOW + 500);
         asleep.section = InboxSection::Snoozed;
         assert!(quick(&[row("a", "Map", Status::Idle, NOW), asleep]).nothing_waits);
+    }
+
+    #[test]
+    fn a_helper_youve_talked_to_stays_visible_after_you_read_its_reply_until_it_ages_out() {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let mut mine = helper("mine", "parent", Status::Idle);
+        mine.unattended = false;
+        let rows = [row("parent", "Map", Status::Idle, NOW - 5 * DAY), mine, helper("done", "parent", Status::Idle)];
+        let list = quick(&rows);
+        assert_eq!(list.sections[0].group, QuickGroup::Recent);
+        assert_eq!(first(&list).helpers.iter().map(|h| (h.row.key.as_str(), h.folded)).collect::<HashMap<_, _>>(), HashMap::from([("mine", false), ("done", true)]));
+        assert_eq!(lists::recent_sessions(&rows, "", NOW), [first(&list).clone()]);
+        assert!(quick_list(&rows, &[], "", "", &[], &[], false, NOW + DAY).sections.is_empty());
+        assert_eq!(lists::recent_sessions(&rows, "", NOW + DAY).len(), 1);
+        assert!(lists::recent_sessions(&rows, "", NOW + 3 * DAY).is_empty());
+    }
+
+    #[test]
+    fn activity_under_a_session_counts_for_recent_worktrees_and_projects() {
+        let mut other = row("other", "Routes", Status::Idle, NOW - 500);
+        other.worktree_id = "/src/routes".into();
+        let mut project = row("other-project", "Routes", Status::Idle, NOW - 400);
+        project.project = "Atlas".into();
+        project.worktree_id = "/src/atlas".into();
+        let mut finished = helper("finished", "other", Status::Idle);
+        finished.last_activity = NOW;
+        let rows = [other, project, row("parent", "Map", Status::Idle, NOW - 2000), helper("asking", "parent", Status::Needs), finished];
+        let recent = lists::recent_sessions(&rows, "", NOW);
+        assert_eq!(recent.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["parent", "other-project", "other"]);
+        let groups = lists::project_groups(&rows, &HashMap::new(), &HashMap::new(), "", NOW);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].worktrees.len(), 2);
+        assert_eq!(groups[0].worktrees[0].sessions[0].key, "parent");
+    }
+
+    #[test]
+    fn a_working_helper_does_not_wake_a_snoozed_parent_but_a_question_does() {
+        let parent = SessionRow { section: InboxSection::Snoozed, snoozed_until: Some(NOW + 500), ..row("a", "Map", Status::Idle, NOW) };
+        let rows = [parent, helper("b", "a", Status::Working), helper("c", "b", Status::Needs)];
+        let asleep = quick(&rows[..2]);
+        assert_eq!(asleep.working, 0);
+        assert_eq!(asleep.sections[0].group, QuickGroup::Recent);
+        assert_eq!(quick(&rows).sections[0].group, QuickGroup::NeedsYou);
+    }
+
+    #[test]
+    fn helpers_with_a_missing_parent_group_in_either_feed_order() {
+        let mut rows = [helper("inner", "outer", Status::Needs), helper("outer", "missing", Status::Needs)];
+        let list = quick(&rows);
+        assert_eq!(list.sections[0].count, 1);
+        assert_eq!(first(&list).key, "outer");
+        assert_eq!(first(&list).helpers[0].row.key, "inner");
+        rows.reverse();
+        assert_eq!(quick(&rows), list);
     }
 }

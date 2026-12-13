@@ -544,7 +544,7 @@ struct QuickView: View {
         var pinned: [SessionRow]
 
         /// What they list, by their keys in the list's path: a bot's face by its page's.
-        var keys: [String] { bots.map { BotView.prefix + $0.key } + (orchestrators + listening + pinned).map(\.key) }
+        var keys: [String] { bots.map { BotView.prefix + $0.key } + (orchestrators + listening + pinned).flatMap(\.listIDs) }
     }
 
     /// What the list shows now: the core's lists for the page, the order and what's typed.
@@ -559,9 +559,9 @@ struct QuickView: View {
 
         var ids: [String] {
             switch self {
-            case let .quick(q): q.sections.flatMap { $0.rows.map(\.id) }
-            case let .projects(leads, p): leads.keys + p.flatMap { $0.worktrees.flatMap { [$0.id] + $0.sessions.map(\.key) } }
-            case let .recent(leads, r): leads.keys + r.map(\.key)
+            case let .quick(q): q.sections.flatMap { $0.rows.flatMap(\.listIDs) }
+            case let .projects(leads, p): leads.keys + p.flatMap { $0.worktrees.flatMap { [$0.id] + $0.sessions.flatMap(\.listIDs) } }
+            case let .recent(leads, r): leads.keys + r.flatMap(\.listIDs)
             case let .prs(p): p.sections.flatMap { $0.rows.map(\.key) }
             case let .bots(list): list.bots.map { BotView.prefix + $0.key } + list.rows.map(\.key)
             case .todos: []
@@ -1019,7 +1019,7 @@ struct QuickView: View {
     /// the Mac.
     private func sessionButton(_ r: SessionRow, said hit: SaidHit? = nil, compact: Bool = false, branch: HelperBranch? = nil) -> some View {
         Button { path.append(r.key) } label: {
-            QuickSessionRow(row: r, said: hit, words: matching, showDevice: store.devices.count > 1, showProject: project.isEmpty, compact: compact, helper: branch != nil, pr: r.worktreePr.flatMap { store.pr($0.key) })
+            QuickSessionRow(row: r, said: hit, words: matching, showDevice: store.devices.count > 1, showProject: project.isEmpty, compact: compact, helper: branch?.line, pr: r.worktreePr.flatMap { store.pr($0.key) })
                 .padding(.leading, branch?.inset ?? 0)
                 .frame(minHeight: branch == nil ? nil : 44)
                 .contentShape(.rect)
@@ -1670,7 +1670,20 @@ extension PrGroup {
     }
 }
 
+private extension SessionRow {
+    /// A Mac can add, move or finish helpers while their parent's place stays the same.
+    /// Include those changes in the list animation. The disclosure animates its own taps.
+    var listIDs: [String] {
+        [key] + helpers.map { $0.folded ? "folded:" + $0.row.key : $0.row.key }
+    }
+}
+
 extension QuickRow {
+    fileprivate var listIDs: [String] {
+        if case let .session(row, _) = self { return row.listIDs }
+        return [id]
+    }
+
     var id: String {
         switch self {
         case let .session(row, _): row.key

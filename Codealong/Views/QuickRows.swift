@@ -56,13 +56,13 @@ struct QuickSessionRow: View {
     let showDevice: Bool
     var showProject = true
     var compact = false
-    var helper = false
+    var helper: HelperLine?
     /// Its worktree's PR, as the PRs listed have it; none on that PR's own page.
     var pr: PrRow? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if helper && row.mark == .quiet {
+            if helper?.folded == true {
                 Image(systemName: "checkmark.circle")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -79,8 +79,8 @@ struct QuickSessionRow: View {
                             .padding(.trailing, -2)
                     }
                     Text(Marked.text(row.title, words: words))
-                        .font((helper ? Font.callout : .body).weight(wantsYou ? .semibold : .regular))
-                        .foregroundStyle(helper && row.mark == .quiet ? .secondary : .primary)
+                        .font((helper != nil ? Font.callout : .body).weight(wantsYou ? .semibold : .regular))
+                        .foregroundStyle(helper?.folded == true ? .secondary : .primary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     // A compact row has no line for its chips.
@@ -121,7 +121,7 @@ struct QuickSessionRow: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 }
-                if !compact || (helper && row.section == .needsYou) {
+                if !compact || (helper != nil && row.section == .needsYou) {
                     if let said {
                         Text("\(said.you ? "You: " : "")\(Marked.text(said.snippet, words: words))")
                             .font(.subheadline)
@@ -157,7 +157,7 @@ struct QuickSessionRow: View {
                 }
             }
         }
-        .padding(.vertical, helper ? 10 : compact ? 6 : 3)
+        .padding(.vertical, helper != nil ? 10 : compact ? 6 : 3)
         .opacity(row.deviceOnline ? 1 : 0.55)
         .accessibilityElement(children: .combine)
     }

@@ -293,7 +293,7 @@ fn status_rank(s: Status) -> u8 {
 /// of their helpers still gets its own row.
 fn listed<'a>(rows: &'a [SessionRow], project: &str, now: i64) -> impl Iterator<Item = std::borrow::Cow<'a, SessionRow>> {
     let these: Vec<_> = rows.iter().filter(|r| !r.archived && !keeps_watch(r) && (project.is_empty() || r.project == project)).collect();
-    helpers::families(&these).into_iter().filter(move |r| in_inbox(r, now) || r.helpers.iter().any(|h| !h.folded))
+    helpers::families(&these).into_iter().filter(move |r| helpers::visible(r).any(|s| in_inbox(s, now)))
 }
 
 /// The ones among `rows` hearing a meeting now, which lead every order, above the pinned ones,
@@ -399,12 +399,12 @@ pub(crate) fn project_groups(rows: &[SessionRow], worktrees: &HashMap<String, Wo
         });
         group.sessions.push(r.into_owned());
     }
-    let latest = |g: &WorktreeGroup| g.sessions.iter().map(|s| s.last_activity).max().unwrap_or(0);
+    let latest = |g: &WorktreeGroup| g.sessions.iter().map(helpers::last_activity).max().unwrap_or(0);
     let mut projects: Vec<ProjectGroup> = Vec::new();
     for (project, mut group) in by_worktree.into_values() {
         group.sessions.sort_by(|a, b| {
-            let (a, b) = (helpers::lead(a), helpers::lead(b));
-            status_rank(a.status).cmp(&status_rank(b.status)).then_with(|| crate::raised_order(a.raised.as_ref(), b.raised.as_ref())).then(b.last_activity.cmp(&a.last_activity)).then_with(|| a.key.cmp(&b.key))
+            let (first, second) = (helpers::lead(a), helpers::lead(b));
+            status_rank(first.status).cmp(&status_rank(second.status)).then_with(|| crate::raised_order(first.raised.as_ref(), second.raised.as_ref())).then_with(|| by_activity(a, b))
         });
         match projects.iter_mut().find(|p| p.project == project) {
             Some(p) => p.worktrees.push(group),
@@ -423,8 +423,12 @@ pub(crate) fn project_groups(rows: &[SessionRow], worktrees: &HashMap<String, Wo
 /// to lead apart.
 pub(crate) fn recent_sessions(rows: &[SessionRow], project: &str, now: i64) -> Vec<SessionRow> {
     let mut out: Vec<SessionRow> = listed(rows, project, now).filter(|r| !leads(r)).map(|r| r.into_owned()).collect();
-    out.sort_by(|a, b| b.last_activity.cmp(&a.last_activity).then_with(|| a.key.cmp(&b.key)));
+    out.sort_by(by_activity);
     out
+}
+
+fn by_activity(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
+    helpers::last_activity(b).cmp(&helpers::last_activity(a)).then_with(|| a.key.cmp(&b.key))
 }
 
 fn shorts<'a>(feeds: &'a Feeds) -> HashMap<&'a str, &'a str> {
