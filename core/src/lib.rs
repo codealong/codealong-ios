@@ -1568,11 +1568,10 @@ pub struct HeldMessage {
 }
 
 /// Of what a bot's session holds until its turn ends (`SessionRow::queued`), what you wrote, which
-/// the bot's page shows under its conversation with Send now, Edit and Remove: not Codealong's own
-/// nor another session's (`HeldMessage::not_yours`), nor a schedule's run (`from_schedule`), which
-/// stay on its session's page (the Mac's QueuedMessages.tsx `isUserQueued`, since 3ed049a0).
-#[uniffi::export]
-pub fn yours_queued(queued: Vec<HeldMessage>) -> Vec<HeldMessage> {
+/// the bot's page shows under its conversation (`BotRow::queued`): not Codealong's own nor another
+/// session's (`HeldMessage::not_yours`), nor a schedule's run (`from_schedule`), which stay on its
+/// session's page (the Mac's QueuedMessages.tsx `isUserQueued`, since 3ed049a0).
+pub(crate) fn yours_queued(queued: Vec<HeldMessage>) -> Vec<HeldMessage> {
     queued.into_iter().filter(|m| m.not_yours.is_none() && !from_schedule(&m.text)).collect()
 }
 
@@ -7526,6 +7525,11 @@ const DONE_WAIT: Duration = Duration::from_secs(75);
 /// nothing is asked of you for it.
 const DONE_HELPERS_SINCE: (u32, u32, u32) = (0, 25, 0);
 
+/// The first build whose Mac keeps what you wrote to a bot's session out of the bot's conversation
+/// while its harness holds it, noting it there once it goes (bots/voice.rs `note_queued`,
+/// 3ed049a0): one before notes it at once, so listing it as queued too would show it twice.
+pub(crate) const BOT_QUEUE_SINCE: (u32, u32, u32) = (0, 50, 0);
+
 /// The first build whose Mac holds a switch made mid-turn in a session Codealong runs (c05baf18).
 const QUEUES_SWITCHES_SINCE: (u32, u32, u32) = (0, 32, 0);
 
@@ -7734,26 +7738,25 @@ fn done_anyway(title: &str, live: bool, mac: &str, why: &str) -> DoneOutcome {
 /// model that doesn't take a level starts on the nearest it does (the Mac's `effort_for`: Codex's
 /// Ultra is Max on a model whose highest is Max).
 ///
-/// Where the model it starts on takes fewer levels than its account does, a default it doesn't take
-/// is said as the nearest it does where Codealong's settings set it, which it then goes on, and not
-/// at all where the harness's own do, which leave it to the harness (the Mac's start.ts
-/// `defaultEffortForModel`, since 0.50).
+/// Where Codealong's settings set it (`account`, `harness`), Codealong starts any model on it, so
+/// it's said for the model picked too; and where that model takes fewer levels than its account,
+/// as the nearest it takes, which it then goes on (the Mac's start.ts `defaultEffortForModel`,
+/// since 0.50). Where the harness's own settings set it, it's said only for the model it starts on
+/// unless you pick one, and only where that takes it: those leave it to the harness.
 #[uniffi::export]
 pub fn default_effort_for(account: StartAccount, model: Option<String>) -> Option<String> {
-    let other = model.is_some_and(|m| account.default_model.as_deref() != Some(m.as_str()));
-    if other {
+    let other = model.as_ref().is_some_and(|m| account.default_model.as_deref() != Some(m.as_str()));
+    let ours = matches!(account.default_effort_from.as_deref(), Some("account" | "harness"));
+    // A Mac before 2026-12-06 names no default.
+    let Some(level) = account.default_effort_level.as_deref().map(str::trim).filter(|l| !l.is_empty()) else { return account.default_effort.filter(|_| !other) };
+    if other && !ours {
         return None;
     }
-    // A Mac before 0.50 hands the level's label alone.
-    let Some(level) = account.default_effort_level.as_deref().map(str::trim).filter(|l| !l.is_empty()) else { return account.default_effort };
-    let taken = efforts_for(account.clone(), None, None);
+    let taken = efforts_for(account.clone(), model, None);
     if taken.iter().any(|e| e.id == level) {
-        return account.default_effort;
+        return effort_label(&account.efforts, Some(level));
     }
-    match account.default_effort_from.as_deref() {
-        Some("account" | "harness") => nearest_effort(&account.efforts, &taken, level).map(|id| effort_label(&account.efforts, Some(&id)).unwrap_or(id)),
-        _ => None,
-    }
+    ours.then(|| nearest_effort(&account.efforts, &taken, level)).flatten().map(|id| effort_label(&account.efforts, Some(&id)).unwrap_or(id))
 }
 
 /// The effort levels a start or a switch on `account` offers on `model` (None for the one it starts
@@ -9666,7 +9669,10 @@ mod start_tests {
         let a = start_choices(o).accounts.remove(0);
         assert_eq!(default_effort_for(a.clone(), None).as_deref(), Some("Extra"));
         assert_eq!(default_effort_for(a.clone(), Some("opus".into())).as_deref(), Some("Extra"));
-        assert_eq!(default_effort_for(a, Some("sonnet".into())), None);
+        // Codealong's settings start any model on it.
+        assert_eq!(default_effort_for(a.clone(), Some("sonnet".into())).as_deref(), Some("Extra"));
+        let native = StartAccount { default_effort_from: Some("native".into()), ..a };
+        assert_eq!(default_effort_for(native, Some("sonnet".into())), None);
     }
 
     /// A model that takes fewer effort levels than its account (Codex's older ones: no Ultra or
@@ -9698,13 +9704,20 @@ mod start_tests {
         assert_eq!(ids(efforts_for(c.clone(), Some("gpt-9".into()), None)).len(), 7);
         // A session on a level its model doesn't list keeps it among them.
         assert_eq!(ids(efforts_for(c.clone(), Some("gpt-6.1-luna".into()), Some("xhigh".into()))), ["low", "medium", "high", "xhigh", "max"]);
-        // Ultra on Luna goes on Max, the nearest below it, as Codealong's settings set it.
+        // Ultra on Luna goes on Max, the nearest below it, as Codealong's settings set it; on
+        // Astra, picked, it's Ultra, which Codealong starts that on too.
         assert_eq!(default_effort_for(c.clone(), None).as_deref(), Some("MAX"));
-        assert_eq!(default_effort_for(c.clone(), Some("gpt-6.3-astra".into())), None);
+        assert_eq!(default_effort_for(c.clone(), Some("gpt-6.3-astra".into())).as_deref(), Some("ULTRA"));
+        a.default_effort = Some("persistent".into());
+        let c = start_choices(o(a.clone())).accounts.remove(0);
+        assert_eq!(default_effort_for(c.clone(), Some("gpt-6.1-luna".into())).as_deref(), Some("MAX"));
+        // The harness's own settings: only for the model it starts on, and only a level it takes.
         a.default_effort_from = Some("native".into());
         assert_eq!(default_effort_for(start_choices(o(a.clone())).accounts.remove(0), None), None);
         a.default_effort = Some("high".into());
-        assert_eq!(default_effort_for(start_choices(o(a.clone())).accounts.remove(0), None).as_deref(), Some("HIGH"));
+        let c = start_choices(o(a.clone())).accounts.remove(0);
+        assert_eq!(default_effort_for(c.clone(), None).as_deref(), Some("HIGH"));
+        assert_eq!(default_effort_for(c.clone(), Some("gpt-6.3-astra".into())), None);
         // Below it all, the nearest above.
         let only_high = [StartModel { id: "high".into(), label: "High".into(), efforts: vec![] }];
         assert_eq!(nearest_effort(&c.efforts, &only_high, "low").as_deref(), Some("high"));

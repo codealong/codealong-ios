@@ -87,10 +87,10 @@ single question, several answered together, or *Dismiss*, which closes it and te
 to drop it, as the Mac's does). One that's answered, dismissed or withdrawn folds to a line (*Asked
 you* or *Dismissed*, and what it asked) that opens to its questions with what you picked, and what
 you answered stays in the conversation as yours, a question's header beside each answer. A box at
-the foot writes to it, as yours (remote control on there, as for a reply), and what you wrote that
-waits for its session's turn to end shows under the conversation with *Send now*, *Edit* and
-*Remove*, as a session's page has them; *Run* beside a shell block in what it said runs it as its
-session's do. Its session is in
+the foot writes to it, as yours (remote control on there, as for a reply); what you wrote to its
+session that waits for its turn to end shows under the conversation with *Send now* and *Remove*
+(a Mac of 0.50 or later); and *Run* beside a shell block in what it said runs it as its session's
+do. Its session is in
 the ⋯ menu and a tap away from each of its turns, and a link to a bot opens its page. The ⋯ menu
 also starts it afresh (a new session takes over from its notes; *Wake now* with none), pauses its
 schedules or resumes them, and lists its earlier sessions to open. Its oldest open ask shows over the

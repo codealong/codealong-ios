@@ -1915,9 +1915,24 @@ struct SessionView: View {
                 return
             }
             done(result, outcome: "\(p.questions.isEmpty ? "Denied" : "Declined") “\(title)”, saying what to do instead.", thenNext: thenNext)
+            if !thenNext { await nextHeld(after: p) }
         } catch {
             said = words(error)
+            // The message may have been dropped before your words were refused, and another held
+            // one come up in its place.
+            if p.message { await readPending() }
         }
+    }
+
+    /// After another session's message held for it is answered here: another its harness holds can
+    /// be next, with nothing on its row to say so, so its card is read again, as the Mac's is; one
+    /// that came up waits on you still, here and among what's next.
+    private func nextHeld(after p: Pending) async {
+        guard p.message else { return }
+        await readPending()
+        guard let now = pending, asking(now) != asking(p) else { return }
+        store.waitsAgain(key)
+        acted = false
     }
 
     /// Tells it to carry on now that its limit has lifted, as the box sends a message. One that
@@ -1998,9 +2013,7 @@ struct SessionView: View {
             }
             let outcome = questions != nil ? "Answered “\(title)”." : choice == .deny ? "Denied “\(title)”." : "Allowed “\(title)” to go on."
             done(result, outcome: outcome)
-            // Another message its harness holds can be next, with nothing on its row to say so,
-            // as the Mac's card reads it again after one is answered.
-            if p.message { await readPending() }
+            await nextHeld(after: p)
             if p.moveTo != nil && choice == .allow && questions == nil && here && lease == asked {
                 moveFollow = MoveFollow(before: movedBefore, at: .now)
                 followMove()

@@ -51,6 +51,11 @@ pub struct BotRow {
     pub starting: bool,
     /// Messages waiting for its session's turn to end, or to go.
     pub waiting: u32,
+    /// What you wrote that its session's harness holds until its turn ends (`yours_queued`), for
+    /// its page to show under the conversation with Send now and Remove, as the Mac's bot panel
+    /// does: only from a Mac that keeps those out of the conversation meanwhile (0.50), where they
+    /// would otherwise show twice.
+    pub queued: Vec<crate::HeldMessage>,
     /// When the first of the schedules that wake it runs next.
     pub next_at: Option<i64>,
     /// Its session, by its key here, as the next message would find it: none before its first,
@@ -291,6 +296,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 paused: b.paused,
                 starting: b.starting,
                 waiting: b.waiting,
+                queued: row.filter(|_| crate::builds_since(&d.app, crate::BOT_QUEUE_SINCE)).map(|r| crate::yours_queued(r.queued.clone())).unwrap_or_default(),
                 next_at: b.next_at,
                 kept: here(&b.kept),
                 session,
@@ -1394,6 +1400,17 @@ mod tests {
         // One on a Mac that shares no bots isn't the band's.
         idle.device = "key-m3".into();
         assert!(!band_has(&still, &idle));
+        // What you wrote that its session holds shows on its page only from a Mac of 0.50 or
+        // later, which keeps it out of the conversation till it goes (`yours_queued` leaves out
+        // what isn't yours).
+        let held = |id: &str| crate::HeldMessage { id: id.into(), at: 1, text: "And the logs".into(), words: None, not_yours: None };
+        let mut holding = working.clone();
+        holding.queued = vec![held("q1")];
+        assert!(bot_rows(&feeds, &[holding.clone()])[4].queued.is_empty());
+        let mut newer = device("m1", "Studio");
+        newer.app = "0.50.0".into();
+        let feeds = [(newer, &one), (device("m2", "Air"), &other)];
+        assert_eq!(bot_rows(&feeds, &[holding])[4].queued.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["q1"]);
     }
 
     /// As the Mac's lineage.ts `botStarters`: a full session a bot started names the bot, found by

@@ -510,6 +510,12 @@ final class Store {
         if let since = waiting(key)?.since { handled[key] = since }
     }
 
+    /// `key`, dealt with here, waits on you again with nothing on its row to say so (another
+    /// message its harness held came up once one was answered): it's back among what's next.
+    func waitsAgain(_ key: String) {
+        handled[key] = nil
+    }
+
     /// `key`, a session dealt with here, waits on you again since: it's back in what waits, as the
     /// core's `leftAfter` has it.
     func waitsAnew(_ key: String) -> Bool {
