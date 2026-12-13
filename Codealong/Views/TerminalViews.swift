@@ -18,6 +18,9 @@ final class TerminalFeed {
     private(set) var unread: String?
     /// Why what was typed, pasted or asked for didn't go.
     var told: String?
+    /// A paste its Mac held back, as its shell would run its lines as they're pasted, for the
+    /// sheet to ask about: into the terminal it was for, whichever shows by then.
+    var heldPaste: HeldPaste?
 
     /// How many views watch each terminal, whole or its last rows.
     private var wholes: [String: Int] = [:]
@@ -25,15 +28,22 @@ final class TerminalFeed {
     private var revs: [String: UInt64] = [:]
     private var saidAt: [String: Date] = [:]
     private var loop: Task<Void, Never>?
-    private var typed: [(id: String, press: TerminalPress)] = []
+    private var typed: [(id: String, what: Typed)] = []
     private var typing = false
+
+    /// What goes to a terminal, in the order it was typed: a paste waits for the keys before it,
+    /// and the keys after it wait for it, as its Mac takes each request as it comes.
+    private enum Typed {
+        case presses([TerminalPress])
+        case paste(String, force: Bool)
+    }
 
     /// How often a watch is said again, well inside its Mac's 20 seconds.
     private static let sayAgain: TimeInterval = 8
 
     func use(_ conversation: Conversation?) {
         guard self.conversation !== conversation else { return }
-        for id in Set(wholes.keys).union(tailsWanted.keys) { stopWatching(id) }
+        for id in Set(wholes.keys).union(tailsWanted.keys) { letGo(id) }
         (wholes, tailsWanted, screens, tails, tabs, unread) = ([:], [:], [:], [:], [], nil)
         loop?.cancel()
         loop = nil
@@ -54,6 +64,7 @@ final class TerminalFeed {
     }
 
     func watch(_ id: String, tail: Bool) {
+        if wholes[id] == nil && tailsWanted[id] == nil { conversation?.terminalHold(id: id) }
         if tail { tailsWanted[id, default: 0] += 1 } else { wholes[id, default: 0] += 1 }
         // Read for the view that came, even with no frame since.
         revs[id] = nil
@@ -83,17 +94,18 @@ final class TerminalFeed {
             wholes[id, default: 1] -= 1
             if wholes[id] ?? 0 <= 0 { (wholes[id], screens[id]) = (nil, nil) }
         }
-        if wholes[id] == nil && tailsWanted[id] == nil { stopWatching(id) }
+        if wholes[id] == nil && tailsWanted[id] == nil { letGo(id) }
         if wholes.isEmpty && tailsWanted.isEmpty {
             loop?.cancel()
             loop = nil
         }
     }
 
-    private func stopWatching(_ id: String) {
+    /// Nothing here shows it: its Mac stops sending it once no other view on this phone does.
+    private func letGo(_ id: String) {
         (saidAt[id], revs[id]) = (nil, nil)
         guard let conv = conversation else { return }
-        Task.detached { try? conv.terminalWatch(id: id, on: false) }
+        Task.detached { conv.terminalRelease(id: id) }
     }
 
     private func tick() {
@@ -122,16 +134,40 @@ final class TerminalFeed {
 
     /// Types into terminal `id`, after what was typed before it, as few requests as it takes.
     func type(_ id: String, _ presses: [TerminalPress]) {
+        send(id, .presses(presses))
+    }
+
+    /// Pastes into terminal `id`, after what was typed before it. One its Mac holds back, as its
+    /// shell would run its lines as they're pasted, is `heldPaste` until asked about, which
+    /// `force` pastes anyway; what was typed after it is dropped, so a Return doesn't go first.
+    func paste(_ id: String, _ text: String, force: Bool) {
+        send(id, .paste(text, force: force))
+    }
+
+    private func send(_ id: String, _ what: Typed) {
         guard let conv = conversation else { return }
-        typed.append(contentsOf: presses.map { (id, $0) })
+        typed.append((id, what))
         guard !typing else { return }
         typing = true
         Task {
-            while let first = typed.first {
-                let batch = typed.prefix { $0.id == first.id }.map(\.press)
-                typed.removeFirst(batch.count)
+            while !typed.isEmpty {
+                let first = typed.removeFirst()
                 do {
-                    try await Task.detached { try conv.terminalPress(id: first.id, presses: batch) }.value
+                    switch first.what {
+                    case .presses(var presses):
+                        while let next = typed.first, next.id == first.id, case .presses(let more) = next.what {
+                            presses += more
+                            typed.removeFirst()
+                        }
+                        let batch = presses
+                        try await Task.detached { try conv.terminalPress(id: first.id, presses: batch) }.value
+                    case .paste(let text, let force):
+                        let pasted = try await Task.detached { try conv.terminalPaste(id: first.id, text: text, force: force) }.value
+                        if !pasted {
+                            heldPaste = HeldPaste(terminal: first.id, text: text)
+                            typed.removeAll { $0.id == first.id }
+                        }
+                    }
                     told = nil
                 } catch {
                     told = words(error)
@@ -139,18 +175,6 @@ final class TerminalFeed {
                 }
             }
             typing = false
-        }
-    }
-
-    /// Pastes into terminal `id`: false when its Mac held it back, as it would run commands as
-    /// it's pasted, which `force` pastes anyway.
-    func paste(_ id: String, _ text: String, force: Bool) async -> Bool {
-        guard let conv = conversation else { return true }
-        do {
-            return try await Task.detached { try conv.terminalPaste(id: id, text: text, force: force) }.value
-        } catch {
-            told = words(error)
-            return true
         }
     }
 
@@ -185,6 +209,13 @@ final class TerminalFeed {
             told = words(error)
         }
     }
+}
+
+/// A paste its Mac held back, and the terminal it was for.
+struct HeldPaste: Identifiable {
+    let id = UUID()
+    let terminal: String
+    let text: String
 }
 
 extension TerminalPress {
@@ -293,6 +324,8 @@ struct TerminalAsk: View {
         Group {
             if let tab, feed.known {
                 TerminalCard(feed: feed, tab: tab, mac: mac, canAct: canAct, why: why) { open(tab.id) }
+                    // Another terminal's question is another card, with nothing typed in it yet.
+                    .id(tab.id)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     SessionNote(words: asked, symbol: "keyboard", tint: .orange, code: true)
@@ -304,10 +337,14 @@ struct TerminalAsk: View {
                 }
             }
         }
-        // Read again as what it asks changes, which may be another terminal's, and once its Mac
-        // has said it can show them.
+        // Read as it shows, and again every few seconds: which terminal waits changes when one
+        // is answered elsewhere and another asks the same.
         .task(id: "\(asked)\(online)\(feed.known)") {
-            if online && feed.known { await feed.readTabs() }
+            guard online && feed.known else { return }
+            while !Task.isCancelled {
+                await feed.readTabs()
+                try? await Task.sleep(for: .seconds(4))
+            }
         }
     }
 }
@@ -324,17 +361,18 @@ private struct TerminalCard: View {
     @State private var line = ""
 
     var body: some View {
+        let tail = feed.tails[tab.id]
         VStack(alignment: .leading, spacing: 10) {
             Label {
-                Text("\(tab.name) waits for you to type in its terminal on \(mac).")
+                Text("Its command waits for you to type in its terminal on \(mac).")
             } icon: {
                 Image(systemName: "keyboard").foregroundStyle(.orange)
             }
             .font(.footnote)
-            Button(action: open) { screen }
+            Button(action: open) { screen(tail) }
                 .buttonStyle(.plain)
                 .accessibilityHint("Opens its terminal")
-            if canAct {
+            if canAct && tab.takesInput {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(cardKeys, id: \.label) { key in
@@ -345,12 +383,19 @@ private struct TerminalCard: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    TextField("Type into its terminal", text: $line)
-                        .font(.callout.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.send)
-                        .onSubmit(send)
+                    // A password its terminal doesn't show isn't shown here either.
+                    Group {
+                        if tail?.password == true {
+                            SecureField("Type the password", text: $line)
+                        } else {
+                            TextField("Type into its terminal", text: $line)
+                        }
+                    }
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.send)
+                    .onSubmit(send)
                     Button("Send", systemImage: "return", action: send)
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderedProminent)
@@ -369,20 +414,30 @@ private struct TerminalCard: View {
     }
 
     @ViewBuilder
-    private var screen: some View {
-        let cell = TerminalCell(size: 11)
-        if let tail = feed.tails[tab.id] {
-            // As wide as the Mac's terminal: what's past the card's edge is in the sheet.
-            TerminalCanvas(screen: tail, cell: cell)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    private func screen(_ tail: TerminalScreen?) -> some View {
+        if let tail, !tail.scrolledBack {
+            // Drawn as wide as the Mac's terminal and cut at the card's edge (a frame from no width
+            // to any takes the card's, not the canvas's): the rest is in the sheet.
+            TerminalCanvas(screen: tail, cell: TerminalCell(size: 11))
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .clipped()
                 .padding(8)
                 .background(Color(rgb: tail.bg))
                 .clipShape(.rect(cornerRadius: 10))
         } else {
-            HStack {
-                Text(tab.asks ?? "").font(.callout.monospaced())
-                Spacer()
-                ProgressView()
+            // Before its screen comes, or while it's scrolled back to what it printed before:
+            // what it asks, rather than rows that aren't the question.
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(tab.asks ?? "").font(.callout.monospaced())
+                    Spacer()
+                    if tail == nil { ProgressView() }
+                }
+                if tail?.scrolledBack == true {
+                    Text("Its terminal is scrolled back to what it printed before.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(8)
             .background(Color.primary.opacity(0.06), in: .rect(cornerRadius: 10))
@@ -413,7 +468,8 @@ struct TerminalSheet: View {
     @State private var ctrl = false
     /// The sizes of terminals fitted to this phone before they were, to go back to.
     @State private var fitted: [String: (cols: UInt16, rows: UInt16)] = [:]
-    @State private var held: String?
+    /// Shells opened from here, at this phone's size.
+    @State private var opened: Set<String> = []
     @State private var area: CGSize = .zero
     @State private var wheeled: CGFloat = 0
 
@@ -424,40 +480,69 @@ struct TerminalSheet: View {
             VStack(spacing: 0) {
                 tabBar
                 Divider()
+                if let told = feed.told {
+                    Text(told)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                        .padding(.vertical, 6)
+                }
                 screenArea
-                if canAct, picked != nil { keyBar }
+                if canAct && tab != nil { keyBar }
             }
             .navigationTitle("Terminal")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
         }
         .task {
-            await feed.readTabs()
-            if picked == nil { picked = feed.tabs.first { $0.waits }?.id ?? feed.tabs.last?.id }
             // Its tabs come and go, and their titles change, while it shows.
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(4))
                 await feed.readTabs()
+                pickAgain()
+                try? await Task.sleep(for: .seconds(4))
             }
         }
         .task(id: picked) {
             if let picked { await feed.watching(picked, tail: false) }
         }
+        // One sized to this phone follows it, as the keyboard comes and goes or the phone turns.
+        .task(id: "\(picked ?? "")\(Int(area.width))x\(Int(area.height))") {
+            guard let picked, fitted[picked] != nil || opened.contains(picked), area != .zero else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let size = Self.reading.cells(in: area)
+            if let screen = feed.screens[picked], screen.cols == size.cols && screen.rows == size.rows { return }
+            await feed.resize(picked, cols: size.cols, rows: size.rows)
+        }
+        .onChange(of: typable) { _, can in
+            if !can { (keyboard, ctrl) = (false, false) }
+        }
         .onDisappear {
-            // What was fitted to this phone goes back to its Mac's size.
+            // What was fitted to this phone goes back to its Mac's size, and what's scrolled back
+            // to the bottom, for the card's rows.
             for (id, size) in fitted { Task { await feed.resize(id, cols: size.cols, rows: size.rows) } }
+            if typable, let picked, feed.screens[picked]?.scrolledBack == true { feed.toBottom(picked) }
             feed.told = nil
         }
-        .confirmationDialog("Paste lines that run as they're pasted?", isPresented: .init(get: { held != nil }, set: { if !$0 { held = nil } }), titleVisibility: .visible) {
-            Button("Paste") {
-                if let text = held, let picked { Task { _ = await feed.paste(picked, text, force: true) } }
-            }
-        } message: {
+        .confirmationDialog("Paste lines that run as they're pasted?", isPresented: .init(get: { feed.heldPaste != nil }, set: { if !$0 { feed.heldPaste = nil } }), titleVisibility: .visible, presenting: feed.heldPaste) { held in
+            Button("Paste") { feed.paste(held.terminal, held.text, force: true) }
+        } message: { _ in
             Text("What you copied has more than one line, so its shell would run each as it's pasted.")
         }
     }
 
     private var tab: TerminalTab? { feed.tabs.first { $0.id == picked } }
+
+    /// What's typed here reaches the terminal shown: its Mac takes it from here, and it takes it.
+    private var typable: Bool { canAct && tab?.takesInput == true }
+
+    /// The terminal it shows went (one opened from here closes as its shell ends), or none was
+    /// picked yet: the one the session waits on, else the last.
+    private func pickAgain() {
+        guard feed.unread == nil, picked == nil || !feed.tabs.contains(where: { $0.id == picked }) else { return }
+        picked = feed.tabs.first { $0.waits }?.id ?? feed.tabs.last?.id
+    }
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
@@ -481,13 +566,15 @@ struct TerminalSheet: View {
             ToolbarItem(placement: .topBarLeading) {
                 Button("New shell", systemImage: "plus") { Task { await newShell() } }
             }
-            if let picked, tab?.running == true {
+            if let picked, typable {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu("More", systemImage: "ellipsis.circle") {
-                        Button("Paste", systemImage: "doc.on.clipboard") { Task { await paste(into: picked) } }
+                        Button("Paste", systemImage: "doc.on.clipboard") { paste(into: picked) }
                             .disabled(!UIPasteboard.general.hasStrings)
-                        Toggle(isOn: .init(get: { fitted[picked] != nil }, set: { on in Task { await fit(picked, on) } })) {
-                            Label("Fit to this phone", systemImage: "arrow.down.right.and.arrow.up.left")
+                        if !opened.contains(picked) {
+                            Toggle(isOn: .init(get: { fitted[picked] != nil }, set: { on in Task { await fit(picked, on) } })) {
+                                Label("Fit to this phone", systemImage: "arrow.down.right.and.arrow.up.left")
+                            }
                         }
                     }
                 }
@@ -502,7 +589,8 @@ struct TerminalSheet: View {
                     Button { picked = t.id } label: {
                         HStack(spacing: 4) {
                             if t.waits { Image(systemName: "keyboard").foregroundStyle(.orange) }
-                            Text(t.name).lineLimit(1)
+                            // A tab named for a long command is cut short, as the Mac's drawer cuts it.
+                            Text(t.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: 220)
                         }
                         .font(.footnote.weight(t.id == picked ? .semibold : .regular))
                         .foregroundStyle(t.running ? .primary : .secondary)
@@ -529,13 +617,16 @@ struct TerminalSheet: View {
                     ScrollView(fits ? [.horizontal] : [.horizontal, .vertical]) {
                         TerminalCanvas(screen: screen, cell: cell)
                             .contentShape(.rect)
-                            .onTapGesture { if canAct && tab?.running == true { keyboard.toggle() } }
+                            .onTapGesture { if typable { keyboard.toggle() } }
                     }
                     .defaultScrollAnchor(.bottomLeading)
+                    // The whole area is the terminal's, below its last row too.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .background(Color(rgb: screen.bg))
-                    // Drawn whole, a drag up or down goes back in what it printed, as the wheel.
+                    // Drawn whole, a drag up or down goes back in what it printed, as the wheel,
+                    // which its Mac takes as typing.
                     .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { drag in
-                        guard fits, abs(drag.translation.height) > abs(drag.translation.width) else { return }
+                        guard typable, fits, abs(drag.translation.height) > abs(drag.translation.width) else { return }
                         let rows = ((drag.translation.height - wheeled) / cell.height).rounded(.towardZero)
                         guard rows != 0 else { return }
                         wheeled += rows * cell.height
@@ -545,7 +636,7 @@ struct TerminalSheet: View {
                         withAnimation { fitWidth = pinch.magnification < 1 }
                     })
                     .overlay(alignment: .bottomTrailing) {
-                        if screen.scrolledBack {
+                        if screen.scrolledBack && typable {
                             Button("Back to the bottom", systemImage: "arrow.down.to.line") { feed.toBottom(picked) }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
@@ -573,8 +664,8 @@ struct TerminalSheet: View {
             .onChange(of: geo.size) { _, size in area = size }
         }
         .background {
-            TerminalKeyboard(active: $keyboard) { presses in
-                guard let picked else { return }
+            TerminalKeyboard(active: $keyboard, secure: picked.flatMap { feed.screens[$0]?.password } ?? false) { presses in
+                guard typable, let picked else { return }
                 let held = ctrl
                 ctrl = false
                 feed.type(picked, held ? presses.map { TerminalPress(key: $0.key, text: $0.text, ctrl: true, alt: $0.alt, shift: $0.shift) } : presses)
@@ -587,8 +678,13 @@ struct TerminalSheet: View {
     /// The keys a phone's keyboard lacks, over it.
     private var keyBar: some View {
         VStack(spacing: 4) {
-            if let told = feed.told {
-                Text(told).font(.footnote).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
+            if tab?.running == true && !typable {
+                // Codealong runs commands in it, and drops what's typed between them.
+                Text("It takes typing while a command runs in it.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -613,10 +709,10 @@ struct TerminalSheet: View {
                 .controlSize(.small)
                 .padding(.horizontal)
             }
+            .disabled(!typable)
         }
         .padding(.vertical, 6)
         .background(.bar)
-        .disabled(tab?.running != true)
     }
 
     private func barKey(_ label: String, _ action: @escaping () -> Void) -> some View {
@@ -624,23 +720,25 @@ struct TerminalSheet: View {
     }
 
     private func send(_ press: TerminalPress) {
-        guard let picked else { return }
+        guard typable, let picked else { return }
         let held = ctrl
         ctrl = false
         feed.type(picked, [held ? TerminalPress(key: press.key, text: press.text, ctrl: true, alt: false, shift: false) : press])
     }
 
+    /// A shell at this phone's size, with the keyboard up, as it's typed into once it's open.
     private func newShell() async {
         let size = Self.reading.cells(in: area)
         if let tab = await feed.open(cols: size.cols, rows: size.rows) {
+            opened.insert(tab.id)
             picked = tab.id
             keyboard = true
         }
     }
 
-    private func paste(into id: String) async {
+    private func paste(into id: String) {
         guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
-        if !(await feed.paste(id, text, force: false)) { held = text }
+        feed.paste(id, text, force: false)
     }
 
     /// Sizes the terminal to this phone's screen, or back to the size it had.
@@ -664,8 +762,11 @@ struct TerminalShown: Identifiable {
 
 /// The phone's keyboard, for a terminal: a view that takes the keyboard while `active`, typing
 /// what's typed as presses, a hardware keyboard's arrows, Escape, Tab and Control chords too.
+/// Option is left to the keyboard, which types the character it makes, as a Mac's does.
 private struct TerminalKeyboard: UIViewRepresentable {
     @Binding var active: Bool
+    /// A password is being typed: the keyboard neither suggests nor learns it.
+    let secure: Bool
     let type: ([TerminalPress]) -> Void
 
     func makeUIView(context: Context) -> KeyCatcher {
@@ -677,6 +778,10 @@ private struct TerminalKeyboard: UIViewRepresentable {
     func updateUIView(_ view: KeyCatcher, context: Context) {
         view.type = type
         view.resigned = { active = false }
+        if view.isSecureTextEntry != secure {
+            view.isSecureTextEntry = secure
+            if view.isFirstResponder { view.reloadInputViews() }
+        }
         if active && !view.isFirstResponder {
             DispatchQueue.main.async { _ = view.becomeFirstResponder() }
         } else if !active && view.isFirstResponder {
@@ -700,6 +805,7 @@ private struct TerminalKeyboard: UIViewRepresentable {
         var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
         var keyboardType: UIKeyboardType = .asciiCapable
         var returnKeyType: UIReturnKeyType = .default
+        var isSecureTextEntry = false
 
         func insertText(_ text: String) {
             if text == "\n" {
@@ -728,7 +834,7 @@ private struct TerminalKeyboard: UIViewRepresentable {
         }
 
         /// A hardware key the keyboard's text wouldn't carry: one with no character of its own,
-        /// or a character with Control or Option held.
+        /// or a character with Control held.
         private static func press(_ key: UIKey) -> TerminalPress? {
             let mods = key.modifierFlags
             let named: [UIKeyboardHIDUsage: TerminalKey] = [
@@ -739,8 +845,8 @@ private struct TerminalKeyboard: UIViewRepresentable {
             if let k = named[key.keyCode] {
                 return TerminalPress(key: k, text: "", ctrl: mods.contains(.control), alt: mods.contains(.alternate), shift: mods.contains(.shift))
             }
-            if mods.contains(.control) || mods.contains(.alternate), !mods.contains(.command), !key.charactersIgnoringModifiers.isEmpty {
-                return TerminalPress(key: nil, text: key.charactersIgnoringModifiers, ctrl: mods.contains(.control), alt: mods.contains(.alternate), shift: mods.contains(.shift))
+            if mods.contains(.control), !mods.contains(.command), !key.charactersIgnoringModifiers.isEmpty {
+                return TerminalPress(key: nil, text: key.charactersIgnoringModifiers, ctrl: true, alt: mods.contains(.alternate), shift: mods.contains(.shift))
             }
             return nil
         }

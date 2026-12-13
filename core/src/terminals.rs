@@ -7,6 +7,9 @@
 //! protocol) are its Mac's to apply. Reading needs nothing; typing, opening a shell and sizing
 //! one need remote control there (`api::TERMINAL_INPUT`).
 
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard};
+
 use codealong_peer::terminal::{self as term, Input, Mods, Screen, Tab};
 
 use crate::{older_mac, Conversation, CoreError};
@@ -22,6 +25,9 @@ pub struct TerminalTab {
     /// Where it is, and how it ended once it has.
     pub detail: String,
     pub running: bool,
+    /// What's typed reaches its process: it runs, and isn't one Codealong runs commands in that's
+    /// between them, whose Mac drops what's typed then.
+    pub takes_input: bool,
     /// The session waits on you for its question: the one to answer.
     pub waits: bool,
     /// What its program waits on you to type, as it asks it.
@@ -133,7 +139,42 @@ pub(crate) fn tab_of(t: Tab) -> TerminalTab {
         (false, Some(0)) | (false, None) => format!("{} \u{b7} ended", t.folder),
         (false, Some(code)) => format!("{} \u{b7} ended, exit {code}", t.folder),
     };
-    TerminalTab { id: t.id, name, detail, running: t.running, waits: t.waits, asks: t.asks, hosts: t.hosts }
+    let takes_input = t.running && !(t.runner && !t.busy);
+    TerminalTab { id: t.id, name, detail, running: t.running, takes_input, waits: t.waits, asks: t.asks, hosts: t.hosts }
+}
+
+/// How many views on this phone watch each terminal, by its Mac and id. The client keeps one
+/// screen of each, so a terminal is let go only once the last of them stops: two windows of a
+/// session on an iPad, say.
+static HELD: Mutex<Option<HashMap<(String, String), usize>>> = Mutex::new(None);
+
+fn held() -> MutexGuard<'static, Option<HashMap<(String, String), usize>>> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn hold(device: &str, id: &str) {
+    *held().get_or_insert_default().entry((device.to_string(), id.to_string())).or_default() += 1;
+}
+
+/// One view stops watching: true when it was the last.
+pub(crate) fn release(device: &str, id: &str) -> bool {
+    let mut held = held();
+    let map = held.get_or_insert_default();
+    let key = (device.to_string(), id.to_string());
+    match map.get_mut(&key) {
+        Some(n) if *n > 1 => {
+            *n -= 1;
+            false
+        }
+        _ => {
+            map.remove(&key);
+            true
+        }
+    }
+}
+
+pub(crate) fn is_held(device: &str, id: &str) -> bool {
+    held().as_ref().is_some_and(|m| m.contains_key(&(device.to_string(), id.to_string())))
 }
 
 /// A kept screen to draw: every row, or with `tail` only the last rows down to the cursor or the
@@ -178,8 +219,10 @@ fn span(c: &term::Cells) -> TerminalSpan {
 }
 
 /// What a press types, as the Mac's drawer sends a key (`KeyboardEvent.code`, with its text): a
-/// key by its name; a character with Ctrl or Option as the key it's on (a US layout's), so the
-/// Mac's encoder makes the control code; any other text as typed.
+/// key by its name; a character with Ctrl as the key it's on (a US layout's), so the Mac's
+/// encoder makes the control code, and with Option alone as that key and its character, which
+/// the encoder types as the Mac does with Option on its own (Ghostty's `macos-option-as-alt`
+/// off); any other text as typed.
 pub(crate) fn input_of(p: &TerminalPress) -> Option<Input> {
     let mods = Mods { shift: p.shift, ctrl: p.ctrl, alt: p.alt, meta: false };
     if let Some(k) = p.key {
@@ -258,10 +301,29 @@ impl Conversation {
         Ok(tabs.into_iter().map(tab_of).collect())
     }
 
-    /// Watches its terminal `id`, or stops with `on` false. Said again every few seconds while
-    /// it shows (`terminal::WATCH_FOR`), or its Mac stops sending it.
+    /// Watches its terminal `id`: said again every few seconds while it shows
+    /// (`terminal::WATCH_FOR`), or its Mac stops sending it. A view that shows it holds it first
+    /// (`terminal_hold`), and lets it go (`terminal_release`) rather than saying to stop.
     pub fn terminal_watch(&self, id: String, on: bool) -> Result<(), CoreError> {
         Ok(self.client.terminal_watch(&self.device, &self.key, &id, on).map_err(|e| older_mac(e, &self.client, &self.device, "use its terminals from here"))?)
+    }
+
+    /// A view here shows its terminal `id`, until it lets it go.
+    pub fn terminal_hold(&self, id: String) {
+        hold(&self.device, &id);
+    }
+
+    /// A view here no longer shows its terminal `id`: once none does, its Mac stops sending it.
+    /// Waits on its Mac, so it's called off the main thread.
+    pub fn terminal_release(&self, id: String) {
+        if !release(&self.device, &id) {
+            return;
+        }
+        let _ = self.client.terminal_watch(&self.device, &self.key, &id, false);
+        // Held again while it was let go: watched again, after the stop, so the stop doesn't win.
+        if is_held(&self.device, &id) {
+            let _ = self.client.terminal_watch(&self.device, &self.key, &id, true);
+        }
     }
 
     /// How many frames of a watched terminal have come: its screen is read again when this moves.
@@ -339,7 +401,27 @@ mod tests {
         assert_eq!(tab_of(Tab { title: "  vim notes.md ".into(), program: Some("vim".into()), ..t.clone() }).name, "vim notes.md");
         assert_eq!(tab_of(t.clone()).detail, "~/northwind");
         assert_eq!(tab_of(Tab { running: false, exit: Some(0), ..t.clone() }).detail, "~/northwind \u{b7} ended");
-        assert_eq!(tab_of(Tab { running: false, exit: Some(2), ..t }).detail, "~/northwind \u{b7} ended, exit 2");
+        assert_eq!(tab_of(Tab { running: false, exit: Some(2), ..t.clone() }).detail, "~/northwind \u{b7} ended, exit 2");
+        // One Codealong runs commands in drops what's typed between them.
+        assert!(tab_of(t.clone()).takes_input);
+        assert!(!tab_of(Tab { runner: true, busy: false, ..t.clone() }).takes_input);
+        assert!(tab_of(Tab { runner: true, busy: true, ..t.clone() }).takes_input);
+        assert!(!tab_of(Tab { running: false, ..t }).takes_input);
+    }
+
+    #[test]
+    fn a_terminal_is_let_go_once_the_last_view_of_it_does() {
+        hold("mini", "t-held");
+        hold("mini", "t-held");
+        hold("studio", "t-held");
+        assert!(!release("mini", "t-held"), "another view still shows it");
+        assert!(is_held("mini", "t-held"));
+        assert!(release("mini", "t-held"));
+        assert!(!is_held("mini", "t-held"));
+        assert!(is_held("studio", "t-held"), "another Mac's is its own");
+        assert!(release("studio", "t-held"));
+        // Let go again, it's nobody's: said once more to stop does no harm.
+        assert!(release("studio", "t-held"));
     }
 
     #[test]
@@ -351,7 +433,7 @@ mod tests {
         let ctrl = Mods { ctrl: true, ..Default::default() };
         assert_eq!(input_of(&press(None, "c", true)), Some(Input::Key { code: "KeyC".into(), text: None, mods: ctrl }));
         assert_eq!(input_of(&press(None, "[", true)), Some(Input::Key { code: "BracketLeft".into(), text: None, mods: ctrl }));
-        // Option and a letter keeps its text, for the encoder to send with Escape.
+        // Option and a letter keeps its text, which the encoder types as the Mac does with Option.
         let alt = TerminalPress { alt: true, ..press(None, "b", false) };
         assert_eq!(input_of(&alt), Some(Input::Key { code: "KeyB".into(), text: Some("b".into()), mods: Mods { alt: true, ..Default::default() } }));
         // Anything else as typed; nothing for nothing.
