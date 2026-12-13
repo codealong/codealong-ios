@@ -987,11 +987,29 @@ pub struct BotLeads {
     pub rows: Vec<SessionRow>,
 }
 
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotPage {
+    pub projects: Vec<String>,
+    pub bots: Vec<BotRow>,
+    pub rows: Vec<SessionRow>,
+}
+
 /// The Bots page opens each bot itself, even when its session is active. An older Mac
 /// shares only the session, so keep that row as the way in.
-fn bots_page(bots: Vec<BotRow>, mut rows: Vec<SessionRow>) -> BotLeads {
+fn bots_page(bots: Vec<BotRow>, sessions: &[SessionRow], project: &str) -> BotPage {
+    // Include bots without a session, and the projects their sessions lead in.
+    let projects = crate::project_list(bots.iter().map(|b| b.project.as_str()).chain(
+        sessions.iter().filter(|r| !r.archived).flat_map(|r| {
+            let current = crate::lists::bots_now(r).then_some(r.project.as_str());
+            let watched = r.orchestrator.as_ref().and_then(|o| o.project.as_deref())
+                .filter(|_| bots.iter().any(|b| b.session.as_ref() == Some(&r.key)));
+            current.into_iter().chain(watched)
+        })
+    ).filter(|p| !p.is_empty()));
+    let mut rows = crate::lists::orchestrator_sessions(sessions, project);
+    let bots = bots_in(bots, &rows, project);
     rows.retain(|r| crate::lists::bots_now(r) && !bots.iter().any(|b| b.device == r.device && r.bot.as_ref().is_some_and(|bot| bot.id == b.id)));
-    BotLeads { bots, rows }
+    BotPage { projects, bots, rows }
 }
 
 #[uniffi::export]
@@ -1003,9 +1021,11 @@ impl Core {
         BotLeads { bots, rows }
     }
 
-    pub fn bot_list(&self, project: String) -> BotLeads {
-        let (bots, rows) = self.client.with_feeds(|feeds| listed(feeds, &project));
-        bots_page(bots, rows)
+    pub fn bot_list(&self, project: String) -> BotPage {
+        self.client.with_feeds(|feeds| {
+            let bots = if feeds.iter().all(|(_, r)| r.bots.is_empty()) { vec![] } else { bot_rows(feeds, &crate::session_rows(feeds, true)) };
+            bots_page(bots, &crate::all_rows(feeds), &project)
+        })
     }
 
     /// The bot whose key here this is (`BotRow::key`), or that a link to one or its handle names
@@ -1578,7 +1598,7 @@ mod tests {
         let plain = row.clone();
         row.bot = Some(crate::BotOf { id: "b-1".into(), handle: "bot:watch".into(), name: "Watch".into(), current: true, session: "session 1".into() });
         let older = SessionRow { key: "@m2:claude:atlas:s1".into(), device: "key-m2".into(), ..row.clone() };
-        let page = bots_page(bots.clone(), vec![row, plain, older.clone()]);
+        let page = bots_page(bots.clone(), &[row, plain, older.clone()], "");
         assert_eq!(page.bots, bots);
         assert_eq!(page.rows, [older]);
     }
@@ -1594,6 +1614,9 @@ mod tests {
         lead.device = "key-m1".into();
         lead.project = "Elsewhere".into();
         let bots = bot_rows(&feeds, std::slice::from_ref(&lead));
+        let page = bots_page(bots.clone(), &[], "Atlas");
+        assert_eq!(page.projects, ["Atlas"]);
+        assert_eq!(page.bots[0].id, "b-2");
         let keys = |bs: Vec<BotRow>| bs.into_iter().map(|b| b.key).collect::<Vec<_>>();
         assert_eq!(keys(bots_in(bots.clone(), std::slice::from_ref(&lead), "Northwind")), ["@m1:b-1"]);
         assert_eq!(keys(bots_in(bots.clone(), &[], "Northwind")), Vec::<String>::new());

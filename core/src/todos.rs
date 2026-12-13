@@ -2,6 +2,9 @@
 //! belongs to, including what its dependencies and PRs mean. Keep the names it uses for
 //! editing separate from the ones that line up across Macs on the phone.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use codealong_peer::api::{self, params::TodoChange, TodoCard, TodoSection};
 use codealong_peer::feed::remote_key;
 
@@ -52,32 +55,50 @@ pub struct TodoMac {
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct TodoPage {
     pub macs: Vec<TodoMac>,
+    pub new_on: Option<String>,
     pub problems: Vec<String>,
     pub projects: Vec<String>,
     pub groups: Vec<TodoGroup>,
 }
 
-type Answer = (String, Result<Vec<TodoCard>, String>);
+/// Keep each Mac's answer while refreshing the others or changing the project.
+/// The cards stay in Rust until the page has filtered and grouped them.
+#[derive(uniffi::Object)]
+pub struct TodoAnswer {
+    done: bool,
+    cards: Result<Vec<TodoCard>, String>,
+}
 
-fn page(feeds: &Feeds, answers: Vec<Answer>, project: &str) -> TodoPage {
+fn page(feeds: &Feeds, answers: &HashMap<String, Arc<TodoAnswer>>, project: &str, done: bool) -> TodoPage {
     let projects = Projects::of_feeds(feeds);
     let mut macs = Vec::new();
     let mut problems = Vec::new();
     let mut names = Vec::new();
     let mut rows = Vec::new();
-    for (key, answer) in answers {
-        let Some((d, feed)) = feeds.iter().find(|(d, _)| d.key == key) else { continue };
-        let cards = match answer {
+    let mut pending = false;
+    // Keep the linked order regardless of which Mac answered first.
+    for (d, feed) in feeds {
+        // The header already offers to link a Mac again when it forgot this phone.
+        if !d.linked_back { continue; }
+        if !d.online {
+            problems.push(format!("{} isn’t connected.", d.name));
+            continue;
+        }
+        let Some(answer) = answers.get(&d.key).filter(|a| a.done == done) else {
+            pending = true;
+            continue;
+        };
+        let cards = match &answer.cards {
             Ok(cards) => cards,
             Err(e) => {
-                problems.push(format!("{}: {e}", d.name));
+                problems.push(if e.contains(&d.name) { e.clone() } else { format!("{}: {e}", d.name) });
                 continue;
             }
         };
         let here = |p: &str| if p.is_empty() { ELSEWHERE.into() } else { projects.orchestrated(&feed.lanes, p) };
         let choices = project_list(feed.lanes.iter().map(|l| l.project.as_str()).chain(cards.iter().map(|t| t.project.as_str())).filter(|p| !p.is_empty() && *p != ELSEWHERE));
         let selected = if project == ELSEWHERE { String::new() } else { choices.iter().find(|p| here(p) == project).cloned().unwrap_or_else(|| project.into()) };
-        macs.push(TodoMac { key, name: d.name.clone(), writable: d.online && d.linked_back && d.remote_control, projects: choices, selected });
+        macs.push(TodoMac { key: d.key.clone(), name: d.name.clone(), writable: d.remote_control, projects: choices, selected });
         for t in cards {
             let name = here(&t.project);
             names.push(name.clone());
@@ -89,23 +110,29 @@ fn page(feeds: &Feeds, answers: Vec<Answer>, project: &str) -> TodoPage {
             };
             rows.push((t.section, t.done_at.unwrap_or_default(), TodoRow {
                 key: remote_key(&d.short, &t.id), device: d.key.clone(), device_name: d.name.clone(),
-                id: t.id, version: t.version, title: t.title, description: t.description,
-                project: name, mac_project: t.project, status, due: t.due,
+                id: t.id.clone(), version: t.version, title: t.title.clone(), description: t.description.clone(),
+                project: name, mac_project: t.project.clone(), status, due: t.due.clone(),
                 labels: t.labels.iter().map(SessionLabel::from).collect(),
                 sessions: t.sessions.iter().map(|k| remote_key(&d.short, k)).collect(),
-                note: t.note, blocked_by: t.blocked_by,
+                note: t.note.clone(), blocked_by: t.blocked_by.clone(),
             }));
         }
     }
+    // Prefer a Mac with the selected project. Don't offer a different default while
+    // the one that knows the project may still be answering.
+    let mut writable = macs.iter().filter(|m| m.writable);
+    let new_on = writable.clone().find(|m| m.selected.is_empty() || m.projects.contains(&m.selected))
+        .or_else(|| if pending { None } else { writable.next() }).map(|m| m.key.clone());
+
     // The Mac's todoSections order. Within each section keep each Mac's order, except
     // Done, where the last completed comes first across all Macs.
     use TodoSection::*;
     let groups = [(InProgress, "In progress"), (Review, "In review"), (Ready, "Ready"), (Waiting, "Waiting"), (Done, "Done")].into_iter().filter_map(|(section, title)| {
-        let mut group: Vec<_> = rows.iter().filter(|(s, _, _)| *s == section).collect();
+        let mut group: Vec<_> = rows.extract_if(.., |(s, _, _)| *s == section).collect();
         if section == Done { group.sort_by_key(|(_, at, _)| std::cmp::Reverse(*at)); }
-        (!group.is_empty()).then(|| TodoGroup { title: title.into(), rows: group.into_iter().map(|(_, _, r)| r.clone()).collect() })
+        (!group.is_empty()).then(|| TodoGroup { title: title.into(), rows: group.into_iter().map(|(_, _, r)| r).collect() })
     }).collect();
-    TodoPage { macs, problems, projects: project_list(names.iter().map(String::as_str)), groups }
+    TodoPage { macs, new_on, problems, projects: project_list(names.iter().map(String::as_str)), groups }
 }
 
 /// A new todo's id stays with the draft if its Mac took it but the answer didn't come.
@@ -138,16 +165,12 @@ fn change(draft: TodoDraft, original: Option<TodoRow>) -> TodoChange {
 
 #[uniffi::export]
 impl Core {
-    pub fn todo_page(&self, project: String, done: bool) -> TodoPage {
-        // Never wait for a reply while holding the feeds lock.
-        let answers = std::thread::scope(|scope| {
-            let reads: Vec<_> = self.client.devices().into_iter().map(|d| scope.spawn(move || {
-                let answer = if !d.online || !d.linked_back { Err("Not connected.".into()) } else { self.client.todo_list(&d.key, done) };
-                (d.key, answer)
-            })).collect();
-            reads.into_iter().map(|r| r.join().unwrap()).collect()
-        });
-        self.client.with_feeds(|feeds| page(feeds, answers, &project))
+    pub fn read_todos(&self, device: String, done: bool) -> Arc<TodoAnswer> {
+        Arc::new(TodoAnswer { done, cards: self.client.todo_list(&device, done) })
+    }
+
+    pub fn todo_page(&self, answers: HashMap<String, Arc<TodoAnswer>>, project: String, done: bool) -> TodoPage {
+        self.client.with_feeds(|feeds| page(feeds, &answers, &project, done))
     }
 
     pub fn save_todo(&self, device: String, draft: TodoDraft, original: Option<TodoRow>) -> Result<(), CoreError> {
@@ -160,7 +183,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codealong_peer::{client::Device, feed::Replica};
+    use codealong_peer::{client::Device, feed::Replica, model::Lane};
 
     fn device(key: &str) -> Device {
         Device { key: key.into(), short: key.into(), name: key.into(), online: true, since: None, last_seen: None, remote_control: key == "one", app: String::new(), loading: false, linked_back: true }
@@ -170,37 +193,82 @@ mod tests {
         TodoCard { id: id.into(), title: "Build".into(), description: "All packages".into(), project: "Atlas".into(), section, status: api::TodoStatus::InProgress, version: 7, done_at: None, due: None, labels: vec![], sessions: vec!["s1".into()], note: None, blocked_by: vec![] }
     }
 
+    fn answer(cards: Vec<TodoCard>) -> Arc<TodoAnswer> {
+        Arc::new(TodoAnswer { done: false, cards: Ok(cards) })
+    }
+
     #[test]
     fn todo_lists_keep_macs_and_sessions_apart_and_their_order_within_sections() {
         use TodoSection::*;
         let r = Replica::default();
-        let feeds = [(device("one"), &r), (device("two"), &r), (device("old"), &r)];
-        let answers = || vec![
-            ("one".into(), Ok(vec![card("b", Waiting), card("c", Review), card("a", Review)])),
-            ("two".into(), Ok(vec![card("a", Review), TodoCard { project: String::new(), ..card("d", Ready) }])),
-            ("old".into(), Err("Update Codealong".into())),
-        ];
-        let list = page(&feeds, answers(), "Atlas");
+        let forgotten = Device { linked_back: false, ..device("forgotten") };
+        let offline = Device { online: false, ..device("away") };
+        let feeds = [(device("one"), &r), (device("two"), &r), (device("old"), &r), (forgotten, &r), (offline, &r)];
+        let answers = HashMap::from([
+            ("one".into(), answer(vec![card("b", Waiting), card("c", Review), card("a", Review)])),
+            ("two".into(), answer(vec![card("a", Review), TodoCard { project: String::new(), ..card("d", Ready) }])),
+            ("old".into(), Arc::new(TodoAnswer { done: false, cards: Err("Update Codealong on old to use Todos.".into()) })),
+        ]);
+        let list = page(&feeds, &answers, "Atlas", false);
         assert_eq!(list.projects, ["Atlas", ELSEWHERE]);
         assert_eq!(list.macs.iter().map(|m| m.writable).collect::<Vec<_>>(), [true, false]);
-        assert_eq!(list.problems, ["old: Update Codealong"]);
+        assert_eq!(list.problems, ["Update Codealong on old to use Todos.", "away isn’t connected."]);
         assert_eq!(list.groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["In review", "Waiting"]);
         let rows = &list.groups[0].rows;
         assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["@one:c", "@one:a", "@two:a"]);
         assert_eq!(rows[2].sessions, ["@two:s1"]);
-        let unfiled = page(&feeds, answers(), ELSEWHERE);
+        let unfiled = page(&feeds, &answers, ELSEWHERE, false);
         assert_eq!(unfiled.groups[0].rows[0].id, "d");
         assert_eq!(unfiled.macs[0].selected, "");
     }
 
     #[test]
+    fn the_default_mac_knows_the_project_even_by_another_name() {
+        let replica = |name: &str| Replica {
+            lanes: vec![Lane { repo_slug: Some("northwind/app".into()), ..Lane::new("/src/app", name, "app") }],
+            ..Default::default()
+        };
+        let first = Replica::default();
+        let studio = replica("Northwind");
+        let laptop = replica("Atlas");
+        let second = Device { remote_control: true, ..device("two") };
+        let feeds = [(device("one"), &first), (device("studio"), &studio), (second, &laptop)];
+        let unrelated = TodoCard { project: "Kestrel".into(), ..card("a", TodoSection::Ready) };
+        let mut answers = HashMap::from([("one".into(), answer(vec![unrelated]))]);
+        assert_eq!(page(&feeds, &answers, "Northwind", false).new_on, None);
+        assert_eq!(page(&feeds, &answers, "", false).groups[0].rows[0].id, "a");
+        answers.insert("two".into(), answer(vec![card("b", TodoSection::Ready)]));
+        let list = page(&feeds, &answers, "Northwind", false);
+        assert_eq!(list.new_on.as_deref(), Some("two"));
+        assert_eq!(list.macs[1].selected, "Atlas");
+        assert_eq!(list.groups[0].rows[0].mac_project, "Atlas");
+        assert_eq!(list.groups[0].rows[0].project, "Northwind");
+    }
+
+    #[test]
+    fn done_sorts_across_macs_and_ignores_an_open_list_still_refreshing() {
+        let r = Replica::default();
+        let feeds = [(device("one"), &r), (device("two"), &r), (device("three"), &r)];
+        let finished = |id: &str, at| TodoCard { status: api::TodoStatus::Done, done_at: Some(at), ..card(id, TodoSection::Done) };
+        let answers = HashMap::from([
+            ("two".into(), Arc::new(TodoAnswer { done: true, cards: Ok(vec![finished("b", 20)]) })),
+            ("one".into(), Arc::new(TodoAnswer { done: true, cards: Ok(vec![finished("a", 10), finished("c", 30)]) })),
+            ("three".into(), answer(vec![card("open", TodoSection::Ready)])),
+        ]);
+        let list = page(&feeds, &answers, "", true);
+        assert_eq!(list.groups.len(), 1);
+        assert_eq!(list.groups[0].rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["c", "b", "a"]);
+    }
+
+    #[test]
     fn a_todo_edit_does_not_clear_a_review_or_copy_the_phones_project_name() {
         let replica = Replica::default();
-        let mut row = page(&[(device("one"), &replica)], vec![("one".into(), Ok(vec![card("a", TodoSection::Review)]))], "").groups.remove(0).rows.remove(0);
+        let answers = HashMap::from([("one".into(), answer(vec![card("a", TodoSection::Review)]))]);
+        let mut row = page(&[(device("one"), &replica)], &answers, "", false).groups.remove(0).rows.remove(0);
         row.project = "Northwind".into();
         let draft = TodoDraft { id: row.id.clone(), title: "Build again".into(), description: row.description.clone(), project: row.mac_project.clone(), status: row.status };
         assert_eq!(change(draft.clone(), Some(row.clone())), TodoChange::Update { id: "a".into(), version: 7, title: Some("Build again".into()), description: None, project: None, status: None });
         assert!(matches!(change(TodoDraft { status: TodoStatus::Done, ..draft.clone() }, Some(row)), TodoChange::Update { status: Some(api::TodoStatus::Done), .. }));
-        assert_eq!(change(draft.clone(), None), change(draft, None));
+        assert_eq!(change(draft, None), TodoChange::Create { id: "a".into(), title: "Build again".into(), description: "All packages".into(), project: "Atlas".into() });
     }
 }

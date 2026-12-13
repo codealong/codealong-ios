@@ -9,35 +9,35 @@ struct TodosView<Header: View>: View {
     @Environment(Store.self) private var store
     @Environment(\.scenePhase) private var phase
     @State private var done = false
-    @State private var page: TodoPage?
+    @State private var answers: [String: TodoAnswer] = [:]
+    @State private var pending: [String: UUID] = [:]
     @State private var problem: String?
-    @State private var reading = false
-    @State private var revision = 0
     @State private var editing: TodoEdit?
+    @State private var refreshAfterEdit: String?
     @State private var saving: Set<String> = []
 
     private struct Selection: Equatable {
-        let project: String
         let done: Bool
         let macs: [String]
     }
 
     private var selection: Selection {
-        Selection(project: project, done: done, macs: store.devices.map {
+        Selection(done: done, macs: store.devices.map {
             "\($0.key) \($0.online) \($0.linkedBack) \($0.loading) \($0.remoteControl)"
         })
     }
 
     var body: some View {
+        let page = store.todoPage(answers: answers, project: project, done: done)
         List {
-            header(page?.projects ?? store.projects)
+            header(page.projects)
             HStack(spacing: 16) {
                 Picker("Todos", selection: $done) {
                     Text("Open").tag(false)
                     Text("Done").tag(true)
                 }
                 .pickerStyle(.segmented)
-                if let page, let mac = page.macs.first(where: \.writable) {
+                if let mac = page.macs.first(where: { $0.key == page.newOn }) {
                     Button {
                         editing = TodoEdit(mac: mac, macs: page.macs.filter(\.writable))
                     } label: {
@@ -52,53 +52,56 @@ struct TodosView<Header: View>: View {
             }
             .listRowSeparator(.hidden)
             if let problem { warning(problem) }
-            if let page {
-                ForEach(page.problems.indices, id: \.self) { i in warning(page.problems[i]) }
-                if !page.macs.isEmpty && !page.macs.contains(where: \.writable) {
+            ForEach(page.problems.indices, id: \.self) { i in warning(page.problems[i]) }
+            if !page.macs.isEmpty && pending.isEmpty {
+                if !page.macs.contains(where: \.writable) {
                     Text("Turn on remote control in Codealong’s Settings › Devices on your Mac to add or edit todos.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .listRowSeparator(.hidden)
                 }
-                if page.groups.isEmpty && !page.macs.isEmpty && !reading {
+                if page.groups.isEmpty {
                     ContentUnavailableView(done ? "No completed todos" : "No open todos", systemImage: "checklist",
                                            description: project.isEmpty ? nil : Text("Try another project or choose All."))
                         .listRowSeparator(.hidden)
                 }
-                ForEach(page.groups, id: \.title) { group in
-                    Section {
-                        ForEach(group.rows, id: \.key) { row in
-                            if let mac = page.macs.first(where: { $0.key == row.device }) {
-                                todo(row, on: mac)
-                            }
+            }
+            ForEach(page.groups, id: \.title) { group in
+                Section {
+                    ForEach(group.rows, id: \.key) { row in
+                        if let mac = page.macs.first(where: { $0.key == row.device }) {
+                            todo(row, on: mac)
                         }
-                    } header: {
-                        GroupHeading(title: group.title, count: group.rows.count)
                     }
+                } header: {
+                    GroupHeading(title: group.title, count: group.rows.count)
                 }
             }
-            if page == nil && reading {
+            if !pending.isEmpty && page.groups.isEmpty {
                 ProgressView("Reading todos…").frame(maxWidth: .infinity).listRowSeparator(.hidden)
             }
         }
         .listStyle(.plain)
         .contentMargins(.top, 4, for: .scrollContent)
         .scrollDismissesKeyboard(.immediately)
-        .task(id: selection) {
-            page = nil
-            await read()
-        }
+        .task(id: selection) { await read() }
         .onChange(of: phase) { _, now in
             if now == .active { Task { await read() } }
         }
         .refreshable { await read() }
-        .sheet(item: $editing) { edit in
-            TodoEditor(edit: edit) {
+        .sheet(item: $editing, onDismiss: {
+            // A timed-out save may have taken effect, or another editor may have
+            // changed the todo. Read that Mac even if the user cancelled after an error.
+            if let key = refreshAfterEdit {
+                refreshAfterEdit = nil
+                Task { await read(on: key) }
+            }
+        }) { edit in
+            TodoEditor(edit: edit, attempted: { refreshAfterEdit = $0 }) {
                 editing = nil
                 if edit.row == nil && done {
+                    refreshAfterEdit = nil
                     done = false
-                } else {
-                    Task { await read() }
                 }
             } open: { key in
                 editing = nil
@@ -114,18 +117,24 @@ struct TodosView<Header: View>: View {
             .listRowSeparator(.hidden)
     }
 
-    private func read() async {
-        revision += 1
-        let request = revision
-        reading = true
+    private func read(on device: String? = nil) async {
+        let keys = store.devices.filter { $0.online && $0.linkedBack && (device == nil || $0.key == device) }.map(\.key)
+        let request = UUID()
+        if device == nil {
+            answers = answers.filter { keys.contains($0.key) }
+            pending.removeAll()
+        }
+        for key in keys { pending[key] = request }
         problem = nil
-        defer { if revision == request { reading = false } }
+        defer { pending = pending.filter { $0.value != request } }
         do {
-            let answer = try await store.todoPage(project: project, done: done)
-            guard revision == request, !Task.isCancelled else { return }
-            page = answer
+            try await store.readTodos(devices: keys, done: done) { key, answer in
+                guard pending[key] == request else { return }
+                answers[key] = answer
+                pending[key] = nil
+            }
         } catch {
-            if revision == request && !Task.isCancelled { problem = words(error) }
+            if !Task.isCancelled { problem = words(error) }
         }
     }
 
@@ -178,7 +187,7 @@ struct TodosView<Header: View>: View {
             do {
                 try await store.saveTodo(device: row.device, draft: draft, original: row)
             } catch { store.notice = words(error) }
-            await read()
+            await read(on: row.device)
         }
     }
 }
@@ -199,6 +208,7 @@ private struct TodoEdit: Identifiable {
 
 private struct TodoEditor: View {
     let edit: TodoEdit
+    let attempted: (String) -> Void
     let saved: () -> Void
     let open: (String) -> Void
     @Environment(Store.self) private var store
@@ -209,8 +219,9 @@ private struct TodoEditor: View {
     @State private var problem: String?
     @FocusState private var focused: Bool
 
-    init(edit: TodoEdit, saved: @escaping () -> Void, open: @escaping (String) -> Void) {
+    init(edit: TodoEdit, attempted: @escaping (String) -> Void, saved: @escaping () -> Void, open: @escaping (String) -> Void) {
         self.edit = edit
+        self.attempted = attempted
         self.saved = saved
         self.open = open
         _device = State(initialValue: edit.mac.key)
@@ -273,9 +284,10 @@ private struct TodoEditor: View {
                         if !row.blockedBy.isEmpty { Text("Waiting on \(row.blockedBy.formatted())") }
                     }
                 }
-                if let row = edit.row, !row.sessions.isEmpty {
+                let sessions = store.rows(edit.row?.sessions ?? [])
+                if !sessions.isEmpty {
                     Section("Linked sessions") {
-                        ForEach(store.rows(row.sessions), id: \.key) { session in
+                        ForEach(sessions, id: \.key) { session in
                             Button { open(session.key) } label: {
                                 QuickSessionRow(row: session, showDevice: false, compact: true)
                             }
@@ -308,6 +320,7 @@ private struct TodoEditor: View {
 
     private func save() {
         guard !saving else { return }
+        attempted(device)
         saving = true
         problem = nil
         Task {

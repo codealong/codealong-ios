@@ -488,7 +488,7 @@ struct QuickView: View {
     private func feedList(_ content: Listed) -> some View {
         let suggested = routedFor == query ? suggestions(route) : []
         return List {
-            listHeader(projects)
+            listHeader(projects(for: content))
             if !store.devices.isEmpty {
                 notes(content, suggested: suggested)
             }
@@ -552,7 +552,7 @@ struct QuickView: View {
         case projects(Leads, [ProjectGroup])
         case recent(Leads, [SessionRow])
         case prs(PrPage)
-        case bots(BotLeads)
+        case bots(BotPage)
         case todos
 
         var ids: [String] {
@@ -1560,9 +1560,13 @@ struct QuickView: View {
         store.devices.filter { $0.online && !$0.linkedBack }
     }
 
-    /// The projects the page can narrow to, as the core lists them: the PRs page's are its PRs'.
-    private var projects: [String] {
-        page == .prs && query.isEmpty ? store.prProjects : store.projects
+    /// The projects the list can narrow to, including bots without sessions.
+    private func projects(for content: Listed) -> [String] {
+        switch content {
+        case .prs: store.prProjects
+        case let .bots(list): list.projects
+        default: store.projects
+        }
     }
 }
 

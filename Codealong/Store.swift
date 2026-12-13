@@ -1093,14 +1093,32 @@ final class Store {
         return core?.botLeads(project: project) ?? BotLeads(bots: [], rows: [])
     }
 
-    func botList(project: String) -> BotLeads {
+    func botList(project: String) -> BotPage {
         _ = tick
-        return core?.botList(project: project) ?? BotLeads(bots: [], rows: [])
+        return core?.botList(project: project) ?? BotPage(projects: [], bots: [], rows: [])
     }
 
-    func todoPage(project: String, done: Bool) async throws -> TodoPage {
+    func todoPage(answers: [String: TodoAnswer], project: String, done: Bool) -> TodoPage {
+        core?.todoPage(answers: answers, project: project, done: done)
+            ?? TodoPage(macs: [], newOn: nil, problems: [], projects: [], groups: [])
+    }
+
+    /// Report each Mac as it answers. A Mac that went to sleep can take the whole
+    /// timeout, so keep its blocking read off the threads that run Swift tasks.
+    func readTodos(devices: [String], done: Bool, received: (String, TodoAnswer) -> Void) async throws {
         let core = try running()
-        return await Task.detached { core.todoPage(project: project, done: done) }.value
+        await withTaskGroup(of: (String, TodoAnswer).self) { group in
+            for key in devices {
+                group.addTask {
+                    await withCheckedContinuation { continuation in
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            continuation.resume(returning: (key, core.readTodos(device: key, done: done)))
+                        }
+                    }
+                }
+            }
+            for await (key, answer) in group where !Task.isCancelled { received(key, answer) }
+        }
     }
 
     func saveTodo(device: String, draft: TodoDraft, original: TodoRow?) async throws {
