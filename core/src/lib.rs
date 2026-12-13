@@ -3936,8 +3936,8 @@ fn pending_label(p: &api::Pending, named: Named) -> String {
     let across = p.read.as_ref().or(p.leaves.as_ref()).map(|c| c.key.as_str());
     match p.from_key.as_deref().or(across).filter(|key| named(key).is_some()) {
         Some(key) => format!("{head}[{}]({}){tail}", md::escaped(name), session_link(key)),
-        // Its sender's name as written, though not a link.
-        None if p.message => format!("{head}{}{tail}", md::escaped(name)),
+        // Its sender's name, or the session across, as written, though not a link.
+        None if p.message || across.is_some() => format!("{head}{}{tail}", md::escaped(name)),
         None => p.label.clone(),
     }
 }
@@ -5812,8 +5812,11 @@ mod tests {
         assert_eq!((c.button.as_str(), c.busy.as_str()), ("Send", "Sending…"));
         assert_eq!(c.says, "It’s outside the boundary group authorized this session is in. Send lets this message out to it, in Codealong’s name.");
         assert_eq!(c.does, "Sends this message out of the group to that session");
-        // A session this phone doesn't list is named as its Mac wrote it, not a link.
+        // A session this phone doesn't list is named as its Mac wrote it, not a link, and its title
+        // stays words.
         assert_eq!(pending_of(read.clone(), false, false, none).label, "Read “Astra review” · kept in authorized");
+        let marked = api::Pending { label: "Read “Review *draft*” · kept in authorized".into(), ..read.clone() };
+        assert_eq!(pending_of(marked, false, false, none).label, "Read “Review \\*draft\\*” · kept in authorized");
         // A held message never answers it (it asks no questions), and one that's neither has none.
         assert!(!l.held_answers && l.questions.is_empty());
         assert!(pending_of(api::Pending { read: None, ..read }, false, false, none).crossing.is_none());
@@ -7774,6 +7777,17 @@ pub fn efforts_for(account: StartAccount, model: Option<String>, keep: Option<St
     if narrowed.is_empty() { account.efforts } else { narrowed }
 }
 
+/// The effort levels a running session on `account` can be switched to: those of the model it's
+/// on (`efforts_for`, with the level it's on), and all its account's where its Mac doesn't say what
+/// model that is, as the Mac's SessionAgent.tsx has them, rather than its account's default's.
+#[uniffi::export]
+pub fn session_efforts(account: StartAccount, model: Option<String>, keep: Option<String>) -> Vec<StartModel> {
+    match model.filter(|m| !m.trim().is_empty()) {
+        Some(m) => efforts_for(account, Some(m), keep),
+        None => account.efforts,
+    }
+}
+
 /// The level of `taken` nearest to `level` along `all` (lowest first): itself where taken, else the
 /// nearest below, else the nearest above, as the Mac's engine goes on it (codex/models.rs
 /// `nearest_effort`, start.ts `nearestEffort`); None for a level `all` doesn't list.
@@ -9704,6 +9718,10 @@ mod start_tests {
         assert_eq!(ids(efforts_for(c.clone(), Some("gpt-9".into()), None)).len(), 7);
         // A session on a level its model doesn't list keeps it among them.
         assert_eq!(ids(efforts_for(c.clone(), Some("gpt-6.1-luna".into()), Some("xhigh".into()))), ["low", "medium", "high", "xhigh", "max"]);
+        // A running session whose Mac doesn't say its model is offered all its account's levels,
+        // not those of the model a new one starts on.
+        assert_eq!(ids(session_efforts(c.clone(), None, Some("high".into()))).len(), 7);
+        assert_eq!(ids(session_efforts(c.clone(), Some("gpt-6.1-luna".into()), Some("xhigh".into()))), ["low", "medium", "high", "xhigh", "max"]);
         // Ultra on Luna goes on Max, the nearest below it, as Codealong's settings set it; on
         // Astra, picked, it's Ultra, which Codealong starts that on too.
         assert_eq!(default_effort_for(c.clone(), None).as_deref(), Some("MAX"));

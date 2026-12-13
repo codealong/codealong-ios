@@ -144,6 +144,10 @@ struct SessionView: View {
     /// What it said as you replied or answered here: going on with it still said, it goes along as
     /// how this one went, for a moment; said after (a snooze that didn't go, say), it stays.
     @State private var actedSaid: String?
+    /// A message held for it was answered here, and another its harness holds may come up next
+    /// with nothing on its row to say so: the read that shows one, whichever that is, puts it back
+    /// among what waits on you.
+    @State private var heldNext = false
     /// The reply it's writing, while it takes a turn Codealong runs on its Mac.
     @State private var live: Live?
     @State private var watching = false
@@ -1543,12 +1547,28 @@ struct SessionView: View {
         let read = pendingRead
         guard row?.status == .needs else {
             pending = nil
+            heldNext = false
             return
         }
         let now = try? await Task.detached { try conv.pending() }.value
         guard read == pendingRead else { return }
         pending = now.map(asking) == answered ? nil : now
+        if heldNext, pending != nil { waitsAgain() }
     }
+
+    /// Another message held for it came up once one was answered here: it waits on you still, here
+    /// and among what's next, and the note no longer says nothing else does.
+    private func waitsAgain() {
+        heldNext = false
+        store.waitsAgain(key)
+        acted = false
+        if let s = said, s.hasSuffix(Self.nothingElse) {
+            said = String(s.dropLast(Self.nothingElse.count))
+            actedSaid = said
+        }
+    }
+
+    private static let nothingElse = " Nothing else waits on you."
 
 
     /// Waits for the discards on their way to its Mac to be done, so an answer to `p`, which lets
@@ -1925,14 +1945,12 @@ struct SessionView: View {
     }
 
     /// After another session's message held for it is answered here: another its harness holds can
-    /// be next, with nothing on its row to say so, so its card is read again, as the Mac's is; one
-    /// that came up waits on you still, here and among what's next.
+    /// be next, with nothing on its row to say so, so its card is read again, as the Mac's is; the
+    /// read that shows one (this or one the feed started meanwhile) puts it back among what waits.
     private func nextHeld(after p: Pending) async {
         guard p.message else { return }
+        heldNext = true
         await readPending()
-        guard let now = pending, asking(now) != asking(p) else { return }
-        store.waitsAgain(key)
-        acted = false
     }
 
     /// Tells it to carry on now that its limit has lifted, as the box sends a message. One that
@@ -2473,7 +2491,7 @@ struct SessionView: View {
             moveOn(to: onward, outcome: Outcome(.sent, outcome))
             return
         }
-        said = after.isEmpty ? "\(result) Nothing else waits on you." : result
+        said = after.isEmpty ? result + Self.nothingElse : result
         actedSaid = said
         withAnimation(.snappy) { acted = true }
     }
@@ -5383,10 +5401,10 @@ private struct ReplyRules {
     }
 
     /// The effort levels it can be switched to on the model it's on, the one it's on among them
-    /// (the core's `efforts_for`).
+    /// (the core's `session_efforts`).
     var switchEfforts: [StartModel] {
         guard let account else { return [] }
-        return effortsFor(account: account, model: row?.model, keep: row?.effort)
+        return sessionEfforts(account: account, model: row?.model, keep: row?.effort)
     }
 
     /// What its Mac sends it goes to an app that runs it on its own model and effort (the Codex

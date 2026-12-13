@@ -90,6 +90,11 @@ struct BotView: View {
             .onChange(of: lines?.working) { _, _ in
                 if atBottom { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             }
+            // Something you wrote that its session now holds comes into view wherever you are, as
+            // the Mac's panel follows what you send.
+            .onChange(of: queued.count) { was, now in
+                if now > was { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+            }
             // It opens at the end of what's read: what's read first comes after the page has laid
             // out, so the scroll's own anchor doesn't take it there.
             .onChange(of: lines?.loaded == true && !(lines?.lines.isEmpty ?? true)) { _, now in
