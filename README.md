@@ -157,9 +157,11 @@ read again as it runs. When a command needs input in a Codealong terminal on the
 opens with the last few lines. Tap its heading to fold it down to a line or open it again.
 Folding keeps your draft and sends nothing. Each new question opens the card again. Tap the
 output to open the full terminal. With remote control on, you can answer from the card or the
-terminal. An older Mac asks you to answer there. A session whose helper waits in its terminal before it starts
-(Codex's review of a repo's hooks) says what that shows, to answer from the helper's line on the
-Mac. One whose last turn ended on an API error says so under its
+terminal. An older Mac asks you to answer there.
+
+A session whose helper waits in its terminal before it starts (Codex's review of a repo's hooks)
+shows what the helper is asking. Answer from the helper's line on the Mac.
+One whose last turn ended on an API error says so under its
 conversation, in its harness's words, with *Try again* beside it; one stopped at its account's
 usage limit says which, when it lifts and whether another account has room (another provider's
 too, from a Mac of 0.33 or later); one whose own turn didn't stop there, but whose account is at a

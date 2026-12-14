@@ -409,6 +409,7 @@ private struct TerminalCard: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Terminal needs input on \(mac)")
             .accessibilityValue(expanded ? "Open" : "Folded")
             .accessibilityHint(expanded ? "Hides the terminal controls" : "Shows the terminal controls")
             if expanded {
@@ -417,8 +418,6 @@ private struct TerminalCard: View {
         }
         .padding(.horizontal, 14)
         .modifier(WaitingCard(padding: 0))
-        // A draft belongs to this question, even while the controls are folded away.
-        .onChange(of: tab.asks) { (expanded, line, secret) = (true, "", false) }
     }
 
     private func toggle() {
