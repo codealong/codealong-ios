@@ -710,13 +710,38 @@ private struct BotLineView: View {
                 PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, pressed: pastOpen)
             }
         case .tookOver(let text, let at):
-            HStack(spacing: 8) {
-                VStack { Divider() }
-                Text(text).font(.caption).foregroundStyle(.secondary).fixedSize()
-                Ago(at: at).font(.caption).foregroundStyle(.secondary).fixedSize()
-                VStack { Divider() }
-            }
+            TookOverLine(text: text, at: at)
         }
+    }
+}
+
+/// Where another of its sessions took over: a line across, its words and when in the middle
+/// (BotConversation.tsx `TookOver`). Its words can be long, saying why ("Session 4 took over:
+/// session 3 had grown past 300k tokens of context"), so they wrap between the rules, as the Mac's
+/// do: kept to one line, they made the whole page wider than the screen, cut off on both sides.
+private struct TookOverLine: View {
+    let text: String
+    let at: Int64
+
+    var body: some View {
+        HStack(spacing: 8) {
+            rule
+            TimelineView(.everyMinute) { context in
+                Text(verbatim: "\(text) · \(Ago.words(at, now: context.date))")
+            }
+            .multilineTextAlignment(.center)
+            // Its words take the room they need first; the rules have what's left.
+            .layoutPriority(1)
+            rule
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A rule either side, never narrower than a stub, so a line that wraps still reads as one.
+    private var rule: some View {
+        VStack { Divider() }.frame(minWidth: 16)
     }
 }
 
@@ -726,9 +751,13 @@ private struct Ago: View {
 
     var body: some View {
         TimelineView(.everyMinute) { context in
-            let ago = Clock.ago(at, now: context.date)
-            Text(ago == "now" ? "just now" : "\(ago) ago")
+            Text(Self.words(at, now: context.date))
         }
+    }
+
+    static func words(_ at: Int64, now: Date) -> String {
+        let ago = Clock.ago(at, now: now)
+        return ago == "now" ? "just now" : "\(ago) ago"
     }
 }
 
