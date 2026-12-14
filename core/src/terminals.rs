@@ -54,6 +54,9 @@ pub struct TerminalScreen {
     pub scrolled_back: bool,
     /// A password is being typed: its terminal doesn't show it.
     pub password: bool,
+    /// What's typed for it is kept out of sight here: it reads a password, or its cursor can't
+    /// be seen (scrolled off on its Mac, say), so nothing says it doesn't.
+    pub hides_typing: bool,
     /// Its program takes the mouse: a drag scrolls it rather than the scrollback.
     pub mouse: bool,
     /// Goes up with each frame taken in.
@@ -182,9 +185,28 @@ pub(crate) fn is_held(device: &str, id: &str) -> bool {
 /// lapses.
 static TURNS: Mutex<Option<HashMap<(String, String), Arc<Mutex<()>>>>> = Mutex::new(None);
 
-pub(crate) fn turn(device: &str, id: &str) -> Arc<Mutex<()>> {
-    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    turns.get_or_insert_default().entry((device.to_string(), id.to_string())).or_default().clone()
+fn turns() -> MutexGuard<'static, Option<HashMap<(String, String), Arc<Mutex<()>>>>> {
+    TURNS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Does `f` in terminal `id`'s turn, then forgets the turn if nobody else waits on it, so one
+/// isn't kept for every terminal ever watched.
+pub(crate) fn in_turn<T>(device: &str, id: &str, f: impl FnOnce() -> T) -> T {
+    let key = (device.to_string(), id.to_string());
+    let turn = turns().get_or_insert_default().entry(key.clone()).or_default().clone();
+    let done = {
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    };
+    drop(turn);
+    // A turn is only had under this lock, so one the map alone holds has nobody waiting.
+    let mut turns = turns();
+    if let Some(map) = turns.as_mut() {
+        if map.get(&key).is_some_and(|t| Arc::strong_count(t) == 1) {
+            map.remove(&key);
+        }
+    }
+    done
 }
 
 /// A kept screen to draw: every row, or with `tail` only the last rows down to the cursor or the
@@ -208,7 +230,7 @@ pub(crate) fn screen_of(s: &Screen, tail: Option<u16>) -> TerminalScreen {
         },
         color: c.color,
     });
-    TerminalScreen { cols: s.cols, rows: s.rows, fg: s.fg, bg: s.bg, lines, top, cursor, scrolled_back, password: s.cursor.as_ref().is_some_and(|c| c.password), mouse: s.mouse, rev: s.rev }
+    TerminalScreen { cols: s.cols, rows: s.rows, fg: s.fg, bg: s.bg, lines, top, cursor, scrolled_back, password: s.cursor.as_ref().is_some_and(|c| c.password), hides_typing: s.cursor.as_ref().is_none_or(|c| c.password), mouse: s.mouse, rev: s.rev }
 }
 
 fn span(c: &term::Cells) -> TerminalSpan {
@@ -315,13 +337,13 @@ impl Conversation {
     /// (`terminal::WATCH_FOR`), or its Mac stops sending it. A view that shows it holds it first
     /// (`terminal_hold`), and lets it go (`terminal_release`) rather than saying to stop.
     pub fn terminal_watch(&self, id: String, on: bool) -> Result<(), CoreError> {
-        let turn = turn(&self.device, &id);
-        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-        // Said again after the last view let it go: nothing shows it any more.
-        if on && !is_held(&self.device, &id) {
-            return Ok(());
-        }
-        Ok(self.client.terminal_watch(&self.device, &self.key, &id, on).map_err(|e| older_mac(e, &self.client, &self.device, "use its terminals from here"))?)
+        in_turn(&self.device, &id, || {
+            // Said again after the last view let it go: nothing shows it any more.
+            if on && !is_held(&self.device, &id) {
+                return Ok(());
+            }
+            Ok(self.client.terminal_watch(&self.device, &self.key, &id, on).map_err(|e| older_mac(e, &self.client, &self.device, "use its terminals from here"))?)
+        })
     }
 
     /// A view here shows its terminal `id`, until it lets it go.
@@ -335,12 +357,12 @@ impl Conversation {
         if !release(&self.device, &id) {
             return;
         }
-        let turn = turn(&self.device, &id);
-        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-        // Held again before its turn came: it's still shown, and said again as it is.
-        if !is_held(&self.device, &id) {
-            let _ = self.client.terminal_watch(&self.device, &self.key, &id, false);
-        }
+        in_turn(&self.device, &id, || {
+            // Held again before its turn came: it's still shown, and said again as it is.
+            if !is_held(&self.device, &id) {
+                let _ = self.client.terminal_watch(&self.device, &self.key, &id, false);
+            }
+        });
     }
 
     /// How many frames of a watched terminal have come: its screen is read again when this moves.
@@ -440,8 +462,15 @@ mod tests {
         // Let go again, it's nobody's: said once more to stop does no harm.
         assert!(release("studio", "t-held"));
         // One terminal's watch changes take turns; another's don't wait on them.
-        assert!(Arc::ptr_eq(&turn("mini", "t-held"), &turn("mini", "t-held")));
-        assert!(!Arc::ptr_eq(&turn("mini", "t-held"), &turn("mini", "t-other")));
+        let kept = || turns().as_ref().is_some_and(|m| m.contains_key(&("mini".to_string(), "t-held".to_string())));
+        let (one, other) = (in_turn("mini", "t-held", || turns().as_ref().unwrap()[&("mini".into(), "t-held".into())].clone()), in_turn("mini", "t-other", || turns().as_ref().unwrap()[&("mini".into(), "t-other".into())].clone()));
+        assert!(!Arc::ptr_eq(&one, &other));
+        // One a caller still has is kept, so the next to come waits on the same.
+        assert!(kept());
+        drop((one, other));
+        // Once nobody has it, it's forgotten when its next turn ends.
+        in_turn("mini", "t-held", || ());
+        assert!(!kept());
     }
 
     #[test]
@@ -484,6 +513,10 @@ mod tests {
         // A screen shorter than a card's rows shows from the top.
         let short = screen_of(&screen(&["Continue? [y/N]"], Some((16, 0))), Some(TAIL));
         assert_eq!((short.top, short.lines.len()), (0, 1));
+        // What's typed shows while the cursor shows it isn't a password, and only then.
+        assert!(!short.hides_typing && !short.password);
+        let unseen = screen_of(&screen(&["Password: "], None), Some(TAIL));
+        assert!(unseen.hides_typing && !unseen.password);
     }
 
     #[test]

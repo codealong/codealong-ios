@@ -182,14 +182,16 @@ final class TerminalFeed {
                         let pasted = try await Task.detached { try conv.terminalPaste(id: first.id, text: text, force: force) }.value
                         if !pasted {
                             if first.era == pasteEra { heldPaste = HeldPaste(terminal: first.id, text: text) }
-                            typed.removeAll { $0.id == first.id }
+                            // What came after it while the same sheet showed waits on the answer;
+                            // what's typed in a later one is its own.
+                            typed.removeAll { $0.id == first.id && $0.era == first.era }
                         }
                     }
                     told = nil
                 } catch {
-                    // What was typed for that terminal goes, not what was for another.
+                    // What was typed for that terminal goes, not what was for another or later.
                     told = words(error)
-                    typed.removeAll { $0.id == first.id }
+                    typed.removeAll { $0.id == first.id && $0.era == first.era }
                 }
             }
             typing = false
@@ -229,6 +231,12 @@ final class TerminalFeed {
             told = words(error)
         }
     }
+}
+
+/// A terminal's columns and rows.
+struct TerminalSize: Equatable {
+    let cols: UInt16
+    let rows: UInt16
 }
 
 /// A paste its Mac held back, and the terminal it was for.
@@ -379,8 +387,8 @@ private struct TerminalCard: View {
     let why: String?
     let open: () -> Void
     @State private var line = ""
-    /// What's typed in the line is a password: kept hidden until it's sent or cleared, though
-    /// its terminal stops saying so (its cursor scrolled off, say).
+    /// What's typed in the line was typed while it was to be hidden: kept so until it's sent or
+    /// cleared, though its terminal shows its cursor again.
     @State private var secret = false
 
     var body: some View {
@@ -406,11 +414,13 @@ private struct TerminalCard: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    // A password its terminal doesn't show isn't shown here either; before its
-                    // screen comes, nothing says whether it asks for one, so nothing's typed yet.
+                    // A password its terminal doesn't show isn't shown here either, nor what's typed
+                    // where its screen can't say; before its screen comes, nothing's typed yet.
                     Group {
-                        if secret || tail?.password == true {
+                        if tail?.password == true {
                             SecureField("Type the password", text: $line)
+                        } else if secret || tail?.hidesTyping == true {
+                            SecureField("Type into its terminal", text: $line)
                         } else {
                             TextField("Type into its terminal", text: $line)
                         }
@@ -421,11 +431,11 @@ private struct TerminalCard: View {
                     .submitLabel(.send)
                     .onSubmit(send)
                     .disabled(tail == nil)
-                    .onChange(of: tail?.password) { _, password in
-                        if password == true { secret = true }
+                    .onChange(of: tail?.hidesTyping, initial: true) { _, hides in
+                        if hides == true { secret = true }
                     }
                     .onChange(of: line) { _, now in
-                        if now.isEmpty { secret = tail?.password == true }
+                        secret = now.isEmpty ? tail?.hidesTyping == true : secret || tail?.hidesTyping == true
                     }
                     // Another question in the same terminal starts with nothing typed.
                     .onChange(of: tab.asks) { (line, secret) = ("", false) }
@@ -507,6 +517,8 @@ struct TerminalSheet: View {
     @State private var wheeled: CGFloat = 0
     /// The last resize asked for, which the next waits on: a terminal's sizes go in order.
     @State private var resizing: Task<Void, Never>?
+    /// The size last asked of each terminal, which its screen may not have come back with yet.
+    @State private var asked: [String: TerminalSize] = [:]
 
     private static let reading = TerminalCell(size: 12)
 
@@ -547,12 +559,14 @@ struct TerminalSheet: View {
             // Still sized to the phone after the wait: Fit may have been turned off meanwhile.
             guard !Task.isCancelled, let picked, fitted[picked] != nil || opened.contains(picked), area != .zero else { return }
             let size = Self.reading.cells(in: area)
-            if let screen = feed.screens[picked], screen.cols == size.cols && screen.rows == size.rows { return }
+            let now = asked[picked] ?? feed.screens[picked].map { TerminalSize(cols: $0.cols, rows: $0.rows) }
+            if now == TerminalSize(cols: size.cols, rows: size.rows) { return }
             await resize(picked, size.cols, size.rows)
         }
         // A paste held back is asked about over the terminal it was for, shown.
         .onChange(of: feed.heldPaste?.id) {
-            if let held = feed.heldPaste, picked != held.terminal { picked = held.terminal }
+            // As when a terminal closes: what's being typed doesn't go on to the one shown now.
+            if let held = feed.heldPaste, picked != held.terminal { (picked, keyboard, ctrl) = (held.terminal, false, false) }
         }
         .onChange(of: typable) { _, can in
             if !can { (keyboard, ctrl) = (false, false) }
@@ -600,6 +614,7 @@ struct TerminalSheet: View {
 
     /// Sizes terminal `id`, after the resizes asked for before it.
     private func resize(_ id: String, _ cols: UInt16, _ rows: UInt16) async {
+        asked[id] = TerminalSize(cols: cols, rows: rows)
         let (before, feed) = (resizing, feed)
         let next = Task {
             await before?.value
