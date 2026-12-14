@@ -387,20 +387,47 @@ private struct TerminalCard: View {
     let canAct: Bool
     let why: String?
     let open: () -> Void
+    @State private var expanded = true
     @State private var line = ""
     /// What's typed in the line was typed while it was to be hidden: kept so until it's sent or
     /// cleared, though its terminal shows its cursor again.
     @State private var secret = false
 
     var body: some View {
-        let tail = feed.tails[tab.id]
-        VStack(alignment: .leading, spacing: 10) {
-            Label {
-                Text("Its command waits for you to type in its terminal on \(mac).")
-            } icon: {
-                Image(systemName: "keyboard").foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: toggle) {
+                HStack(spacing: 8) {
+                    Image(systemName: "keyboard").foregroundStyle(.orange)
+                    Text("Terminal needs input").font(.subheadline.weight(.medium)).layoutPriority(1)
+                    Spacer(minLength: 0)
+                    Text(mac).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 14)
+                .contentShape(.rect)
             }
-            .font(.footnote)
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "Open" : "Folded")
+            .accessibilityHint(expanded ? "Hides the terminal controls" : "Shows the terminal controls")
+            if expanded {
+                controls.padding(.bottom, 14)
+            }
+        }
+        .padding(.horizontal, 14)
+        .modifier(WaitingCard(padding: 0))
+        // A draft belongs to this question, even while the controls are folded away.
+        .onChange(of: tab.asks) { (expanded, line, secret) = (true, "", false) }
+    }
+
+    private func toggle() {
+        withAnimation(.snappy) { expanded.toggle() }
+    }
+
+    private var controls: some View {
+        let tail = feed.tails[tab.id]
+        return VStack(alignment: .leading, spacing: 10) {
             Button(action: open) { screen(tail) }
                 .buttonStyle(.plain)
                 .accessibilityHint("Opens its terminal")
@@ -439,8 +466,6 @@ private struct TerminalCard: View {
                     .onChange(of: line) { _, now in
                         secret = !now.isEmpty && (secret || tail?.hidesTyping == true)
                     }
-                    // Another question in the same terminal starts with nothing typed.
-                    .onChange(of: tab.asks) { (line, secret) = ("", false) }
                     Button("Send", systemImage: "return", action: send)
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderedProminent)
@@ -454,7 +479,6 @@ private struct TerminalCard: View {
                 Text(why).font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .modifier(WaitingCard())
         .task(id: tab.id) { await feed.watching(tab.id, tail: true) }
     }
 

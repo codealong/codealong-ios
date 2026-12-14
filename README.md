@@ -153,8 +153,11 @@ says which at the end of its conversation: one you allowed in your terminal (*Ru
 or one its turn left running in the background. A line above its box counts the commands its agent
 left running in the background (a Claude Code session's shells and Monitors, a Codex thread's
 background terminals), and a tap lists them with where each stands and the last of what it printed,
-read again as it runs. One whose command waits at a question in a terminal on its Mac says so, with
-the question, to answer there, and one whose helper waits in its terminal there before it starts
+read again as it runs. When a command needs input in a Codealong terminal on the Mac, a card
+opens with the last few lines. Tap its heading to fold it down to a line or open it again.
+Folding keeps your draft and sends nothing. Each new question opens the card again. Tap the
+output to open the full terminal. With remote control on, you can answer from the card or the
+terminal. An older Mac asks you to answer there. A session whose helper waits in its terminal before it starts
 (Codex's review of a repo's hooks) says what that shows, to answer from the helper's line on the
 Mac. One whose last turn ended on an API error says so under its
 conversation, in its harness's words, with *Try again* beside it; one stopped at its account's

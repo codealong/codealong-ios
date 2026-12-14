@@ -937,6 +937,8 @@ struct SessionView: View {
             }
             if let asked = row?.inputAsked {
                 TerminalAsk(feed: terminals, asked: asked, mac: Names.short(row?.deviceName ?? ""), online: online, canAct: canAct, why: whyNot) { terminalShown = TerminalShown(first: $0) }
+                    // The same terminal can ask the very same question again.
+                    .id(row?.statusSince)
             }
             // Its terminal's screen, as read: plain words, not code or markdown.
             if let waits = row?.helperWaits {
