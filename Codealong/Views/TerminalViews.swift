@@ -172,7 +172,8 @@ final class TerminalFeed {
                 do {
                     switch first.what {
                     case .presses(var presses):
-                        while let next = typed.first, next.id == first.id, case .presses(let more) = next.what {
+                        // Keys typed in another sheet go on their own, so a failure drops only its own.
+                        while let next = typed.first, next.id == first.id, next.era == first.era, case .presses(let more) = next.what {
                             presses += more
                             typed.removeFirst()
                         }
@@ -431,11 +432,12 @@ private struct TerminalCard: View {
                     .submitLabel(.send)
                     .onSubmit(send)
                     .disabled(tail == nil)
-                    .onChange(of: tail?.hidesTyping, initial: true) { _, hides in
-                        if hides == true { secret = true }
+                    // Only a draft is kept hidden: an empty line goes by what its screen says now.
+                    .onChange(of: tail?.hidesTyping) { _, hides in
+                        if hides == true && !line.isEmpty { secret = true }
                     }
                     .onChange(of: line) { _, now in
-                        secret = now.isEmpty ? tail?.hidesTyping == true : secret || tail?.hidesTyping == true
+                        secret = !now.isEmpty && (secret || tail?.hidesTyping == true)
                     }
                     // Another question in the same terminal starts with nothing typed.
                     .onChange(of: tab.asks) { (line, secret) = ("", false) }
@@ -517,8 +519,10 @@ struct TerminalSheet: View {
     @State private var wheeled: CGFloat = 0
     /// The last resize asked for, which the next waits on: a terminal's sizes go in order.
     @State private var resizing: Task<Void, Never>?
-    /// The size last asked of each terminal, which its screen may not have come back with yet.
-    @State private var asked: [String: TerminalSize] = [:]
+    /// The size asked of each terminal while that's under way, which its screen hasn't come back
+    /// with yet; the screen says once it's done, whether it took or not.
+    @State private var asked: [String: (size: TerminalSize, ask: Int)] = [:]
+    @State private var asks = 0
 
     private static let reading = TerminalCell(size: 12)
 
@@ -559,7 +563,7 @@ struct TerminalSheet: View {
             // Still sized to the phone after the wait: Fit may have been turned off meanwhile.
             guard !Task.isCancelled, let picked, fitted[picked] != nil || opened.contains(picked), area != .zero else { return }
             let size = Self.reading.cells(in: area)
-            let now = asked[picked] ?? feed.screens[picked].map { TerminalSize(cols: $0.cols, rows: $0.rows) }
+            let now = asked[picked]?.size ?? feed.screens[picked].map { TerminalSize(cols: $0.cols, rows: $0.rows) }
             if now == TerminalSize(cols: size.cols, rows: size.rows) { return }
             await resize(picked, size.cols, size.rows)
         }
@@ -614,7 +618,10 @@ struct TerminalSheet: View {
 
     /// Sizes terminal `id`, after the resizes asked for before it.
     private func resize(_ id: String, _ cols: UInt16, _ rows: UInt16) async {
-        asked[id] = TerminalSize(cols: cols, rows: rows)
+        asks += 1
+        let ask = asks
+        asked[id] = (TerminalSize(cols: cols, rows: rows), ask)
+        defer { if asked[id]?.ask == ask { asked[id] = nil } }
         let (before, feed) = (resizing, feed)
         let next = Task {
             await before?.value
