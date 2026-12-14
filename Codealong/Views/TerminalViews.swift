@@ -419,9 +419,9 @@ private struct TerminalCard: View {
                     // where its screen can't say; before its screen comes, nothing's typed yet.
                     Group {
                         if tail?.password == true {
-                            SecureField("Type the password", text: $line)
+                            SecureField("Type the password", text: hidden)
                         } else if secret || tail?.hidesTyping == true {
-                            SecureField("Type into its terminal", text: $line)
+                            SecureField("Type into its terminal", text: hidden)
                         } else {
                             TextField("Type into its terminal", text: $line)
                         }
@@ -489,6 +489,15 @@ private struct TerminalCard: View {
         }
     }
 
+    /// The line as a hidden field edits it: what's typed there stays hidden however the next
+    /// frame comes, since it's kept as it was typed.
+    private var hidden: Binding<String> {
+        Binding(get: { line }, set: { now in
+            line = now
+            if !now.isEmpty { secret = true }
+        })
+    }
+
     private func send() {
         guard !line.isEmpty else { return }
         feed.type(tab.id, [.text(line), .key(.enter)])
@@ -519,8 +528,7 @@ struct TerminalSheet: View {
     @State private var wheeled: CGFloat = 0
     /// The last resize asked for, which the next waits on: a terminal's sizes go in order.
     @State private var resizing: Task<Void, Never>?
-    /// The size asked of each terminal while that's under way, which its screen hasn't come back
-    /// with yet; the screen says once it's done, whether it took or not.
+    /// The size asked of each terminal while that's under way, so the same isn't asked twice.
     @State private var asked: [String: (size: TerminalSize, ask: Int)] = [:]
     @State private var asks = 0
 
@@ -562,9 +570,10 @@ struct TerminalSheet: View {
             try? await Task.sleep(for: .milliseconds(300))
             // Still sized to the phone after the wait: Fit may have been turned off meanwhile.
             guard !Task.isCancelled, let picked, fitted[picked] != nil || opened.contains(picked), area != .zero else { return }
+            // Only the same size on its way already is skipped: the screen here may be one frame
+            // behind a resize the Mac has taken, so it's no guide.
             let size = Self.reading.cells(in: area)
-            let now = asked[picked]?.size ?? feed.screens[picked].map { TerminalSize(cols: $0.cols, rows: $0.rows) }
-            if now == TerminalSize(cols: size.cols, rows: size.rows) { return }
+            if asked[picked]?.size == TerminalSize(cols: size.cols, rows: size.rows) { return }
             await resize(picked, size.cols, size.rows)
         }
         // A paste held back is asked about over the terminal it was for, shown.
