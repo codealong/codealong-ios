@@ -4233,8 +4233,8 @@ pub fn answers_missing(questions: Vec<Question>, answers: Vec<QuestionAnswer>) -
 /// its own), and the card shows the one asked first where the conversation's last is the latest,
 /// which keeps its line. Questions by their words and choices, not by headers nor by whether one
 /// takes several, which a background job's record doesn't say (the engine's claude/registry.rs
-/// `job_questions`); and only those the card can answer, since it shows the ones it can't as a
-/// call, whose line opens to them. A call to allow by its tool and its input (`calledOf`): by the
+/// `job_questions`), those its Mac can't answer for you too, which the card lists to read. A call
+/// to allow by its tool and its input (`calledOf`): by the
 /// tool's name rather than the whole label, since a permission prompt and the session's record
 /// can word or cut it differently (`run_command · …` and `Run command · …`, `Bash` and `Shell`),
 /// and the input as well, since an MCP tool's label is its name alone; one with no input by its
@@ -4254,7 +4254,7 @@ pub fn card_shows(last: Item, pending: Pending) -> bool {
         return false;
     }
     if !pending.questions.is_empty() {
-        return pending.cannot.is_none() && asked(&last.questions) == asked(&pending.questions);
+        return asked(&last.questions) == asked(&pending.questions);
     }
     if !last.questions.is_empty() {
         return false;
@@ -6498,9 +6498,9 @@ mod tests {
         let mut answered = item("result", 30, Some("call-2"), Some("ok"));
         answered.answers = [("Which color?".to_string(), vec!["Red".to_string()])].into();
         assert!(!card_shows(line(std::slice::from_ref(&which), Some(answered)), card(std::slice::from_ref(&which))));
-        // Questions the card can't answer, it shows as a call: the line, which opens to them, stays.
+        // Questions answered at its Mac are on the card to read, so their line goes too.
         let cannot = Pending { cannot: Some("Answer them in its terminal.".into()), ..card(std::slice::from_ref(&which)) };
-        assert!(!card_shows(line(std::slice::from_ref(&which), None), cannot));
+        assert!(card_shows(line(std::slice::from_ref(&which), None), cannot));
         // Nor is a call that asks questions the card's call to allow, whatever its label.
         assert!(!card_shows(line(std::slice::from_ref(&which), None), card(&[])));
     }
@@ -9762,14 +9762,30 @@ mod order_tests {
         // Between sessions, a bot's helpers wait under no row rather than under the wrong one.
         let row = of(&book(None));
         assert_eq!(row("@mini:claude:claude:build"), says("@book:b-1", "Helper of another session", false));
-        // Listed under the session it works for across Macs, as one family. A bot's session leads
-        // the lists apart, so its helpers have rows of their own there, as those on its Mac do.
+        // Listed under the session it works for across Macs, as one family.
         let book = book(Some("claude:claude:now"));
-        let rows = session_rows(&[(device("book"), &book), (device("mini"), &mini)], true);
+        let mut rows = session_rows(&[(device("book"), &book), (device("mini"), &mini)], true);
         let all: Vec<&SessionRow> = rows.iter().collect();
         let families = helpers::families(&all, |_| true);
         let under = |key: &str| families.iter().find(|f| f.key == key).unwrap().helpers.iter().map(|h| h.row.title.clone()).collect::<std::collections::BTreeSet<_>>();
         assert_eq!(under("@book:claude:claude:lead"), ["docs".to_string()].into());
+        // One of a bot's that waits on you is under the bot's session in what needs you. By
+        // project lists that session apart, so there its helper has a row of its own.
+        for r in &mut rows {
+            match r.key.as_str() {
+                "@book:claude:claude:now" => r.bot = Some(BotOf { id: "b-1".into(), handle: "bot:atlas".into(), name: "Atlas".into(), current: true, session: "session 2".into() }),
+                "@mini:claude:claude:build" => (r.status, r.section, r.unattended) = (Status::Needs, InboxSection::NeedsYou, false),
+                _ => {}
+            }
+        }
+        let now = now_ms();
+        let home = quick::quick_list(&rows, &[], "", "", &[], &[], false, now);
+        let needs = home.sections.iter().find(|s| s.group == quick::QuickGroup::NeedsYou).unwrap();
+        let QuickRow::Session { row: bot, .. } = &needs.rows[0] else { panic!() };
+        assert_eq!((bot.key.as_str(), bot.helpers.iter().any(|h| h.row.key == "@mini:claude:claude:build")), ("@book:claude:claude:now", true));
+        let groups = lists::project_groups(&rows, &Default::default(), &Default::default(), "", now);
+        let listed: Vec<&str> = groups.iter().flat_map(|p| p.worktrees.iter()).flat_map(|w| w.sessions.iter()).map(|r| r.key.as_str()).collect();
+        assert!(listed.contains(&"@mini:claude:claude:build") && !listed.contains(&"@book:claude:claude:now"), "{listed:?}");
     }
 
     #[test]

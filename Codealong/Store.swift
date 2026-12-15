@@ -107,7 +107,7 @@ final class Store {
     private(set) var choices: [String: StartChoices] = [:]
     /// What came of a session's last message where that needs saying, for its screen to say once:
     /// why it didn't go, or that its bot took it elsewhere.
-    var sendNotes: [String: String] = [:]
+    var sendNotes: [String: SendNote] = [:]
     /// The stop at its usage limit (`LimitNote.at`) each session was told to carry on from here:
     /// Carry on stays pressed for it until its Mac says the limit is past, which can come after
     /// the message shows in the conversation, whether or not its page stayed open meanwhile.
@@ -1017,10 +1017,14 @@ final class Store {
         }
     }
 
+    /// The page shown says `lateOutcomes`: a session's, a PR's and the end's do, and a bot's has
+    /// nowhere to.
+    private var saysOutcomes: Bool { showing.map { !$0.hasPrefix(BotView.prefix) } ?? false }
+
     /// Says how what a swipe did went: on the session shown then, or with none shown (you went back
     /// to the list meanwhile), in an alert when it didn't go as asked.
     private func tellLater(_ outcome: Outcome) {
-        if showing != nil {
+        if saysOutcomes {
             lateOutcomes.append(outcome)
         } else if outcome.mark == .problem {
             notice = [notice, outcome.words].compactMap { $0 }.joined(separator: "\n\n")
@@ -1207,12 +1211,13 @@ final class Store {
                     // Its bot takes it in the session it keeps going now: nothing comes of it
                     // here, so it isn't waited for here, and where it went is said.
                     outgoing[key]?.removeAll { $0.id == next.id }
+                    let away = Outcome(.note, sent.message, fades: false)
                     if showing == key {
-                        sendNotes[key] = sent.message
-                    } else if showing != nil {
-                        lateOutcomes.append(Outcome(.note, sent.message, fades: false))
+                        sendNotes[key] = SendNote(here: sent.message, away: away)
+                    } else if saysOutcomes {
+                        lateOutcomes.append(away)
                     } else {
-                        // Back at the list, nothing else would say it.
+                        // Back at the list, or on its bot's page, nothing else would say it.
                         notice = [notice, sent.message].compactMap { $0 }.joined(separator: "\n\n")
                     }
                 } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }) {
@@ -1239,10 +1244,9 @@ final class Store {
         outgoing[key] = list.filter { o in !back.contains { $0.id == o.id } }
         let draft = drafts[key] ?? ""
         drafts[key] = (back.map(\.text) + (draft.isEmpty ? [] : [draft])).joined(separator: "\n\n")
-        sendNotes[key] = "Your message didn't go: \(why) It's back in the box."
-        if showing != key {
-            notice = "Your message to “\(title)” didn't go: \(why) It's back in its box."
-        }
+        let away = "Your message to “\(title)” didn't go: \(why) It's back in its box."
+        sendNotes[key] = SendNote(here: "Your message didn't go: \(why) It's back in the box.", away: .problem(away))
+        if showing != key { notice = away }
     }
 
     /// The session's conversation, `conv`, has these now (`Conversation::sends_in_record`): they
@@ -1607,4 +1611,11 @@ private final class Relay: Listener {
     func changed() {
         onChange()
     }
+}
+
+/// What came of a message to a session (`Store.sendNotes`): as its own page says it, and as the
+/// page gone on to does, where you left as it came.
+struct SendNote: Equatable {
+    let here: String
+    let away: Outcome
 }

@@ -1801,8 +1801,9 @@ struct SessionView: View {
     /// What came of a message to it, once: why it didn't go, or where its bot took it.
     private func saySent() {
         guard let note = store.sendNotes[key] else { return }
-        said = note
         store.sendNotes[key] = nil
+        // Sliding away (Send and go to next), what's said here goes with it.
+        if swipe.to == nil { said = note.here } else { store.lateOutcomes.append(note.away) }
     }
 
     /// Its Mac connected while it's shown: what couldn't be read is read, and a session Codealong
