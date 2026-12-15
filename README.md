@@ -208,8 +208,8 @@ open its conversation, or *Show finished helpers* to see the ones whose turns en
 that needs you shows its question and brings the group to *Needs you*. Pinned sessions keep
 their places, and a helper that needs you stays in sight even when its parent is snoozed or
 outside the selected project. One started on another of your Macs (Macs of 0.52 or later) is under
-the session, or the bot, it works for too, and stays with its bot when that moves to another Mac.
-Search finds helpers individually.
+the session it works for too. A bot's has a row of its own and says whose helper it is, and stays
+with its bot when that moves to another Mac. Search finds helpers individually.
 A session whose turn is over while helpers it started to report back
 still work or wait on you (a Mac of 0.46 or later) is listed with what's working, with a clock
 for its mark, and its row and the end of its conversation say how many it waits on and for how

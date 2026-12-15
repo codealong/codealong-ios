@@ -4032,7 +4032,9 @@ fn code_ask(label: &str, input: &str) -> Option<CodeAsk> {
     let said = |k: &str| args.get(k)?.as_str().filter(|t| !t.trim().is_empty());
     let (title, code) = (said("title")?, said("code")?);
     let tool = match args.get("timeout_ms") {
-        Some(t) => format!("{label} \u{b7} {} ms timeout", t.as_i64()?),
+        // A whole number as JavaScript has one (`Number.isSafeInteger`): `12000.0` is one, and one
+        // past what it can count to isn't.
+        Some(t) => format!("{label} \u{b7} {} ms timeout", t.as_f64().filter(|n| n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0)? as i64),
         None => label.to_string(),
     };
     Some(CodeAsk { title: title.trim().to_string(), tool, code: code.to_string() })
@@ -6421,6 +6423,8 @@ mod tests {
         assert_eq!((card.input.as_deref(), card.id.as_str()), (Some(pretty.as_str()), "c"));
         let timed = with(serde_json::json!({ "code": code, "title": title, "timeout_ms": 12000 })).to_string();
         assert_eq!(asked(&timed, true, |p| p.cannot = Some("Answer there.".into())).code.unwrap().tool, "cua_repl: js · 12000 ms timeout");
+        let whole = timed.replace("12000", "12000.0");
+        assert_eq!(asked(&whole, true, |_| {}).code.unwrap().tool, "cua_repl: js · 12000 ms timeout");
         // One its harness runs in a terminal, a message or a plan is shown as it was.
         assert_eq!(asked(&pretty, false, |_| {}).code, None);
         assert_eq!(asked(&pretty, true, |p| p.message = true).code, None);
@@ -6437,6 +6441,8 @@ mod tests {
             with(serde_json::json!({ "title": title })).to_string(),
             with(serde_json::json!({ "code": code, "title": " " })).to_string(),
             with(serde_json::json!({ "code": code, "title": title, "timeout_ms": "unknown" })).to_string(),
+            with(serde_json::json!({ "code": code, "title": title, "timeout_ms": 1.5 })).to_string(),
+            with(serde_json::json!({ "code": code, "title": title, "timeout_ms": 9_007_199_254_740_992_i64 })).to_string(),
         ] {
             assert_eq!(asked(&input, true, |_| {}).code, None, "{input}");
         }
@@ -9756,14 +9762,14 @@ mod order_tests {
         // Between sessions, a bot's helpers wait under no row rather than under the wrong one.
         let row = of(&book(None));
         assert_eq!(row("@mini:claude:claude:build"), says("@book:b-1", "Helper of another session", false));
-        // Listed under their parent across Macs, as one family.
+        // Listed under the session it works for across Macs, as one family. A bot's session leads
+        // the lists apart, so its helpers have rows of their own there, as those on its Mac do.
         let book = book(Some("claude:claude:now"));
         let rows = session_rows(&[(device("book"), &book), (device("mini"), &mini)], true);
         let all: Vec<&SessionRow> = rows.iter().collect();
         let families = helpers::families(&all, |_| true);
         let under = |key: &str| families.iter().find(|f| f.key == key).unwrap().helpers.iter().map(|h| h.row.title.clone()).collect::<std::collections::BTreeSet<_>>();
         assert_eq!(under("@book:claude:claude:lead"), ["docs".to_string()].into());
-        assert_eq!(under("@book:claude:claude:now"), ["build".to_string(), "left".into(), "near".into()].into());
     }
 
     #[test]

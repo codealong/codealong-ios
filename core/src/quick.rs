@@ -878,12 +878,13 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
     }
     found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.3.archived.cmp(&b.3.archived)).then(status_rank(a.3.status).cmp(&status_rank(b.3.status))).then(b.3.last_activity.cmp(&a.3.last_activity)).then_with(|| a.3.key.cmp(&b.3.key)));
     let count = found.len() as u32;
-    let mut found: Vec<(QuickRow, &SessionRow)> = found.into_iter().take(FOUND_SESSIONS).map(|(_, _, q, r)| (q, r)).collect();
-    // The ones Jev scored lead, in its order; the rest keep theirs.
+    // The ones Jev scored lead, in its order; the rest keep theirs. Before the list is cut: a bot
+    // found by its name comes after every session found by its title.
     let rank = |r: &SessionRow| ranked.iter().position(|k| *k == r.key).unwrap_or(usize::MAX);
-    found.sort_by_key(|(_, r)| rank(r));
+    found.sort_by_key(|f| rank(f.3));
+    found.truncate(FOUND_SESSIONS);
     if !found.is_empty() {
-        sections.push(QuickSection { group: QuickGroup::Sessions, count, rows: found.into_iter().map(|(q, _)| q).collect() });
+        sections.push(QuickSection { group: QuickGroup::Sessions, count, rows: found.into_iter().map(|f| f.2).collect() });
     }
 
     let state_rank = |p: &PrRow| match p.state.as_str() {
@@ -1634,6 +1635,11 @@ pub(crate) mod tests {
         assert_eq!(l.sections[0].count, 3);
         // Jev's pick leads, a bot's or not.
         assert_eq!(keys(&quick_list(&rows, &[], "", "security", &[], &["now".into()], false, NOW)), [(QuickGroup::Sessions, vec!["now".to_string(), "titled".into(), "before".into()])]);
+        let mut many = rows.to_vec();
+        many.extend((0..FOUND_SESSIONS).map(|i| row(&format!("t{i}"), "Security notes", Status::Idle, 5)));
+        let found = |ranked: &[String]| keys(&quick_list(&many, &[], "", "security", &[], ranked, false, NOW)).remove(0).1;
+        assert!(!found(&[]).contains(&"now".to_string()));
+        assert_eq!((found(&["now".into()])[0].as_str(), found(&["now".into()]).len()), ("now", FOUND_SESSIONS));
         assert_eq!(keys(&quick_list(&rows, &[], "", "bot:security", &[], &[], false, NOW)), [(QuickGroup::Sessions, vec!["now".to_string(), "before".into()])]);
         assert_eq!(keys(&quick_list(&rows, &[], "", "northwind orchestrator", &[], &[], false, NOW)), [(QuickGroup::Sessions, vec!["watching".to_string()])]);
     }

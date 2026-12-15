@@ -1207,7 +1207,14 @@ final class Store {
                     // Its bot takes it in the session it keeps going now: nothing comes of it
                     // here, so it isn't waited for here, and where it went is said.
                     outgoing[key]?.removeAll { $0.id == next.id }
-                    if showing == key { sendNotes[key] = sent.message } else { tellLater(Outcome(.note, sent.message, fades: false)) }
+                    if showing == key {
+                        sendNotes[key] = sent.message
+                    } else if showing != nil {
+                        lateOutcomes.append(Outcome(.note, sent.message, fades: false))
+                    } else {
+                        // Back at the list, nothing else would say it.
+                        notice = [notice, sent.message].compactMap { $0 }.joined(separator: "\n\n")
+                    }
                 } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }) {
                     outgoing[key]?[j].state = .sent(sent.message, at: .now, held: sent.queued)
                 }

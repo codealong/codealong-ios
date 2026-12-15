@@ -2744,6 +2744,9 @@ private struct HeldMessages: View {
 /// A tool in a session Codealong runs that asks to run code and says what for (`Pending.code`)
 /// leads with that, the tool under it, and the code as written: JSON's escapes made a script one
 /// long line. The whole request is a tap away.
+///
+/// Questions its Mac can't answer for you (those with previews, which Claude Code asks in a dialog
+/// of their own) are here to read, as the Mac's reply area lists them, with where to answer.
 private struct ApprovalCard: View {
     let pending: Pending
     /// Codealong runs it on its Mac.
@@ -2775,7 +2778,12 @@ private struct ApprovalCard: View {
             } icon: {
                 Image(systemName: symbol).foregroundStyle(.orange)
             }
-            if let input = raw ? pending.input : pending.code?.code ?? pending.input, !input.isEmpty {
+            if !pending.questions.isEmpty {
+                UpTo(most: 320) {
+                    ScrollView { AskedList(questions: pending.questions) }
+                        .scrollBounceBehavior(.basedOnSize)
+                }
+            } else if let input = raw ? pending.input : pending.code?.code ?? pending.input, !input.isEmpty {
                 // A plan or a message is prose to read; anything else is a command or a change,
                 // shown as is. As tall as it is, up to a point, and it scrolls past that.
                 UpTo(most: prose ? 320 : pending.code == nil ? 120 : 200) {
@@ -2859,6 +2867,8 @@ private struct ApprovalCard: View {
     /// What it wants: what its code is for, in its agent's words, or the call by its label.
     private var head: AttributedString {
         if pending.plan { return AttributedString("Plan") }
+        // Not the call's name: what it asks is under it.
+        if !pending.questions.isEmpty { return AttributedString("Asks you") }
         if let code = pending.code { return AttributedString(code.title) }
         return Clock.text(pending.label, now: .now)
     }
@@ -2870,6 +2880,7 @@ private struct ApprovalCard: View {
     private var symbol: String {
         if let move = pending.moveTo { return move.escalates ? "exclamationmark.triangle.fill" : "arrow.up.right" }
         if pending.crossing != nil { return "lock.fill" }
+        if !pending.questions.isEmpty { return "questionmark.bubble.fill" }
         if pending.wake?.escalates == true { return "exclamationmark.triangle.fill" }
         return pending.message ? "bubble.left.fill" : pending.plan ? "list.bullet.clipboard" : "hand.raised.fill"
     }
@@ -4774,6 +4785,10 @@ struct AskedList: View {
                         }
                         .font(.caption)
                         .foregroundStyle(picked ? .primary : .secondary)
+                        // Its links open here, where nothing is picked by a tap on it.
+                        if let d = o.description {
+                            Text(MarkdownText.inline(d)).font(.caption).foregroundStyle(.secondary)
+                        }
                         if let preview = o.preview, picked || !answered {
                             ChoicePreviewView(preview: preview)
                         }
