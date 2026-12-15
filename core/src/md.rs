@@ -120,6 +120,13 @@ fn prompt_words(text: &str) -> String {
     words
 }
 
+/// Markdown on one line, as it reads laid out, without its marks (`one_line`): a question of
+/// several paragraphs on the line its card folds to.
+#[uniffi::export]
+pub fn markdown_line(text: String) -> String {
+    one_line(&text).0
+}
+
 /// One line of inline Markdown with its links settled, for text that isn't read as blocks
 /// (notes).
 #[uniffi::export]

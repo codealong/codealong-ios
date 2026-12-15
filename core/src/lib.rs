@@ -1467,11 +1467,100 @@ impl MovedTo {
     }
 }
 
+/// A session's key as this phone has it, from what the Mac `short` calls it: one on another Mac
+/// names that Mac already (`@<short>:…`, Macs from 0.52: whose helper one is that another Mac's
+/// agent started here, and what a bot left where it worked before it moved), and stays as it is.
+pub(crate) fn here_key(short: &str, key: &str) -> String {
+    if split_remote(key).is_some() { key.to_string() } else { remote_key(short, key) }
+}
+
+/// Whose helpers sessions are across Macs, as the Mac's devices.ts `linkedSessions` follows it
+/// (0.52): an agent on one Mac starts a helper on another, whose own Mac names the parent there,
+/// a session or the bot it spoke for (`@<short>:bot:<id>`), which is whichever session that bot
+/// keeps going now; and a bot that moved to another Mac brings its helpers' reports with it
+/// (`BotCard::carried`), though they work on where they were.
+#[derive(Default)]
+struct Parents {
+    /// The session each bot keeps going, by the bot's key here.
+    bots: std::collections::HashMap<String, String>,
+    /// The bot each helper a move carried works for, by the helper's key here.
+    carried: std::collections::HashMap<String, String>,
+    /// The titles of the sessions helpers on other Macs name, by their keys here.
+    titles: std::collections::HashMap<String, String>,
+}
+
+impl Parents {
+    fn of(feeds: &Feeds) -> Parents {
+        let mut out = Parents::default();
+        for (d, replica) in feeds {
+            for b in &replica.bots {
+                let bot = remote_key(&d.short, &b.id);
+                out.carried.extend(b.carried.iter().map(|k| (here_key(&d.short, k), bot.clone())));
+                if let Some(session) = b.session.as_deref().filter(|k| !k.is_empty()) {
+                    out.bots.insert(bot, remote_key(&d.short, session));
+                }
+            }
+        }
+        // Only those named: titles of every session on every Mac would be copied for each feed.
+        let named: std::collections::HashSet<String> = feeds
+            .iter()
+            .flat_map(|(d, r)| r.lanes.iter().flat_map(|l| l.sessions.iter()).map(move |s| (d, s)))
+            .filter_map(|(d, s)| out.across(&d.short, s))
+            .collect();
+        if !named.is_empty() {
+            for (d, replica) in feeds {
+                for s in replica.lanes.iter().flat_map(|l| l.sessions.iter()) {
+                    let key = remote_key(&d.short, &s.key);
+                    if named.contains(&key) {
+                        out.titles.insert(key, s.title.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The bot's session now, or the bot itself while it has none, which no session's key is.
+    fn of_bot(&self, bot: &str) -> String {
+        self.bots.get(bot).cloned().unwrap_or_else(|| bot.to_string())
+    }
+
+    /// The session whose helper `s` of the Mac `short` is, by its key here, where that's on
+    /// another Mac or was when it began; none for a helper of its own Mac's.
+    fn across(&self, short: &str, s: &Session) -> Option<String> {
+        let h = s.helper.as_ref()?;
+        // One you made your own is nobody's helper, whatever its bot carried with it.
+        if let Some(bot) = self.carried.get(&remote_key(short, &s.key)).filter(|_| !h.yours) {
+            return Some(self.of_bot(bot));
+        }
+        let parent = h.parent.as_deref()?;
+        let (home, own) = split_remote(parent)?;
+        Some(match own.strip_prefix("bot:") {
+            Some(id) => self.of_bot(&remote_key(home, id)),
+            None => parent.to_string(),
+        })
+    }
+
+    /// The session whose helper `s` of the Mac `short` is, on whichever Mac.
+    fn parent(&self, short: &str, s: &Session) -> Option<String> {
+        self.across(short, s).or_else(|| s.helper.as_ref().and_then(|h| h.parent.as_deref()).map(|key| remote_key(short, key)))
+    }
+}
+
 /// Where a session came from, as its Mac's session panel says it (lineage.ts `lineageOf`): the
 /// session whose helper it is, where its Mac lists that one (`Helper::parent`, which a Mac of 0.35
 /// or later follows to the copy that session moved to, so a helper's line goes there rather than
-/// to the original left behind); else its origin. A PR's automatic review goes by its origin.
-fn origin_of(s: &Session, by_key: &std::collections::HashMap<&str, &Session>, device: &str) -> Option<SessionOrigin> {
+/// to the original left behind), or where that's on another Mac (`parents`); else its origin. A
+/// PR's automatic review goes by its origin.
+fn origin_of(s: &Session, by_key: &std::collections::HashMap<&str, &Session>, device: &str, parents: &Parents) -> Option<SessionOrigin> {
+    if let Some(key) = parents.across(device, s).filter(|_| s.helper.as_ref().is_some_and(|h| h.pr.is_none())) {
+        let title = parents.titles.get(&key).cloned();
+        let words = match &title {
+            Some(t) => format!("{} \u{201c}{t}\u{201d}", Kin::Helper.word()),
+            None => format!("{} another session", Kin::Helper.word()),
+        };
+        return Some(SessionOrigin { key, title, words });
+    }
     let parent = s.helper.as_ref().filter(|h| h.pr.is_none()).and_then(|h| h.parent.as_deref()).and_then(|k| by_key.get(k));
     if let Some(p) = parent {
         return Some(SessionOrigin { key: remote_key(device, &p.key), title: Some(p.title.clone()), words: format!("{} \u{201c}{}\u{201d}", Kin::Helper.word(), p.title) });
@@ -1484,7 +1573,7 @@ fn origin_of(s: &Session, by_key: &std::collections::HashMap<&str, &Session>, de
         Some(f) => format!("{} \u{201c}{}\u{201d}", kin.word(), f.title),
         None => format!("{} another session", kin.word()),
     };
-    Some(SessionOrigin { key: remote_key(device, &o.key), title: from.map(|f| f.title.clone()), words })
+    Some(SessionOrigin { key: here_key(device, &o.key), title: from.map(|f| f.title.clone()), words })
 }
 
 /// Where each session that moved on a Mac went, by its key there: the copy still on the board
@@ -2382,6 +2471,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
     let now = now_ms();
     let week_start = week_start(now);
     let projects = Projects::of_feeds(feeds);
+    let parents = Parents::of(feeds);
     let mut sessions = Vec::new();
     let mut unlisted = Vec::new();
     for (d, replica) in feeds {
@@ -2507,7 +2597,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 sides: matches!(s.harness, Harness::Claude | Harness::Codex | Harness::Antigravity),
                 renames: renames(s),
                 name: s.name.clone(),
-                origin: origin_of(s, &by_key, &d.short),
+                origin: origin_of(s, &by_key, &d.short, &parents),
                 // Where its Mac says where it went, that copy; else, from a Mac that says nothing
                 // of moves, as its lineage reads, as that Mac's row's chip does. So the menu and
                 // the line in place of its box go to one. A headless run's row has no chip where
@@ -2526,7 +2616,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 sign_in,
                 quiet: s.quiet,
                 unattended: s.unattended(),
-                helper_of: s.helper.as_ref().and_then(|h| h.parent.as_deref()).map(|key| remote_key(&d.short, key)),
+                helper_of: parents.parent(&d.short, s),
                 helpers: Vec::new(),
                 headless: s.headless,
                 runs: None,
@@ -3573,7 +3663,40 @@ pub struct Question {
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct QuestionChoice {
     pub label: String,
+    /// What it says about itself, as inline Markdown with its links settled (`choice_says`). On a
+    /// button that picks it, its links are only words.
     pub description: Option<String>,
+    /// What it would look like, to see before picking it. Macs before 0.52 send none.
+    pub preview: Option<ChoicePreview>,
+}
+
+/// What a choice would look like (`api::Choice::preview`: a mockup drawn in characters, a draft's
+/// words, a snippet), shown under it as written, where its words can be selected without picking
+/// it, as the Mac's QuestionList.tsx `ChoicePreview` has it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct ChoicePreview {
+    pub text: String,
+    /// Its lines wrap to the screen's width: a draft's paragraph is often one line. A mockup's or
+    /// a snippet's are kept whole, to scroll sideways, since a phone is narrower than they're drawn
+    /// for and they line up by their columns.
+    pub wraps: bool,
+}
+
+impl ChoicePreview {
+    /// A line longer than this is prose: what's drawn in characters or written as code keeps to a
+    /// terminal's width, or a little past it.
+    const DRAWN: usize = 120;
+
+    pub(crate) fn of(c: &api::Choice) -> Option<ChoicePreview> {
+        let text = c.preview.clone().filter(|p| !p.trim().is_empty())?;
+        let wraps = text.lines().any(|l| l.chars().count() > Self::DRAWN);
+        Some(ChoicePreview { text, wraps })
+    }
+}
+
+/// What a choice says about itself: Markdown's marks inside its line, as agents write them.
+pub(crate) fn choice_says(c: &api::Choice) -> Option<String> {
+    c.description.as_deref().filter(|d| !d.trim().is_empty()).map(md::inline)
 }
 
 /// Your answer to one of the questions a session waits on you for: the choices picked, or your
@@ -3730,6 +3853,10 @@ pub struct Pending {
     /// it in the group. Only you allow it, at its Mac or from a phone. A phone older than this
     /// shows it as a call to allow, which comes to the same.
     pub crossing: Option<CrossingAsk>,
+    /// It's a tool asking to run code, in a session Codealong runs, that says what the code does
+    /// (`code_ask`): that leads, with the code as written, and `input`, the whole request, is a tap
+    /// away.
+    pub code: Option<CodeAsk>,
     /// Messages Codealong holds for it while it waits on you (`api::Pending::held`, Macs from
     /// 0.41): another session's, its side conversation's or Codealong's, which would answer what
     /// it asks if typed into it now. They go once it's answered, as they'd have gone then; until
@@ -3873,6 +4000,44 @@ fn wake_ask(w: &api::WakeAsk, live: bool) -> WakeAsk {
     }
 }
 
+/// An MCP tool's call to run code in a session Codealong runs, as the Mac's card reads it
+/// (SessionApproval.tsx `codeRequest`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct CodeAsk {
+    /// What its agent says the code does, as it wrote it: words, not Markdown.
+    pub title: String,
+    /// The tool that runs it, and how long it lets it, where the call says: "cua_repl: js ·
+    /// 12000 ms timeout".
+    pub tool: String,
+    /// The code, as written.
+    pub code: String,
+}
+
+/// The code a call labelled `label` asks to run, out of its whole request `input`, only where the
+/// request is the label's own tool's and nothing in it would go unsaid: any other argument, and
+/// it's shown whole.
+fn code_ask(label: &str, input: &str) -> Option<CodeAsk> {
+    if !label.contains(": ") || !input.starts_with('{') {
+        return None;
+    }
+    let call: serde_json::Map<String, serde_json::Value> = serde_json::from_str(input).ok()?;
+    let (server, tool) = (call.get("server")?.as_str()?, call.get("tool")?.as_str()?);
+    if call.len() != 3 || label != format!("{server}: {tool}") {
+        return None;
+    }
+    let args = call.get("arguments")?.as_object()?;
+    if args.keys().any(|k| !matches!(k.as_str(), "code" | "title" | "timeout_ms")) {
+        return None;
+    }
+    let said = |k: &str| args.get(k)?.as_str().filter(|t| !t.trim().is_empty());
+    let (title, code) = (said("title")?, said("code")?);
+    let tool = match args.get("timeout_ms") {
+        Some(t) => format!("{label} \u{b7} {} ms timeout", t.as_i64()?),
+        None => label.to_string(),
+    };
+    Some(CodeAsk { title: title.trim().to_string(), tool, code: code.to_string() })
+}
+
 /// What an agent's ask to move its session comes to (the Mac's SessionApproval.tsx `says`).
 fn move_ask(m: &api::MoveAsk) -> MoveAsk {
     let carries = if m.native { "Carries the conversation over.".to_string() } else { format!("Hands off to {} with a brief and its transcript.", m.harness) };
@@ -3896,7 +4061,10 @@ fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pendin
     // any other: a form field with a hint at all, even a blank one, wants particular words.
     let takes_words = |q: &api::Question| q.form.as_ref().is_none_or(|f| !f.choices_only && !f.secret && f.hint.is_none());
     let held_answers = !p.questions.is_empty() && p.cannot.is_none() && !p.exiting && !p.dialog && !p.no_message_answer && p.terminal.is_none() && p.move_to.is_none() && p.wake.is_none() && p.read.is_none() && p.leaves.is_none() && !p.plan && !p.message && p.questions.iter().all(takes_words);
+    // Only a call to allow: what reads as prose, or has a head of its own, isn't one.
+    let call = hosted && p.questions.is_empty() && !p.plan && !p.message && p.move_to.is_none() && p.wake.is_none() && p.read.is_none() && p.leaves.is_none();
     Pending {
+        code: p.input.as_deref().filter(|_| call).and_then(|input| code_ask(&p.label, input)),
         held: p.held.iter().map(|m| held_of(m, named)).collect(),
         held_answers,
         instance: p.instance,
@@ -4003,7 +4171,7 @@ pub(crate) fn question_with(q: &api::Question, answers: Option<&std::collections
     Question {
         question: q.question.clone(),
         header: q.header.clone(),
-        options: q.options.iter().map(|o| QuestionChoice { label: o.label.clone(), description: o.description.clone() }).collect(),
+        options: q.options.iter().map(|o| QuestionChoice { label: o.label.clone(), description: choice_says(o), preview: ChoicePreview::of(o) }).collect(),
         multi_select: q.multi_select,
         answered: given.is_some(),
         picked,
@@ -4494,11 +4662,14 @@ pub struct SendOutcome {
     /// the typing), so it counts as sent without being sure, and `message` says where to look:
     /// sent again, the session could have it twice.
     pub uncertain: bool,
+    /// It went to the session's bot instead, which takes it in the session it keeps going now, as
+    /// `message` says: nothing comes of it in this one. Macs before 0.52 say so only in `message`.
+    pub to_bot: bool,
 }
 
 impl From<api::Sent> for SendOutcome {
     fn from(s: api::Sent) -> SendOutcome {
-        SendOutcome { message: s.message, queued: s.queued, uncertain: s.uncertain }
+        SendOutcome { message: s.message, queued: s.queued, uncertain: s.uncertain, to_bot: s.to_bot }
     }
 }
 
@@ -6170,7 +6341,7 @@ mod tests {
         let q = api::Question {
             question: "Which?".into(),
             header: Some("Pick".into()),
-            options: vec![api::Choice { label: "Red".into(), description: None, recommended: false }, api::Choice { label: "Blue".into(), description: Some("Calm".into()), recommended: false }],
+            options: vec![api::Choice { label: "Red".into(), description: None, recommended: false, preview: None }, api::Choice { label: "Blue".into(), description: Some("Calm".into()), recommended: false, preview: None }],
             multi_select: true,
             form: None,
         };
@@ -6206,12 +6377,77 @@ mod tests {
         assert_eq!(answers(&[("Which?", false, &[])]), None);
     }
 
+    /// What a choice says keeps its marks and links, as a line of Markdown; what it would look like
+    /// goes as written, a mockup's lines whole and a draft's wrapping.
+    #[test]
+    fn a_choice_says_what_it_is_and_shows_its_preview() {
+        let choice = |description: &str, preview: Option<&str>| api::Choice { label: "Grid".into(), description: Some(description.into()), recommended: false, preview: preview.map(String::from) };
+        let mock = "  ┌──┬──┐\n  │a │b │\n  └──┴──┘";
+        let draft = format!("Hi all,\n\n{}", "We moved the settings page. ".repeat(10));
+        let q = api::Question {
+            question: "Which layout?".into(),
+            header: None,
+            options: vec![choice("Two **columns**, see [the mock](https://example.com/mock)", Some(mock)), choice("  ", Some(&draft)), choice("One `column`", Some(" \n ")), choice("None", None)],
+            multi_select: false,
+            form: None,
+        };
+        let shown = question_of(&q, None);
+        assert_eq!(shown.options.iter().map(|o| o.description.as_deref()).collect::<Vec<_>>(), [Some("Two **columns**, see [the mock](https://example.com/mock)"), None, Some("One `column`"), Some("None")]);
+        let previews: Vec<_> = shown.options.iter().map(|o| o.preview.as_ref().map(|p| (p.text.as_str(), p.wraps))).collect();
+        assert_eq!(previews, [Some((mock, false)), Some((draft.as_str(), true)), None, None]);
+        // A Mac from before choices had previews sends none.
+        let older: api::Choice = serde_json::from_value(serde_json::json!({ "label": "Grid", "description": null })).unwrap();
+        assert_eq!(ChoicePreview::of(&older), None);
+    }
+
+    /// A tool asking to run code leads with what it's for, the code as written, only where nothing
+    /// else in the request would go unsaid (SessionApproval.tsx `codeRequest`).
+    #[test]
+    fn a_hosted_call_to_run_code_says_what_for_and_shows_the_code() {
+        let label = "cua_repl: js";
+        let code = "const app = await cua.getApp('Atlas')\n  await app.getState()";
+        let title = "Finding the export menu in Atlas";
+        let with = |arguments: serde_json::Value| serde_json::json!({ "server": "cua_repl", "tool": "js", "arguments": arguments });
+        let plain = with(serde_json::json!({ "code": code, "title": format!(" {title} ") }));
+        let asked = |input: &str, hosted: bool, change: fn(&mut api::Pending)| {
+            let mut p: api::Pending = serde_json::from_value(serde_json::json!({ "id": "c", "label": label, "input": input, "cannot": null, "always": true })).unwrap();
+            change(&mut p);
+            pending_of(p, hosted, true, &|_| None)
+        };
+        let pretty = serde_json::to_string_pretty(&plain).unwrap();
+        let card = asked(&pretty, true, |_| {});
+        assert_eq!(card.code, Some(CodeAsk { title: title.into(), tool: label.into(), code: code.into() }));
+        // The whole request is still there to read, and answering goes by the call's id alone.
+        assert_eq!((card.input.as_deref(), card.id.as_str()), (Some(pretty.as_str()), "c"));
+        let timed = with(serde_json::json!({ "code": code, "title": title, "timeout_ms": 12000 })).to_string();
+        assert_eq!(asked(&timed, true, |p| p.cannot = Some("Answer there.".into())).code.unwrap().tool, "cua_repl: js · 12000 ms timeout");
+        // One its harness runs in a terminal, a message or a plan is shown as it was.
+        assert_eq!(asked(&pretty, false, |_| {}).code, None);
+        assert_eq!(asked(&pretty, true, |p| p.message = true).code, None);
+        assert_eq!(asked(&pretty, true, |p| p.plan = true).code, None);
+        let mut other_tool = plain.clone();
+        other_tool["tool"] = "other".into();
+        let mut more = plain.clone();
+        more["extra"] = true.into();
+        for input in [
+            "{unfinished".to_string(),
+            other_tool.to_string(),
+            more.to_string(),
+            with(serde_json::json!({ "code": code, "title": title, "target": "alternate" })).to_string(),
+            with(serde_json::json!({ "title": title })).to_string(),
+            with(serde_json::json!({ "code": code, "title": " " })).to_string(),
+            with(serde_json::json!({ "code": code, "title": title, "timeout_ms": "unknown" })).to_string(),
+        ] {
+            assert_eq!(asked(&input, true, |_| {}).code, None, "{input}");
+        }
+    }
+
     #[test]
     fn the_conversation_leaves_out_the_line_of_the_call_the_card_shows() {
         let ask = |question: &str, labels: &[&str], header: Option<&str>, multi: bool| api::Question {
             question: question.into(),
             header: header.map(String::from),
-            options: labels.iter().map(|l| api::Choice { label: l.to_string(), description: None, recommended: false }).collect(),
+            options: labels.iter().map(|l| api::Choice { label: l.to_string(), description: None, recommended: false, preview: None }).collect(),
             multi_select: multi,
             form: None,
         };
@@ -6233,6 +6469,7 @@ mod tests {
             move_to: None,
             wake: None,
             crossing: None,
+            code: None,
             held: vec![],
             held_answers: false,
             instance: None,
@@ -6282,6 +6519,7 @@ mod tests {
             move_to: None,
             wake: None,
             crossing: None,
+            code: None,
             held: vec![],
             held_answers: false,
             instance: None,
@@ -9461,6 +9699,71 @@ mod order_tests {
         assert_eq!(row("unwritten").helper_of.as_deref(), Some("@m:codex:codex:copy"));
         assert_eq!(row("kept-copy").helper_of, None);
         assert_eq!(came("orphan-helper"), Some(("@m:claude:claude:lead", "Started by “Lead the docs”")));
+    }
+
+    /// A helper on one Mac that a session or a bot on another started is listed under that one,
+    /// whichever session the bot keeps going now, and one a bot's move left behind under the bot
+    /// where it went (devices.ts `linkedSessions`).
+    #[test]
+    fn helpers_on_one_mac_go_under_their_parents_on_another() {
+        use codealong_peer::bots::BotCard;
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::{Helper, SessionOrigin as Origin};
+        let device = |short: &str| codealong_peer::client::Device { key: format!("key-{short}"), short: short.into(), name: short.into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.52.0".into(), loading: false, linked_back: true };
+        let lane = |sessions: Vec<Session>| {
+            let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
+            lane.sessions = sessions;
+            lane
+        };
+        let titled = |id: &str, title: &str| Session { title: title.into(), ..Session::new(Harness::Claude, "claude", id) };
+        let helper = |id: &str, parent: &str| Session {
+            origin: Some(Origin { key: parent.into(), how: OriginHow::Started }),
+            helper: Some(Helper { parent: Some(parent.into()), report: true, ..Helper::default() }),
+            delegation: Some("launch".into()),
+            ..titled(id, id)
+        };
+        let atlas = |session: Option<&str>| BotCard { id: "b-1".into(), slug: "atlas".into(), name: "Atlas".into(), session: session.map(String::from), carried: vec!["@mini:claude:claude:left".into(), "@mini:claude:claude:taken".into(), "claude:claude:near".into()], ..BotCard::default() };
+        let book = |session: Option<&str>| Replica { lanes: vec![lane(vec![titled("lead", "Lead the docs"), titled("now", "Atlas"), Session { delegation: None, ..helper("near", "claude:claude:before") }])], bots: vec![atlas(session)], ..Replica::default() };
+        let mini = Replica {
+            lanes: vec![lane(vec![
+                helper("docs", "@book:claude:claude:lead"),
+                helper("build", "@book:bot:b-1"),
+                helper("gone", "@book:claude:claude:gone"),
+                Session { delegation: None, ..helper("left", "claude:claude:before") },
+                // Made your own after the bot moved: nobody's helper.
+                Session { helper: Some(Helper { yours: true, ..Helper::default() }), origin: None, ..titled("taken", "taken") },
+                titled("own", "Own"),
+                Session { delegation: None, ..helper("local", "claude:claude:own") },
+            ])],
+            ..Replica::default()
+        };
+        let of = |book: &Replica| {
+            let rows = session_rows(&[(device("book"), book), (device("mini"), &mini)], true);
+            move |key: &str| {
+                let r = rows.iter().find(|r| r.key == key).unwrap();
+                (r.helper_of.clone(), r.origin.clone().map(|o| (o.key, o.words, o.title.is_some())))
+            }
+        };
+        let says = |key: &str, words: &str, opens: bool| (Some(key.to_string()), Some((key.to_string(), words.to_string(), opens)));
+        let row = of(&book(Some("claude:claude:now")));
+        assert_eq!(row("@mini:claude:claude:docs"), says("@book:claude:claude:lead", "Helper of “Lead the docs”", true));
+        assert_eq!(row("@mini:claude:claude:build"), says("@book:claude:claude:now", "Helper of “Atlas”", true));
+        assert_eq!(row("@mini:claude:claude:left"), says("@book:claude:claude:now", "Helper of “Atlas”", true));
+        assert_eq!(row("@book:claude:claude:near"), says("@book:claude:claude:now", "Helper of “Atlas”", true));
+        assert_eq!(row("@mini:claude:claude:gone"), says("@book:claude:claude:gone", "Helper of another session", false));
+        assert_eq!(row("@mini:claude:claude:taken"), (None, None));
+        assert_eq!(row("@mini:claude:claude:local"), says("@mini:claude:claude:own", "Helper of “Own”", true));
+        // Between sessions, a bot's helpers wait under no row rather than under the wrong one.
+        let row = of(&book(None));
+        assert_eq!(row("@mini:claude:claude:build"), says("@book:b-1", "Helper of another session", false));
+        // Listed under their parent across Macs, as one family.
+        let book = book(Some("claude:claude:now"));
+        let rows = session_rows(&[(device("book"), &book), (device("mini"), &mini)], true);
+        let all: Vec<&SessionRow> = rows.iter().collect();
+        let families = helpers::families(&all, |_| true);
+        let under = |key: &str| families.iter().find(|f| f.key == key).unwrap().helpers.iter().map(|h| h.row.title.clone()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(under("@book:claude:claude:lead"), ["docs".to_string()].into());
+        assert_eq!(under("@book:claude:claude:now"), ["build".to_string(), "left".into(), "near".into()].into());
     }
 
     #[test]

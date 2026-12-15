@@ -1136,7 +1136,8 @@ struct AskCard: View {
 }
 
 /// A question's choices as buttons, as many to a line as fit, those picked filled in, the one the
-/// bot recommends saying so, and each one's words under it where it has some.
+/// bot recommends saying so, and each one's words under it where it has some. What one would look
+/// like is under its button rather than in it, so its words can be selected without picking it.
 private struct FlowChoices: View {
     let choices: [BotChoice]
     let picked: [String]
@@ -1144,7 +1145,7 @@ private struct FlowChoices: View {
     let pick: (String) -> Void
 
     var body: some View {
-        if choices.contains(where: { $0.description != nil }) {
+        if choices.contains(where: { $0.description != nil || $0.preview != nil }) {
             VStack(alignment: .leading, spacing: 8) { buttons }
         } else {
             ViewThatFits(in: .horizontal) {
@@ -1166,13 +1167,16 @@ private struct FlowChoices: View {
                         }
                     }
                     if let description = choice.description {
-                        Text(description).font(.caption).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)).multilineTextAlignment(.leading)
+                        Text(MarkdownText.label(description)).font(.caption).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)).multilineTextAlignment(.leading)
                     }
                 }
             }
             .buttonStyle(ChoiceStyle(on: on))
             .disabled(busy)
             .accessibilityAddTraits(on ? .isSelected : [])
+            if let preview = choice.preview {
+                ChoicePreviewView(preview: preview)
+            }
         }
     }
 }

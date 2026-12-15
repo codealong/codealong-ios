@@ -67,6 +67,14 @@ struct MarkdownText: View {
         }
     }
 
+    /// Inline Markdown as a button draws it: its links are only their words, since a tap on one is
+    /// a tap on the button.
+    static func label(_ s: String) -> AttributedString {
+        var words = inline(s)
+        words.link = nil
+        return words
+    }
+
     static func inline(_ s: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         return (try? AttributedString(markdown: s, options: options)) ?? AttributedString(s)

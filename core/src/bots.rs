@@ -12,7 +12,7 @@ use codealong_peer::api::{self, params, BotAsk, BotCard, BotConversation, BotEnd
 use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
-use crate::{answer_lines, md, older_mac, AnswerLine, Core, CoreError, Emblem, Feeds, Question, SessionRow, Status};
+use crate::{answer_lines, here_key, md, older_mac, AnswerLine, ChoicePreview, Core, CoreError, Emblem, Feeds, Question, SessionRow, Status};
 
 /// A bot on one of your Macs, as the list's faces and its page show it.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -186,7 +186,10 @@ pub struct BotAskQuestion {
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct BotChoice {
     pub label: String,
+    /// What it says about itself, as a session's question's choice does (`QuestionChoice`).
     pub description: Option<String>,
+    /// What it would look like, to see before picking it.
+    pub preview: Option<ChoicePreview>,
     /// The bot recommends it.
     pub recommended: bool,
 }
@@ -222,14 +225,14 @@ pub struct BotPick {
 /// before it did, the one its words and choices make.
 fn ask_view(a: &BotAsk) -> BotAskView {
     let questions: Vec<BotAskQuestion> = if a.questions.is_empty() {
-        vec![BotAskQuestion { question: a.question.clone(), header: None, options: a.choices.iter().map(|c| BotChoice { label: c.clone(), description: None, recommended: false }).collect(), multi_select: false }]
+        vec![BotAskQuestion { question: a.question.clone(), header: None, options: a.choices.iter().map(|c| BotChoice { label: c.clone(), description: None, preview: None, recommended: false }).collect(), multi_select: false }]
     } else {
         a.questions
             .iter()
             .map(|q| BotAskQuestion {
                 question: q.question.clone(),
                 header: q.header.clone().filter(|h| !h.trim().is_empty()),
-                options: q.options.iter().map(|o| BotChoice { label: o.label.clone(), description: o.description.clone().filter(|d| !d.trim().is_empty()), recommended: o.recommended }).collect(),
+                options: q.options.iter().map(|o| BotChoice { label: o.label.clone(), description: crate::choice_says(o), preview: ChoicePreview::of(o), recommended: o.recommended }).collect(),
                 multi_select: q.multi_select,
             })
             .collect()
@@ -304,7 +307,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 fresh,
                 since: b.since,
                 schedules: b.schedules,
-                past: b.past.iter().filter(|p| !p.key.is_empty()).map(|p| BotPastSession { key: remote_key(&d.short, &p.key), n: p.n, from: p.from, to: p.to, ended: ended_words(p.ended).into() }).collect(),
+                past: b.past.iter().filter(|p| !p.key.is_empty()).map(|p| BotPastSession { key: here_key(&d.short, &p.key), n: p.n, from: p.from, to: p.to, ended: ended_words(p.ended).into() }).collect(),
                 problem: b.problem.clone().filter(|p| !p.trim().is_empty()),
                 said: b.said,
                 // Its project as the list has it, lined up across Macs: what each Mac calls a
@@ -592,7 +595,8 @@ fn is_quiet(e: &BotEntry) -> bool {
 pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32, &str)>) -> Vec<BotLine> {
     let here = |e: &BotEntry| match current {
         Some((n, key)) if n > 0 && e.n == n && !key.is_empty() => Some(remote_key(short, key)),
-        _ => (!e.session.is_empty()).then(|| remote_key(short, &e.session)),
+        // One from before the bot moved here names the Mac it was on.
+        _ => (!e.session.is_empty()).then(|| here_key(short, &e.session)),
     };
     let mut out: Vec<BotLine> = Vec::new();
     // The entries of the quiet line being made, folded once the run ends.
@@ -1188,7 +1192,7 @@ mod tests {
     /// word of yours shows on its line, never as a row.
     #[test]
     fn asks_with_ids_close_only_by_what_replies_to_them() {
-        let q = |text: &str, labels: &[&str]| api::Question { question: text.into(), header: None, options: labels.iter().map(|l| api::Choice { label: l.to_string(), description: None, recommended: *l == "Yes" }).collect(), multi_select: false, form: None };
+        let q = |text: &str, labels: &[&str]| api::Question { question: text.into(), header: None, options: labels.iter().map(|l| api::Choice { label: l.to_string(), description: None, recommended: *l == "Yes", preview: None }).collect(), multi_select: false, form: None };
         let ask = |at: i64, id: &str, title: &str, qs: Vec<api::Question>| BotEntry { kind: BotEntryKind::Ask, at, id: id.into(), title: title.into(), questions: qs, ..BotEntry::default() };
         let you = |at: i64, text: &str, to: Option<&str>| BotEntry { kind: BotEntryKind::You, at, text: text.into(), reply_to: to.map(String::from), ..BotEntry::default() };
         let answering = |e: BotEntry, picks: &[(&str, &[&str])]| BotEntry { answers: picks.iter().map(|(q, a)| (q.to_string(), a.iter().map(|p| p.to_string()).collect())).collect(), ..e };
@@ -1240,7 +1244,7 @@ mod tests {
         let said: Vec<(Option<&str>, &str, &str)> = lines.iter().map(|l| (l.header.as_deref(), l.question.as_str(), l.answer.as_str())).collect();
         assert_eq!(said, [(Some("Regions"), "Which regions?", "eu, us"), (None, "When?", "Today"), (None, "Elsewhere?", "No")]);
         // Words of yours with a comma in them are yours whole, though a choice is among them.
-        let days = api::Question { question: "Which days?".into(), header: None, options: vec![api::Choice { label: "Mon".into(), description: None, recommended: false }], multi_select: true, form: None };
+        let days = api::Question { question: "Which days?".into(), header: None, options: vec![api::Choice { label: "Mon".into(), description: None, recommended: false, preview: None }], multi_select: true, form: None };
         let ask = BotEntry { kind: BotEntryKind::Ask, at: 1, id: "ask-d".into(), questions: vec![days], ..BotEntry::default() };
         let picks: std::collections::BTreeMap<String, Vec<String>> = [("Which days?".to_string(), vec!["before lunch, Mon".to_string()])].into_iter().collect();
         let answered = BotEntry { kind: BotEntryKind::You, at: 2, reply_to: Some("ask-d".into()), answers: picks, ..BotEntry::default() };
@@ -1551,6 +1555,13 @@ mod tests {
         let lines = bot_lines(&[turn(2, "claude:atlas:old"), turn(1, "claude:atlas:first")], "m1", Some((2, "claude:atlas:moved")));
         let sessions: Vec<Option<String>> = lines.iter().map(|l| match &l.kind { BotLineKind::Said { session, .. } => session.clone(), _ => None }).collect();
         assert_eq!(sessions, [Some("@m1:claude:atlas:moved".into()), Some("@m1:claude:atlas:first".into())]);
+        // One from before its bot moved to this Mac opens on the Mac it was on.
+        let lines = bot_lines(&[turn(1, "@m2:claude:atlas:first")], "m1", Some((2, "claude:atlas:now")));
+        let BotLineKind::Said { session, .. } = &lines[0].kind else { panic!() };
+        assert_eq!(session.as_deref(), Some("@m2:claude:atlas:first"));
+        let card = BotCard { id: "b-1".into(), name: "Watch".into(), past: vec![codealong_peer::api::BotPast { key: "@m2:claude:atlas:first".into(), n: 1, from: 1, to: 2, ended: BotEnded::Done }], ..BotCard::default() };
+        let replica = codealong_peer::feed::Replica { bots: vec![card], ..Default::default() };
+        assert_eq!(bot_rows(&[(device("m1", "Studio"), &replica)], &[])[0].past[0].key, "@m2:claude:atlas:first");
     }
 
     /// A bot's question over its session's box is its card's, found by the bot's id on that

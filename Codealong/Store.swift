@@ -105,8 +105,9 @@ final class Store {
     /// What each Mac can start, by device, as it last said: a session's screen has its account's
     /// models and places from its first frame.
     private(set) var choices: [String: StartChoices] = [:]
-    /// Why a session's last message didn't go, for its screen to say once.
-    var sendProblems: [String: String] = [:]
+    /// What came of a session's last message where that needs saying, for its screen to say once:
+    /// why it didn't go, or that its bot took it elsewhere.
+    var sendNotes: [String: String] = [:]
     /// The stop at its usage limit (`LimitNote.at`) each session was told to carry on from here:
     /// Carry on stays pressed for it until its Mac says the limit is past, which can come after
     /// the message shows in the conversation, whether or not its page stayed open meanwhile.
@@ -1184,7 +1185,7 @@ final class Store {
         // A message to a session that isn't taking a turn starts one, as the Mac's `sendAhead` says.
         let starts = if case .send = how { row(key).map { !$0.midTurn } ?? false } else { false }
         outgoing[key, default: []].append(Outgoing(id: UUID().uuidString, text: text, at: .now, how: how, state: .queued, starts: starts))
-        sendProblems[key] = nil
+        sendNotes[key] = nil
         pump(key, title: title)
     }
 
@@ -1199,10 +1200,15 @@ final class Store {
                     switch next.how {
                     case .send(let now): return try conv.send(text: next.text, now: now)
                     case .resume(let place, let model, let effort): return try conv.resume(place: place, model: model, effort: effort, prompt: next.text)
-                    case .steer(let id): return SendOutcome(message: try conv.steer(id: id), queued: nil, uncertain: false)
+                    case .steer(let id): return SendOutcome(message: try conv.steer(id: id), queued: nil, uncertain: false, toBot: false)
                     }
                 }.value
-                if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }) {
+                if sent.toBot {
+                    // Its bot takes it in the session it keeps going now: nothing comes of it
+                    // here, so it isn't waited for here, and where it went is said.
+                    outgoing[key]?.removeAll { $0.id == next.id }
+                    if showing == key { sendNotes[key] = sent.message } else { tellLater(Outcome(.note, sent.message, fades: false)) }
+                } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }) {
                     outgoing[key]?[j].state = .sent(sent.message, at: .now, held: sent.queued)
                 }
             } catch {
@@ -1226,7 +1232,7 @@ final class Store {
         outgoing[key] = list.filter { o in !back.contains { $0.id == o.id } }
         let draft = drafts[key] ?? ""
         drafts[key] = (back.map(\.text) + (draft.isEmpty ? [] : [draft])).joined(separator: "\n\n")
-        sendProblems[key] = why
+        sendNotes[key] = "Your message didn't go: \(why) It's back in the box."
         if showing != key {
             notice = "Your message to “\(title)” didn't go: \(why) It's back in its box."
         }

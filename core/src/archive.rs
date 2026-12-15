@@ -20,7 +20,7 @@ use codealong_peer::feed::{remote_key, split_remote, Replica};
 use codealong_peer::model::{Lane, Session};
 use serde::{Deserialize, Serialize};
 
-use crate::{Core, Feeds};
+use crate::{here_key, Core, Feeds};
 
 /// How long what a Mac said of a key holds before it's asked again: found or not, an archived
 /// session can be brought back, renamed or deleted there, and no feed says so.
@@ -352,7 +352,7 @@ impl Archive {
             let Some((d, replica)) = feeds.iter().find(|(d, r)| d.short == short && has_archived(r)) else { continue };
             let Some(s) = self.session(&d.key, replica, own) else { continue };
             let parent = s.helper.as_ref().filter(|h| h.pr.is_none()).and_then(|h| h.parent.clone());
-            out.extend(parent.into_iter().chain(s.origin.as_ref().map(|o| o.key.clone())).map(|k| remote_key(short, &k)));
+            out.extend(parent.into_iter().chain(s.origin.as_ref().map(|o| o.key.clone())).map(|k| here_key(short, &k)));
             let mut seen = HashSet::from([s.key.as_str()]);
             let mut at = s;
             while let Some(to) = at.moved_to.as_deref().filter(|to| seen.insert(to)) {

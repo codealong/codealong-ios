@@ -645,7 +645,7 @@ struct QuickView: View {
                 Note(text: "Couldn’t suggest where this goes: \(routeProblem)")
             }
             // Archived sessions match where no other session does: a tap lists them.
-            if case let .quick(quick) = content, !query.isEmpty, !withArchived, quick.archivedFound > 0, !quick.sections.contains(where: { $0.group == .sessions || $0.group == .bots }) {
+            if case let .quick(quick) = content, !query.isEmpty, !withArchived, quick.archivedFound > 0, !quick.sections.contains(where: { $0.group == .sessions }) {
                 let n = Int(quick.archivedFound)
                 Button { listArchived(true) } label: {
                     let archived = n == 1 ? "1 archived \(content.isEmpty ? "session does" : "one does")" : "\(n) archived \(content.isEmpty ? "sessions do" : "ones do")"
@@ -685,8 +685,7 @@ struct QuickView: View {
                         Spacer()
                         snoozedToggle(count: asleep.count, shown: $snoozedPinsShown)
                     }
-                    // On the last of the sessions found: a bot's, when it's the only one.
-                    if section.group == quick.sections.last(where: { $0.group == .sessions || $0.group == .bots })?.group && (withArchived || quick.archivedFound > 0) {
+                    if section.group == .sessions && (withArchived || quick.archivedFound > 0) {
                         Spacer()
                         archivedToggle(found: Int(quick.archivedFound))
                     }
@@ -758,7 +757,7 @@ struct QuickView: View {
                 ForEach(rows, id: \.key) { sessionRow($0) }
             } header: {
                 if bots {
-                    GroupHeading(title: count == 1 ? "Bot" : "Bots", count: count, symbol: QuickGroup.bots.symbol)
+                    GroupHeading(title: count == 1 ? "Bot" : "Bots", count: count, symbol: Page.bots.symbol)
                 } else {
                     GroupHeading(title: rows.count == 1 ? "Orchestrator" : "Orchestrators", count: rows.count, symbol: "safari")
                 }
@@ -1630,7 +1629,6 @@ extension QuickGroup {
         case .yourTurn: "Your turn"
         case .reviews: "Review requested"
         case .working: "Working"
-        case .bots: "Bots"
         case .sessions: "Sessions"
         case .prs: "PRs"
         case .recent: "Last 24 hours"
@@ -1643,7 +1641,6 @@ extension QuickGroup {
         case .listening: "mic.fill"
         case .pinned: "pin.fill"
         case .top: "arrow.up"
-        case .bots: "cpu"
         default: nil
         }
     }

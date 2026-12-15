@@ -72,7 +72,7 @@ each saying what it keeps watch over where another session says its worktree, an
 sessions it watches (an orchestrator that's a bot, on a Mac of 0.42 or later, is listed once, with
 the bots where they're listed, and can be archived as any bot's session can; one that isn't can't). The sessions your bots keep going (a Mac of 0.41 or later) lead them, under
 *Bots*, by the bot's name: its page says whose it is and which of its sessions (*bot:security,
-session 3*), and a search finds it by the bot's name or `bot:security`, first. A bot's earlier
+session 3*), and a search finds it by the bot's name or `bot:security`, among the rest. A bot's earlier
 sessions are archived, and waking, pausing or starting a bot afresh is its Mac's (on a Mac of 0.48
 or later, its page here does them too). A Mac of 0.48 or
 later shares its bots themselves: their faces lead *Bots*, each with where it stands at its corner,
@@ -207,7 +207,9 @@ them: tap one to send it, or hold it to change it first. What's said of a sessio
 open its conversation, or *Show finished helpers* to see the ones whose turns ended. A helper
 that needs you shows its question and brings the group to *Needs you*. Pinned sessions keep
 their places, and a helper that needs you stays in sight even when its parent is snoozed or
-outside the selected project. Search finds helpers individually.
+outside the selected project. One started on another of your Macs (Macs of 0.52 or later) is under
+the session, or the bot, it works for too, and stays with its bot when that moves to another Mac.
+Search finds helpers individually.
 A session whose turn is over while helpers it started to report back
 still work or wait on you (a Mac of 0.46 or later) is listed with what's working, with a clock
 for its mark, and its row and the end of its conversation say how many it waits on and for how
@@ -244,9 +246,13 @@ long.
   handed off, and warns where that account skips the permission prompts this one asks; once its
   Mac lists the copy, the page goes on as it), let its agent read a session a boundary group keeps
   from it, or *Send* its message out of the group it's in to a session outside (a Mac of 0.50 or
-  later: the card names that session, as a link, and the group, and *Deny* keeps it in), and answer its
+  later: the card names that session, as a link, and the group, and *Deny* keeps it in), read what a
+  tool that runs code is asking to do in a session Codealong runs (what it's for, then the code as
+  written, with *Show JSON* for the whole request), and answer its
   questions (what its Mac can't answer for you says where to go: "Answer in Ghostty on MacBook
-  Pro", and why), folded to a line over the box while you read and brought up from that line: the card
+  Pro", and why), folded to a line over the box while you read and brought up from that line, each
+  question laid out as its agent wrote it (paragraphs, a list, links) and each choice with what it
+  would look like under it, where its agent drew one (a mockup, a draft; a Mac of 0.52 or later): the card
   over the box stands in for the call's line in the conversation until it's answered, and once
   it is, what you answered stays in the conversation as yours, where you gave it, a question's
   header beside each answer, as the Mac shows it. Messages

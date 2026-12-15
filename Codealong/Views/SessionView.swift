@@ -506,8 +506,9 @@ struct SessionView: View {
                 watching = false
             }
         }
-        // A message that didn't go is back in the box: say why.
-        .onChange(of: store.sendProblems[key]) { _, _ in sayProblem() }
+        // A message that didn't go is back in the box, and one to a bot's old session is its bot's
+        // in another: say so.
+        .onChange(of: store.sendNotes[key]) { _, _ in saySent() }
         // How what a swipe did to the session gone on from went, once its Mac says.
         .onChange(of: store.lateOutcomes) { _, _ in takeLateOutcome() }
         .lettingGo(of: $outcomes, saying: said, writing: draft)
@@ -1272,7 +1273,7 @@ struct SessionView: View {
         store.showing = key
         came = Int64(Date.now.timeIntervalSince1970 * 1000)
         if store.slidIn?.key == key { store.slidIn = nil }
-        sayProblem()
+        saySent()
         guard conversation == nil, let conv = store.conversation(key) else {
             // Back on it from what covered it: an answer that came meanwhile comes up now, and a
             // session Codealong runs is followed again, since leaving it (for a session a link in
@@ -1797,11 +1798,11 @@ struct SessionView: View {
         withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) }
     }
 
-    /// Why a message to it didn't go, once: it's back in the box.
-    private func sayProblem() {
-        guard let why = store.sendProblems[key] else { return }
-        said = "Your message didn't go: \(why) It's back in the box."
-        store.sendProblems[key] = nil
+    /// What came of a message to it, once: why it didn't go, or where its bot took it.
+    private func saySent() {
+        guard let note = store.sendNotes[key] else { return }
+        said = note
+        store.sendNotes[key] = nil
     }
 
     /// Its Mac connected while it's shown: what couldn't be read is read, and a session Codealong
@@ -2739,6 +2740,10 @@ private struct HeldMessages: View {
 /// button's hint: the line under them says only what changes how you'd answer, a call that can't
 /// be allowed just once, what a move carries, or where a held message resumes its session, as a
 /// warning where the account it goes to, or the session, skips the prompts the other asks.
+///
+/// A tool in a session Codealong runs that asks to run code and says what for (`Pending.code`)
+/// leads with that, the tool under it, and the code as written: JSON's escapes made a script one
+/// long line. The whole request is a tap away.
 private struct ApprovalCard: View {
     let pending: Pending
     /// Codealong runs it on its Mac.
@@ -2754,18 +2759,26 @@ private struct ApprovalCard: View {
     let held: [OutboxMessage]
     let discardHeld: (OutboxMessage) -> Void
     let answer: (Choice) -> Void
+    /// The call whose whole request shows in place of its code.
+    @State private var whole: String?
 
     var body: some View {
+        let raw = whole == pending.id
         VStack(alignment: .leading, spacing: 8) {
             Label {
-                Text(pending.plan ? AttributedString("Plan") : Clock.text(pending.label, now: .now)).font(.subheadline.weight(.medium))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(head).font(.subheadline.weight(.medium))
+                    if let code = pending.code {
+                        Text(verbatim: code.tool).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                }
             } icon: {
                 Image(systemName: symbol).foregroundStyle(.orange)
             }
-            if let input = pending.input, !input.isEmpty {
+            if let input = raw ? pending.input : pending.code?.code ?? pending.input, !input.isEmpty {
                 // A plan or a message is prose to read; anything else is a command or a change,
                 // shown as is. As tall as it is, up to a point, and it scrolls past that.
-                UpTo(most: prose ? 320 : 120) {
+                UpTo(most: prose ? 320 : pending.code == nil ? 120 : 200) {
                     ScrollView {
                         if prose {
                             MarkdownText(text: input).font(.subheadline)
@@ -2774,6 +2787,12 @@ private struct ApprovalCard: View {
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)
+                }
+                if pending.code != nil {
+                    Button(raw ? "Show code" : "Show JSON") { whole = raw ? nil : pending.id }
+                        .buttonStyle(.borderless)
+                        .font(.footnote)
+                        .accessibilityHint(raw ? "Shows only the code it runs" : "Shows the whole request, as its agent wrote it")
                 }
             }
             // Under what it asks, before the answers, as on the Mac: kept to read and discard
@@ -2835,6 +2854,13 @@ private struct ApprovalCard: View {
             }
         }
         .modifier(WaitingCard())
+    }
+
+    /// What it wants: what its code is for, in its agent's words, or the call by its label.
+    private var head: AttributedString {
+        if pending.plan { return AttributedString("Plan") }
+        if let code = pending.code { return AttributedString(code.title) }
+        return Clock.text(pending.label, now: .now)
     }
 
     /// What it shows: what a message, a plan or a move's next step says is prose to read, as is a
@@ -3053,12 +3079,12 @@ private struct QuestionsCard: View {
     /// headers when they all have one (as its line in the conversation names them).
     private var gist: AttributedString {
         let questions = pending.questions
-        guard questions.count > 1 else { return Clock.text(questions[0].question, now: .now) }
+        guard questions.count > 1 else { return AttributedString(markdownLine(text: questions[0].question)) }
         let headers = questions.compactMap(\.header)
         if headers.count == questions.count {
             return AttributedString("\(questions.count) questions: " + headers.joined(separator: ", "))
         }
-        return AttributedString("\(questions.count) questions, the first: ") + Clock.text(questions[0].question, now: .now)
+        return AttributedString("\(questions.count) questions, the first: " + markdownLine(text: questions[0].question))
     }
 
     /// The card opened: the question showing, its choices, and the answers to give.
@@ -3175,10 +3201,11 @@ private struct QuestionsCard: View {
         .scrollIndicators(.hidden)
     }
 
-    /// A question and its choices; its header is the card's head.
+    /// A question, Markdown as agents write it (paragraphs, a list, links to look at), and its
+    /// choices, each with what it would look like under it; its header is the card's head.
     private func question(_ q: Question) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(Clock.text(q.question, now: .now)).font(.subheadline)
+            MarkdownText(text: q.question).font(.subheadline)
             ForEach(q.options, id: \.label) { o in
                 let on = (picks[q.question] ?? []).contains(o.label)
                 Button {
@@ -3190,7 +3217,7 @@ private struct QuestionsCard: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(o.label).foregroundStyle(.primary)
                             if let d = o.description {
-                                Text(d).font(.caption).foregroundStyle(.secondary)
+                                Text(MarkdownText.label(d)).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         Spacer(minLength: 0)
@@ -3201,6 +3228,9 @@ private struct QuestionsCard: View {
                 .disabled(!canAct || answering != nil)
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityHint(q.multiSelect ? "One or more can be picked" : "")
+                if let preview = o.preview {
+                    ChoicePreviewView(preview: preview)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -4688,20 +4718,53 @@ private struct ToolLine: View {
     private var label: String {
         guard let first = item.questions.first else { return item.text }
         let headers = item.questions.compactMap(\.header)
-        return "Asks you · " + (headers.count == item.questions.count ? headers.joined(separator: ", ") : first.question)
+        return "Asks you · " + (headers.count == item.questions.count ? headers.joined(separator: ", ") : markdownLine(text: first.question))
+    }
+}
+
+/// What a question's choice would look like, under the button that picks it and outside it, so its
+/// words can be selected and a link in it followed without picking: in monospace as written, a
+/// mockup's lines whole, scrolling sideways, and a draft's wrapping (`ChoicePreview.wraps`).
+struct ChoicePreviewView: View {
+    let preview: ChoicePreview
+
+    var body: some View {
+        Group {
+            if preview.wraps {
+                words
+            } else {
+                ScrollView(.horizontal) { words }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background, in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+    }
+
+    private var words: some View {
+        Text(linkedText(preview.text))
+            .font(.caption.monospaced())
+            .textSelection(.enabled)
+            .padding(8)
     }
 }
 
 /// Questions a session or a bot asked, with each choice and, once answered, what you picked, as
-/// the Mac's QuestionList.tsx lays them out.
+/// the Mac's QuestionList.tsx lays them out. Answered, only what you picked looks as it previewed.
 struct AskedList: View {
     let questions: [Question]
 
     var body: some View {
+        let answered = questions.contains(where: \.answered)
         VStack(alignment: .leading, spacing: 10) {
             ForEach(questions, id: \.question) { q in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(inline((q.header.map { "**\($0)** · " } ?? "") + q.question)).font(.caption)
+                    // On a line of its own: the question can start with a list or a heading.
+                    if let header = q.header {
+                        Text(header).font(.caption.weight(.semibold))
+                    }
+                    MarkdownText(text: q.question).font(.caption)
                     ForEach(Array(q.options.enumerated()), id: \.offset) { i, o in
                         let picked = q.picked.contains(o.label)
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -4711,11 +4774,14 @@ struct AskedList: View {
                         }
                         .font(.caption)
                         .foregroundStyle(picked ? .primary : .secondary)
+                        if let preview = o.preview, picked || !answered {
+                            ChoicePreviewView(preview: preview)
+                        }
                     }
                     if !q.own.isEmpty {
                         Text("Your answer: \(q.own.joined(separator: ", "))").font(.caption).foregroundStyle(.primary)
                     }
-                    if !q.answered && questions.contains(where: \.answered) {
+                    if !q.answered && answered {
                         Text("Not answered").font(.caption).foregroundStyle(.tertiary)
                     }
                 }
@@ -4874,21 +4940,22 @@ private struct BlockPiece: View, Equatable {
     let failed: Bool
 
     var body: some View {
-        Text(linked)
+        Text(linkedText(text))
             .font(.caption2.monospaced())
             .foregroundStyle(failed ? .red : .primary)
             .textSelection(.enabled)
     }
+}
 
-    private var linked: AttributedString {
-        var out = AttributedString()
-        for span in linkedOutput(text: text) {
-            var piece = AttributedString(span.text)
-            if let url = span.url.flatMap(URL.init(string:)) { piece.link = url }
-            out += piece
-        }
-        return out
+/// Text as it was written, its web links opening (the core's `linked_output`).
+private func linkedText(_ text: String) -> AttributedString {
+    var out = AttributedString()
+    for span in linkedOutput(text: text) {
+        var piece = AttributedString(span.text)
+        if let url = span.url.flatMap(URL.init(string:)) { piece.link = url }
+        out += piece
     }
+    return out
 }
 
 /// What a call printed, or a command you ran, in its block. Where its Mac cut it for the page to

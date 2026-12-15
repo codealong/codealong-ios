@@ -46,10 +46,8 @@ pub enum QuickGroup {
     /// PRs that wait on your review, as the Mac's Review requested lists them.
     Reviews,
     Working,
-    /// The sessions bots keep going that a search finds, by what else finds a session or by the
-    /// bot's name (`security`, `bot:security`), ahead of the rest it finds, as the Mac's quick
-    /// panel lists them under Bots.
-    Bots,
+    /// What a search finds, a bot's session by its bot's name too (`security`, `bot:security`),
+    /// among the rest: whether what's typed is for a bot is Jev's to say, as for any session.
     Sessions,
     Prs,
     Recent,
@@ -878,19 +876,12 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
     if !archived {
         found.retain(|f| !f.3.archived || f.3.done_this_week);
     }
-    // A bot's session first, under Bots, as on the Mac.
-    let bot = |r: &SessionRow| crate::lists::bots_now(r);
-    found.sort_by(|a, b| bot(b.3).cmp(&bot(a.3)).then(a.0.cmp(&b.0)).then(b.1.cmp(&a.1)).then(a.3.archived.cmp(&b.3.archived)).then(status_rank(a.3.status).cmp(&status_rank(b.3.status))).then(b.3.last_activity.cmp(&a.3.last_activity)).then_with(|| a.3.key.cmp(&b.3.key)));
-    let bots_found = found.iter().filter(|f| bot(f.3)).count() as u32;
-    let count = found.len() as u32 - bots_found;
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.3.archived.cmp(&b.3.archived)).then(status_rank(a.3.status).cmp(&status_rank(b.3.status))).then(b.3.last_activity.cmp(&a.3.last_activity)).then_with(|| a.3.key.cmp(&b.3.key)));
+    let count = found.len() as u32;
     let mut found: Vec<(QuickRow, &SessionRow)> = found.into_iter().take(FOUND_SESSIONS).map(|(_, _, q, r)| (q, r)).collect();
     // The ones Jev scored lead, in its order; the rest keep theirs.
     let rank = |r: &SessionRow| ranked.iter().position(|k| *k == r.key).unwrap_or(usize::MAX);
     found.sort_by_key(|(_, r)| rank(r));
-    let (bots, found): (Vec<_>, Vec<_>) = found.into_iter().partition(|(_, r)| bot(r));
-    if !bots.is_empty() {
-        sections.push(QuickSection { group: QuickGroup::Bots, count: bots_found, rows: bots.into_iter().map(|(q, _)| q).collect() });
-    }
     if !found.is_empty() {
         sections.push(QuickSection { group: QuickGroup::Sessions, count, rows: found.into_iter().map(|(q, _)| q).collect() });
     }
@@ -1625,9 +1616,9 @@ pub(crate) mod tests {
     }
 
     /// A search finds a bot's session by the bot's name, and an orchestrator's by the project it
-    /// keeps watch over, a bot's now ahead of the rest under Bots, as the Mac's quick panel does.
+    /// keeps watch over, each among the rest as closely as it matches, as the Mac's quick panel does.
     #[test]
-    fn a_search_finds_a_bot_by_its_name_and_lists_it_first() {
+    fn a_search_finds_a_bot_by_its_name_among_the_rest() {
         let bot = |mut r: SessionRow, n: u32, current: bool| {
             r.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "b1".into(), slug: "security".into(), name: "Security sweep".into(), emoji: None, n, current, paused: false }));
             r
@@ -1639,9 +1630,11 @@ pub(crate) mod tests {
         watching.orchestrator = Some(crate::OrchestratorOf { project: Some("Northwind".into()), words: String::new(), header: String::new() });
         let rows = [titled, before, now, watching];
         let l = quick_list(&rows, &[], "", "security", &[], &[], false, NOW);
-        assert_eq!(keys(&l), [(QuickGroup::Bots, vec!["now".to_string()]), (QuickGroup::Sessions, vec!["titled".into(), "before".into()])]);
-        assert_eq!((l.sections[0].count, l.sections[1].count), (1, 2));
-        assert_eq!(keys(&quick_list(&rows, &[], "", "bot:security", &[], &[], false, NOW))[0], (QuickGroup::Bots, vec!["now".to_string()]));
+        assert_eq!(keys(&l), [(QuickGroup::Sessions, vec!["titled".to_string(), "now".into(), "before".into()])]);
+        assert_eq!(l.sections[0].count, 3);
+        // Jev's pick leads, a bot's or not.
+        assert_eq!(keys(&quick_list(&rows, &[], "", "security", &[], &["now".into()], false, NOW)), [(QuickGroup::Sessions, vec!["now".to_string(), "titled".into(), "before".into()])]);
+        assert_eq!(keys(&quick_list(&rows, &[], "", "bot:security", &[], &[], false, NOW)), [(QuickGroup::Sessions, vec!["now".to_string(), "before".into()])]);
         assert_eq!(keys(&quick_list(&rows, &[], "", "northwind orchestrator", &[], &[], false, NOW)), [(QuickGroup::Sessions, vec!["watching".to_string()])]);
     }
 
