@@ -720,7 +720,8 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
                     let n = items.len() as u32;
                     out.push((depth, MdBlock::List { ordered, start, items: std::mem::take(&mut items) }));
                     if ordered {
-                        start += n;
+                        // A list numbered as far as numbers go stays there.
+                        start = start.saturating_add(n);
                     }
                     let cut = under.iter().filter(|m| !m.trim().is_empty()).map(|m| leading_spaces(m)).min().unwrap_or(0);
                     let inner: Vec<&str> = under.iter().map(|m| &m[leading_spaces(m).min(cut)..]).collect();
@@ -2041,6 +2042,9 @@ mod tests {
         // A list numbered as far as it goes doesn't overflow.
         let last = markdown_with_files(format!("4294967295. ![x](<{channel}>)"), files.clone());
         assert!(matches!(last[0].block, MdBlock::List { start: 4294967295, .. }));
+        // So does one with an item under its last number.
+        assert!(matches!(markdown("4294967295. Parent\n   - Child\n4294967296. Next".into())[0].block, MdBlock::List { start: 4294967295, .. }));
+        assert_eq!(description_line("4294967295. Parent\n  - Child"), "Parent Child");
     }
 
     #[test]
