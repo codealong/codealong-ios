@@ -783,7 +783,8 @@ struct YourAnswers: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: line.question).font(.caption).foregroundStyle(.secondary)
+                        // Drawn as the questions card draws it, as yours: its lines as written.
+                        MarkdownText(text: line.question, written: true).font(.caption).foregroundStyle(.secondary)
                         Text(verbatim: line.answer).font(.body)
                     }
                 }
@@ -812,7 +813,8 @@ private struct PastAskLine: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: open ? "chevron.down" : "chevron.right").imageScale(.small)
-                    Text(verbatim: (state == .dismissed ? "Dismissed · " : "Asked you · ") + ask.headline).lineLimit(1)
+                    // An untitled one is named by its question, with its bold and code.
+                    Text(AttributedString(state == .dismissed ? "Dismissed · " : "Asked you · ") + MarkdownText.label(markdownLineMarked(text: ask.headline))).lineLimit(1)
                     if state == .superseded {
                         Text("Superseded").fontWeight(.semibold).fixedSize()
                     }

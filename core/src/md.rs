@@ -9,6 +9,8 @@
 //! (`emphasis_at`). Your prompts are read as Markdown too, kept as you typed them: their line breaks
 //! and indentation stay (`prompt_markdown`), and the images Codealong kept for them are shown apart
 //! (`prompt_parts`). A tool's output isn't Markdown, but its web links open too (`linked_output`).
+//! A picture a reply shows from its Mac (`![alt](/full/path.png)`) is a block of its own where its
+//! Mac answers for it by its path (`SentFile::shown`, `shown_pictures`), else its words.
 
 use crate::run::{code_run, fence_lang, CodeRun};
 
@@ -29,6 +31,10 @@ pub enum MdBlock {
     /// fence, `<!-- slide -->` between slides: light and dark mocks, a walkthrough's steps), each
     /// its own Markdown, for `markdown` to read in turn (the Mac's Markdown.tsx `Carousel`).
     Carousel { slides: Vec<String> },
+    /// A picture a reply shows from its session's Mac (`![alt](/full/path.png)`), read from there
+    /// (`SentFile::shown`) and shown in its place, as the Mac's LocalImage.tsx shows one from
+    /// another machine, with what it's called (`alt`) under it. A paragraph is cut around it.
+    Picture { file: crate::SentFile, alt: String },
 }
 
 /// How a table's column lines up, as its delimiter row says (`:--`, `:-:`, `--:`).
@@ -68,8 +74,41 @@ pub fn markdown(text: String) -> Vec<MdPart> {
 pub fn markdown_with_files(text: String, files: Vec<crate::SentFile>) -> Vec<MdPart> {
     parts(&text)
         .into_iter()
-        .map(|(depth, b)| MdPart { depth, block: settled(b, &files) })
+        .flat_map(|(depth, b)| match b {
+            MdBlock::Paragraph { text } => with_pictures(&text, &files),
+            b => vec![settled(b, &files)],
+        }.into_iter().map(move |block| MdPart { depth, block }))
         .collect()
+}
+
+/// A paragraph, cut around the pictures in it that its Mac answers for (`SentFile::shown`): each
+/// one a `Picture` block where it was, the words before and after it paragraphs of their own. One
+/// inside a link (`[![alt](…)](url)`) stays as its words, since the link around it would be cut.
+fn with_pictures(text: &str, files: &[crate::SentFile]) -> Vec<MdBlock> {
+    let mut out = Vec::new();
+    if files.iter().any(|f| f.shown) {
+        let mut from = 0;
+        for (at, len, alt, path) in pictures_at(text) {
+            let Some(file) = files.iter().find(|f| f.shown && f.path == path) else { continue };
+            if text[..at].ends_with('[') {
+                continue;
+            }
+            let words = text[from..at].trim();
+            if !words.is_empty() {
+                out.push(MdBlock::Paragraph { text: inline_with(words, files) });
+            }
+            out.push(MdBlock::Picture { file: file.clone(), alt: alt.trim().to_string() });
+            from = at + len;
+        }
+        let words = text[from..].trim();
+        if from > 0 && !words.is_empty() {
+            out.push(MdBlock::Paragraph { text: inline_with(words, files) });
+        }
+        if from > 0 {
+            return out;
+        }
+    }
+    vec![MdBlock::Paragraph { text: inline_with(text, files) }]
 }
 
 fn settled(b: MdBlock, files: &[crate::SentFile]) -> MdBlock {
@@ -120,11 +159,45 @@ fn prompt_words(text: &str) -> String {
     words
 }
 
-/// Markdown on one line, as it reads laid out, without its marks (`one_line`): a question of
-/// several paragraphs on the line its card folds to.
+/// Markdown on one line with its marks, as inline Markdown with its links settled: a question
+/// named on a line that's a button (a call's Asks you, a bot's Asked you, a card folded to its
+/// head), with its bold and code, as the Mac's Markdown.tsx `MarkdownLine` draws one. Swift takes
+/// its links off (`MarkdownText.label`), so they're only their words; an image is its words, and
+/// a code block a code span. Its blocks run together; the view cuts it to its line.
 #[uniffi::export]
-pub fn markdown_line(text: String) -> String {
-    one_line(&text).0
+pub fn markdown_line_marked(text: String) -> String {
+    let mut words = Vec::new();
+    for (_, b) in parts(&text) {
+        marked_words(b, &mut words);
+    }
+    words.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A block's inline Markdown, for `markdown_line_marked`, each slide's in turn.
+fn marked_words(b: MdBlock, words: &mut Vec<String>) {
+    match b {
+        MdBlock::Heading { text, .. } | MdBlock::Paragraph { text } | MdBlock::Quote { text } => words.push(inline(&text)),
+        MdBlock::List { items, .. } => words.extend(items.iter().map(|i| inline(i))),
+        MdBlock::Table { head, rows, .. } => words.extend(head.iter().chain(rows.iter().flatten()).map(|c| inline(c))),
+        MdBlock::Code { text, .. } => {
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            // Fenced by more backticks than it holds in a row, so its own end the span.
+            let most = line.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+            let ticks = "`".repeat(most + 1);
+            if !line.is_empty() {
+                words.push(format!("{ticks} {line} {ticks}"));
+            }
+        }
+        MdBlock::Rule => {}
+        MdBlock::Picture { alt, .. } => words.push(escaped(&alt)),
+        MdBlock::Carousel { slides } => {
+            for slide in slides {
+                for (_, b) in parts(&slide) {
+                    marked_words(b, words);
+                }
+            }
+        }
+    }
 }
 
 /// One line of inline Markdown with its links settled, for text that isn't read as blocks
@@ -1111,6 +1184,131 @@ fn match_sent_file<'a>(target: &str, files: &'a [crate::SentFile]) -> Option<&'a
 }
 
 /// A word's character, as JavaScript's `\w` has it, which the Mac's patterns go by.
+/// The local pictures a reply shows (`![alt](/full/path.png)`, `![alt](</a path.png>)`,
+/// `![alt](file:///…)`), each a full path, in first-appearance order without duplicates, as its
+/// Mac finds them to be asked for by path (the main repo's sentfile.rs `shown_pictures`): a target
+/// runs to the first `)`, so a bare path may hold spaces, and one written as a URL is the file its
+/// escapes spell; none in a code span or a code fence, but a finished `carousel` fence's slides,
+/// which are drawn, count.
+pub(crate) fn shown_pictures(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut keep = |line: &str| {
+        for (.., path) in pictures_at(line) {
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    };
+    // The fence a line is in: how many backticks open it, and whether it's a carousel.
+    let mut fence: Option<(usize, bool)> = None;
+    let mut slides: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if let Some((ticks, carousel)) = fence {
+            let trimmed = line.trim();
+            if trimmed.len() >= ticks && trimmed.bytes().all(|b| b == b'`') {
+                for slide in slides.drain(..) {
+                    keep(slide);
+                }
+                fence = None;
+            } else if carousel {
+                slides.push(line);
+            }
+            continue;
+        }
+        let rest = line.trim_start();
+        let ticks = rest.bytes().take_while(|&b| b == b'`').count();
+        if ticks >= 3 {
+            let lang = rest[ticks..].split_whitespace().next().unwrap_or("");
+            fence = Some((ticks, lang.eq_ignore_ascii_case("carousel")));
+            continue;
+        }
+        keep(line);
+    }
+    out
+}
+
+/// The local pictures in Markdown outside its code spans, as its Mac reads them (`shown_pictures`):
+/// where each starts, how long it's written, what it's called and its full path.
+fn pictures_at(text: &str) -> Vec<(usize, usize, &str, String)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'`' {
+            let ticks = b[i..].iter().take_while(|&&c| c == b'`').count();
+            i = past_code_span(text, i + ticks, ticks);
+            continue;
+        }
+        if text[i..].starts_with("![") {
+            let label = &text[i + 2..];
+            if let Some(close) = label.find(']') {
+                let after = &label[close + 1..];
+                if let Some(target) = after.strip_prefix('(').and_then(|t| t.find(')').filter(|&end| end > 0).map(|end| &t[..end])) {
+                    let len = 2 + close + 1 + 1 + target.len() + 1;
+                    if let Some(path) = picture_path(target) {
+                        out.push((i, len, &label[..close], path));
+                    }
+                    i += len;
+                    continue;
+                }
+            }
+        }
+        i += text[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    out
+}
+
+/// Past a code span opened by `ticks` backticks that end at `start`: where it closes, or `start`
+/// where it never does, so its backticks are only themselves.
+fn past_code_span(text: &str, start: usize, ticks: usize) -> usize {
+    let b = text.as_bytes();
+    let mut j = start;
+    while j < b.len() {
+        if b[j] == b'`' {
+            let run = b[j..].iter().take_while(|&&c| c == b'`').count();
+            if run == ticks {
+                return j + run;
+            }
+            j += run;
+            continue;
+        }
+        j += 1;
+    }
+    start
+}
+
+/// A picture's target as its Mac reads it (the main repo's filePaths.ts `localImagePath`):
+/// unwrapped from `<…>`, without a quoted title, a `file://` URL's path, or a full path with its
+/// escapes spelled out, when it names a picture (`FileKind::Picture`).
+fn picture_path(raw: &str) -> Option<String> {
+    let unwrap = |s: &str| s.strip_prefix('<').and_then(|t| t.strip_suffix('>')).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| s.to_string());
+    let target = unwrap(raw.trim());
+    let target = unwrap(without_title(&target));
+    let path = if target.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("file://")) {
+        normalize_local_target(&target)?
+    } else if (target.starts_with('/') && !target.starts_with("//")) || is_windows_abs(&target) {
+        // Spelled with escapes (`%20`) where the target is a URL; a `%` that starts none is a `%`.
+        percent_decode(&target).unwrap_or(target)
+    } else {
+        return None;
+    };
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+    (crate::FileKind::of(name) == crate::FileKind::Picture).then_some(path)
+}
+
+/// A target without the quoted title after it (`/a.png "Before"`).
+fn without_title(s: &str) -> &str {
+    for quote in ['"', '\''] {
+        if let Some(open) = s.strip_suffix(quote).and_then(|t| t.rfind(quote)) {
+            let head = &s[..open];
+            if head.ends_with(char::is_whitespace) {
+                return head.trim_end();
+            }
+        }
+    }
+    s
+}
+
 fn word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
@@ -1173,6 +1371,66 @@ pub(crate) fn one_line(text: &str) -> (String, bool) {
     (format!("{}…", line.chars().take(LINE_MAX - 1).collect::<String>()), links)
 }
 
+/// A todo's description on one line, as it reads drawn as Markdown (the Mac's
+/// DescriptionEditor.tsx `descriptionLine`): its words without their marks (`one_line`), but for
+/// the pictures it holds, which are left out, and no longer than its row shows.
+pub(crate) fn description_line(text: &str) -> String {
+    const MOST: usize = 140;
+    let (line, _) = one_line(&without_pictures(text));
+    if line.chars().count() <= MOST {
+        return line;
+    }
+    format!("{}…", line.chars().take(MOST - 1).collect::<String>().trim_end())
+}
+
+/// Markdown without its images (`![alt](…)`), but where they're written in code, which shows them
+/// as written.
+fn without_pictures(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut fence: Option<usize> = None;
+    for line in text.lines() {
+        if let Some(ticks) = fence {
+            if closes_fence(line, ticks) {
+                fence = None;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        if let Some(ticks) = fence_ticks(line) {
+            fence = Some(ticks);
+            out.push(line.to_string());
+            continue;
+        }
+        let b = line.as_bytes();
+        let mut kept = String::with_capacity(line.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'`' {
+                let ticks = b[i..].iter().take_while(|&&c| c == b'`').count();
+                let end = past_code_span(line, i + ticks, ticks);
+                kept.push_str(&line[i..end]);
+                i = end;
+                continue;
+            }
+            if line[i..].starts_with("![") {
+                let label = &line[i + 2..];
+                if let Some(close) = label.find(']') {
+                    if let Some(end) = label[close + 1..].strip_prefix('(').and_then(|t| t.find(')')) {
+                        kept.push(' ');
+                        i += 2 + close + 1 + 1 + end + 1;
+                        continue;
+                    }
+                }
+            }
+            let c = line[i..].chars().next().map_or(1, char::len_utf8);
+            kept.push_str(&line[i..i + c]);
+            i += c;
+        }
+        out.push(kept);
+    }
+    out.join("\n")
+}
+
 /// A block's words as it reads (`one_line`), each slide's in turn.
 fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool) {
     match b {
@@ -1181,6 +1439,7 @@ fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool) {
         MdBlock::Table { head, rows, .. } => words.extend(head.iter().chain(rows.iter().flatten()).map(|c| plain(&inline(c), links))),
         MdBlock::Code { text, .. } => words.push(text),
         MdBlock::Rule => {}
+        MdBlock::Picture { alt, .. } => words.push(alt),
         MdBlock::Carousel { slides } => {
             for slide in slides {
                 for (_, b) in parts(&slide) {
@@ -1603,14 +1862,100 @@ mod tests {
     }
 
     #[test]
+    /// A todo's row reads its description as drawn: no marks, links as their words, lists
+    /// without markers, code as written, pictures left out (the Mac's `descriptionLine` tests).
+    fn a_todos_line_is_its_description_as_it_reads() {
+        let description = "## Plan\n\nShip **the parser** with `handlers[key](event)` and [docs](https://example.com).\n\n- one\n2. two\n\n```diff\n+ added\n- removed\n```\n![shot](images/0123456789abcdef.png) after `![code](/tmp/a.png)`";
+        assert_eq!(description_line(description), "Plan Ship the parser with handlers[key](event) and docs. one two + added - removed after ![code](/tmp/a.png)");
+        let long = "word ".repeat(60);
+        let line = description_line(&long);
+        assert!(line.ends_with('…') && line.chars().count() <= 140, "{line}");
+        assert_eq!(description_line(""), "");
+    }
+
+    #[test]
+    /// A question named on one line keeps its bold and code, its links settled for Swift to take
+    /// off, an image as its words, as the Mac's MarkdownLine (QuestionList.dom.test.tsx).
+    fn a_question_on_one_line_keeps_its_marks() {
+        let question = "Merge **[#42](https://github.com/o/r/pull/42)** with `--squash`?\n\n![diagram](/tmp/d.png)\n\n```\nnpm test\n```";
+        assert_eq!(markdown_line_marked(question.into()), "Merge **[#42](https://github.com/o/r/pull/42)** with `--squash`? *diagram* ` npm test `");
+        assert_eq!(markdown_line_marked("Plain words".into()), "Plain words");
+        assert_eq!(markdown_line_marked("- one\n- two".into()), "one two");
+    }
+
+    #[test]
+    /// The pictures a reply shows are those its Mac answers for by path (the main repo's
+    /// sentfile.rs `shown_pictures_are_a_replys_local_images_and_are_asked_for_by_path`).
+    fn the_pictures_a_reply_shows_are_found_as_its_mac_finds_them() {
+        let md = [
+            "[**Open the interactive mockup**](</Users/me/Library/Application Support/Codealong/files/Team.html>)",
+            "![Team channel](</Users/me/Library/Application Support/Codealong/files/Team-Channel.png>)",
+            "![](/Users/me/Library/Application%20Support/Codealong/files/Team-DM.png \"In the dark\")",
+            "![again](</Users/me/Library/Application Support/Codealong/files/Team-Channel.png>) ![web](https://example.com/a.png) ![rel](shots/a.png)",
+            "![url](file:///tmp/kestrel%20after.png) `![code](/tmp/in-code.png)` ![doc](/tmp/notes.pdf)",
+            "![bare spaces](/tmp/two words.jpg)",
+            "```",
+            "![fenced](/tmp/in-fence.png)",
+            "```",
+            "```carousel",
+            "![Light](/tmp/light.png)",
+            "<!-- slide -->",
+            "![Dark](/tmp/dark.png)",
+            "```",
+            "```carousel",
+            "![Unfinished](/tmp/unfinished.png)",
+        ]
+        .join("\n");
+        assert_eq!(
+            shown_pictures(&md),
+            vec![
+                "/Users/me/Library/Application Support/Codealong/files/Team-Channel.png",
+                "/Users/me/Library/Application Support/Codealong/files/Team-DM.png",
+                "/tmp/kestrel after.png",
+                "/tmp/two words.jpg",
+                "/tmp/light.png",
+                "/tmp/dark.png",
+            ]
+        );
+    }
+
+    #[test]
+    /// A paragraph is cut around the pictures its Mac answers for, each a block in its place with
+    /// what it's called; one its Mac doesn't (no `shown` file: a Mac from before 0.53), or one in a
+    /// link, stays as its words.
+    fn a_reply_shows_its_pictures_in_their_places() {
+        let channel = "/Users/me/Library/Application Support/Codealong/files/Team-Channel.png";
+        let dm = "/tmp/Team DM.png";
+        let picture = |path: &str, index: u32| crate::SentFile { index, cursor: 40, n: 1, shown: true, ..crate::SentFile::of(path) };
+        let files = vec![picture(channel, 0), picture(dm, 1)];
+        let src = format!("Here it is: ![Team channel](<{channel}>) and **after** it.\n\n![](/tmp/Team%20DM.png)\n\n[![linked](<{channel}>)](https://example.com) `![code](<{channel}>)`");
+        let blocks: Vec<MdBlock> = markdown_with_files(src.clone(), files.clone()).into_iter().map(|p| p.block).collect();
+        assert_eq!(
+            blocks[..4],
+            [
+                MdBlock::Paragraph { text: "Here it is:".into() },
+                MdBlock::Picture { file: files[0].clone(), alt: "Team channel".into() },
+                MdBlock::Paragraph { text: "and **after** it.".into() },
+                MdBlock::Picture { file: files[1].clone(), alt: String::new() },
+            ]
+        );
+        // The linked one and the one in code are words of the last paragraph, as before.
+        assert!(matches!(&blocks[4..], [MdBlock::Paragraph { text }] if text.contains("*linked*") && text.contains("`![code]")));
+        // Files it handed you, not shown pictures, aren't drawn in place: a link to one opens it.
+        let handed = vec![crate::SentFile { shown: false, ..picture(channel, 0) }];
+        assert!(markdown_with_files(src.clone(), handed).iter().all(|p| !matches!(p.block, MdBlock::Picture { .. })));
+        assert!(markdown(src).iter().all(|p| !matches!(p.block, MdBlock::Picture { .. })));
+    }
+
+    #[test]
     fn local_file_links_resolve_against_sent_files_and_stay_plain_without_them() {
         let brief = "/Users/me/Library/Application Support/Codealong/files/northwind/brief (final).pdf";
         let zip = "/Users/me/Library/Application Support/Codealong/files/northwind/datasets.zip";
         let guide = "/Users/me/guides/setup.md";
         let files = vec![
-            crate::SentFile { path: brief.into(), name: "brief (final).pdf".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 0 },
-            crate::SentFile { path: zip.into(), name: "datasets.zip".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 1 },
-            crate::SentFile { path: guide.into(), name: "setup.md".into(), folder: "~/guides".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 2 },
+            crate::SentFile { path: brief.into(), name: "brief (final).pdf".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 0, shown: false },
+            crate::SentFile { path: zip.into(), name: "datasets.zip".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 1, shown: false },
+            crate::SentFile { path: guide.into(), name: "setup.md".into(), folder: "~/guides".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 2, shown: false },
         ];
         let src = format!(
             "**[View comparison](<{brief}>)**\n[Download](<{zip}> \"ZIP\")\n[Notes](file:///Users/me/Library/Application%20Support/Codealong/files/northwind/brief%20(final).pdf#L1)\n[Guide](~/guides/setup.md)\n[Other](/Users/me/not-sent.pdf)"
@@ -1645,11 +1990,11 @@ mod tests {
         let root_doc = "/root/docs/spec.md";
         let src_file = "/Users/me/app/src/main.rs";
         let files = vec![
-            crate::SentFile { path: jp.into(), name: "日本.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 0 },
-            crate::SentFile { path: accented.into(), name: "aé.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 1 },
-            crate::SentFile { path: pct.into(), name: "100%.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 2 },
-            crate::SentFile { path: root_doc.into(), name: "spec.md".into(), folder: "/root/docs".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 3 },
-            crate::SentFile { path: src_file.into(), name: "main.rs".into(), folder: "~/app/src".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 4 },
+            crate::SentFile { path: jp.into(), name: "日本.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 0, shown: false },
+            crate::SentFile { path: accented.into(), name: "aé.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 1, shown: false },
+            crate::SentFile { path: pct.into(), name: "100%.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 2, shown: false },
+            crate::SentFile { path: root_doc.into(), name: "spec.md".into(), folder: "/root/docs".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 3, shown: false },
+            crate::SentFile { path: src_file.into(), name: "main.rs".into(), folder: "~/app/src".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 4, shown: false },
         ];
         // Non-ASCII targets (both matched and unmatched), stray `%`, titles with `)`, `/root` home,
         // `:line:col` suffixes, and unbalanced `(` inside titles or destinations must never panic.
@@ -1713,8 +2058,8 @@ mod tests {
         let app_readme = "/Users/me/projects/app/README.md";
         let home_readme = "/Users/me/README.md";
         let files = vec![
-            crate::SentFile { path: app_readme.into(), name: "README.md".into(), folder: "~/projects/app".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 0 },
-            crate::SentFile { path: home_readme.into(), name: "README.md".into(), folder: "~".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 1 },
+            crate::SentFile { path: app_readme.into(), name: "README.md".into(), folder: "~/projects/app".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 0, shown: false },
+            crate::SentFile { path: home_readme.into(), name: "README.md".into(), folder: "~".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 1, shown: false },
         ];
         assert_eq!(
             inline_with("[App](/Users/me/projects/app/README.md) and [Home](~/README.md)", &files),

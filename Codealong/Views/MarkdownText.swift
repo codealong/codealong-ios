@@ -64,6 +64,9 @@ struct MarkdownText: View {
             Divider().padding(.vertical, 4)
         case .carousel(let slides):
             CarouselView(slides: slides, written: written, files: files)
+        case .picture(let file, let alt):
+            // Read from its Mac and shown in its place, as a picture an agent sends you is.
+            SentFilesView(files: [file], caption: nil, label: alt.isEmpty ? nil : alt)
         }
     }
 

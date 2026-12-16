@@ -14,10 +14,13 @@ extension EnvironmentValues {
 /// name, two to a row when there are several, and any other file by its name and folder. A tap on
 /// either opens it here, read from its Mac, in Quick Look: pictures, films, recordings, PDFs and
 /// text, to look at or share. A picture that can't be shown is a line too, which says why and
-/// tries again on a tap.
+/// tries again on a tap. A picture a reply shows (`MdBlock.picture`) is one of these alone, under
+/// it what the reply calls it (`label`) in place of its name.
 struct SentFilesView: View {
     let files: [SentFile]
     let caption: String?
+    /// What a picture a reply shows is called there, said under it in place of its file's name.
+    var label: String?
     @Environment(Store.self) private var store
     @Environment(\.conversationKey) private var key
     @Environment(\.imageMac) private var mac
@@ -71,7 +74,7 @@ struct SentFilesView: View {
     private func picture(_ file: SentFile, alone: Bool) -> some View {
         var image: UIImage?
         if case .here(_, let drawn) = pictures[file.index] { image = drawn }
-        return SentPicture(name: file.name, image: image, alone: alone) {
+        return SentPicture(name: label ?? file.name, image: image, alone: alone) {
             Task { await open(file) }
         }
     }

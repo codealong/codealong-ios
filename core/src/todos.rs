@@ -27,6 +27,10 @@ pub struct TodoRow {
     pub version: u64,
     pub title: String,
     pub description: String,
+    /// Its description on one line, as it reads drawn as Markdown, for its row (the Mac's
+    /// DescriptionEditor.tsx `descriptionLine`): no `##`, backticks or `**`, links as their words,
+    /// lists without their markers, a code block's lines as written, its pictures left out.
+    pub line: String,
     pub project: String,
     pub mac_project: String,
     pub status: TodoStatus,
@@ -135,7 +139,7 @@ fn page(feeds: &Feeds, answers: &HashMap<String, Arc<TodoAnswer>>, project: &str
             rows.push((t.section, t.done_at.unwrap_or_default(), TodoRow {
                 key: remote_key(&d.short, &t.id), device: d.key.clone(), device_name: d.name.clone(),
                 id: t.id.clone(), version: t.version, title: t.title.clone(), description: t.description.clone(),
-                project: name, mac_project: t.project.clone(), status, due: t.due.clone(),
+                line: crate::md::description_line(&t.description), project: name, mac_project: t.project.clone(), status, due: t.due.clone(),
                 labels: t.labels.iter().map(SessionLabel::from).collect(),
                 sessions: t.sessions.iter().map(|k| remote_key(&d.short, k)).collect(),
                 note: t.note.clone(), blocked_by: t.blocked_by.clone(),

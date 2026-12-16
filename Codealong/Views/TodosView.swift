@@ -172,7 +172,7 @@ struct TodosView<Header: View>: View {
                     Text(row.title.isEmpty ? "Untitled" : row.title)
                         .font(.body.weight(.medium))
                         .lineLimit(2)
-                    if let detail = row.note ?? (row.description.isEmpty ? nil : row.description) {
+                    if let detail = row.note ?? (row.line.isEmpty ? nil : row.line) {
                         Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
                     let info = [store.devices.count > 1 ? Names.short(row.deviceName) : nil,

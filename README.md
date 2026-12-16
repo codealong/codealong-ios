@@ -58,7 +58,8 @@ shares its bots' sessions, the row opens the session instead.
 
 *Todos* reads the open todos on your connected Macs, in each Mac's order under *In progress*,
 *In review*, *Ready* and *Waiting*. Pick *Done* for completed ones, most recent first. Archived
-todos stay on their Mac. Pull down to refresh. Tap a todo to see its description, due date,
+todos stay on their Mac. A todo's row says its description in a line as it reads drawn (no `##`,
+backticks or `**`). Pull down to refresh. Tap a todo to see its description, due date,
 labels, what it waits on and the sessions linked to it. With remote control on there, you can
 edit the title, description, project and status, swipe left to mark it done or reopen it, or
 tap *New todo* and choose which Mac keeps it. If your Mac changed it while you were editing,
@@ -125,7 +126,9 @@ folds into one "Worked for 2m · Ran 19 commands" line above the reply that ende
 draws them by default: a tap opens either, and a turn still going, one where a call failed, and a
 call that made a page, handed you files (pictures up to 20 MB show in place, and a tap opens them
 or any other file—films, recordings, PDFs, text—in Quick Look, read from its Mac and cached here;
-local file links written in an agent's reply open the same way)
+local file links written in an agent's reply open the same way, and a picture a reply shows from
+its Mac, `![chart](/tmp/chart.png)`, shows in its place with what it's called under it, read from a
+Mac of 0.53 or later; an older one leaves its words)
 or asked you questions stay in view. What Codealong sent a
 session by itself (a PR's news, a helper's, a schedule's run, a review handed back) is a card that
 says it in a line ("ana requested changes on #397", "Main CI · new output", "2 reviews: #7, #8",
@@ -250,12 +253,13 @@ long.
   tool that runs code is asking to do in a session Codealong runs (what it's for, then the code as
   written, with *Show JSON* for the whole request), and answer its
   questions (what its Mac can't answer for you says where to go: "Answer in Ghostty on MacBook
-  Pro", and why), folded to a line over the box while you read and brought up from that line, each
+  Pro", and why), folded to a line over the box while you read (the question with its bold and
+  code, as on the call's line and a bot's *Asked you*) and brought up from that line, each
   question laid out as its agent wrote it (paragraphs, a list, links) and each choice with what it
   would look like under it, where its agent drew one (a mockup, a draft; a Mac of 0.52 or later): the card
   over the box stands in for the call's line in the conversation until it's answered, and once
   it is, what you answered stays in the conversation as yours, where you gave it, a question's
-  header beside each answer, as the Mac shows it. Messages
+  header beside each answer (or the question, as Markdown, where it has none), as the Mac shows it. Messages
   Codealong holds for it meanwhile (another session's, its side conversation's; a Mac of 0.41 or
   later), which would answer what it asks if they went now, show on that card with who sent them
   and when, to *Discard* without sending, or, on questions that take words of your own, *Use as

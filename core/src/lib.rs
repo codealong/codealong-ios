@@ -3723,6 +3723,11 @@ pub struct SentFile {
     pub cursor: u64,
     pub n: u32,
     pub index: u32,
+    /// A picture the reply shows (`![alt](/full/path.png)`) rather than a file it handed you or
+    /// linked: its Mac is asked for it by its path, which only a Mac of 0.53 or later answers
+    /// (`proto::SENT_PICTURES`). Its `index` is past the item's other files, for it to be told
+    /// apart from them here.
+    pub shown: bool,
 }
 
 /// What a file an agent handed you is, by its name: a picture shows in place, and any other is a
@@ -3775,7 +3780,19 @@ impl SentFile {
             (Some(""), Some("Users"), Some(_), rest) => format!("~{}", rest.map(|r| format!("/{r}")).unwrap_or_default()),
             _ => folder.to_string(),
         };
-        SentFile { path: path.to_string(), name: name.to_string(), folder, kind: FileKind::of(name), cursor: 0, n: 0, index: 0 }
+        SentFile { path: path.to_string(), name: name.to_string(), folder, kind: FileKind::of(name), cursor: 0, n: 0, index: 0, shown: false }
+    }
+
+    /// The pictures an agent's reply `i` shows from its Mac (`md::shown_pictures`) that aren't
+    /// among the files it already has (`files`), after them, as its Mac lists them, for its Mac to
+    /// be asked for by their paths.
+    fn shown_in(i: &api::Item, files: &mut Vec<SentFile>) {
+        for path in md::shown_pictures(&i.text) {
+            if !files.iter().any(|f| f.path == path) {
+                let index = files.len() as u32;
+                files.push(SentFile { cursor: i.cursor, n: i.n, index, shown: true, ..SentFile::of(&path) });
+            }
+        }
     }
 }
 
@@ -4970,10 +4987,25 @@ impl Conversation {
         }
     }
 
+    /// Whether its Mac answers for a picture a reply shows by its path (`proto::SENT_PICTURES`),
+    /// which Macs of 0.53 and later do: one from before shows such a picture as its words.
+    fn shows_pictures(&self) -> bool {
+        self.client.with_feeds(|feeds| feeds.iter().any(|(d, _)| (d.short == self.device || d.key == self.device) && builds_since(&d.app, SENT_PICTURES_SINCE)))
+    }
+
     /// The items as the list shows them (`Thread::shown`), an orchestrator's runs that found
     /// nothing folded (`fold`).
     fn shown(&self, st: &Thread, fold: bool) -> Vec<Item> {
         let mut items = st.shown(&self.named());
+        // The pictures its replies show, where its Mac answers for them.
+        if self.shows_pictures() {
+            let replies: std::collections::HashMap<String, &api::Item> = st.items.iter().filter(|i| i.kind == "agent").map(|i| (item_id(i), i)).collect();
+            for item in items.iter_mut().filter(|i| i.kind == ItemKind::Agent) {
+                if let Some(i) = replies.get(&item.id) {
+                    SentFile::shown_in(i, &mut item.files);
+                }
+            }
+        }
         // What it read is in the record it was opened on (`Clipped::record`).
         for clipped in items.iter_mut().filter_map(|i| i.clipped.as_mut()) {
             clipped.record = self.continues.clone();
@@ -5243,7 +5275,10 @@ impl Conversation {
     /// from the byte `from`, as its Mac has it now. Any Mac answers it that knows it; Macs before
     /// 2026-12-11 refuse it.
     pub fn sent_file(&self, file: SentFile, from: u64) -> Result<SentPart, CoreError> {
-        let asked = params::SentFile { key: self.key.clone(), cursor: file.cursor, n: file.n, file: file.index, from };
+        // A picture a reply shows is named by its path; a Mac from before that took it would go
+        // by `file`, and there's none so far along.
+        let (index, path) = if file.shown { (u32::MAX, file.path) } else { (file.index, String::new()) };
+        let asked = params::SentFile { key: self.key.clone(), cursor: file.cursor, n: file.n, file: index, from, path };
         let (bytes, part) = self.client.sent_file(&self.device, &asked).map_err(|e| older_mac(e, &self.client, &self.device, "show the files it sends you here"))?;
         Ok(SentPart { bytes, size: part.size, changed: part.changed })
     }
@@ -6087,6 +6122,18 @@ mod tests {
         let linked = SentFile::of_call(&reply);
         assert_eq!(linked.len(), 1);
         assert_eq!((linked[0].cursor, linked[0].n, linked[0].index, linked[0].name.as_str(), linked[0].path.as_str()), (240, 0, 0, "brief.pdf", "/Users/me/Library/Application Support/Codealong/files/demo/brief.pdf"));
+        assert!(!linked[0].shown);
+        // The pictures it shows come after the files it links, each once, to be asked for by path.
+        let shows = api::Item { text: "![Before](/tmp/before.png) [brief](/Users/me/brief.pdf) ![Before again](/tmp/before.png) ![After](</tmp/after shot.png>)".into(), ..reply };
+        let mut files = SentFile::of_call(&shows);
+        SentFile::shown_in(&shows, &mut files);
+        let said: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.index, f.shown, f.kind)).collect();
+        assert_eq!(said, [
+            ("/Users/me/Library/Application Support/Codealong/files/demo/brief.pdf", 0, false, FileKind::Other),
+            ("/tmp/before.png", 1, true, FileKind::Picture),
+            ("/tmp/after shot.png", 2, true, FileKind::Picture),
+        ]);
+        assert!(files.iter().all(|f| (f.cursor, f.n) == (240, 0)));
     }
 
     /// A page that overlaps what's read has the Mac's later read of it: a message the session took
@@ -7778,6 +7825,9 @@ const DONE_HELPERS_SINCE: (u32, u32, u32) = (0, 25, 0);
 /// while its harness holds it, noting it there once it goes (bots/voice.rs `note_queued`,
 /// 3ed049a0): one before notes it at once, so listing it as queued too would show it twice.
 pub(crate) const BOT_QUEUE_SINCE: (u32, u32, u32) = (0, 50, 0);
+/// The first build whose Mac answers `session-sent-file` for a picture a reply shows, by its path
+/// (`proto::SENT_PICTURES`, 2026-12-15).
+const SENT_PICTURES_SINCE: (u32, u32, u32) = (0, 53, 0);
 
 /// The first build whose Mac holds a switch made mid-turn in a session Codealong runs (c05baf18).
 const QUEUES_SWITCHES_SINCE: (u32, u32, u32) = (0, 32, 0);

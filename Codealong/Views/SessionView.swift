@@ -3091,12 +3091,14 @@ private struct QuestionsCard: View {
     /// headers when they all have one (as its line in the conversation names them).
     private var gist: AttributedString {
         let questions = pending.questions
-        guard questions.count > 1 else { return AttributedString(markdownLine(text: questions[0].question)) }
+        // Its bold and code kept, its links only words, since the line is a button.
+        let first = MarkdownText.label(markdownLineMarked(text: questions[0].question))
+        guard questions.count > 1 else { return first }
         let headers = questions.compactMap(\.header)
         if headers.count == questions.count {
             return AttributedString("\(questions.count) questions: " + headers.joined(separator: ", "))
         }
-        return AttributedString("\(questions.count) questions, the first: " + markdownLine(text: questions[0].question))
+        return AttributedString("\(questions.count) questions, the first: ") + first
     }
 
     /// The card opened: the question showing, its choices, and the answers to give.
@@ -4687,7 +4689,7 @@ private struct ToolLine: View {
             Button {
                 withAnimation(.snappy) { open.toggle() }
             } label: {
-                Text(inline(label))
+                Text(label)
                     .font(.caption)
                     .foregroundStyle(item.failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                     .lineLimit(open ? nil : 1)
@@ -4695,7 +4697,7 @@ private struct ToolLine: View {
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(item.failed ? "Failed: \(label)" : label)
+            .accessibilityLabel(item.failed ? "Failed: \(String(label.characters))" : String(label.characters))
             if let link = item.link, let url = URL(string: link.url) {
                 HStack(spacing: 6) {
                     Link(destination: url) {
@@ -4726,11 +4728,14 @@ private struct ToolLine: View {
         }
     }
 
-    /// A question call's line: what it asks about, by the questions' headers when they all have one.
-    private var label: String {
-        guard let first = item.questions.first else { return item.text }
+    /// A question call's line: what it asks about, by the questions' headers when they all have one,
+    /// else the first question with its bold and code, its links only words, since the line is a
+    /// button.
+    private var label: AttributedString {
+        guard let first = item.questions.first else { return inline(item.text) }
         let headers = item.questions.compactMap(\.header)
-        return "Asks you · " + (headers.count == item.questions.count ? headers.joined(separator: ", ") : markdownLine(text: first.question))
+        if headers.count == item.questions.count { return AttributedString("Asks you · " + headers.joined(separator: ", ")) }
+        return AttributedString("Asks you · ") + MarkdownText.label(markdownLineMarked(text: first.question))
     }
 }
 
