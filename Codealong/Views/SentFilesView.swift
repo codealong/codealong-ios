@@ -68,7 +68,7 @@ struct SentFilesView: View {
         .quickLookPreview($opened, in: between)
         .onChange(of: opened) { store.sentFiles.open = opened }
         // Again once its Mac connects: until then only what was read before shows.
-        .task(id: "\(key ?? "") \(files.first.map { "\($0.cursor) \($0.n)" } ?? "") \(online)") { await load() }
+        .task(id: "\(key ?? "") \(files.first.map { "\($0.cursor) \($0.n)" } ?? "") \(files.map { String($0.index) }.joined(separator: ",")) \(online)") { await load() }
     }
 
     private func picture(_ file: SentFile, alone: Bool) -> some View {

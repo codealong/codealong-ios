@@ -127,8 +127,9 @@ draws them by default: a tap opens either, and a turn still going, one where a c
 call that made a page, handed you files (pictures up to 20 MB show in place, and a tap opens them
 or any other file—films, recordings, PDFs, text—in Quick Look, read from its Mac and cached here;
 local file links written in an agent's reply open the same way, and a picture a reply shows from
-its Mac, `![chart](/tmp/chart.png)`, shows in its place with what it's called under it, read from a
-Mac of 0.53 or later; an older one leaves its words)
+its Mac, `![chart](/tmp/chart.png)`, in a paragraph or a list, shows in its place with what it's
+called under it, read from a Mac of 0.53 or later; an older one leaves its words, unless the reply
+links the file too)
 or asked you questions stay in view. What Codealong sent a
 session by itself (a PR's news, a helper's, a schedule's run, a review handed back) is a card that
 says it in a line ("ana requested changes on #397", "Main CI · new output", "2 reviews: #7, #8",

@@ -75,21 +75,23 @@ pub fn markdown_with_files(text: String, files: Vec<crate::SentFile>) -> Vec<MdP
     parts(&text)
         .into_iter()
         .flat_map(|(depth, b)| match b {
-            MdBlock::Paragraph { text } => with_pictures(&text, &files),
-            b => vec![settled(b, &files)],
-        }.into_iter().map(move |block| MdPart { depth, block }))
+            MdBlock::Paragraph { text } => with_pictures(&text, &files).into_iter().map(|block| MdPart { depth, block }).collect(),
+            MdBlock::List { ordered, start, items } => list_with_pictures(depth, ordered, start, &items, &files),
+            b => vec![MdPart { depth, block: settled(b, &files) }],
+        })
         .collect()
 }
 
-/// A paragraph, cut around the pictures in it that its Mac answers for (`SentFile::shown`): each
-/// one a `Picture` block where it was, the words before and after it paragraphs of their own. One
-/// inside a link (`[![alt](…)](url)`) stays as its words, since the link around it would be cut.
+/// A paragraph, cut around the pictures in it that its Mac answers for (`SentFile`s of pictures:
+/// one it shows, asked for by path, or one it links too, by its place): each one a `Picture` block
+/// where it was, the words before and after it paragraphs of their own. One inside a link
+/// (`[![alt](…)](url)`) stays as its words, since the link around it would be cut.
 fn with_pictures(text: &str, files: &[crate::SentFile]) -> Vec<MdBlock> {
     let mut out = Vec::new();
-    if files.iter().any(|f| f.shown) {
+    if files.iter().any(|f| f.kind == crate::FileKind::Picture) {
         let mut from = 0;
         for (at, len, alt, path) in pictures_at(text) {
-            let Some(file) = files.iter().find(|f| f.shown && f.path == path) else { continue };
+            let Some(file) = files.iter().find(|f| f.kind == crate::FileKind::Picture && f.path == path) else { continue };
             if text[..at].ends_with('[') {
                 continue;
             }
@@ -109,6 +111,31 @@ fn with_pictures(text: &str, files: &[crate::SentFile]) -> Vec<MdBlock> {
         }
     }
     vec![MdBlock::Paragraph { text: inline_with(text, files) }]
+}
+
+/// A list whose items show pictures (`with_pictures`): cut after each such item, which keeps its
+/// words, its pictures under it a level in, and the list going on after them where it was, its
+/// numbers too.
+fn list_with_pictures(depth: u8, ordered: bool, start: u32, items: &[String], files: &[crate::SentFile]) -> Vec<MdPart> {
+    let mut out = Vec::new();
+    let mut run: Vec<String> = Vec::new();
+    let mut run_start = start;
+    for (k, item) in items.iter().enumerate() {
+        let pieces = with_pictures(item, files);
+        if !pieces.iter().any(|b| matches!(b, MdBlock::Picture { .. })) {
+            run.push(inline_with(item, files));
+            continue;
+        }
+        let words: Vec<&str> = pieces.iter().filter_map(|b| if let MdBlock::Paragraph { text } = b { Some(text.as_str()) } else { None }).collect();
+        run.push(words.join(" "));
+        out.push(MdPart { depth, block: MdBlock::List { ordered, start: run_start, items: std::mem::take(&mut run) } });
+        run_start = start + k as u32 + 1;
+        out.extend(pieces.into_iter().filter(|b| matches!(b, MdBlock::Picture { .. })).map(|block| MdPart { depth: depth + 1, block }));
+    }
+    if !run.is_empty() {
+        out.push(MdPart { depth, block: MdBlock::List { ordered, start: run_start, items: run } });
+    }
+    out
 }
 
 fn settled(b: MdBlock, files: &[crate::SentFile]) -> MdBlock {
@@ -1401,6 +1428,9 @@ fn without_pictures(text: &str) -> String {
             out.push(line.to_string());
             continue;
         }
+        // A list's marker goes first, as the Mac's line takes it off, so an item that only shows
+        // a picture leaves nothing.
+        let line = without_marker(line);
         let b = line.as_bytes();
         let mut kept = String::with_capacity(line.len());
         let mut i = 0;
@@ -1429,6 +1459,22 @@ fn without_pictures(text: &str) -> String {
         out.push(kept);
     }
     out.join("\n")
+}
+
+/// A line without the list marker that leads it (`- `, `* `, `+ `, `1. `, `1) `), as the Mac's
+/// DescriptionEditor.tsx `LIST_MARK` takes it off.
+fn without_marker(line: &str) -> &str {
+    let rest = line.trim_start_matches([' ', '\t']);
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let mark = match rest.as_bytes().first() {
+        Some(b'-' | b'*' | b'+') => 1,
+        Some(_) if digits > 0 && matches!(rest.as_bytes().get(digits), Some(b'.' | b')')) => digits + 1,
+        _ => return line,
+    };
+    match rest[mark..].strip_prefix([' ', '\t']) {
+        Some(after) => after.trim_start_matches([' ', '\t']),
+        None => line,
+    }
 }
 
 /// A block's words as it reads (`one_line`), each slide's in turn.
@@ -1871,6 +1917,9 @@ mod tests {
         let line = description_line(&long);
         assert!(line.ends_with('…') && line.chars().count() <= 140, "{line}");
         assert_eq!(description_line(""), "");
+        // An item that only shows a picture leaves nothing, not its marker.
+        assert_eq!(description_line("- ![shot](images/0123456789abcdef.png)"), "");
+        assert_eq!(description_line("* ![a](images/a.png)\n1. Next step"), "Next step");
     }
 
     #[test]
@@ -1941,10 +1990,26 @@ mod tests {
         );
         // The linked one and the one in code are words of the last paragraph, as before.
         assert!(matches!(&blocks[4..], [MdBlock::Paragraph { text }] if text.contains("*linked*") && text.contains("`![code]")));
-        // Files it handed you, not shown pictures, aren't drawn in place: a link to one opens it.
-        let handed = vec![crate::SentFile { shown: false, ..picture(channel, 0) }];
-        assert!(markdown_with_files(src.clone(), handed).iter().all(|p| !matches!(p.block, MdBlock::Picture { .. })));
+        // One it links too is drawn in place all the same, asked for by its place among its files.
+        let linked = crate::SentFile { shown: false, ..picture(channel, 0) };
+        let drawn: Vec<MdBlock> = markdown_with_files(format!("![Team channel](<{channel}>) [Download](<{channel}>)"), vec![linked.clone()]).into_iter().map(|p| p.block).collect();
+        assert_eq!(drawn[0], MdBlock::Picture { file: linked, alt: "Team channel".into() });
+        // Without its files (a Mac from before 0.53), each is its words.
         assert!(markdown(src).iter().all(|p| !matches!(p.block, MdBlock::Picture { .. })));
+        // In a list, an item keeps its words and its pictures go under it, the list going on after.
+        let list = format!("1. Before: ![Team channel](<{channel}>)\n2. ![](/tmp/Team%20DM.png)\n3. The rest");
+        let parts = markdown_with_files(list, files.clone());
+        let said: Vec<(u8, MdBlock)> = parts.into_iter().map(|p| (p.depth, p.block)).collect();
+        assert_eq!(
+            said,
+            vec![
+                (0, MdBlock::List { ordered: true, start: 1, items: vec!["Before:".into()] }),
+                (1, MdBlock::Picture { file: files[0].clone(), alt: "Team channel".into() }),
+                (0, MdBlock::List { ordered: true, start: 2, items: vec![String::new()] }),
+                (1, MdBlock::Picture { file: files[1].clone(), alt: String::new() }),
+                (0, MdBlock::List { ordered: true, start: 3, items: vec!["The rest".into()] }),
+            ]
+        );
     }
 
     #[test]

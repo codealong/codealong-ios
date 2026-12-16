@@ -3096,7 +3096,7 @@ private struct QuestionsCard: View {
         guard questions.count > 1 else { return first }
         let headers = questions.compactMap(\.header)
         if headers.count == questions.count {
-            return AttributedString("\(questions.count) questions: " + headers.joined(separator: ", "))
+            return AttributedString("\(questions.count) questions: ") + MarkdownText.label(markdownLineMarked(text: headers.joined(separator: ", ")))
         }
         return AttributedString("\(questions.count) questions, the first: ") + first
     }
@@ -4734,8 +4734,8 @@ private struct ToolLine: View {
     private var label: AttributedString {
         guard let first = item.questions.first else { return inline(item.text) }
         let headers = item.questions.compactMap(\.header)
-        if headers.count == item.questions.count { return AttributedString("Asks you · " + headers.joined(separator: ", ")) }
-        return AttributedString("Asks you · ") + MarkdownText.label(markdownLineMarked(text: first.question))
+        let named = headers.count == item.questions.count ? headers.joined(separator: ", ") : first.question
+        return AttributedString("Asks you · ") + MarkdownText.label(markdownLineMarked(text: named))
     }
 }
 

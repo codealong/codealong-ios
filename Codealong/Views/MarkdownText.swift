@@ -66,7 +66,9 @@ struct MarkdownText: View {
             CarouselView(slides: slides, written: written, files: files)
         case .picture(let file, let alt):
             // Read from its Mac and shown in its place, as a picture an agent sends you is.
+            // Its own view for each picture, so a slide's in a carousel isn't the last one's.
             SentFilesView(files: [file], caption: nil, label: alt.isEmpty ? nil : alt)
+                .id("\(file.cursor) \(file.n) \(file.index)")
         }
     }
 
