@@ -113,24 +113,35 @@ fn with_pictures(text: &str, files: &[crate::SentFile]) -> Vec<MdBlock> {
     vec![MdBlock::Paragraph { text: inline_with(text, files) }]
 }
 
-/// A list whose items show pictures (`with_pictures`): cut after each such item, which keeps its
-/// words, its pictures under it a level in, and the list going on after them where it was, its
-/// numbers too.
+/// A list whose items show pictures (`with_pictures`): cut after each such item, which keeps the
+/// words it starts with, what follows them (its pictures and the words between) under it a level
+/// in, in their order, and the list going on after them where it was, its numbers too.
 fn list_with_pictures(depth: u8, ordered: bool, start: u32, items: &[String], files: &[crate::SentFile]) -> Vec<MdPart> {
     let mut out = Vec::new();
     let mut run: Vec<String> = Vec::new();
     let mut run_start = start;
     for (k, item) in items.iter().enumerate() {
-        let pieces = with_pictures(item, files);
-        if !pieces.iter().any(|b| matches!(b, MdBlock::Picture { .. })) {
-            run.push(inline_with(item, files));
-            continue;
+        let mut pieces = with_pictures(item, files).into_iter();
+        let first = pieces.next();
+        let rest: Vec<MdBlock> = pieces.collect();
+        match first {
+            Some(MdBlock::Paragraph { text }) if rest.is_empty() => {
+                run.push(text);
+                continue;
+            }
+            Some(MdBlock::Paragraph { text }) => {
+                run.push(text);
+                out.push(MdPart { depth, block: MdBlock::List { ordered, start: run_start, items: std::mem::take(&mut run) } });
+                out.extend(rest.into_iter().map(|block| MdPart { depth: depth + 1, block }));
+            }
+            first => {
+                // It starts with a picture: its row has no words.
+                run.push(String::new());
+                out.push(MdPart { depth, block: MdBlock::List { ordered, start: run_start, items: std::mem::take(&mut run) } });
+                out.extend(first.into_iter().chain(rest).map(|block| MdPart { depth: depth + 1, block }));
+            }
         }
-        let words: Vec<&str> = pieces.iter().filter_map(|b| if let MdBlock::Paragraph { text } = b { Some(text.as_str()) } else { None }).collect();
-        run.push(words.join(" "));
-        out.push(MdPart { depth, block: MdBlock::List { ordered, start: run_start, items: std::mem::take(&mut run) } });
-        run_start = start + k as u32 + 1;
-        out.extend(pieces.into_iter().filter(|b| matches!(b, MdBlock::Picture { .. })).map(|block| MdPart { depth: depth + 1, block }));
+        run_start = start.saturating_add(k as u32).saturating_add(1);
     }
     if !run.is_empty() {
         out.push(MdPart { depth, block: MdBlock::List { ordered, start: run_start, items: run } });
@@ -1428,9 +1439,6 @@ fn without_pictures(text: &str) -> String {
             out.push(line.to_string());
             continue;
         }
-        // A list's marker goes first, as the Mac's line takes it off, so an item that only shows
-        // a picture leaves nothing.
-        let line = without_marker(line);
         let b = line.as_bytes();
         let mut kept = String::with_capacity(line.len());
         let mut i = 0;
@@ -1455,6 +1463,11 @@ fn without_pictures(text: &str) -> String {
             let c = line[i..].chars().next().map_or(1, char::len_utf8);
             kept.push_str(&line[i..i + c]);
             i += c;
+        }
+        // An item that only showed a picture leaves nothing, not its marker, as the Mac's line
+        // takes a list's markers off.
+        if without_marker(&kept).trim().is_empty() {
+            kept.clear();
         }
         out.push(kept);
     }
@@ -1920,6 +1933,8 @@ mod tests {
         // An item that only shows a picture leaves nothing, not its marker.
         assert_eq!(description_line("- ![shot](images/0123456789abcdef.png)"), "");
         assert_eq!(description_line("* ![a](images/a.png)\n1. Next step"), "Next step");
+        // An item's words that look like a marker of their own stay.
+        assert_eq!(description_line("- 2025. Revenue doubled"), "2025. Revenue doubled");
     }
 
     #[test]
@@ -2010,6 +2025,22 @@ mod tests {
                 (0, MdBlock::List { ordered: true, start: 3, items: vec!["The rest".into()] }),
             ]
         );
+        // Words between its pictures stay between them, under the item's first words.
+        let between = format!("- Before: ![](<{channel}>) After: ![](/tmp/Team%20DM.png)\n- Next");
+        let said: Vec<(u8, MdBlock)> = markdown_with_files(between, files.clone()).into_iter().map(|p| (p.depth, p.block)).collect();
+        assert_eq!(
+            said,
+            vec![
+                (0, MdBlock::List { ordered: false, start: 1, items: vec!["Before:".into()] }),
+                (1, MdBlock::Picture { file: files[0].clone(), alt: String::new() }),
+                (1, MdBlock::Paragraph { text: "After:".into() }),
+                (1, MdBlock::Picture { file: files[1].clone(), alt: String::new() }),
+                (0, MdBlock::List { ordered: false, start: 2, items: vec!["Next".into()] }),
+            ]
+        );
+        // A list numbered as far as it goes doesn't overflow.
+        let last = markdown_with_files(format!("4294967295. ![x](<{channel}>)"), files.clone());
+        assert!(matches!(last[0].block, MdBlock::List { start: 4294967295, .. }));
     }
 
     #[test]
