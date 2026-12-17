@@ -236,15 +236,18 @@ final class TerminalFeed {
     /// Closes terminal `id` on its Mac, hanging up on what runs in it, as the × on its tab in the
     /// Mac's drawer does: not one the session runs in, whose end is Mark as done's. Its tab goes
     /// here at once; a Mac that didn't close it says why.
-    func close(_ id: String) async {
-        guard let conv = conversation else { return }
+    /// Says whether it closed.
+    func close(_ id: String) async -> Bool {
+        guard let conv = conversation else { return false }
         do {
             try await Task.detached { try conv.terminalClose(id: id) }.value
             // Reads that started before may still list it.
             readTaken = readsStarted
             tabs.removeAll { $0.id == id }
+            return true
         } catch {
             told = words(error)
+            return false
         }
     }
 }
@@ -663,12 +666,13 @@ struct TerminalSheet: View {
         picked = feed.tabs.first { $0.waits }?.id ?? feed.tabs.last?.id
     }
 
-    /// Closes terminal `id`, after any resize of it under way, and shows another.
+    /// Closes terminal `id`, after any resize of it under way, and shows another. One its Mac
+    /// didn't close keeps the size it goes back to as the sheet closes.
     private func close(_ id: String) async {
         await resizing?.value
+        guard await feed.close(id) else { return }
         fitted[id] = nil
         opened.remove(id)
-        await feed.close(id)
         pickAgain()
     }
 

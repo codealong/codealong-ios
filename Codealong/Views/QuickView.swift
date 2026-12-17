@@ -1146,7 +1146,8 @@ struct QuickView: View {
             Toggle(isOn: Binding(get: { r.quiet }, set: { on in act { try await store.quiet(r.key, on) } })) {
                 Label("Quiet", systemImage: "speaker.slash")
             }
-            if !orchestrating {
+            // An archived one has nothing left to end, as the Mac's menu has it.
+            if !orchestrating, !r.archived {
                 Button("Mark as done", systemImage: "checkmark.circle") { markDone(r) }
                     .disabled(!online || asking.contains("done:" + r.key))
             }
@@ -1260,7 +1261,8 @@ struct QuickView: View {
     private func markDone(_ r: SessionRow, helpers: HelpersAnswer? = nil, stop decided: Bool? = nil, cleanUp: Bool = false) {
         let held = heldKey(r.key, cleanUp: cleanUp)
         let again = cleanUp ? "Archive it again to end that too." : "Mark it done again to end that too."
-        let stop = decided ?? doneHeld[held].map { Date.now.timeIntervalSince($0) < 15 } ?? false
+        // Asking uses the hold up, as the Mac's does (menus/done.ts `held`).
+        let stop = decided ?? doneHeld.removeValue(forKey: held).map { Date.now.timeIntervalSince($0) < 15 } ?? false
         if !stop && r.status == .working {
             doneHeld[held] = .now
             store.notice = "“\(r.title)” is still working. \(again)"

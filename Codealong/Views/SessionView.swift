@@ -823,7 +823,9 @@ struct SessionView: View {
         // leads the list on its own, and is quiet unless it asks you something. Turning it off is
         // its Mac's.
         let orchestrating = row?.orchestrator != nil
-        if !orchestrating {
+        // An archived one has nothing left to end, as the Mac's menu has it: marked done, it would
+        // only be Done again for days with nothing kept.
+        if !orchestrating, row?.archived != true {
             Button(finishing ? "Wrapping up…" : "Mark as done", systemImage: "checkmark.circle") { Task { await markDone() } }
                 .disabled(!online || finishing)
         }
@@ -923,7 +925,12 @@ struct SessionView: View {
                     // (for this choice alone: one its Mac doesn't end still waits), and one
                     // answered elsewhere meanwhile; with none, the end of what waits.
                     let ended = Set(answer.end)
-                    doneGoingOn(to: Onward.of(after.filter { !ended.contains($0.key) }, goingThrough: true) ?? .end, helpers: answer, speed: asked.speed)
+                    let onward = Onward.of(after.filter { !ended.contains($0.key) }, goingThrough: true) ?? .end
+                    if asked.cleanUp {
+                        archiveGoingOn(to: onward, helpers: answer, speed: asked.speed)
+                    } else {
+                        doneGoingOn(to: onward, helpers: answer, speed: asked.speed)
+                    }
                 } else {
                     Task { await markDone(helpers: answer, stop: asked.stop, cleanUp: asked.cleanUp) }
                 }
@@ -2172,7 +2179,9 @@ struct SessionView: View {
     /// what was made for it goes now rather than in a few days.
     private func markDone(helpers: HelpersAnswer? = nil, stop decided: Bool? = nil, cleanUp: Bool = false) async {
         let again = cleanUp ? "Archive it again to end that too." : "Mark it done again to end that too."
-        let stop = decided ?? heldAt[cleanUp].map { Date.now.timeIntervalSince($0) < 15 } ?? false
+        // Asking uses the hold up, as the Mac's does (menus/done.ts `held`): cancelled at the
+        // question about helpers, or failed, the next one is held again first.
+        let stop = decided ?? heldAt.removeValue(forKey: cleanUp).map { Date.now.timeIntervalSince($0) < 15 } ?? false
         if !stop && row?.status == .working {
             heldAt[cleanUp] = .now
             said = "“\(title)” is still working. \(again)"
@@ -2581,9 +2590,13 @@ struct SessionView: View {
             }
             doneGoingOn(to: next, speed: speed)
         case .archive:
-            store.dealtWith(key)
-            store.archiveLater(key, title: title)
-            moveOn(to: next, outcome: Outcome(.archived, "Archived “\(title)”."), speed: speed)
+            // Where its Mac ends what it archives, as Mark as done ends it, it asks about its
+            // helpers first when picked from the bar's menu, as Mark as done does.
+            if picked != nil, store.archiveEnds(key), let ask = store.doneHelpers(key) {
+                helpersAsk = HelpersAsked(ask: ask, stop: false, goingOn: next, speed: speed, cleanUp: true)
+                return
+            }
+            archiveGoingOn(to: next, speed: speed)
         case .snooze:
             guard let time = pick.time else { return moveOn(to: next, speed: speed) }
             snooze(until: time.picked().until, goingOn: next, speed: speed)
@@ -2601,6 +2614,17 @@ struct SessionView: View {
             guard await swipe.aim(at: picked, from: key, store: store) else { return }
             moveOn(to: .to(picked), seen: false)
         }
+    }
+
+    /// Archives it as it goes on to `next`, without waiting on its Mac (`Store.archiveLater`), its
+    /// helpers as `helpers` says where the bar's Archive asked. Where its Mac ends what it
+    /// archives, that marks it seen there, so the slide doesn't, as for Mark as done: one work under
+    /// way held stays as it was.
+    private func archiveGoingOn(to next: Onward, helpers: HelpersAnswer? = nil, speed: CGFloat = 0) {
+        let ends = store.archiveEnds(key)
+        store.dealtWith(key)
+        store.archiveLater(key, title: title, helpers: helpers)
+        moveOn(to: next, outcome: Outcome(.archived, "Archived “\(title)”."), speed: speed, seen: !ends)
     }
 
     /// Marks it done as it goes on to `next`, without waiting on its Mac (`Store.doneLater`), its

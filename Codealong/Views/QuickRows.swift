@@ -190,10 +190,7 @@ struct QuickSessionRow: View {
             // Done, how long what was made for it is kept, or Kept past its days, as the Mac's
             // DoneChip says; what that means is its tooltip there, its spoken label here.
             if let kept = row.kept {
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    Chip(words: kept.until.map { Clock.untilShort($0, now: context.date) } ?? "Kept", symbol: "hourglass", tint: .secondary)
-                        .accessibilityLabel(String(Clock.text(kept.says, now: context.date).characters))
-                }
+                DoneKeptChipView(kept: kept)
             }
             // Going back and forth with another session, as the Mac's ↔ chip warns.
             if let chatter = row.chatter {
@@ -238,6 +235,27 @@ struct QuickSessionRow: View {
         if let runs = row.runs { parts.append(runs) }
         if row.headless { parts.append("headless") }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// A Done session's chip (the core's `DoneKeptChip`): how long what was made for it is kept, or
+/// Kept. Its Mac's feed doesn't change as that time comes, so the rows are read again then, to
+/// say Kept or have it Archived as the core finds it.
+private struct DoneKeptChipView: View {
+    let kept: DoneKeptChip
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            Chip(words: kept.until.map { Clock.untilShort($0, now: context.date) } ?? "Kept", symbol: "hourglass", tint: .secondary)
+                .accessibilityLabel(String(Clock.text(kept.says, now: context.date).characters))
+        }
+        .task(id: kept.until) {
+            guard let until = kept.until else { return }
+            let wait = Double(until) / 1000 - Date.now.timeIntervalSince1970
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait + 1)) }
+            if !Task.isCancelled { store.refresh() }
+        }
     }
 }
 

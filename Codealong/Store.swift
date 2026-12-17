@@ -998,14 +998,15 @@ final class Store {
     /// does where it ends what it archives (`done` with `cleanUp`): one its Mac didn't archive, or
     /// that work under way there held, comes round again, saying why. It asks nothing about its
     /// helpers, as a swipe's Mark as done doesn't: its Mac makes those whose work isn't over yours.
-    func archiveLater(_ key: String, title: String) {
+    /// `helpers` is what Archive in the bar's menu was answered for its helpers.
+    func archiveLater(_ key: String, title: String, helpers: HelpersAnswer? = nil) {
         guard core != nil else { return }
         // Archive ends a session on a Mac of 0.54 or later, so a check going through real sessions
         // leaves it be, as it does Mark as done.
         guard !lookOnly else { return comeRound(key) }
         Task {
             do {
-                let outcome = try await done(key, stop: false, cleanUp: true)
+                let outcome = try await done(key, stop: false, helpers: helpers, cleanUp: true)
                 if !outcome.done { comeRound(key) }
                 if !outcome.done || outcome.noted { tellLater(.archived(outcome, title: title)) }
             } catch {

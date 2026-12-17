@@ -6938,6 +6938,17 @@ mod tests {
     }
 
     #[test]
+    fn mark_as_done_goes_on_without_its_mac_only_where_that_mac_wont_end_it() {
+        assert!(done_refused("Codealong on this device doesn't know how to session-done yet; update it here."));
+        assert!(done_refused("Remote control is off on Gordon’s Mac mini; turn it on there in Settings › Devices."));
+        // A failure of its own leaves it as it is: archiving it would hide work still under way.
+        assert!(!done_refused("Its turn didn't stop: the agent didn't answer."));
+        assert!(!done_refused("Its turn didn't stop: helper doesn't know how to session-done."));
+        assert!(!done_refused("Codealong on this device doesn't know how to session-done-extra yet; update it here."));
+        assert!(!done_refused("Gordon’s Mac mini didn't answer in time."));
+    }
+
+    #[test]
     fn a_macs_load_is_said_in_a_word_and_its_numbers_while_its_connected() {
         use codealong_peer::model::{Load, LoadLevel};
         let strained = Load { level: LoadLevel::Strained, per_cpu: Some(2.5), cpus: 10, memory_free: Some(40), memory_short: true, cpu_level: None, memory_level: None, disk: None };
@@ -7815,6 +7826,12 @@ impl Core {
             Ok(d) => return Ok(DoneOutcome { done: d.done, message: d.message, noted: d.noted }),
             Err(why) => why,
         };
+        // Only where it won't end it does it go on as the Mac's windows do: any other failure (its
+        // stop failed, no answer in time) leaves it as it is, rather than archive work still under
+        // way.
+        if !done_refused(&why) {
+            return Err(CoreError::Failed(why));
+        }
         // Not reached at all, it may still have heard Done before it went: what was chosen for its
         // helpers is said to be unknown either way.
         let unheard = |why: &str| CoreError::Failed(if chose { format!("{why} It may not have heard what you chose for its helpers.") } else { why.to_string() });
@@ -8116,6 +8133,15 @@ pub struct DoneOutcome {
     /// Something didn't go as asked (its terminal left open, say), worth saying though it left
     /// the list.
     pub noted: bool,
+}
+
+/// Whether a Mac's answer to Mark as done (or Archive) is that it won't end the session: Codealong
+/// there is from before it could be asked to, or has remote control off. Only then is the session
+/// still marked seen and archived there (`done_anyway`), as the Mac's windows go on (actions/
+/// done.rs `done_anyway`, which goes by the same words); not on a failure of its own, such as a
+/// stop that didn't, or quoting the words for another request.
+fn done_refused(why: &str) -> bool {
+    why == format!("Codealong on this device doesn't know how to {} yet; update it here.", api::SESSION_DONE) || why.starts_with("Remote control is off on ")
 }
 
 /// Done with a session on a Mac that won't end it (`why`): it's been marked seen and archived
