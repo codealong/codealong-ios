@@ -2219,7 +2219,9 @@ struct SessionView: View {
             heldAt[cleanUp] = nil
             store.dealtWith(key, since: waited)
             if let onward {
-                moveOn(to: onward, outcome: cleanUp ? .archived(outcome, title: title) : .done(outcome, title: title))
+                // Its Mac marked the turn it was asked on seen; one that came while it took its
+                // time isn't, nor kept from the end of what waits.
+                moveOn(to: onward, outcome: cleanUp ? .archived(outcome, title: title) : .done(outcome, title: title), seen: false, leftAtEnd: false)
             } else {
                 if outcome.noted { store.notice = outcome.message }
                 dismiss()
@@ -2598,6 +2600,10 @@ struct SessionView: View {
         let pick = picked ?? swipeDoes
         doing = pick
         switch going(pick) {
+        // Marked done or archived from its menu a moment ago and still waiting on its Mac: going on
+        // leaves it to that, which says how it went, and keeps it among what waits until then.
+        case .done where store.finishing.contains(key), .archive where store.finishing.contains(key):
+            moveOn(to: next, speed: speed, seen: false, leftAtEnd: false)
         case .done:
             // Picked from the bar's menu, its first item too, it asks about its helpers whose work
             // isn't over first, as Mark as done does; a swipe, Go to next and ⌘] ask nothing, and
