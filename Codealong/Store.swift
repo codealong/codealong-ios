@@ -513,6 +513,13 @@ final class Store {
         if let since = waiting(key)?.since { handled[key] = since }
     }
 
+    /// `key` was dealt with as it waited `since` (`waiting(key)?.since` when asked): what waits on
+    /// you anew meanwhile, while its Mac took its time, still waits.
+    func dealtWith(_ key: String, since: Int64?) {
+        guard let since else { return }
+        handled[key] = max(handled[key] ?? since, since)
+    }
+
     /// `key`, dealt with here, waits on you again with nothing on its row to say so (another
     /// message its harness held came up once one was answered): it's back among what's next.
     func waitsAgain(_ key: String) {
@@ -955,10 +962,19 @@ final class Store {
     /// whose work isn't over as `helpers` says, where Mark as done asked (`doneHelpers`); without
     /// it its Mac makes them yours. With `cleanUp` it's Archive, as the Mac's own: it ends alike,
     /// and what was made for it goes now rather than in a few days (`archiveEnds`).
+    /// One at a time for a session, wherever it was asked (a page, a row, the bar): Mark as done and
+    /// Archive keep different things, and its Mac would take both at once.
     func done(_ key: String, stop: Bool, helpers: HelpersAnswer? = nil, cleanUp: Bool = false) async throws -> DoneOutcome {
         let core = try running()
+        guard finishing.insert(key).inserted else {
+            throw CoreError.Failed(message: "It’s being wrapped up already: its Mac hasn’t answered yet.")
+        }
+        defer { finishing.remove(key) }
         return try await Task.detached { try core.done(key: key, stop: stop, helpers: helpers, cleanUp: cleanUp) }.value
     }
+
+    /// The sessions whose Mark as done or Archive waits on their Mac (`done`).
+    private(set) var finishing: Set<String> = []
 
     /// Whether a session's Mac ends it as it's archived, as Mark as done does (0.54 and later):
     /// then Archive holds on work under way and asks about its helpers, as Mark as done does. One
@@ -983,6 +999,8 @@ final class Store {
         // A swipe marks a finished turn done, so a check going through real sessions would end
         // them: there it comes round again, as one left unseen does.
         guard !lookOnly else { return comeRound(key) }
+        // Marked done or archived from elsewhere a moment ago, that says how it went.
+        guard !finishing.contains(key) else { return }
         Task {
             do {
                 let outcome = try await done(key, stop: false, helpers: helpers)
@@ -990,7 +1008,8 @@ final class Store {
                 tellLater(.done(outcome, title: title))
             } catch {
                 comeRound(key)
-                tellLater(.problem("“\(title)” wasn’t marked done: \(words(error))"))
+                // Its Mac's words say whether it failed, or wasn't heard from and may have gone.
+                tellLater(.problem("Marking “\(title)” as done: \(words(error))"))
             }
         }
     }
@@ -1007,6 +1026,7 @@ final class Store {
         // Archive ends a session on a Mac of 0.54 or later, so a check going through real sessions
         // leaves it be, as it does Mark as done.
         guard !lookOnly else { return comeRound(key) }
+        guard !finishing.contains(key) else { return }
         let ends = archiveEnds(key)
         Task {
             do {
@@ -1015,7 +1035,7 @@ final class Store {
                 if ends || !outcome.done || outcome.noted { tellLater(.archived(outcome, title: title)) }
             } catch {
                 comeRound(key)
-                tellLater(.problem("“\(title)” wasn’t archived: \(words(error))"))
+                tellLater(.problem("Archiving “\(title)”: \(words(error))"))
             }
         }
     }

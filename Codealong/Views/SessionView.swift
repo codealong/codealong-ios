@@ -2180,7 +2180,7 @@ struct SessionView: View {
     private func markDone(helpers: HelpersAnswer? = nil, stop decided: Bool? = nil, cleanUp: Bool = false) async {
         // One at a time: Mark as done and Archive differ in what they keep, so neither goes while
         // the other waits on its Mac.
-        guard !finishing && !archiving else { return }
+        guard !finishing && !archiving && !store.finishing.contains(key) else { return }
         let again = cleanUp ? "Archive it again to end that too." : "Mark it done again to end that too."
         // Asking uses the hold up, as the Mac's does (menus/done.ts `held`): cancelled at the
         // question about helpers, or failed, the next one is held again first.
@@ -2202,10 +2202,12 @@ struct SessionView: View {
         // is said on the one shown then, and goes on from nothing.
         let asked = lease
         let title = title
+        // What it waited on as it was asked: one that comes while its Mac takes its time still waits.
+        let waited = store.waiting(key)?.since
         do {
             let outcome = try await store.done(key, stop: stop, helpers: helpers, cleanUp: cleanUp)
             guard here && lease == asked else {
-                if outcome.done { store.dealtWith(key) }
+                if outcome.done { store.dealtWith(key, since: waited) }
                 store.tellLater(cleanUp ? .archived(outcome, title: title) : .done(outcome, title: title))
                 return
             }
@@ -2215,7 +2217,7 @@ struct SessionView: View {
                 return
             }
             heldAt[cleanUp] = nil
-            store.dealtWith(key)
+            store.dealtWith(key, since: waited)
             if let onward {
                 moveOn(to: onward, outcome: cleanUp ? .archived(outcome, title: title) : .done(outcome, title: title))
             } else {
@@ -2224,7 +2226,8 @@ struct SessionView: View {
             }
         } catch {
             guard here && lease == asked else {
-                return store.tellLater(.problem("“\(title)” wasn’t \(cleanUp ? "archived" : "marked done"): \(words(error))"))
+                // Its Mac's words say whether it failed, or wasn't heard from and may have gone.
+                return store.tellLater(.problem("\(cleanUp ? "Archiving" : "Marking") “\(title)”\(cleanUp ? "" : " as done"): \(words(error))"))
             }
             said = words(error)
         }

@@ -1275,6 +1275,7 @@ struct QuickView: View {
             return
         }
         // One at a time, Mark as done or Archive: they differ in what they keep.
+        let waited = store.waiting(r.key)?.since
         actOnce("finish:" + r.key) {
             let outcome = try await store.done(r.key, stop: stop, helpers: helpers, cleanUp: cleanUp)
             guard outcome.done else {
@@ -1283,7 +1284,9 @@ struct QuickView: View {
                 return
             }
             doneHeld[held] = nil
-            store.dealtWith(r.key)
+            // Only what it waited on as it was asked: one that came while its Mac took its time
+            // still waits.
+            store.dealtWith(r.key, since: waited)
             if outcome.noted { store.notice = outcome.message }
         }
     }
