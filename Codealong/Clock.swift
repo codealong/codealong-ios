@@ -46,6 +46,19 @@ enum Clock {
         return secs < 60 ? "<1m" : brief(secs)
     }
 
+    /// How long until a time in milliseconds, as briefly as the Mac's chips round it (format.ts
+    /// `untilShort`): `<1m`, `4m`, `3h`, `2d`, each to the nearest, so a session kept three days
+    /// says `3d` the moment it's marked done, where `until` would say `2d`.
+    static func untilShort(_ ms: Int64, now: Date) -> String {
+        let secs = Double(ms) / 1000 - now.timeIntervalSince1970
+        switch secs {
+        case ..<60: return "<1m"
+        case ..<(3600 - 30): return "\(Int((secs / 60).rounded()))m"
+        case ..<(86400 - 1800): return "\(Int((secs / 3600).rounded()))h"
+        default: return "\(Int((secs / 86400).rounded()))d"
+        }
+    }
+
     /// How long running work has gone, as briefly as the Mac's list says it beside a working
     /// session (format.ts `elapsedShort`): `<1m`, `14m`, `2h`, `3d`, then weeks past 100 days.
     static func elapsed(_ ms: Int64, now: Date) -> String {
@@ -57,6 +70,14 @@ enum Clock {
         case ..<(100 * 86400): return "\(Int(secs / 86400))d"
         default: return "\(Int(secs / (7 * 86400)))w"
         }
+    }
+
+    /// How long a held message has waited, said beside Queued once that's a minute, as the Mac's
+    /// ThreadRows.tsx `queuedFor` says it: `6m`, `1h 57m`, `1d 2h`. Nothing in its first minute,
+    /// which `duration` would only call `<1m`, nor for one with no time.
+    static func queued(_ ms: Int64, now: Date) -> String? {
+        guard ms > 0, now.timeIntervalSince1970 * 1000 - Double(ms) >= 60_000 else { return nil }
+        return duration(ms, now: now)
     }
 
     /// How long running work has gone, as the Mac's format.ts `duration` says it: `<1m`, `14m`,

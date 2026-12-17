@@ -871,12 +871,13 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
         })
         .collect();
     let archived_found = found.iter().filter(|f| f.3.archived && served.as_ref().is_none_or(|s| !s.devices.contains(&f.3.device))).count() as u32 + served.as_ref().map_or(0, |s| s.total);
-    // Left out, the archived ones done this week are still found, as the Mac's Sessions view lists
-    // them under its Archived heading while it's shut (boardLists.ts `archivedListed`).
+    // Left out, the Done ones are still found, as the Mac's Sessions view lists them under its Done
+    // & Archived heading while it's shut (boardLists.ts `archivedListed`); listed, the Done come
+    // before the Archived, as there.
     if !archived {
-        found.retain(|f| !f.3.archived || f.3.done_this_week);
+        found.retain(|f| !f.3.archived || f.3.done);
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.3.archived.cmp(&b.3.archived)).then(status_rank(a.3.status).cmp(&status_rank(b.3.status))).then(b.3.last_activity.cmp(&a.3.last_activity)).then_with(|| a.3.key.cmp(&b.3.key)));
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.3.archived.cmp(&b.3.archived)).then(b.3.done.cmp(&a.3.done)).then(status_rank(a.3.status).cmp(&status_rank(b.3.status))).then(b.3.last_activity.cmp(&a.3.last_activity)).then_with(|| a.3.key.cmp(&b.3.key)));
     let count = found.len() as u32;
     // The ones Jev scored lead, in its order; the rest keep theirs. Before the list is cut: a bot
     // found by its name comes after every session found by its title.
@@ -1365,8 +1366,8 @@ impl Core {
     ///
     /// A Mac that keeps its archived sessions off its feed is asked what the words (and what its
     /// text search found) find there, and Swift is told when it answers, so this is asked again
-    /// (`archive`). Without `archived`, those done this week are listed (`done_this_week`) and the
-    /// rest counted.
+    /// (`archive`). Without `archived`, the Done ones are listed (`SessionRow::done`) and the rest
+    /// counted.
     pub fn quick(&self, project: String, query: String, said: Vec<SaidHit>, ranked: Vec<String>, archived: bool) -> QuickList {
         // Sessions the list leaves out (archived ones, and those in worktrees in no project) are
         // read only for words, which find them, and count the archived ones listed or not.
@@ -1377,8 +1378,8 @@ impl Core {
             said.sort();
             said.dedup_by(|a, b| a.0 == b.0);
             let macs = self.client.with_feeds(|feeds| crate::archive::search_macs(feeds, &project));
-            // Listed either way: a search lists the ones done this week with the rest left out
-            // (`SessionRow::done_this_week`), as the Mac's Sessions view reads its Archived to search.
+            // Listed either way: a search lists the Done ones with the rest left out
+            // (`SessionRow::done`), as the Mac's Sessions view reads its Done & Archived to search.
             crate::archive::Search { words: words.join(" "), said, listed: true, macs }
         });
         if let Some(search) = &search {
@@ -1524,7 +1525,8 @@ pub(crate) mod tests {
             emblem: None,
             id: key.into(),
             archived: false,
-            done_this_week: false,
+            done: false,
+            kept: None,
             raised: None,
             labels: vec![],
             agent_seen: None,
@@ -2406,12 +2408,15 @@ pub(crate) mod tests {
         // With nothing typed, they're left out whatever's asked.
         let pinned = SessionRow { pinned: Some(0), ..archived("pinned", "Pinned", NOW) };
         assert!(keys(&quick_list(&[pinned], &[], "", "", &[], &[], true, NOW)).is_empty());
-        // Done this week, it's found left out too, after the others, as the Mac's Sessions view
-        // lists Recently done under its Archived heading while it's shut; still counted.
-        let recent = SessionRow { done_this_week: true, ..archived("recent", "Login done", NOW) };
+        // Done, it's found left out too, after the others, as the Mac's Sessions view lists Done
+        // ones under its Done & Archived heading while it's shut; still counted.
+        let recent = SessionRow { done: true, ..archived("recent", "Login done", NOW) };
         let rows = vec![recent.clone(), row("live", "Login page", Status::Idle, NOW - 50), archived("older", "Login again", NOW)];
         let l = quick_list(&rows, &[], "", "login", &[], &[], false, NOW);
         assert_eq!((keys(&l), l.archived_found), (vec![(QuickGroup::Sessions, vec!["live".to_string(), "recent".into()])], 2));
+        // Listed with the rest, the Done come before the Archived, as Done & Archived lists them.
+        let l = quick_list(&rows, &[], "", "login", &[], &[], true, NOW);
+        assert_eq!(keys(&l), vec![(QuickGroup::Sessions, vec!["live".to_string(), "recent".into(), "older".into()])]);
         assert!(keys(&quick_list(&[recent], &[], "", "", &[], &[], false, NOW)).is_empty(), "not without words");
     }
 

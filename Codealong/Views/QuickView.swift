@@ -69,12 +69,13 @@ struct QuickView: View {
     /// The session a row's Rename… names, and the name as it's typed.
     @State private var renaming: SessionRow?
     @State private var newName = ""
-    /// When a row's Mark as done was held by work under way, by session: done again soon after
-    /// ends that too.
+    /// When a row's Mark as done or Archive was held by work under way, by which and the session
+    /// (`heldKey`): the same again soon after ends that too, and each is held for itself, as the
+    /// Mac's are (menus/done.ts `hold`).
     @State private var doneHeld: [String: Date] = [:]
     /// A row's Mark as done asks what becomes of the session's helpers whose work isn't over, as
-    /// the Mac's does: the session, and what it asks.
-    @State private var helpersAsk: (row: SessionRow, ask: DoneHelpersAsk, stop: Bool)?
+    /// the Mac's does: the session, what it asks, and whether it's Archive's.
+    @State private var helpersAsk: (row: SessionRow, ask: DoneHelpersAsk, stop: Bool, cleanUp: Bool)?
     /// What a row's menu asked of a Mac and waits on its answer for, as `<what>:<key>`: asked again
     /// meanwhile, it would go twice (two approvals, two forks).
     @State private var asking: Set<String> = []
@@ -217,7 +218,7 @@ struct QuickView: View {
             .sensoryFeedback(.selection, trigger: order)
             .sensoryFeedback(.impact(weight: .light), trigger: foldedLines)
             .sensoryFeedback(.success, trigger: started)
-            .modifier(DoneHelpersDialog(asked: $helpersAsk, ask: { $0.ask }) { asked, answer in markDone(asked.row, helpers: answer, stop: asked.stop) })
+            .modifier(DoneHelpersDialog(asked: $helpersAsk, ask: { $0.ask }) { asked, answer in markDone(asked.row, helpers: answer, stop: asked.stop, cleanUp: asked.cleanUp) })
             .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Name", text: $newName)
                 Button("Rename") {
@@ -1032,7 +1033,7 @@ struct QuickView: View {
             } else if !r.keptByOrchestrator {
                 // A session an orchestrator keeps going itself isn't archived: its next look would
                 // start another. Its bot's is, as any bot's.
-                Button("Archive", systemImage: "archivebox") { store.archive(r.key) }
+                Button("Archive", systemImage: "archivebox") { archive(r) }
                     .tint(.gray)
             }
         }
@@ -1153,7 +1154,8 @@ struct QuickView: View {
                 Button("Unarchive", systemImage: "tray.and.arrow.up") { act { try await store.unarchive(r.key) } }
                     .disabled(!online)
             } else if !r.keptByOrchestrator {
-                Button("Archive", systemImage: "archivebox") { store.archive(r.key) }
+                Button("Archive", systemImage: "archivebox") { archive(r) }
+                    .disabled(asking.contains("archive:" + r.key))
             }
         }
         Section {
@@ -1253,31 +1255,49 @@ struct QuickView: View {
     /// after ends that too.
     /// `helpers` and `stop`: how its question about helpers was answered, and whether the Mark as
     /// done that asked it ends work under way too, decided before it was read.
-    private func markDone(_ r: SessionRow, helpers: HelpersAnswer? = nil, stop decided: Bool? = nil) {
-        let stop = decided ?? doneHeld[r.key].map { Date.now.timeIntervalSince($0) < 15 } ?? false
+    /// With `cleanUp` it's Archive, as the Mac's own (menus/done.ts `finishSession`): it ends
+    /// alike, and what was made for it goes now rather than in a few days.
+    private func markDone(_ r: SessionRow, helpers: HelpersAnswer? = nil, stop decided: Bool? = nil, cleanUp: Bool = false) {
+        let held = heldKey(r.key, cleanUp: cleanUp)
+        let again = cleanUp ? "Archive it again to end that too." : "Mark it done again to end that too."
+        let stop = decided ?? doneHeld[held].map { Date.now.timeIntervalSince($0) < 15 } ?? false
         if !stop && r.status == .working {
-            doneHeld[r.key] = .now
-            store.notice = "“\(r.title)” is still working. Mark it done again to end that too."
+            doneHeld[held] = .now
+            store.notice = "“\(r.title)” is still working. \(again)"
             return
         }
         // Its helpers whose work isn't over are asked about first, once; cancelled, nothing is
         // done.
         if helpers == nil, let ask = store.doneHelpers(r.key) {
-            helpersAsk = (r, ask, stop)
+            helpersAsk = (r, ask, stop, cleanUp)
             return
         }
-        actOnce("done:" + r.key) {
-            let outcome = try await store.done(r.key, stop: stop, helpers: helpers)
+        actOnce((cleanUp ? "archive:" : "done:") + r.key) {
+            let outcome = try await store.done(r.key, stop: stop, helpers: helpers, cleanUp: cleanUp)
             guard outcome.done else {
-                doneHeld[r.key] = .now
-                store.notice = "\(outcome.message) Mark it done again to end that too."
+                doneHeld[held] = .now
+                store.notice = "\(outcome.message) \(again)"
                 return
             }
-            doneHeld[r.key] = nil
+            doneHeld[held] = nil
             store.dealtWith(r.key)
             if outcome.noted { store.notice = outcome.message }
         }
     }
+
+    /// Archives a session from its row, as the Mac's Archive: where its Mac ends what it archives
+    /// (`Store.archiveEnds`), as Mark as done ends it, the worktree made for it removed now; an
+    /// older Mac only archives it.
+    private func archive(_ r: SessionRow) {
+        if store.archiveEnds(r.key) {
+            markDone(r, cleanUp: true)
+        } else {
+            store.archive(r.key)
+        }
+    }
+
+    /// Which of a row's holds on work under way is Mark as done's and which Archive's.
+    private func heldKey(_ key: String, cleanUp: Bool) -> String { (cleanUp ? "archive " : "done ") + key }
 
     /// Approves a PR as you on GitHub, through its Mac, as its review box's Approve does with
     /// nothing written. A draft review of yours on it holds that back: its Mac says to open it.

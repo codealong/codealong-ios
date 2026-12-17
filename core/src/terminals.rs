@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use codealong_peer::terminal::{self as term, Input, Mods, Screen, Tab};
+use codealong_peer::api::{self, params};
+use codealong_peer::terminal::{self as term, Input, KeyAction, Mods, Screen, Tab};
 
 use crate::{older_mac, Conversation, CoreError};
 
@@ -130,6 +131,9 @@ pub struct TerminalPress {
     pub alt: bool,
     pub shift: bool,
 }
+
+/// How long closing a terminal is given: its Mac hangs up on what runs there and answers.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// How many of a screen's rows a card shows (`TerminalScreen` from `terminal_tail`).
 const TAIL: u16 = 6;
@@ -259,7 +263,7 @@ pub(crate) fn input_of(p: &TerminalPress) -> Option<Input> {
     let mods = Mods { shift: p.shift, ctrl: p.ctrl, alt: p.alt, meta: false };
     if let Some(k) = p.key {
         let text = (k == TerminalKey::Space && !p.ctrl).then(|| " ".to_string());
-        return Some(Input::Key { code: code_of(k).into(), text, mods });
+        return Some(key(code_of(k).into(), text, mods));
     }
     if p.text.is_empty() {
         return None;
@@ -267,11 +271,17 @@ pub(crate) fn input_of(p: &TerminalPress) -> Option<Input> {
     let mut chars = p.text.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) if p.ctrl || p.alt => match code_of_char(c) {
-            Some(code) => Some(Input::Key { code, text: (!p.ctrl).then(|| c.to_string()), mods: Mods { shift: p.shift || c.is_ascii_uppercase(), ..mods } }),
+            Some(code) => Some(key(code, (!p.ctrl).then(|| c.to_string()), Mods { shift: p.shift || c.is_ascii_uppercase(), ..mods })),
             None => Some(Input::Text { text: p.text.clone() }),
         },
         _ => Some(Input::Text { text: p.text.clone() }),
     }
+}
+
+/// A key pressed, as the phone's keyboard sends one: it has no key let go or held, and no layout
+/// of its own to say a key's unshifted character by, which only a Mac's window sends.
+fn key(code: String, text: Option<String>, mods: Mods) -> Input {
+    Input::Key { code, text, unshifted: None, mods, action: KeyAction::Press }
 }
 
 fn code_of(k: TerminalKey) -> &'static str {
@@ -400,7 +410,7 @@ impl Conversation {
     /// Turns the wheel over its terminal `id`, `rows` up (negative) or down: its program has it
     /// where it takes the mouse, else its view moves in the scrollback.
     pub fn terminal_wheel(&self, id: String, rows: f64) -> Result<(), CoreError> {
-        self.client.terminal_input(&self.device, &self.key, &id, vec![Input::Wheel { rows, x: 0.0, y: 0.0 }], None, false).map_err(|e| older_mac(e, &self.client, &self.device, "type into its terminals from here"))?;
+        self.client.terminal_input(&self.device, &self.key, &id, vec![Input::Wheel { rows, x: 0.0, y: 0.0, mods: Mods::default() }], None, false).map_err(|e| older_mac(e, &self.client, &self.device, "type into its terminals from here"))?;
         Ok(())
     }
 
@@ -419,6 +429,16 @@ impl Conversation {
     /// Sizes its terminal `id` to `cols` by `rows`, as a window showing it on its Mac does.
     pub fn terminal_resize(&self, id: String, cols: u16, rows: u16) -> Result<(), CoreError> {
         Ok(self.client.terminal_resize(&self.device, &self.key, &id, term::Size { cols, rows }).map_err(|e| older_mac(e, &self.client, &self.device, "size its terminals from here"))?)
+    }
+
+    /// Closes its terminal `id` on its Mac, hanging up on what runs in it, as the × on its tab in
+    /// the Mac's drawer does (`api::TERMINAL_CLOSE`, 0.54): not the one the session runs in
+    /// (`TerminalTab::hosts`), whose end is Mark as done's, which its Mac refuses too. Needs remote
+    /// control there; a Mac before it says to update.
+    pub fn terminal_close(&self, id: String) -> Result<(), CoreError> {
+        let asked = serde_json::to_value(params::TerminalClose { key: self.key.clone(), id }).map_err(|e| CoreError::Failed(e.to_string()))?;
+        self.client.ask(&self.device, api::TERMINAL_CLOSE, asked, CLOSE_WAIT).map_err(|e| older_mac(e, &self.client, &self.device, "close its terminals from here"))?;
+        Ok(())
     }
 }
 
@@ -475,16 +495,16 @@ mod tests {
 
     #[test]
     fn keys_type_as_the_drawer_sends_them() {
-        assert_eq!(input_of(&press(Some(TerminalKey::Enter), "", false)), Some(Input::Key { code: "Enter".into(), text: None, mods: Mods::default() }));
-        assert_eq!(input_of(&press(Some(TerminalKey::Up), "", false)), Some(Input::Key { code: "ArrowUp".into(), text: None, mods: Mods::default() }));
-        assert_eq!(input_of(&press(Some(TerminalKey::Space), "", false)), Some(Input::Key { code: "Space".into(), text: Some(" ".into()), mods: Mods::default() }));
+        assert_eq!(input_of(&press(Some(TerminalKey::Enter), "", false)), Some(key("Enter".into(), None, Mods::default())));
+        assert_eq!(input_of(&press(Some(TerminalKey::Up), "", false)), Some(key("ArrowUp".into(), None, Mods::default())));
+        assert_eq!(input_of(&press(Some(TerminalKey::Space), "", false)), Some(key("Space".into(), Some(" ".into()), Mods::default())));
         // Ctrl and a letter: the key it's on, so the Mac makes the control code.
         let ctrl = Mods { ctrl: true, ..Default::default() };
-        assert_eq!(input_of(&press(None, "c", true)), Some(Input::Key { code: "KeyC".into(), text: None, mods: ctrl }));
-        assert_eq!(input_of(&press(None, "[", true)), Some(Input::Key { code: "BracketLeft".into(), text: None, mods: ctrl }));
+        assert_eq!(input_of(&press(None, "c", true)), Some(key("KeyC".into(), None, ctrl)));
+        assert_eq!(input_of(&press(None, "[", true)), Some(key("BracketLeft".into(), None, ctrl)));
         // Option and a letter keeps its text, which the encoder types as the Mac does with Option.
         let alt = TerminalPress { alt: true, ..press(None, "b", false) };
-        assert_eq!(input_of(&alt), Some(Input::Key { code: "KeyB".into(), text: Some("b".into()), mods: Mods { alt: true, ..Default::default() } }));
+        assert_eq!(input_of(&alt), Some(key("KeyB".into(), Some("b".into()), Mods { alt: true, ..Default::default() })));
         // Anything else as typed; nothing for nothing.
         assert_eq!(input_of(&press(None, "q", false)), Some(Input::Text { text: "q".into() }));
         assert_eq!(input_of(&press(None, "yes please", false)), Some(Input::Text { text: "yes please".into() }));

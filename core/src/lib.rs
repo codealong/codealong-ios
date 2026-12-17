@@ -153,8 +153,14 @@ pub struct MachineLoad {
     /// enough), "Busy" (every CPU busy, or memory getting short, but keeping up) or "Strained" (far
     /// more work than CPUs, or memory critical: everything there waits, a new session too).
     pub word: String,
-    /// Its numbers, as the Mac's tooltip says them: "load 2.5 per CPU of 10, 40% of memory free".
+    /// Its numbers, as the Mac's tooltip says them: "load 2.5 per CPU of 10, 40% of memory free,
+    /// 120 GB of disk free".
     pub numbers: String,
+    /// Its disk, where it's getting full: "Disk getting full", or "Disk almost full" (a build or a
+    /// session writing there may fail), as the Mac's load card says it (machineLoad.ts `loadSays`,
+    /// `loadAlert`). Kept apart from `word`: a full disk doesn't slow what starts there. None while
+    /// it has room, and from Macs before 0.54, which don't say.
+    pub disk: Option<String>,
 }
 
 /// Whether a Mac is connected and a feed has come since the connection opened (its first always
@@ -185,7 +191,28 @@ fn machine_load(load: Option<&codealong_peer::model::Load>, current: bool) -> Op
     if l.memory_short {
         parts.push("memory getting short".to_string());
     }
-    Some(MachineLoad { word: word.into(), numbers: parts.join(", ") })
+    if let Some(disk) = &l.disk {
+        parts.push(format!("{} of disk free{}", disk_bytes(disk.free), if disk.level == LoadLevel::Strained { ", almost full" } else { "" }));
+    }
+    let disk = l.disk.as_ref().and_then(|d| match d.level {
+        LoadLevel::Calm => None,
+        LoadLevel::Busy => Some("Disk getting full".to_string()),
+        LoadLevel::Strained => Some("Disk almost full".to_string()),
+    });
+    Some(MachineLoad { word: word.into(), numbers: parts.join(", "), disk })
+}
+
+/// A disk's bytes as Finder counts them, in thousands: "8.3 GB", "120 GB", "1.2 TB"
+/// (machineLoad.ts `diskBytes`).
+fn disk_bytes(bytes: u64) -> String {
+    let gb = bytes as f64 / 1e9;
+    if gb >= 1000.0 {
+        format!("{:.1} TB", gb / 1000.0)
+    } else if gb >= 10.0 {
+        format!("{} GB", gb.round())
+    } else {
+        format!("{gb:.1} GB")
+    }
 }
 
 /// The inbox's sections, in order, as the Mac's Sessions view has them. What waits on you is the
@@ -445,11 +472,14 @@ pub struct SessionRow {
     /// It's archived on its Mac: only a search that asks for archived sessions lists it, and only
     /// a page opened from there shows it (`Core::sessions`).
     pub archived: bool,
-    /// Archived, and done this week (Recently done): its last activity since where the Mac's Last
-    /// 7 days heading starts, midnight six days before today (lanes.ts `doneThisWeek`, days.ts
-    /// `weekStart`). A search finds it with archived sessions left out, as the Mac's Sessions
-    /// view lists it under Archived shut, and its mark is a check (`Mark::Done`).
-    pub done_this_week: bool,
+    /// Done rather than Archived (`done_stage`): marked done, with what was made for it still kept,
+    /// so it can come back whole (the Mac's lanes.ts `isDone`, board/done.rs `is_done`). A search
+    /// finds it with archived sessions left out, as the Mac's Sessions view lists it under Done &
+    /// Archived shut, and its mark is a check (`Mark::Done`).
+    pub done: bool,
+    /// How long what was made for a Done one is kept, for the chip beside it (LaneRow.tsx
+    /// `DoneChip`). None for one Archived, and from a Mac before 0.54, which keeps no such record.
+    pub kept: Option<DoneKeptChip>,
     /// Moved to the top of what waits on you, here or from a Mac, by you or by an agent: every
     /// queue goes to it first until you take it up. None from Macs before 2026-10-29.
     pub raised: Option<Raised>,
@@ -975,8 +1005,8 @@ pub enum Mark {
     Hearing,
     /// Archived, and not at work, waiting on you or failing (lanes.ts `archivedShows`).
     Archived,
-    /// Archived as `Archived` is, and done this week (`SessionRow::done_this_week`): a check
-    /// where the box would be, as the Mac's rows in Archived have it for Recently done.
+    /// Archived as `Archived` is, and Done rather than Archived (`SessionRow::done`): a check where
+    /// the box would be, as the Mac's rows in Done & Archived have it.
     Done,
     /// Idle, stopped, or snoozed apart: no mark.
     Quiet,
@@ -986,13 +1016,13 @@ pub enum Mark {
 /// Mac's list, and one set aside, or waiting on its reporting helpers (`helpers_waited_on`), is
 /// drawn as it's listed: waiting, with what's working. One whose reply its Mac waits to have read
 /// (`reading`) is drawn working, as it's listed (glyphs.tsx).
-fn mark_of(s: &Session, status: Status, snoozed: bool, aside: bool, reading: bool, done_this_week: bool) -> Mark {
+fn mark_of(s: &Session, status: Status, snoozed: bool, aside: bool, reading: bool, done: bool) -> Mark {
     let helpers = helpers_waited_on(s).is_some();
     let hears = s.listening && !matches!(status, Status::Needs | Status::Error);
     let archived = s.archived && matches!(status, Status::Idle | Status::Stopped | Status::Unread);
     match status {
         _ if hears => Mark::Hearing,
-        _ if archived && done_this_week => Mark::Done,
+        _ if archived && done => Mark::Done,
         _ if archived => Mark::Archived,
         _ if snoozed => Mark::Quiet,
         _ if s.stalled_since.is_some() => Mark::Stuck,
@@ -2276,6 +2306,44 @@ fn week_start(now: i64) -> i64 {
     if said > now - 8 * DAY && said <= now { said } else { now - 7 * DAY }
 }
 
+/// What Mark as done keeps of a Done session, for the chip beside its row: how long until it goes,
+/// or, past that, that its worktree is kept still (the Mac's LaneRow.tsx `DoneChip`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct DoneKeptChip {
+    /// When what was made for it goes, while that's to come: the chip says how long until. None
+    /// past it, while its worktree waits to go or something keeps it: the chip says Kept.
+    pub until: Option<i64>,
+    /// What the chip means, as its Mac's tooltip says it, with `{in:<ms>}` for the time to come
+    /// (Clock.swift): "Done: what was made for it goes {in:…}, so until then it can come back as
+    /// it was. Then it's cleaned up and archived."
+    pub says: String,
+}
+
+/// Whether an archived session is Done rather than Archived, and what's kept of it
+/// (`SessionRow::done`, `kept`). From a Mac of 0.54 or later (`knows_kept`), as its board says
+/// (board/done.rs `is_done`, which lanes.ts `isDone` mirrors): marked done, within its days or
+/// while the worktree made for it waits to go. One before kept no such record, and its own windows
+/// called a session archived since this week began Recently done (lanes.ts `doneThisWeek` then),
+/// which the phone goes on showing for its sessions as it did.
+fn done_stage(s: &Session, knows_kept: bool, week_start: i64, now: i64) -> (bool, Option<DoneKeptChip>) {
+    if !s.archived {
+        return (false, None);
+    }
+    if !knows_kept {
+        return (s.last_activity >= week_start, None);
+    }
+    let Some(d) = s.done.as_ref().filter(|d| d.waits || now < d.until) else { return (false, None) };
+    let within = now < d.until;
+    let says = if within {
+        format!("Done: what was made for it goes {{in:{}}}, so until then it can come back as it was. Then it\u{2019}s cleaned up and archived.", d.until)
+    } else if let Some(held) = &d.held {
+        format!("Done: its worktree is kept ({held}). It\u{2019}s cleaned up and archived once nothing keeps it.")
+    } else {
+        "Done: its worktree goes at the next cleanup, unless something in it would be lost.".to_string()
+    };
+    (true, Some(DoneKeptChip { until: within.then_some(d.until), says }))
+}
+
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
@@ -2513,7 +2581,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
             let aside = s.aside.is_some() && status == Status::Needs;
             let reading = s.reading.is_some() && status == Status::Unread;
             let helpers = helpers_waited_on(s);
-            let done_this_week = s.archived && s.last_activity >= week_start;
+            let (done, kept) = done_stage(s, builds_since(&d.app, DONE_KEPT_SINCE), week_start, now);
             // Signed out, its account is signed in from beside that, where its Mac can for the phone.
             let sign_in = s
                 .signed_out
@@ -2624,7 +2692,8 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 emblem: s.emblem.as_ref().map(Emblem::from),
                 id: s.id.clone(),
                 archived: s.archived,
-                done_this_week,
+                done,
+                kept,
                 raised: s.raised.as_ref().map(Raised::from),
                 labels: s.labels.iter().map(SessionLabel::from).collect(),
                 agent_seen: s.agent_seen.as_ref().map(agent_seen_words),
@@ -2636,7 +2705,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 waits_finished: s.waits_finished(),
                 listening: s.listening,
                 at_a_prompt: s.waits_at_a_prompt(),
-                mark: mark_of(s, status, snoozed_until.is_some(), aside, reading, done_this_week),
+                mark: mark_of(s, status, snoozed_until.is_some(), aside, reading, done),
                 // Snoozed, working or not, as its Mac has it.
                 suggested_snooze: suggested_snooze(s, status == Status::Working, s.snoozed_until.is_some_and(|t| t > now), now, builds_since(&d.app, ROOM_SNOOZE_SINCE)),
                 background: background_commands(s),
@@ -6871,15 +6940,23 @@ mod tests {
     #[test]
     fn a_macs_load_is_said_in_a_word_and_its_numbers_while_its_connected() {
         use codealong_peer::model::{Load, LoadLevel};
-        let strained = Load { level: LoadLevel::Strained, per_cpu: Some(2.5), cpus: 10, memory_free: Some(40), memory_short: true };
+        let strained = Load { level: LoadLevel::Strained, per_cpu: Some(2.5), cpus: 10, memory_free: Some(40), memory_short: true, cpu_level: None, memory_level: None, disk: None };
         assert_eq!(
             machine_load(Some(&strained), true),
-            Some(MachineLoad { word: "Strained".into(), numbers: "load 2.5 per CPU of 10, 40% of memory free, memory getting short".into() })
+            Some(MachineLoad { word: "Strained".into(), numbers: "load 2.5 per CPU of 10, 40% of memory free, memory getting short".into(), disk: None })
         );
         // Windows keeps no load average; a Mac away, or back but not yet heard from, says nothing
         // of now.
-        let windows = Load { level: LoadLevel::Calm, per_cpu: None, cpus: 8, memory_free: Some(70), memory_short: false };
-        assert_eq!(machine_load(Some(&windows), true).map(|l| (l.word, l.numbers)), Some(("Calm".into(), "70% of memory free".into())));
+        let windows = Load { level: LoadLevel::Calm, per_cpu: None, cpus: 8, memory_free: Some(70), memory_short: false, cpu_level: None, memory_level: None, disk: None };
+        assert_eq!(machine_load(Some(&windows), true).map(|l| (l.word, l.numbers, l.disk)), Some(("Calm".into(), "70% of memory free".into(), None)));
+        // Its disk, from a Mac of 0.54, said apart from how busy it is, and only once it's filling.
+        use codealong_peer::load::Disk;
+        let disk = |free: u64, level: LoadLevel| Load { disk: Some(Disk { free, size: 995_000_000_000, level }), ..windows.clone() };
+        assert_eq!(machine_load(Some(&disk(120_000_000_000, LoadLevel::Calm)), true).map(|l| (l.word, l.numbers, l.disk)), Some(("Calm".into(), "70% of memory free, 120 GB of disk free".into(), None)));
+        assert_eq!(machine_load(Some(&disk(40_000_000_000, LoadLevel::Busy)), true).and_then(|l| l.disk), Some("Disk getting full".into()));
+        let full = machine_load(Some(&disk(8_300_000_000, LoadLevel::Strained)), true).unwrap();
+        assert_eq!((full.word.as_str(), full.numbers.as_str(), full.disk.as_deref()), ("Calm", "70% of memory free, 8.3 GB of disk free, almost full", Some("Disk almost full")));
+        assert_eq!(disk_bytes(1_234_000_000_000), "1.2 TB");
         assert_eq!(machine_load(Some(&strained), false), None);
         assert_eq!(machine_load(None, true), None);
         // Current once a feed has come since the connection opened: the client moves `last_seen` on
@@ -7708,8 +7785,16 @@ impl Core {
     /// makes those whose work isn't over yours. A Mac that won't do it (remote control off, or a
     /// Codealong from before it) still has it marked seen and archived, as the Mac's own windows
     /// do (actions.rs `done_anyway`), and the message says why it's still open there.
-    pub fn done(&self, key: String, stop: bool, helpers: Option<HelpersAnswer>) -> Result<DoneOutcome, CoreError> {
+    /// With `clean_up` it's Archive, as the Mac's own Archive asks it (menus/done.ts
+    /// `finishSession`): it ends alike, and the worktree made for it goes now rather than in a few
+    /// days, so it's Archived rather than Done. A Mac before 0.54 would mark it done, keeping that
+    /// (`archive_ends`): there it's archived as before, and nothing else is done to it.
+    pub fn done(&self, key: String, stop: bool, helpers: Option<HelpersAnswer>, clean_up: bool) -> Result<DoneOutcome, CoreError> {
         let (device, own) = split_remote(&key).ok_or_else(|| CoreError::Failed("That isn't a session on one of your Macs.".into()))?;
+        if clean_up && !self.archive_ends(key.clone()) {
+            self.client.archive(device, own, true)?;
+            return Ok(DoneOutcome { done: true, message: String::new(), noted: false });
+        }
         // Its Mac's own keys for them, as they were when asked: one that came since isn't named.
         let theirs = |keys: &[String]| -> Vec<String> { keys.iter().filter_map(|k| split_remote(k).filter(|(d, _)| *d == device).map(|(_, k)| k.to_string())).collect() };
         let (end_helpers, keep_helpers) = helpers.as_ref().map(|a| (theirs(&a.end), theirs(&a.keep))).unwrap_or_default();
@@ -7724,7 +7809,7 @@ impl Core {
         if chose && older {
             return Err(CoreError::Failed(format!("Codealong on {mac} is from before it could be told what becomes of a session\u{2019}s helpers now, so nothing was done: update it there to choose, as marked done from an older one its helpers go its own way.")));
         }
-        let asked = params::Done { key: own.into(), stop, end_helpers, keep_helpers, ..Default::default() };
+        let asked = params::Done { key: own.into(), stop, end_helpers, keep_helpers, clean_up, ..Default::default() };
         let done = serde_json::to_value(asked).map_err(|e| e.to_string()).and_then(|p| self.client.ask(device, api::SESSION_DONE, p, DONE_WAIT)).and_then(|v| serde_json::from_value::<api::Done>(v).map_err(|e| e.to_string()));
         let why = match done {
             Ok(d) => return Ok(DoneOutcome { done: d.done, message: d.message, noted: d.noted }),
@@ -7750,6 +7835,14 @@ impl Core {
             out.noted = true;
         }
         Ok(out)
+    }
+
+    /// Whether a session's Mac ends it as it's archived, as Mark as done does, and removes the
+    /// worktree made for it now (`params::Done::clean_up`, 0.54): then Archive here holds on work
+    /// under way and asks about its helpers as Mark as done does. A Mac before it only archives it.
+    pub fn archive_ends(&self, key: String) -> bool {
+        let Some((device, _)) = split_remote(&key) else { return false };
+        self.client.with_feeds(|feeds| feeds.iter().any(|(d, _)| (d.short == device || d.key == device) && builds_since(&d.app, DONE_KEPT_SINCE)))
     }
 
     /// Names a session on the Mac it's on, where its harness keeps its name. Macs before
@@ -7825,6 +7918,11 @@ const DONE_HELPERS_SINCE: (u32, u32, u32) = (0, 25, 0);
 /// while its harness holds it, noting it there once it goes (bots/voice.rs `note_queued`,
 /// 3ed049a0): one before notes it at once, so listing it as queued too would show it twice.
 pub(crate) const BOT_QUEUE_SINCE: (u32, u32, u32) = (0, 50, 0);
+/// The first build whose Mac keeps Done apart from Archived (`Session::done`, 572edf7d): Mark as
+/// done keeps what was made for a session a few days, and Archive ends it as Mark as done does and
+/// cleans that up at once (`params::Done::clean_up`). One before marks done what's asked with
+/// `clean_up`, keeping its worktree, so Archive there archives it as before (`Core::done`).
+const DONE_KEPT_SINCE: (u32, u32, u32) = (0, 54, 0);
 /// The first build whose Mac answers `session-sent-file` for a picture a reply shows, by its path
 /// (`proto::SENT_PICTURES`, 2026-12-15).
 const SENT_PICTURES_SINCE: (u32, u32, u32) = (0, 53, 0);
@@ -8325,7 +8423,8 @@ mod order_tests {
             emblem: None,
             id: key.into(),
             archived: false,
-            done_this_week: false,
+            done: false,
+            kept: None,
             raised: None,
             labels: vec![],
             agent_seen: None,
@@ -8676,7 +8775,7 @@ mod order_tests {
     }
 
     #[test]
-    fn an_archived_session_done_this_week_is_recently_done_with_a_check_for_its_box() {
+    fn an_archived_session_is_done_while_what_was_made_for_it_is_kept_with_a_check_for_its_box() {
         let now = now_ms();
         const DAY: i64 = 24 * 3_600_000;
         // Before the phone's calendar says, a week back; what it says once it's said, but not a
@@ -8699,22 +8798,44 @@ mod order_tests {
         // At work or waiting on you, that's its mark, as for any archived one.
         assert_eq!(mark_of(&Session { status: PeerStatus::Needs, ..gone.clone() }, Status::Needs, false, false, false, true), Mark::Needs);
 
+        // From a Mac of 0.54 or later, as its board says (board/done.rs `is_done`): Done within its
+        // days, its chip saying how long; past them while its worktree waits or is held, Kept;
+        // then, or archived without Mark as done, Archived.
+        use codealong_peer::model::DoneKept;
+        let kept = |at: i64, until: i64, waits: bool, held: Option<&str>| Session { done: Some(DoneKept { at, until, waits, held: held.map(String::from) }), ..gone.clone() };
+        let (done, chip) = done_stage(&kept(now - DAY, now + 2 * DAY, true, None), true, 0, now);
+        assert!(done);
+        assert_eq!(chip, Some(DoneKeptChip { until: Some(now + 2 * DAY), says: format!("Done: what was made for it goes {{in:{}}}, so until then it can come back as it was. Then it\u{2019}s cleaned up and archived.", now + 2 * DAY) }));
+        let held = done_stage(&kept(now - 9 * DAY, now - 6 * DAY, true, Some("its pull request is open")), true, 0, now);
+        assert_eq!(held, (true, Some(DoneKeptChip { until: None, says: "Done: its worktree is kept (its pull request is open). It\u{2019}s cleaned up and archived once nothing keeps it.".into() })));
+        assert_eq!(done_stage(&kept(now - 9 * DAY, now - 6 * DAY, true, None), true, 0, now).1.map(|c| c.says), Some("Done: its worktree goes at the next cleanup, unless something in it would be lost.".into()));
+        assert_eq!(done_stage(&kept(now - 9 * DAY, now - 6 * DAY, false, None), true, 0, now), (false, None), "its days up and its worktree gone: Archived");
+        assert_eq!(done_stage(&gone, true, 0, now), (false, None), "archived, not marked done: Archived at once");
+        assert_eq!(done_stage(&Session { archived: false, ..kept(now, now + DAY, true, None) }, true, 0, now), (false, None), "only an archived one");
+
         use codealong_peer::client::Device;
         use codealong_peer::feed::Replica;
-        let mac = Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.46.0".into(), loading: false, linked_back: true };
+        let mac = |app: &str| Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: app.into(), loading: false, linked_back: true };
         set_week_start(now - 3 * DAY);
         let mut lane = Lane::new("/src/app", "Northwind", "app");
         lane.sessions = vec![
             Session { last_activity: now - 2 * DAY, ..gone.clone() },
             Session { key: "claude:claude:older".into(), last_activity: now - 4 * DAY, ..gone.clone() },
-            Session { key: "claude:claude:live".into(), archived: false, last_activity: now - DAY, ..gone },
+            Session { key: "claude:claude:live".into(), archived: false, last_activity: now - DAY, ..gone.clone() },
+            Session { key: "claude:claude:kept".into(), last_activity: now - 5 * DAY, ..kept(now - 5 * DAY, now + DAY, true, None) },
         ];
         let replica = Replica { lanes: vec![lane], ..Replica::default() };
-        let rows = session_rows(&[(mac, &replica)], true);
-        let by = |k: &str| rows.iter().find(|r| r.key.ends_with(&format!(":{k}"))).unwrap();
-        assert_eq!((by("gone").done_this_week, by("gone").mark), (true, Mark::Done));
-        assert_eq!((by("older").done_this_week, by("older").mark), (false, Mark::Archived));
-        assert!(!by("live").done_this_week, "only archived ones");
+        // A Mac before 0.54 keeps no record of what's kept: what it called Recently done, archived
+        // since this week began, is Done, with no chip.
+        let rows = session_rows(&[(mac("0.53.0"), &replica)], true);
+        let by = |rows: &[SessionRow], k: &str| rows.iter().find(|r| r.key.ends_with(&format!(":{k}"))).cloned().unwrap();
+        assert_eq!((by(&rows, "gone").done, by(&rows, "gone").mark, by(&rows, "gone").kept), (true, Mark::Done, None));
+        assert_eq!((by(&rows, "older").done, by(&rows, "older").mark), (false, Mark::Archived));
+        assert!(!by(&rows, "live").done, "only archived ones");
+        // One of 0.54 goes by what it says it keeps, however long ago it was active.
+        let rows = session_rows(&[(mac("0.54.0"), &replica)], true);
+        assert_eq!((by(&rows, "gone").done, by(&rows, "gone").mark), (false, Mark::Archived));
+        assert_eq!((by(&rows, "kept").done, by(&rows, "kept").mark, by(&rows, "kept").kept.and_then(|k| k.until)), (true, Mark::Done, Some(now + DAY)));
         set_week_start(0);
     }
 

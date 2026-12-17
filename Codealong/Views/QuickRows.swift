@@ -187,6 +187,14 @@ struct QuickSessionRow: View {
             if row.agentSeen != nil {
                 Chip(words: "Seen by agent", symbol: "eye", tint: .secondary)
             }
+            // Done, how long what was made for it is kept, or Kept past its days, as the Mac's
+            // DoneChip says; what that means is its tooltip there, its spoken label here.
+            if let kept = row.kept {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Chip(words: kept.until.map { Clock.untilShort($0, now: context.date) } ?? "Kept", symbol: "hourglass", tint: .secondary)
+                        .accessibilityLabel(String(Clock.text(kept.says, now: context.date).characters))
+                }
+            }
             // Going back and forth with another session, as the Mac's ↔ chip warns.
             if let chatter = row.chatter {
                 Chip(words: "\(chatter.count)", symbol: "arrow.left.arrow.right", tint: .orange)
@@ -568,12 +576,12 @@ struct StatusMark: View {
                 .frame(width: 10)
                 .accessibilityLabel("Archived")
         case .done:
-            // Archived this week: a check for the box, as the Mac's Recently done.
+            // Done rather than Archived: a check for the box, as the Mac's rows in Done & Archived.
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 10)
-                .accessibilityLabel("Recently done")
+                .accessibilityLabel("Done")
         default:
             Image(systemName: "circle.fill")
                 .font(.system(size: 9))
@@ -607,7 +615,7 @@ extension Mark {
         case .unread: "Your turn"
         case .hearing: "Listening"
         case .archived: "Archived"
-        case .done: "Recently done"
+        case .done: "Done"
         case .quiet: "Idle"
         }
     }

@@ -44,10 +44,12 @@ sessions hearing a meeting first (*Listening*), then those pinned on your Macs, 
 (pin or unpin one from its long-press menu; a snoozed one is out of sight until *Show N snoozed*
 beside the heading lists it, and a search finds it as ever), then the ones that need you, then the ones whose turn just ended (the working ones when
 nothing is waiting), then the rest from the last day. Typing in the box finds sessions, by what
-was said in them too, and PRs; the archived ones done this week (Recently done, with a check
-where the others have the box) are found with the rest, after them, and *Archived* on the
-sessions' heading lists the older ones as well, after the others that match as closely, and
-stays on until you turn it off. A Mac that keeps its
+was said in them too, and PRs; the Done ones (marked done, with what was made for them still kept
+so they can come back whole: a check where the others have the box, and a chip saying how long
+that's kept, or *Kept* while something keeps their worktree; on a Mac before 0.54, the ones
+archived this week) are found with the rest, after them, and *Archived* on the sessions' heading
+lists the Archived ones as well, after the Done and the others that match as closely, and stays on
+until you turn it off. A Mac that keeps its
 archived sessions off what it sends here is asked for them as they're wanted: the ones a
 search finds there, and the ones a PR, a link or a page
 open here names, which stay here for while that Mac is away.
@@ -161,7 +163,9 @@ read again as it runs. When a command needs input in a Codealong terminal on the
 opens with the last few lines. Tap its heading to fold it down to a line or open it again.
 Folding keeps your draft and sends nothing. Each new question opens the card again. Tap the
 output to open the full terminal. With remote control on, you can answer from the card or the
-terminal. An older Mac asks you to answer there.
+terminal. An older Mac asks you to answer there. Its *More* menu closes a terminal you opened, or
+one a command ran in, hanging up on what runs there, as the × on its tab on the Mac does (a Mac of
+0.54 or later); not the one the session itself runs in, which Mark as done ends.
 
 A session whose helper waits in its terminal before it starts (Codex's review of a repo's hooks)
 shows what the helper is asking. Answer from the helper's line on the Mac.
@@ -191,7 +195,10 @@ left went (done, archived, snoozed, sent) for a few seconds, or until you write 
 it shows all its Mac said, such as what Mark as done stopped and cleaned up, and one that didn't
 go as asked stays until you dismiss it. Mark as done from a menu (a session's, a row's or the bar's) first asks about its
 helpers whose work isn't over, as the Mac does: make them sessions of your own, or end them too
-(a swipe makes them yours). Swipe
+(a swipe makes them yours). Archive, on a Mac of 0.54 or later, ends a session as Mark as done
+does, holding on work under way and asking about its helpers alike, and removes the worktree made
+for it at once rather than keeping it a few days, so it's Archived rather than Done; on an older
+Mac it only archives it. Swipe
 right to go back to the one you came from, leaving this one as it is. Tap the title to see
 everything else that waits, the next first, and go straight to any of it, which leaves this one as
 it is too; the list stays as it was when you opened it, whatever changes meanwhile. One you replied to, one
@@ -229,7 +236,9 @@ long.
   the turn could take one sooner, and what it held goes back in the box, once, when the turn it
   waited for is stopped or ends on an error); another session's message it holds shows as its card,
   and so does one of Codealong's own (a PR's news, a helper's, from a Mac of 0.44 or later), saying
-  *Queued*, with *Send now* and *Remove* but no *Edit*, since their words aren't yours;
+  *Queued*, with *Send now* and *Remove* but no *Edit*, since their words aren't yours. Once one
+  has waited a minute it says how long too (*Queued 6m, until this turn ends*, a card's *Queued
+  1h 57m*), so a message held for hours doesn't look as fresh as one held a moment;
 - write to it in your project's words: where iOS would correct one it doesn't know ("kubectl" into
   "June to"), the box keeps it, or puts in the one a slip was for, going by what the session's
   agents wrote and the names on your Macs' boards. Go back and write a word again, or undo its
@@ -360,7 +369,8 @@ that Mac; reading and snoozing a review don't.
 
 **Start new work.** Type a prompt in the same box and start it with the capsule at the bottom,
 which says where it starts: its menu picks the Mac (each saying how busy it is, *Calm*, *Busy* or
-*Strained*, as its machine menu and the Macs sheet say it), the repo (a sheet of the Mac's repos under
+*Strained*, as its machine menu and the Macs sheet say it; the Macs sheet says too when its disk
+is getting full or almost full, from a Mac of 0.54 or later), the repo (a sheet of the Mac's repos under
 their projects, each saying where a session would start in it) and the worktree in it (the main
 checkout first, then *New worktree* and the ones ready for new work), or *General chat*, in a folder of its own and
 no repo, and the account, model, effort (its *Default* saying what it comes to, from a Mac of 0.44

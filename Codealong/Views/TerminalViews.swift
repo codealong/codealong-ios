@@ -232,6 +232,21 @@ final class TerminalFeed {
             told = words(error)
         }
     }
+
+    /// Closes terminal `id` on its Mac, hanging up on what runs in it, as the × on its tab in the
+    /// Mac's drawer does: not one the session runs in, whose end is Mark as done's. Its tab goes
+    /// here at once; a Mac that didn't close it says why.
+    func close(_ id: String) async {
+        guard let conv = conversation else { return }
+        do {
+            try await Task.detached { try conv.terminalClose(id: id) }.value
+            // Reads that started before may still list it.
+            readTaken = readsStarted
+            tabs.removeAll { $0.id == id }
+        } catch {
+            told = words(error)
+        }
+    }
 }
 
 /// A terminal's columns and rows.
@@ -648,6 +663,15 @@ struct TerminalSheet: View {
         picked = feed.tabs.first { $0.waits }?.id ?? feed.tabs.last?.id
     }
 
+    /// Closes terminal `id`, after any resize of it under way, and shows another.
+    private func close(_ id: String) async {
+        await resizing?.value
+        fitted[id] = nil
+        opened.remove(id)
+        await feed.close(id)
+        pickAgain()
+    }
+
     /// Sizes terminal `id`, after the resizes asked for before it.
     private func resize(_ id: String, _ cols: UInt16, _ rows: UInt16) async {
         asks += 1
@@ -685,15 +709,22 @@ struct TerminalSheet: View {
             ToolbarItem(placement: .topBarLeading) {
                 Button("New shell", systemImage: "plus") { Task { await newShell() } }
             }
-            if let picked, controllable {
+            if let picked, let tab, controllable || !tab.hosts {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu("More", systemImage: "ellipsis.circle") {
-                        Button("Paste", systemImage: "doc.on.clipboard") { paste(into: picked) }
-                            .disabled(!typable || !UIPasteboard.general.hasStrings)
-                        if !opened.contains(picked) {
-                            Toggle(isOn: .init(get: { fitted[picked] != nil }, set: { on in Task { await fit(picked, on) } })) {
-                                Label("Fit to this phone", systemImage: "arrow.down.right.and.arrow.up.left")
+                        if controllable {
+                            Button("Paste", systemImage: "doc.on.clipboard") { paste(into: picked) }
+                                .disabled(!typable || !UIPasteboard.general.hasStrings)
+                            if !opened.contains(picked) {
+                                Toggle(isOn: .init(get: { fitted[picked] != nil }, set: { on in Task { await fit(picked, on) } })) {
+                                    Label("Fit to this phone", systemImage: "arrow.down.right.and.arrow.up.left")
+                                }
                             }
+                        }
+                        // As the × on its tab in the Mac's drawer: not the one the session runs
+                        // in, which Mark as done ends.
+                        if !tab.hosts {
+                            Button(tab.running ? "Close terminal" : "Close", systemImage: "xmark", role: .destructive) { Task { await close(picked) } }
                         }
                     }
                 }

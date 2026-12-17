@@ -136,8 +136,12 @@ private struct DeviceRowView: View {
             parts.append("Not connected")
         }
         parts.append(device.remoteControl ? "remote control on" : "remote control off")
-        // How busy it is, as its card in the Mac's Settings › Devices says it.
-        if let load = device.load { parts.append(load.word.lowercased()) }
+        // How busy it is, as its card in the Mac's Settings › Devices says it, and its disk once
+        // it's filling, which its Mac's load card says apart.
+        if let load = device.load {
+            parts.append(load.word.lowercased())
+            if let disk = load.disk { parts.append(disk.lowercased()) }
+        }
         if !device.linkedBack { parts.append("it forgot this phone") }
         // Accounts that want signing in there, which its accounts' page signs in.
         let out = device.accounts.filter(\.signedOut).count

@@ -172,7 +172,7 @@ final class Store {
             problem = words(error)
         }
         Self.sayWeekStart()
-        // Past midnight, this week starts a day later: the rows say Recently done by it.
+        // Past midnight, this week starts a day later: a Mac before 0.54's rows say Done by it.
         NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
             Self.sayWeekStart()
             MainActor.assumeIsolated { self?.refresh() }
@@ -181,7 +181,9 @@ final class Store {
     }
 
     /// Tells the core where this week starts on the phone's calendar, midnight six days before
-    /// today, where the Mac's Last 7 days heading starts: archived sessions since are Recently done.
+    /// today, where the Mac's Last 7 days heading starts: on a Mac before 0.54, which keeps no
+    /// record of what Mark as done keeps, archived sessions since are Done, as it said Recently
+    /// done.
     nonisolated private static func sayWeekStart() {
         let calendar = Calendar.current
         guard let start = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: .now)) else { return }
@@ -951,10 +953,18 @@ final class Store {
 
     /// Done with a session (Mark as done), with `stop` ending work under way too, and its helpers
     /// whose work isn't over as `helpers` says, where Mark as done asked (`doneHelpers`); without
-    /// it its Mac makes them yours.
-    func done(_ key: String, stop: Bool, helpers: HelpersAnswer? = nil) async throws -> DoneOutcome {
+    /// it its Mac makes them yours. With `cleanUp` it's Archive, as the Mac's own: it ends alike,
+    /// and what was made for it goes now rather than in a few days (`archiveEnds`).
+    func done(_ key: String, stop: Bool, helpers: HelpersAnswer? = nil, cleanUp: Bool = false) async throws -> DoneOutcome {
         let core = try running()
-        return try await Task.detached { try core.done(key: key, stop: stop, helpers: helpers) }.value
+        return try await Task.detached { try core.done(key: key, stop: stop, helpers: helpers, cleanUp: cleanUp) }.value
+    }
+
+    /// Whether a session's Mac ends it as it's archived, as Mark as done does (0.54 and later):
+    /// then Archive holds on work under way and asks about its helpers, as Mark as done does. One
+    /// before only archives it (`archive`).
+    func archiveEnds(_ key: String) -> Bool {
+        core?.archiveEnds(key: key) ?? false
     }
 
     /// What Mark as done asks first about a session's helpers whose work isn't over, as the Mac's
@@ -984,13 +994,20 @@ final class Store {
         }
     }
 
-    /// Archives a session a swipe went on from, without holding up the swipe: one its Mac didn't
-    /// archive comes round again, saying why.
+    /// Archives a session a swipe went on from, without holding up the swipe, as the Mac's Archive
+    /// does where it ends what it archives (`done` with `cleanUp`): one its Mac didn't archive, or
+    /// that work under way there held, comes round again, saying why. It asks nothing about its
+    /// helpers, as a swipe's Mark as done doesn't: its Mac makes those whose work isn't over yours.
     func archiveLater(_ key: String, title: String) {
-        guard let core else { return }
+        guard core != nil else { return }
+        // Archive ends a session on a Mac of 0.54 or later, so a check going through real sessions
+        // leaves it be, as it does Mark as done.
+        guard !lookOnly else { return comeRound(key) }
         Task {
             do {
-                try await Task.detached { try core.archive(key: key, archived: true) }.value
+                let outcome = try await done(key, stop: false, cleanUp: true)
+                if !outcome.done { comeRound(key) }
+                if !outcome.done || outcome.noted { tellLater(.archived(outcome, title: title)) }
             } catch {
                 comeRound(key)
                 tellLater(.problem("“\(title)” wasn’t archived: \(words(error))"))

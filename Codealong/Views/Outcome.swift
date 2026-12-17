@@ -56,6 +56,14 @@ struct Outcome: Equatable, Identifiable {
         if done.noted { return .problem(done.message) }
         return Outcome(.done, "Done with “\(title)”.", full: done.message)
     }
+
+    /// Archived, as its Mac answered Archive (the core's `done` with clean-up): as `done` says it,
+    /// archived in place of done.
+    static func archived(_ done: DoneOutcome, title: String) -> Outcome {
+        if !done.done { return .problem("\(done.message) It wasn’t archived.") }
+        if done.noted { return .problem(done.message) }
+        return Outcome(.archived, "Archived “\(title)”.", full: done.message.isEmpty ? nil : done.message)
+    }
 }
 
 /// Mark as done's question about a session's helpers whose work isn't over, as the Mac's dialog
@@ -86,6 +94,8 @@ struct HelpersAsked {
     let stop: Bool
     var goingOn: Onward?
     var speed: CGFloat = 0
+    /// It's Archive's, which asks it as Mark as done does where its Mac ends what it archives.
+    var cleanUp = false
 }
 
 extension DoneHelpersAsk {

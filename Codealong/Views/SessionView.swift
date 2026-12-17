@@ -196,9 +196,12 @@ struct SessionView: View {
     @State private var came: Int64 = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
-    /// When Mark as done was last held here by work under way: done again soon after ends that too.
-    @State private var heldAt: Date?
+    /// When Mark as done (false) or Archive (true) was last held here by work under way: the same
+    /// again soon after ends that too. Each is held for itself, as the Mac's are (menus/done.ts
+    /// `hold`): one's warning doesn't let the other end the work.
+    @State private var heldAt: [Bool: Date] = [:]
     @State private var finishing = false
+    @State private var archiving = false
     /// Mark as done asks what becomes of its helpers whose work isn't over, as the Mac's does.
     @State private var helpersAsk: HelpersAsked?
     /// You marked it unread here: it's left Your turn, and the screen goes back to the list.
@@ -891,10 +894,17 @@ struct SessionView: View {
             // An orchestrator's bot's session is archived as any bot's: its next look starts
             // another from its notes. One an orchestrator keeps going itself isn't.
             if row?.keptByOrchestrator != true {
-                Button("Archive", systemImage: "archivebox") {
-                    store.archive(key)
-                    dismiss()
+                // Where its Mac ends what it archives, as its own Archive does, it goes as Mark as
+                // done goes, the worktree made for it removed now; an older Mac only archives it.
+                Button(archiving ? "Archiving…" : "Archive", systemImage: "archivebox") {
+                    if store.archiveEnds(key) {
+                        Task { await markDone(cleanUp: true) }
+                    } else {
+                        store.archive(key)
+                        dismiss()
+                    }
                 }
+                .disabled(archiving)
             }
         }
         if let id = row?.id, !id.isEmpty {
@@ -915,7 +925,7 @@ struct SessionView: View {
                     let ended = Set(answer.end)
                     doneGoingOn(to: Onward.of(after.filter { !ended.contains($0.key) }, goingThrough: true) ?? .end, helpers: answer, speed: asked.speed)
                 } else {
-                    Task { await markDone(helpers: answer, stop: asked.stop) }
+                    Task { await markDone(helpers: answer, stop: asked.stop, cleanUp: asked.cleanUp) }
                 }
             })
     }
@@ -2157,33 +2167,36 @@ struct SessionView: View {
     /// seen and archived; then what waits on you next, or back to the list. Work under way holds
     /// it, and done again soon after ends that too.
     /// `helpers` and `stop` are how its question about helpers was answered, and whether the
-    /// Mark as done that asked it ends work under way too, decided before it was read.
-    private func markDone(helpers: HelpersAnswer? = nil, stop decided: Bool? = nil) async {
-        let stop = decided ?? heldAt.map { Date.now.timeIntervalSince($0) < 15 } ?? false
+    /// Mark as done that asked it ends work under way too, decided before it was read. With
+    /// `cleanUp` it's Archive, as the Mac's own (menus/done.ts `finishSession`): it ends alike, and
+    /// what was made for it goes now rather than in a few days.
+    private func markDone(helpers: HelpersAnswer? = nil, stop decided: Bool? = nil, cleanUp: Bool = false) async {
+        let again = cleanUp ? "Archive it again to end that too." : "Mark it done again to end that too."
+        let stop = decided ?? heldAt[cleanUp].map { Date.now.timeIntervalSince($0) < 15 } ?? false
         if !stop && row?.status == .working {
-            heldAt = .now
-            said = "“\(title)” is still working. Mark it done again to end that too."
+            heldAt[cleanUp] = .now
+            said = "“\(title)” is still working. \(again)"
             return
         }
         // Its helpers whose work isn't over are asked about first, once; cancelled, nothing is
         // done.
         if helpers == nil, let ask = store.doneHelpers(key) {
-            helpersAsk = HelpersAsked(ask: ask, stop: stop)
+            helpersAsk = HelpersAsked(ask: ask, stop: stop, cleanUp: cleanUp)
             return
         }
-        finishing = true
-        defer { finishing = false }
+        if cleanUp { archiving = true } else { finishing = true }
+        defer { finishing = false; archiving = false }
         do {
-            let outcome = try await store.done(key, stop: stop, helpers: helpers)
+            let outcome = try await store.done(key, stop: stop, helpers: helpers, cleanUp: cleanUp)
             guard outcome.done else {
-                heldAt = .now
-                said = "\(outcome.message) Mark it done again to end that too."
+                heldAt[cleanUp] = .now
+                said = "\(outcome.message) \(again)"
                 return
             }
-            heldAt = nil
+            heldAt[cleanUp] = nil
             store.dealtWith(key)
             if let onward {
-                moveOn(to: onward, outcome: .done(outcome, title: title))
+                moveOn(to: onward, outcome: cleanUp ? .archived(outcome, title: title) : .done(outcome, title: title))
             } else {
                 if outcome.noted { store.notice = outcome.message }
                 dismiss()
@@ -4396,7 +4409,7 @@ private struct OutgoingView: View {
                 if let card = outgoing.card {
                     // Codealong's own, or another session's, as its card, saying how it goes in
                     // place of when.
-                    MessageCard(text: card.said, at: Int64(outgoing.at.timeIntervalSince1970 * 1000), card: card.card, side: AnyView(Text(unconfirmed ? "Not in the session yet" : state)))
+                    MessageCard(text: card.said, at: Int64(outgoing.at.timeIntervalSince1970 * 1000), card: card.card, side: AnyView(Text(unconfirmed ? "Not in the session yet" : state(now: context.date))))
                 } else {
                     HStack {
                         Spacer(minLength: 40)
@@ -4406,7 +4419,7 @@ private struct OutgoingView: View {
                             .background(Color.accentColor.opacity(sent ? 0.15 : 0.08), in: .rect(cornerRadius: 16))
                             .foregroundStyle(sent ? .primary : .secondary)
                     }
-                    Text(unconfirmed ? "Not in the session yet" : state)
+                    Text(unconfirmed ? "Not in the session yet" : state(now: context.date))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -4427,8 +4440,11 @@ private struct OutgoingView: View {
         if case .sent = outgoing.state { true } else { false }
     }
 
-    private var state: String {
-        if held { return HeldView.words }
+    /// What it says of itself at `now`: held, how long since it went too, once that's a minute, as
+    /// one its harness lists does (the Mac's ThreadRows.tsx `Unsaid`): it's the only row of one whose
+    /// harness says only that it holds something.
+    private func state(now: Date) -> String {
+        if held { return HeldView.said(Int64(outgoing.at.timeIntervalSince1970 * 1000), now: now) }
         return switch outgoing.state {
         case .queued, .sending: "Sending…"
         case .sent(let message, _, _): message.isEmpty ? "Sent" : message
@@ -4461,6 +4477,19 @@ struct HeldView: View {
 
     static let words = "Queued until this turn ends"
 
+    /// What a message held since `at` says at `now`: how long it has waited too once that's a
+    /// minute, so one held for hours doesn't look as fresh as one held a moment (the Mac's
+    /// ThreadRows.tsx `queuedState`): "Queued 6m, until this turn ends".
+    static func said(_ at: Int64, now: Date) -> String {
+        Clock.queued(at, now: now).map { "Queued \($0), until this turn ends" } ?? words
+    }
+
+    /// Queued, and how long, where a card says it in place of when (ThreadRows.tsx `queuedWord`):
+    /// "Queued 1h 57m".
+    static func word(_ at: Int64, now: Date) -> String {
+        Clock.queued(at, now: now).map { "Queued \($0)" } ?? "Queued"
+    }
+
     var body: some View {
         if let card = message.notYours {
             notYours(card)
@@ -4487,8 +4516,10 @@ struct HeldView: View {
     /// Queued, and what can be done to it from here, in place of when on its card's head.
     private var queued: some View {
         HStack(spacing: 2) {
-            Text("Queued")
-                .accessibilityHint(Self.words)
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                Text(Self.word(message.at, now: context.date))
+                    .accessibilityHint(Self.words)
+            }
             Group {
                 if let sendNow {
                     Button("Send now", systemImage: "bolt", action: sendNow)
@@ -4517,9 +4548,11 @@ struct HeldView: View {
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 10) {
-                Text(Self.words)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Text(Self.said(message.at, now: context.date))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 Group {
                     if let sendNow {
                         Button("Send now", systemImage: "bolt", action: sendNow)
