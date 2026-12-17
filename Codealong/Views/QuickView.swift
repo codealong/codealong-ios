@@ -1149,14 +1149,14 @@ struct QuickView: View {
             // An archived one has nothing left to end, as the Mac's menu has it.
             if !orchestrating, !r.archived {
                 Button("Mark as done", systemImage: "checkmark.circle") { markDone(r) }
-                    .disabled(!online || asking.contains("done:" + r.key))
+                    .disabled(!online || asking.contains("finish:" + r.key))
             }
             if r.archived {
                 Button("Unarchive", systemImage: "tray.and.arrow.up") { act { try await store.unarchive(r.key) } }
                     .disabled(!online)
             } else if !r.keptByOrchestrator {
                 Button("Archive", systemImage: "archivebox") { archive(r) }
-                    .disabled(asking.contains("archive:" + r.key))
+                    .disabled(asking.contains("finish:" + r.key))
             }
         }
         Section {
@@ -1270,11 +1270,12 @@ struct QuickView: View {
         }
         // Its helpers whose work isn't over are asked about first, once; cancelled, nothing is
         // done.
-        if helpers == nil, let ask = store.doneHelpers(r.key) {
+        if helpers == nil, let ask = store.doneHelpers(r.key, cleanUp: cleanUp) {
             helpersAsk = (r, ask, stop, cleanUp)
             return
         }
-        actOnce((cleanUp ? "archive:" : "done:") + r.key) {
+        // One at a time, Mark as done or Archive: they differ in what they keep.
+        actOnce("finish:" + r.key) {
             let outcome = try await store.done(r.key, stop: stop, helpers: helpers, cleanUp: cleanUp)
             guard outcome.done else {
                 doneHeld[held] = .now

@@ -2313,9 +2313,9 @@ pub struct DoneKeptChip {
     /// When what was made for it goes, while that's to come: the chip says how long until. None
     /// past it, while its worktree waits to go or something keeps it: the chip says Kept.
     pub until: Option<i64>,
-    /// What the chip means, as its Mac's tooltip says it, with `{in:<ms>}` for the time to come
-    /// (Clock.swift): "Done: what was made for it goes {in:…}, so until then it can come back as
-    /// it was. Then it's cleaned up and archived."
+    /// What the chip means, as its Mac's tooltip says it, with `{until:<ms>}` for the time to come,
+    /// said as the chip rounds it (Clock.swift): "Done: what was made for it goes {until:…}, so
+    /// until then it can come back as it was. Then it's cleaned up and archived."
     pub says: String,
 }
 
@@ -2335,7 +2335,7 @@ fn done_stage(s: &Session, knows_kept: bool, week_start: i64, now: i64) -> (bool
     let Some(d) = s.done.as_ref().filter(|d| d.waits || now < d.until) else { return (false, None) };
     let within = now < d.until;
     let says = if within {
-        format!("Done: what was made for it goes {{in:{}}}, so until then it can come back as it was. Then it\u{2019}s cleaned up and archived.", d.until)
+        format!("Done: what was made for it goes {{until:{}}}, so until then it can come back as it was. Then it\u{2019}s cleaned up and archived.", d.until)
     } else if let Some(held) = &d.held {
         format!("Done: its worktree is kept ({held}). It\u{2019}s cleaned up and archived once nothing keeps it.")
     } else {
@@ -6865,7 +6865,7 @@ mod tests {
         let lanes = vec![lane, visiting];
         let found = unfinished_helpers(&lanes, "claude:c:boss");
         assert_eq!(found.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), ["claude:c:working", "claude:c:asks"]);
-        let ask = done_helpers_ask("Fix the parser", &found, &lanes, "mini").unwrap();
+        let ask = done_helpers_ask("Fix the parser", &found, &lanes, "mini", false).unwrap();
         assert_eq!(ask.title, "Mark \u{201c}Fix the parser\u{201d} as done?");
         assert_eq!(ask.lede, "\u{201c}Fix the parser\u{201d} has 2 helpers whose work isn\u{2019}t over. Make them your own to go on with them in your lists, or end them too: a turn under way stops, and a question waiting on you goes unanswered.");
         assert_eq!((ask.keep.as_str(), ask.end.as_str()), ("Make them my own", "End them"));
@@ -6881,10 +6881,12 @@ mod tests {
         let here = |keys: &[&str]| keys.iter().map(|k| format!("@mini:claude:c:{k}")).collect::<Vec<_>>();
         assert_eq!(ask.ending, HelpersAnswer { end: here(&["working", "asks", "under"]), keep: vec![] });
         assert_eq!(ask.keeping, HelpersAnswer { end: vec![], keep: here(&["working", "asks"]) });
-        let one = done_helpers_ask("Fix the parser", &found[..1], &lanes, "mini").unwrap();
+        let one = done_helpers_ask("Fix the parser", &found[..1], &lanes, "mini", false).unwrap();
+        // Archive asks it as its own, as what it removes now differs.
+        assert_eq!(done_helpers_ask("Fix the parser", &found[..1], &lanes, "mini", true).map(|a| a.title), Some("Archive \u{201c}Fix the parser\u{201d}?".into()));
         assert_eq!((one.keep.as_str(), one.end.as_str()), ("Make it my own", "End it"));
         assert!(one.lede.contains("has a helper whose work isn\u{2019}t over. Make it your own to go on with it"), "{}", one.lede);
-        assert_eq!(done_helpers_ask("Fix the parser", &[], &lanes, "mini"), None);
+        assert_eq!(done_helpers_ask("Fix the parser", &[], &lanes, "mini", false), None);
         // An idle helper a command you ran for still runs says so.
         let ran = Session { running: Some(codealong_peer::model::RunningIn { terminal: "Codealong".into(), command: "make".into(), yours: true }), ..helper("ran", "boss", S::Idle, false) };
         assert_eq!(helper_stands(&ran), "a command you ran for it still runs \u{b7} c");
@@ -6938,14 +6940,28 @@ mod tests {
     }
 
     #[test]
+    fn archive_asks_session_done_with_clean_up_of_a_mac_that_ends_what_it_archives() {
+        // A Mac of 0.54 or later is asked as its own Archive asks; one before, or one whose build
+        // isn't known, is asked `session-archive` alone (`Core::done`), as `session-done` there
+        // would mark it done, keeping what was made for it.
+        assert!(archives_by_ending("0.54.0") && archives_by_ending("v0.55.2-dev"));
+        assert!(!archives_by_ending("0.53.0") && !archives_by_ending("") && !archives_by_ending("dev"));
+        let archive = serde_json::to_value(done_params("claude:claude:a", false, vec!["claude:claude:h1".into()], vec!["claude:claude:h2".into()], true)).unwrap();
+        assert_eq!(archive, serde_json::json!({ "key": "claude:claude:a", "stop": false, "cleanUp": true, "endHelpers": ["claude:claude:h1"], "keepHelpers": ["claude:claude:h2"] }));
+        // Mark as done says nothing of it, which a Mac of any build takes as keeping it.
+        let done = serde_json::to_value(done_params("claude:claude:a", true, vec![], vec![], false)).unwrap();
+        assert_eq!(done, serde_json::json!({ "key": "claude:claude:a", "stop": true }));
+    }
+
+    #[test]
     fn mark_as_done_goes_on_without_its_mac_only_where_that_mac_wont_end_it() {
         assert!(done_refused("Codealong on this device doesn't know how to session-done yet; update it here."));
-        assert!(done_refused("Remote control is off on Gordon’s Mac mini; turn it on there in Settings › Devices."));
+        assert!(done_refused("Remote control is off on the Mac mini; turn it on there in Settings › Devices."));
         // A failure of its own leaves it as it is: archiving it would hide work still under way.
         assert!(!done_refused("Its turn didn't stop: the agent didn't answer."));
         assert!(!done_refused("Its turn didn't stop: helper doesn't know how to session-done."));
         assert!(!done_refused("Codealong on this device doesn't know how to session-done-extra yet; update it here."));
-        assert!(!done_refused("Gordon’s Mac mini didn't answer in time."));
+        assert!(!done_refused("The Mac mini didn't answer in time, so it may still have done it: look before you ask again."));
     }
 
     #[test]
@@ -7777,7 +7793,8 @@ impl Core {
     /// from before it could be told (`DONE_HELPERS_SINCE`), which goes its own way with them; and
     /// for one with remote control off, which marks nothing done for the phone (it's archived
     /// instead, its helpers left as they are).
-    pub fn done_helpers(&self, key: String) -> Option<DoneHelpersAsk> {
+    /// With `clean_up` it's Archive's, and titled so: what it removes now differs from Mark as done.
+    pub fn done_helpers(&self, key: String, clean_up: bool) -> Option<DoneHelpersAsk> {
         let (device, own) = split_remote(&key)?;
         self.client.with_feeds(|feeds| {
             let (d, replica) = feeds.iter().find(|(d, _)| d.short == device || d.key == device)?;
@@ -7785,7 +7802,7 @@ impl Core {
                 return None;
             }
             let title = replica.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| s.key == own && s.visitor.is_none())?.title.clone();
-            done_helpers_ask(&title, &unfinished_helpers(&replica.lanes, own), &replica.lanes, &d.short)
+            done_helpers_ask(&title, &unfinished_helpers(&replica.lanes, own), &replica.lanes, &d.short, clean_up)
         })
     }
 
@@ -7806,6 +7823,7 @@ impl Core {
             self.client.archive(device, own, true)?;
             return Ok(DoneOutcome { done: true, message: String::new(), noted: false });
         }
+        // Past here, Mark as done, or Archive asked as the Mac's own asks it.
         // Its Mac's own keys for them, as they were when asked: one that came since isn't named.
         let theirs = |keys: &[String]| -> Vec<String> { keys.iter().filter_map(|k| split_remote(k).filter(|(d, _)| *d == device).map(|(_, k)| k.to_string())).collect() };
         let (end_helpers, keep_helpers) = helpers.as_ref().map(|a| (theirs(&a.end), theirs(&a.keep))).unwrap_or_default();
@@ -7820,7 +7838,7 @@ impl Core {
         if chose && older {
             return Err(CoreError::Failed(format!("Codealong on {mac} is from before it could be told what becomes of a session\u{2019}s helpers now, so nothing was done: update it there to choose, as marked done from an older one its helpers go its own way.")));
         }
-        let asked = params::Done { key: own.into(), stop, end_helpers, keep_helpers, clean_up, ..Default::default() };
+        let asked = done_params(own, stop, end_helpers, keep_helpers, clean_up);
         let done = serde_json::to_value(asked).map_err(|e| e.to_string()).and_then(|p| self.client.ask(device, api::SESSION_DONE, p, DONE_WAIT)).and_then(|v| serde_json::from_value::<api::Done>(v).map_err(|e| e.to_string()));
         let why = match done {
             Ok(d) => return Ok(DoneOutcome { done: d.done, message: d.message, noted: d.noted }),
@@ -7859,7 +7877,7 @@ impl Core {
     /// under way and asks about its helpers as Mark as done does. A Mac before it only archives it.
     pub fn archive_ends(&self, key: String) -> bool {
         let Some((device, _)) = split_remote(&key) else { return false };
-        self.client.with_feeds(|feeds| feeds.iter().any(|(d, _)| (d.short == device || d.key == device) && builds_since(&d.app, DONE_KEPT_SINCE)))
+        self.client.with_feeds(|feeds| feeds.iter().any(|(d, _)| (d.short == device || d.key == device) && archives_by_ending(&d.app)))
     }
 
     /// Names a session on the Mac it's on, where its harness keeps its name. Macs before
@@ -7922,9 +7940,10 @@ pub fn model_name(model: String, models: Vec<StartModel>) -> String {
     if long { format!("{name} 1M") } else { name }
 }
 
-/// How long Mark as done is given, as codealong-peer's client gives it: removing a worktree its
-/// harness made can take most of a minute on its Mac.
-const DONE_WAIT: Duration = Duration::from_secs(75);
+/// How long Mark as done and Archive are given, as the Mac gives them asked from another (actions.rs
+/// `SESSION_DONE`'s `wait`): removing a worktree its harness made can take most of a minute, and
+/// Archive removes one at once.
+const DONE_WAIT: Duration = Duration::from_secs(300);
 
 /// The first Codealong that can be told what becomes of a session's helpers as it's marked done
 /// (`params::Done::end_helpers`, 0.25.0): an older one ignores that and goes its own way, so
@@ -8098,7 +8117,7 @@ fn helper_stands(h: &Session) -> String {
 
 /// What Mark as done asks about `helpers` of the session titled `title` on the Mac `short`, whose
 /// worktrees are `lanes` (DoneHelpers.tsx `doneHelpersWords`); none with none.
-fn done_helpers_ask(title: &str, helpers: &[&Session], lanes: &[Lane], short: &str) -> Option<DoneHelpersAsk> {
+fn done_helpers_ask(title: &str, helpers: &[&Session], lanes: &[Lane], short: &str, clean_up: bool) -> Option<DoneHelpersAsk> {
     if helpers.is_empty() {
         return None;
     }
@@ -8112,7 +8131,7 @@ fn done_helpers_ask(title: &str, helpers: &[&Session], lanes: &[Lane], short: &s
     let them = if one { "it" } else { "them" };
     let count = if one { "a helper".to_string() } else { format!("{} helpers", helpers.len()) };
     Some(DoneHelpersAsk {
-        title: format!("Mark \u{201c}{title}\u{201d} as done?"),
+        title: if clean_up { format!("Archive \u{201c}{title}\u{201d}?") } else { format!("Mark \u{201c}{title}\u{201d} as done?") },
         lede: format!("\u{201c}{title}\u{201d} has {count} whose work isn\u{2019}t over. Make {them} your own to go on with {them} in your lists, or end {them} too: a turn under way stops, and a question waiting on you goes unanswered."),
         helpers: helpers.iter().map(|h| UnfinishedHelper { key: remote_key(short, &h.key), title: h.title.clone(), stands: helper_stands(h) }).collect(),
         keep: format!("Make {them} my own"),
@@ -8140,6 +8159,18 @@ pub struct DoneOutcome {
 /// still marked seen and archived there (`done_anyway`), as the Mac's windows go on (actions/
 /// done.rs `done_anyway`, which goes by the same words); not on a failure of its own, such as a
 /// stop that didn't, or quoting the words for another request.
+/// Whether a Mac of build `app` ends a session it archives, as Mark as done does, and cleans up
+/// what was made for it now (`params::Done::clean_up`): Archive asks it `session-done` with
+/// `clean_up` there, and only `session-archive` of one before, which would mark it done.
+fn archives_by_ending(app: &str) -> bool {
+    builds_since(app, DONE_KEPT_SINCE)
+}
+
+/// What Mark as done, or with `clean_up` Archive, asks the Mac (`api::SESSION_DONE`).
+fn done_params(own: &str, stop: bool, end_helpers: Vec<String>, keep_helpers: Vec<String>, clean_up: bool) -> params::Done {
+    params::Done { key: own.into(), stop, end_helpers, keep_helpers, clean_up, ..Default::default() }
+}
+
 fn done_refused(why: &str) -> bool {
     why == format!("Codealong on this device doesn't know how to {} yet; update it here.", api::SESSION_DONE) || why.starts_with("Remote control is off on ")
 }
@@ -8831,7 +8862,7 @@ mod order_tests {
         let kept = |at: i64, until: i64, waits: bool, held: Option<&str>| Session { done: Some(DoneKept { at, until, waits, held: held.map(String::from) }), ..gone.clone() };
         let (done, chip) = done_stage(&kept(now - DAY, now + 2 * DAY, true, None), true, 0, now);
         assert!(done);
-        assert_eq!(chip, Some(DoneKeptChip { until: Some(now + 2 * DAY), says: format!("Done: what was made for it goes {{in:{}}}, so until then it can come back as it was. Then it\u{2019}s cleaned up and archived.", now + 2 * DAY) }));
+        assert_eq!(chip, Some(DoneKeptChip { until: Some(now + 2 * DAY), says: format!("Done: what was made for it goes {{until:{}}}, so until then it can come back as it was. Then it\u{2019}s cleaned up and archived.", now + 2 * DAY) }));
         let held = done_stage(&kept(now - 9 * DAY, now - 6 * DAY, true, Some("its pull request is open")), true, 0, now);
         assert_eq!(held, (true, Some(DoneKeptChip { until: None, says: "Done: its worktree is kept (its pull request is open). It\u{2019}s cleaned up and archived once nothing keeps it.".into() })));
         assert_eq!(done_stage(&kept(now - 9 * DAY, now - 6 * DAY, true, None), true, 0, now).1.map(|c| c.says), Some("Done: its worktree goes at the next cleanup, unless something in it would be lost.".into()));

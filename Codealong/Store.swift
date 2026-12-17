@@ -969,8 +969,9 @@ final class Store {
 
     /// What Mark as done asks first about a session's helpers whose work isn't over, as the Mac's
     /// windows ask it; nil when there's nothing to ask.
-    func doneHelpers(_ key: String) -> DoneHelpersAsk? {
-        core?.doneHelpers(key: key)
+    /// `cleanUp`: it's Archive's.
+    func doneHelpers(_ key: String, cleanUp: Bool = false) -> DoneHelpersAsk? {
+        core?.doneHelpers(key: key, cleanUp: cleanUp)
     }
 
     /// Marks a session done that a swipe went on from, without holding up the swipe. Once its Mac
@@ -999,16 +1000,19 @@ final class Store {
     /// that work under way there held, comes round again, saying why. It asks nothing about its
     /// helpers, as a swipe's Mark as done doesn't: its Mac makes those whose work isn't over yours.
     /// `helpers` is what Archive in the bar's menu was answered for its helpers.
+    /// Where its Mac ends what it archives, the session shown then says how it went, as for Mark as
+    /// done; elsewhere it was said as it went, and only one that didn't go is said again.
     func archiveLater(_ key: String, title: String, helpers: HelpersAnswer? = nil) {
         guard core != nil else { return }
         // Archive ends a session on a Mac of 0.54 or later, so a check going through real sessions
         // leaves it be, as it does Mark as done.
         guard !lookOnly else { return comeRound(key) }
+        let ends = archiveEnds(key)
         Task {
             do {
                 let outcome = try await done(key, stop: false, helpers: helpers, cleanUp: true)
                 if !outcome.done { comeRound(key) }
-                if !outcome.done || outcome.noted { tellLater(.archived(outcome, title: title)) }
+                if ends || !outcome.done || outcome.noted { tellLater(.archived(outcome, title: title)) }
             } catch {
                 comeRound(key)
                 tellLater(.problem("“\(title)” wasn’t archived: \(words(error))"))
@@ -1041,7 +1045,7 @@ final class Store {
 
     /// Says how what a swipe did went: on the session shown then, or with none shown (you went back
     /// to the list meanwhile), in an alert when it didn't go as asked.
-    private func tellLater(_ outcome: Outcome) {
+    func tellLater(_ outcome: Outcome) {
         if saysOutcomes {
             lateOutcomes.append(outcome)
         } else if outcome.mark == .problem {

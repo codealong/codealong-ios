@@ -18,6 +18,9 @@ enum Clock {
                     out += past == "now" ? "just now" : past + " ago"
                 } else if token.hasPrefix("for:") {
                     out += duration(ms, now: now)
+                } else if token.hasPrefix("until:") {
+                    // A time to come as the Mac's chips round it (`untilShort`).
+                    out += "in " + untilShort(ms, now: now)
                 } else if token.hasPrefix("in:") {
                     out += "in " + until(ms, now: now)
                 } else {
