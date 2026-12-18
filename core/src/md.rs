@@ -1004,6 +1004,30 @@ fn bare_link(url: &str) -> String {
     format!("[{}]({url})", escaped(&pr_label(url).unwrap_or_else(|| url.to_string())))
 }
 
+/// A message with the images kept for it after its words, a blank line between and each on a line
+/// of its own, as the Mac's bot box writes them (todos.ts `withAttachments`, `mergeAttachments`):
+/// each image once, by where its Mac keeps it, and none the words already refer to.
+#[uniffi::export]
+pub fn message_with_images(text: String, references: Vec<String>) -> String {
+    let path = |r: &str| r.strip_prefix('!').and_then(|l| link_at(l, true)).map(|(_, target, _)| target.to_string());
+    let mut seen: Vec<String> = Vec::new();
+    let mut refs: Vec<&str> = Vec::new();
+    for r in references.iter().map(|r| r.trim()).filter(|r| !r.is_empty()) {
+        let at = path(r).unwrap_or_else(|| r.to_string());
+        if seen.contains(&at) || text.contains(&format!("({at})")) || text.contains(r) {
+            continue;
+        }
+        seen.push(at);
+        refs.push(r);
+    }
+    let words = text.trim();
+    match (words.is_empty(), refs.is_empty()) {
+        (_, true) => words.to_string(),
+        (true, false) => refs.join("\n"),
+        (false, false) => format!("{words}\n\n{}", refs.join("\n")),
+    }
+}
+
 /// `[words](target …)` or `[words](<target> …)` at the start of `s`: the words, the target and
 /// how long it all is. A link in what an agent wrote has words; an image Codealong kept may not
 /// (`empty`, which also allows unquoted spaces in the path like `![shot](/Users/me/My Docs/a.png)`).
@@ -1021,7 +1045,7 @@ fn link_at(s: &str, empty: bool) -> Option<(&str, &str, usize)> {
         let gt = inner.find('>')?;
         let close_paren = close_after_title(&inner[gt + 1..])?;
         (&inner[..gt], 1 + gt + 1 + close_paren)
-    } else if empty {
+    } else if empty && !is_web(rest) {
         let end = rest.find(')')?;
         let target = rest[..end].split_whitespace().next()?;
         (target, end)
@@ -1891,6 +1915,15 @@ mod tests {
         assert_eq!(inline("See ![Router (H2D)](https://a.io/r.jpg)."), "See *[Router (H2D)](https://a.io/r.jpg)*.");
         assert_eq!(inline("![](https://a.io/c.png) and ![](images/elsewhere.png)"), "*[image](https://a.io/c.png)* and *image*");
         assert_eq!(inline("![a *b*](<https://a.io/my chart.png> \"Chart\")"), "*[a \\*b\\*](<https://a.io/my chart.png>)*");
+        // A bot's message has its images after its words, each once, and none its words name.
+        let shot = "![image](images/0123456789abcdef.jpg)".to_string();
+        let other = "![image](images/fedcba9876543210.jpg)".to_string();
+        assert_eq!(message_with_images(" Look at this \n".into(), vec![shot.clone(), other.clone(), "![copy](images/0123456789abcdef.jpg)".into()]), format!("Look at this\n\n{shot}\n{other}"));
+        assert_eq!(message_with_images(String::new(), vec![shot.clone()]), shot);
+        assert_eq!(message_with_images(format!("See {shot}"), vec![shot.clone(), other.clone()]), format!("See {shot}\n\n{other}"));
+        assert_eq!(message_with_images("Just words".into(), vec![]), "Just words");
+        // A web image's target is read as a link's is, its parentheses balanced.
+        assert_eq!(inline("![chart](https://a.io/chart_(2).png) here"), "*[chart](https://a.io/chart_(2).png)* here");
         // Emphasis is left for Swift to draw.
         assert_eq!(inline("**bold** and *it*"), "**bold** and *it*");
         // A word that runs into the scheme isn't a link.

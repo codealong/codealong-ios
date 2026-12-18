@@ -509,18 +509,21 @@ struct BotView: View {
     private func send() async {
         let wrote = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, let talk else { return }
-        // Its images after its words, as the Mac's bot box writes them (todos.ts `withAttachments`).
-        let message = ImagePrep.after(text: wrote, images: attached.compactMap(\.reference))
+        // Its images after its words, as the Mac's bot box writes them (the core's
+        // `message_with_images`). They leave the box as it goes, wherever the page is by then, so
+        // nothing sends them twice; ones attached meanwhile wait for the next, and those that went
+        // come back if it doesn't go.
+        let going = attached
+        let message = messageWithImages(text: wrote, references: going.compactMap(\.reference))
+        store.attached[page] = nil
         sending = true
         text = ""
         defer { sending = false }
         do {
             said = try await Task.detached { try talk.send(text: message) }.value
             saidFailed = false
-            // The images went with it; ones attached while it went wait for the next.
-            let sent = Set(attached.filter { image in image.reference.map { message.contains($0) } == true }.map(\.id))
-            for id in sent { store.detach(id, from: page) }
         } catch {
+            store.attached[page] = going + (store.attached[page] ?? [])
             text = text.isEmpty ? wrote : wrote + "\n\n" + text
             said = words(error)
             saidFailed = true
@@ -745,13 +748,13 @@ private struct BotLineView: View {
             }
         case .quiet(let count, let what, let at, let turns):
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
-        case .ask(let ask, let state, let asked, let dismissed, let merged):
+        case .ask(let ask, let state, let asked, let dismissed, let merged, let mergeSaid):
             // Open, it's answered here; closed, it folds to a line, what you wrote after it a row
             // of its own, as the Mac's conversation has it since ab497393.
             if state == .open {
                 AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, whyNot: whyNot, inConversation: true, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
             } else {
-                PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, merged: merged, pressed: pastOpen)
+                PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, merged: merged, mergeSaid: mergeSaid, pressed: pastOpen)
             }
         case .tookOver(let text, let at):
             TookOverLine(text: text, at: at)
@@ -846,8 +849,10 @@ private struct PastAskLine: View {
     let state: BotAskState
     let asked: [Question]
     let dismissed: String?
-    /// What its merge's own click came to, where that answered it: "Merged", or "Queued".
+    /// What its merge's own click came to, where that answered it: "Merged", or "Queued", and
+    /// what its Mac said of it.
     var merged: String?
+    var mergeSaid: String?
     /// A test asked for it open (`PRESS=bot:past`).
     var pressed = false
     @State private var open = false
@@ -887,6 +892,9 @@ private struct PastAskLine: View {
                     AskedList(questions: asked)
                     if let dismissed {
                         Text(dismissed).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let mergeSaid {
+                        Text(mergeSaid).font(.caption).foregroundStyle(.secondary)
                     }
                     if state == .superseded {
                         Text("It asked again since: the newer question takes your answer.").font(.caption).foregroundStyle(.secondary)
@@ -1251,6 +1259,8 @@ private struct BotMergeCard: View {
     @Environment(\.imageMac) private var mac
     @State private var stale: String?
 
+    private var online: Bool { store.devices.first { $0.key == mac }?.online == true }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -1271,7 +1281,8 @@ private struct BotMergeCard: View {
         .background(.purple.opacity(0.08), in: .rect(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.purple.opacity(0.35)))
         .accessibilityElement(children: .combine)
-        .task(id: "\(merge.repo)#\(merge.number)@\(merge.head)") {
+        // Read again once its Mac is back, where it couldn't be read while it was away.
+        .task(id: "\(merge.repo)#\(merge.number)@\(merge.head) \(mac ?? "") \(online)") {
             guard let mac else { return }
             stale = await store.mergeStale(merge, mac: mac)
         }

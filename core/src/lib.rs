@@ -3945,7 +3945,8 @@ pub struct Pending {
     pub code: Option<CodeAsk>,
     /// It's an MCP server asking you to open a link before its agent goes on (`api::Pending::link`,
     /// Macs from 0.55: Codex's ChatGPT apps asking you to sign in to one, or to reconnect it):
-    /// `label` is what the server says of it and `input` the link. Allow opens it first, and only
+    /// `label` is what the server says of it, words to show as they are, not Markdown (a link in
+    /// them would open somewhere the card doesn't follow), and `input` the link. Allow opens it first, and only
     /// then tells its agent you've been there (`LinkAsk`). A phone older than this shows it as a
     /// call to allow, whose Allow answers without opening it.
     pub link: Option<LinkAsk>,

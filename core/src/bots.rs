@@ -605,9 +605,10 @@ pub enum BotLineKind {
     /// `askState`). Once it's no longer open, `asked` is its questions with what you picked, for
     /// the line it folds to (BotAsk.tsx `PastBotAsk`); what you wrote is a row of its own after it.
     /// `merged` says what its merge's own click came to, where that answered it: "Merged", or
-    /// "Queued" where its base merges through a queue (BotAsk.tsx `PastBotAsk`); what came of it is
-    /// what you answered, its row after it.
-    Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String>, merged: Option<String> },
+    /// "Queued" where its base merges through a queue, and `merge_said` what its Mac said of it
+    /// (the commit it merged as, or why it didn't need to), which the line opens to (BotAsk.tsx
+    /// `PastBotAsk`), since what you answered shows the choice you picked.
+    Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String>, merged: Option<String>, merge_said: Option<String> },
     /// Another of its sessions took over.
     TookOver { text: String, at: i64 },
 }
@@ -718,8 +719,9 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32,
                 let picked = by.map(|b| &b.answers).filter(|a| !a.is_empty());
                 let asked = if state == BotAskState::Open { Vec::new() } else { ask.questions.iter().map(|q| crate::question_with(q, picked, false)).collect() };
                 let merged = ask.merge.as_ref().filter(|m| state == BotAskState::Answered && picked.is_some_and(|p| p.values().flatten().any(|l| *l == m.option))).map(|m| if m.queue { "Queued" } else { "Merged" }.to_string());
+                let merge_said = by.filter(|_| merged.is_some()).map(|b| b.text.trim().to_string()).filter(|t| !t.is_empty());
                 asks.insert(ask.target_key(), ask.questions.clone());
-                BotLineKind::Ask { ask: ask_view(&ask), state, asked, dismissed, merged }
+                BotLineKind::Ask { ask: ask_view(&ask), state, asked, dismissed, merged, merge_said }
             }
             BotEntryKind::Dismiss => continue,
             BotEntryKind::You => {
@@ -1291,12 +1293,13 @@ mod tests {
         // Answered by its click it says so on its line; answered otherwise, it doesn't.
         let you = |picked: &str| BotEntry { kind: BotEntryKind::You, at: 9, text: "Merged #12 as 9f8e7d6.".into(), reply_to: Some("ask-1".into()), answers: [("Merge #12?".to_string(), vec![picked.to_string()])].into(), ..BotEntry::default() };
         let merged = |m: AskMerge, picked: &str| match &bot_lines(&[ask(vec![q("Merge #12?")], Some(m)), you(picked)], "m1", None)[0].kind {
-            BotLineKind::Ask { merged, .. } => merged.clone(),
+            BotLineKind::Ask { merged, merge_said, .. } => (merged.clone(), merge_said.clone()),
             _ => panic!(),
         };
-        assert_eq!(merged(merge.clone(), "Merge now").as_deref(), Some("Merged"));
-        assert_eq!(merged(queued, "Merge now").as_deref(), Some("Queued"));
-        assert_eq!(merged(merge.clone(), "Wait"), None);
+        // What its Mac said of the merge goes with it, for the line to open to.
+        assert_eq!(merged(merge.clone(), "Merge now"), (Some("Merged".into()), Some("Merged #12 as 9f8e7d6.".into())));
+        assert_eq!(merged(queued, "Merge now").0.as_deref(), Some("Queued"));
+        assert_eq!(merged(merge.clone(), "Wait"), (None, None));
         // Its merge box says when it isn't to be picked any more: merged, closed, or moved on.
         let state = |state: &str, head: &str| crate::prs::MergeBox { state: state.into(), head: head.into(), ..crate::merge::tests::open_box() };
         assert_eq!(bot_merge_stale(m.clone(), state("OPEN", "1A2B3C4D5E6F")), None);

@@ -943,10 +943,13 @@ struct SessionView: View {
             if let pending {
                 if pending.questions.isEmpty || pending.cannot != nil {
                     ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: whyNot, answering: answering, held: outboxShown(pending), discardHeld: { m in Task { await discardHeld(m) } }, linkOpened: pending.link.map { store.linkOpened(key, $0) } ?? false, openLink: { link in
-                        // Continue only once it opened, as the Mac's box has it.
-                        guard let url = URL(string: link.url) else { return }
+                        // Continue only once it opened, as the Mac's box has it, which says why not.
+                        guard let url = URL(string: link.url) else {
+                            said = "That link couldn’t be opened: it isn’t one this phone can read."
+                            return
+                        }
                         openURL(url) { opened in
-                            if opened { store.openedLink(key, link) }
+                            if opened { store.openedLink(key, link) } else { said = "That link couldn’t be opened here." }
                         }
                     }) { choice in
                         Task { await answer(pending, choice) }
@@ -2962,6 +2965,8 @@ private struct ApprovalCard: View {
         // Not the call's name: what it asks is under it.
         if !pending.questions.isEmpty { return AttributedString("Asks you") }
         if let code = pending.code { return AttributedString(code.title) }
+        // A server's words as they are: a link in them would open somewhere the card doesn't follow.
+        if pending.link != nil { return AttributedString(pending.label) }
         return Clock.text(pending.label, now: .now)
     }
 
@@ -5325,7 +5330,8 @@ struct SessionGlance: View {
         return VStack(spacing: 8) {
             if let pending {
                 if pending.questions.isEmpty || pending.cannot != nil {
-                    ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: why, answering: nil, held: pending.held, discardHeld: { _ in }) { _ in }
+                    // Its link to open as the page has it: opened or not.
+                    ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: why, answering: nil, held: pending.held, discardHeld: { _ in }, linkOpened: pending.link.map { store.linkOpened(key, $0) } ?? false, openLink: { _ in }) { _ in }
                 } else {
                     QuestionsCard(key: key, pending: pending, canAct: canAct, why: why, answering: nil, open: .constant(false), held: pending.held, usingHeld: nil, useHeld: nil, discardHeld: { _ in }) { _ in } decline: {}
                 }
