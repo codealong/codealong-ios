@@ -128,6 +128,9 @@ struct SessionView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sending = false
     @State private var said: String?
+    /// What's said when a link an MCP server asks it to open doesn't open, cleared once one does.
+    static let linkUnread = "That link couldn’t be opened: it isn’t one this phone can read."
+    static let linkUnopened = "That link couldn’t be opened here."
     /// Its bot's question to you still open, where it's the session its bot keeps going, read as
     /// the core reports changes: it shows over the box.
     @State private var botAsk: BotAskOver?
@@ -943,13 +946,19 @@ struct SessionView: View {
             if let pending {
                 if pending.questions.isEmpty || pending.cannot != nil {
                     ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: whyNot, answering: answering, held: outboxShown(pending), discardHeld: { m in Task { await discardHeld(m) } }, linkOpened: pending.link.map { store.linkOpened(key, $0) } ?? false, openLink: { link in
-                        // Continue only once it opened, as the Mac's box has it, which says why not.
+                        // Continue only once it opened, as the Mac's box has it, which says why not
+                        // until it opens.
                         guard let url = URL(string: link.url) else {
-                            said = "That link couldn’t be opened: it isn’t one this phone can read."
+                            said = Self.linkUnread
                             return
                         }
                         openURL(url) { opened in
-                            if opened { store.openedLink(key, link) } else { said = "That link couldn’t be opened here." }
+                            if opened {
+                                store.openedLink(key, link)
+                                if said == Self.linkUnread || said == Self.linkUnopened { said = nil }
+                            } else {
+                                said = Self.linkUnopened
+                            }
                         }
                     }) { choice in
                         Task { await answer(pending, choice) }

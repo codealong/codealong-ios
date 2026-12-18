@@ -1692,7 +1692,9 @@ fn inline_as(text: &str, links: bool, files: &[crate::SentFile]) -> String {
             if let Some((words, target, len)) = link_at(&rest[1..], true) {
                 let words = escaped(if words.trim().is_empty() { "image" } else { words });
                 if links && is_web(target) {
-                    let to = if target.contains(char::is_whitespace) { format!("<{target}>") } else { target.to_string() };
+                    // In `<…>` where a space or a parenthesis would end it early, whichever way it
+                    // was written.
+                    let to = if target.contains(|c: char| c.is_whitespace() || c == '(' || c == ')') { format!("<{}>", target.replace('<', "%3C").replace('>', "%3E")) } else { target.to_string() };
                     out.push_str(&format!("*[{words}]({to})*"));
                 } else {
                     out.push_str(&format!("*{words}*"));
@@ -1923,7 +1925,8 @@ mod tests {
         assert_eq!(message_with_images(format!("See {shot}"), vec![shot.clone(), other.clone()]), format!("See {shot}\n\n{other}"));
         assert_eq!(message_with_images("Just words".into(), vec![]), "Just words");
         // A web image's target is read as a link's is, its parentheses balanced.
-        assert_eq!(inline("![chart](https://a.io/chart_(2).png) here"), "*[chart](https://a.io/chart_(2).png)* here");
+        assert_eq!(inline("![chart](https://a.io/chart_(2).png) here"), "*[chart](<https://a.io/chart_(2).png>)* here");
+        assert_eq!(inline("![chart](<https://a.io/a)b.png>)"), "*[chart](<https://a.io/a)b.png>)*");
         // Emphasis is left for Swift to draw.
         assert_eq!(inline("**bold** and *it*"), "**bold** and *it*");
         // A word that runs into the scheme isn't a link.

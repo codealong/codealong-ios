@@ -1281,10 +1281,12 @@ private struct BotMergeCard: View {
         .background(.purple.opacity(0.08), in: .rect(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.purple.opacity(0.35)))
         .accessibilityElement(children: .combine)
-        // Read again once its Mac is back, where it couldn't be read while it was away.
+        // Read again once its Mac is back, and not while it's away; a read that fails, or that a
+        // newer one replaced, leaves what was known.
         .task(id: "\(merge.repo)#\(merge.number)@\(merge.head) \(mac ?? "") \(online)") {
-            guard let mac else { return }
-            stale = await store.mergeStale(merge, mac: mac)
+            guard let mac, online else { return }
+            guard let read = try? await store.mergeStale(merge, mac: mac), !Task.isCancelled else { return }
+            stale = read
         }
     }
 }

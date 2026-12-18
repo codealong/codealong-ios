@@ -762,12 +762,12 @@ final class Store {
     }
 
     /// Why a bot's ask's merge isn't to be picked any more, by its PR's merge box as the bot's Mac
-    /// reads it now (the core's `bot_merge_stale`): none while it's as asked, or when it can't be
-    /// read, as the Mac's card leaves its words then.
-    func mergeStale(_ merge: BotMerge, mac: String) async -> String? {
-        guard let core else { return nil }
-        let read = try? await Task.detached { try core.prMergeBox(device: mac, repo: merge.repo, number: merge.number) }.value
-        return read.flatMap { botMergeStale(merge: merge, mergeBox: $0) }
+    /// reads it now (the core's `bot_merge_stale`): none while it's as asked. Throws when it can't
+    /// be read, so what was known of it stays, as the Mac's card keeps its words then.
+    func mergeStale(_ merge: BotMerge, mac: String) async throws -> String? {
+        let core = try running()
+        let read = try await Task.detached { try core.prMergeBox(device: mac, repo: merge.repo, number: merge.number) }.value
+        return botMergeStale(merge: merge, mergeBox: read)
     }
 
     /// Starts signing `account` in on `device` (SignInSheet): the Mac runs its sign-in, and says
