@@ -942,7 +942,13 @@ struct SessionView: View {
         VStack(spacing: 8) {
             if let pending {
                 if pending.questions.isEmpty || pending.cannot != nil {
-                    ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: whyNot, answering: answering, held: outboxShown(pending), discardHeld: { m in Task { await discardHeld(m) } }) { choice in
+                    ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: whyNot, answering: answering, held: outboxShown(pending), discardHeld: { m in Task { await discardHeld(m) } }, linkOpened: pending.link.map { store.linkOpened(key, $0) } ?? false, openLink: { link in
+                        // Continue only once it opened, as the Mac's box has it.
+                        guard let url = URL(string: link.url) else { return }
+                        openURL(url) { opened in
+                            if opened { store.openedLink(key, link) }
+                        }
+                    }) { choice in
                         Task { await answer(pending, choice) }
                     }
                 } else {
@@ -2809,6 +2815,10 @@ private struct HeldMessages: View {
 ///
 /// Questions its Mac can't answer for you (those with previews, which Claude Code asks in a dialog
 /// of their own) are here to read, as the Mac's reply area lists them, with where to answer.
+///
+/// A link an MCP server asks you to open (`Pending.link`: Codex's ChatGPT apps asking you to sign in
+/// to one) is opened before its agent is told, as the Mac's box has it: Allow is Open link, and once
+/// it's open, Continue tells its agent, which tries again, with Open again beside it.
 private struct ApprovalCard: View {
     let pending: Pending
     /// Codealong runs it on its Mac.
@@ -2823,6 +2833,10 @@ private struct ApprovalCard: View {
     /// What Codealong holds for it meanwhile (`Pending.held`, less what's being discarded).
     let held: [OutboxMessage]
     let discardHeld: (OutboxMessage) -> Void
+    /// The link it asks you to open was opened from here (`Store.linkOpened`).
+    var linkOpened = false
+    /// Opens the link it asks you to open; none where it's only shown.
+    var openLink: ((LinkAsk) -> Void)?
     let answer: (Choice) -> Void
     /// The call whose whole request shows in place of its code.
     @State private var whole: String?
@@ -2893,14 +2907,30 @@ private struct ApprovalCard: View {
                             .buttonStyle(.bordered)
                             .accessibilityHint(pending.alwaysRule ?? alwaysDoes)
                     }
-                    if !pending.noOnce {
+                    if let link = pending.link, let openLink, !pending.noOnce {
+                        // Opened, it's opened again from here, and Continue answers.
+                        if linkOpened {
+                            Button("Open again") { openLink(link) }
+                                .buttonStyle(.bordered)
+                                .accessibilityHint("Opens the link again")
+                        }
+                        Button(linkOpened ? (answering == .allow ? link.goingOn : link.goOn) : link.open) {
+                            if linkOpened { answer(.allow) } else { openLink(link) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityHint(linkOpened ? link.goOnDoes : link.openDoes)
+                    } else if !pending.noOnce {
                         Button(allowLabel) { answer(.allow) }
                             .buttonStyle(.borderedProminent)
                             .accessibilityHint(allows)
                     }
                 }
                 .disabled(answering != nil)
-                if let move = pending.moveTo {
+                if let link = pending.link {
+                    Text(linkOpened ? link.saysOpened : link.says)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else if let move = pending.moveTo {
                     // Red where it would skip the prompts this session asks, as the Mac's note is.
                     Text(move.says)
                         .font(.footnote)
@@ -2940,6 +2970,7 @@ private struct ApprovalCard: View {
     private var prose: Bool { pending.plan || pending.message || pending.moveTo != nil || pending.crossing?.sends == true }
 
     private var symbol: String {
+        if pending.link != nil { return "link" }
         if let move = pending.moveTo { return move.escalates ? "exclamationmark.triangle.fill" : "arrow.up.right" }
         if pending.crossing != nil { return "lock.fill" }
         if !pending.questions.isEmpty { return "questionmark.bubble.fill" }
@@ -2949,6 +2980,7 @@ private struct ApprovalCard: View {
 
     /// What Deny does, as the Mac's button says it under the pointer.
     private var denies: String {
+        if let link = pending.link { return link.denies }
         if pending.moveTo != nil { return "Keeps it on this account, or write below what to do instead" }
         if let crossing = pending.crossing { return crossing.denies }
         if pending.plan { return "Keeps it planning, or write below what to change" }

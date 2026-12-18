@@ -169,6 +169,73 @@ pub struct BotAskView {
     pub about: String,
     /// What it's called in a line (`BotAsk::headline`): its title, else its first question.
     pub headline: String,
+    /// The PR one of its choices merges when you pick it (`AskMerge`), which is that choice, left
+    /// out of its question's: only where it asks one question, as the Mac's tray shows it.
+    pub merge: Option<BotMerge>,
+}
+
+/// The choice of a bot's ask that merges a PR when you pick it (`bots::AskMerge`, Macs from 0.55),
+/// set apart from its other choices as the Mac's tray has it (BotMergeChoice.tsx, botMerge.ts):
+/// the bot's label for it, then what picking it does in Codealong's words, from what GitHub said
+/// as the bot asked. Only a click in a window on the bot's own Mac merges it: the engine refuses
+/// its label as a plain answer from anywhere else, a phone too, so here it says so in place of the
+/// button, as the Mac's card does for a bot on another machine.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotMerge {
+    /// The choice it rides on: the bot's label, inline Markdown.
+    pub option: String,
+    /// The PR as GitHub named it when the bot asked, else its number.
+    pub title: String,
+    /// What it merges and how: "northwind/web#12 at 1a2b3c4 \u{b7} Squash and merge".
+    pub what: String,
+    /// The terms it merges on, at the click.
+    pub terms: String,
+    /// Why there's no button for it here.
+    pub there: String,
+    /// The PR's repo (`owner/name`), number and the head commit the bot judged it at, by which its
+    /// merge box is read to say whether it has merged, closed or moved on since (`bot_merge_stale`).
+    pub repo: String,
+    pub number: u64,
+    pub head: String,
+}
+
+/// A commit as the card names it.
+fn short_head(oid: &str) -> &str {
+    oid.get(..7).unwrap_or(oid)
+}
+
+/// A bot's ask's merge (`AskMerge`) in Codealong's words (botMerge.ts `mergeWhat`, `mergeTerms`).
+fn merge_view(m: &codealong_peer::bots::AskMerge) -> BotMerge {
+    let queued = m.queue || m.method.is_none();
+    let how = match m.method.filter(|_| !queued) {
+        Some(method) => crate::merge::method_label(crate::prs::method_of(method)),
+        None => "Through its merge queue".to_string(),
+    };
+    let review = if m.no_review { "no review needed here" } else { "still approved" };
+    BotMerge {
+        option: m.option.clone(),
+        title: if m.title.trim().is_empty() { format!("#{}", m.number) } else { m.title.clone() },
+        what: format!("{}#{} at {} \u{b7} {how}", m.repo, m.number, short_head(&m.head)),
+        terms: format!("At your click, under your GitHub sign-in, if it\u{2019}s at that commit, {review}, and its required checks passed{}.", if m.queue { "; the queue runs them again" } else { "" }),
+        there: "Its Mac merges it: pick it in Codealong there.".into(),
+        repo: m.repo.clone(),
+        number: m.number,
+        head: m.head.clone(),
+    }
+}
+
+/// Why a bot's ask's merge isn't to be picked any more, by the PR's merge box as GitHub has it now
+/// (botMerge.ts `staleOf`): it merged, closed, or moved on from the commit the bot judged it at.
+/// None while it's as asked.
+#[uniffi::export]
+pub fn bot_merge_stale(merge: BotMerge, merge_box: crate::prs::MergeBox) -> Option<String> {
+    let n = merge.number;
+    match merge_box.state.as_str() {
+        "MERGED" => return Some(format!("#{n} has merged since it asked.")),
+        "CLOSED" => return Some(format!("#{n} was closed since it asked.")),
+        _ => {}
+    }
+    (!merge_box.head.is_empty() && !merge_box.head.eq_ignore_ascii_case(&merge.head)).then(|| format!("#{n} has moved on to {} since it asked at {}.", short_head(&merge_box.head), short_head(&merge.head)))
 }
 
 /// One question of a bot's ask, which its answer is keyed by.
@@ -237,7 +304,14 @@ fn ask_view(a: &BotAsk) -> BotAskView {
             })
             .collect()
     };
+    // The choice that merges is its own card, never a pick an answer sends: its Mac refuses that.
+    let merge = a.merge.as_ref().filter(|_| questions.len() == 1);
+    let questions = match merge {
+        Some(m) => questions.into_iter().map(|q| BotAskQuestion { options: q.options.into_iter().filter(|o| o.label != m.option).collect(), ..q }).collect(),
+        None => questions,
+    };
     BotAskView {
+        merge: merge.map(merge_view),
         key: a.target_key(),
         at: a.at,
         title: Some(a.title.trim().to_string()).filter(|t| !t.is_empty()),
@@ -530,7 +604,10 @@ pub enum BotLineKind {
     /// for one from before asks had ids, superseded by the next such ask (botConversation.ts
     /// `askState`). Once it's no longer open, `asked` is its questions with what you picked, for
     /// the line it folds to (BotAsk.tsx `PastBotAsk`); what you wrote is a row of its own after it.
-    Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String> },
+    /// `merged` says what its merge's own click came to, where that answered it: "Merged", or
+    /// "Queued" where its base merges through a queue (BotAsk.tsx `PastBotAsk`); what came of it is
+    /// what you answered, its row after it.
+    Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String>, merged: Option<String> },
     /// Another of its sessions took over.
     TookOver { text: String, at: i64 },
 }
@@ -640,8 +717,9 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32,
                 let (state, by, dismissed) = ask_state(e, &entries[i + 1..]);
                 let picked = by.map(|b| &b.answers).filter(|a| !a.is_empty());
                 let asked = if state == BotAskState::Open { Vec::new() } else { ask.questions.iter().map(|q| crate::question_with(q, picked, false)).collect() };
+                let merged = ask.merge.as_ref().filter(|m| state == BotAskState::Answered && picked.is_some_and(|p| p.values().flatten().any(|l| *l == m.option))).map(|m| if m.queue { "Queued" } else { "Merged" }.to_string());
                 asks.insert(ask.target_key(), ask.questions.clone());
-                BotLineKind::Ask { ask: ask_view(&ask), state, asked, dismissed }
+                BotLineKind::Ask { ask: ask_view(&ask), state, asked, dismissed, merged }
             }
             BotEntryKind::Dismiss => continue,
             BotEntryKind::You => {
@@ -1184,6 +1262,48 @@ mod tests {
         assert_eq!((ask.key.as_str(), ask.headline.as_str()), ("at:1", "Rotate the key?"));
         assert_eq!(ask.questions.len(), 1);
         assert_eq!(ask.questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Now", "Later"]);
+    }
+
+    /// A bot's ask whose one question has a choice that merges a PR shows that choice apart, in
+    /// Codealong's words, and never as a pick; once its click answered it, the ask's line says
+    /// Merged, or Queued through a merge queue (botMerge.ts, BotAsk.tsx `PastBotAsk`).
+    #[test]
+    fn a_choice_that_merges_is_its_own_card_and_never_a_pick() {
+        use codealong_peer::bots::AskMerge;
+        use codealong_peer::pr::Method;
+        let q = |text: &str| api::Question { question: text.into(), header: None, options: ["Merge now", "Wait"].map(|l| api::Choice { label: l.into(), description: Some("Squash and merge northwind/web#12".into()), recommended: false, preview: None }).to_vec(), multi_select: false, form: None };
+        let merge = AskMerge { option: "Merge now".into(), repo: "northwind/web".into(), number: 12, title: "Add teams".into(), head: "1a2b3c4d5e6f".into(), method: Some(Method::Squash), ..AskMerge::default() };
+        let ask = |qs: Vec<api::Question>, m: Option<AskMerge>| BotEntry { kind: BotEntryKind::Ask, at: 8, id: "ask-1".into(), questions: qs, merge: m, ..BotEntry::default() };
+        let view = ask_view(&BotAsk::from_entry(&ask(vec![q("Merge #12?")], Some(merge.clone()))).unwrap());
+        assert_eq!(view.questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Wait"]);
+        let m = view.merge.expect("its merge");
+        assert_eq!((m.option.as_str(), m.title.as_str(), m.what.as_str()), ("Merge now", "Add teams", "northwind/web#12 at 1a2b3c4 \u{b7} Squash and merge"));
+        assert_eq!(m.terms, "At your click, under your GitHub sign-in, if it\u{2019}s at that commit, still approved, and its required checks passed.");
+        assert_eq!(m.there, "Its Mac merges it: pick it in Codealong there.");
+        // Through a queue, which picks the method, with no review asked of it.
+        let queued = AskMerge { method: None, queue: true, no_review: true, title: String::new(), ..merge.clone() };
+        let q2 = merge_view(&queued);
+        assert_eq!((q2.title.as_str(), q2.what.as_str()), ("#12", "northwind/web#12 at 1a2b3c4 \u{b7} Through its merge queue"));
+        assert_eq!(q2.terms, "At your click, under your GitHub sign-in, if it\u{2019}s at that commit, no review needed here, and its required checks passed; the queue runs them again.");
+        // Asking more than one question, it isn't set apart, as the Mac's tray has it.
+        let two = ask_view(&BotAsk::from_entry(&ask(vec![q("Merge #12?"), q("And #13?")], Some(merge.clone()))).unwrap());
+        assert!(two.merge.is_none() && two.questions[0].options.len() == 2);
+        // Answered by its click it says so on its line; answered otherwise, it doesn't.
+        let you = |picked: &str| BotEntry { kind: BotEntryKind::You, at: 9, text: "Merged #12 as 9f8e7d6.".into(), reply_to: Some("ask-1".into()), answers: [("Merge #12?".to_string(), vec![picked.to_string()])].into(), ..BotEntry::default() };
+        let merged = |m: AskMerge, picked: &str| match &bot_lines(&[ask(vec![q("Merge #12?")], Some(m)), you(picked)], "m1", None)[0].kind {
+            BotLineKind::Ask { merged, .. } => merged.clone(),
+            _ => panic!(),
+        };
+        assert_eq!(merged(merge.clone(), "Merge now").as_deref(), Some("Merged"));
+        assert_eq!(merged(queued, "Merge now").as_deref(), Some("Queued"));
+        assert_eq!(merged(merge.clone(), "Wait"), None);
+        // Its merge box says when it isn't to be picked any more: merged, closed, or moved on.
+        let state = |state: &str, head: &str| crate::prs::MergeBox { state: state.into(), head: head.into(), ..crate::merge::tests::open_box() };
+        assert_eq!(bot_merge_stale(m.clone(), state("OPEN", "1A2B3C4D5E6F")), None);
+        assert_eq!(bot_merge_stale(m.clone(), state("OPEN", "")), None);
+        assert_eq!(bot_merge_stale(m.clone(), state("MERGED", "1a2b3c4d5e6f")).as_deref(), Some("#12 has merged since it asked."));
+        assert_eq!(bot_merge_stale(m.clone(), state("CLOSED", "1a2b3c4d5e6f")).as_deref(), Some("#12 was closed since it asked."));
+        assert_eq!(bot_merge_stale(m, state("OPEN", "9f8e7d6c5b4a")).as_deref(), Some("#12 has moved on to 9f8e7d6 since it asked at 1a2b3c4."));
     }
 
     /// Asks with ids stay open together until what replies to each answers or dismisses it, as

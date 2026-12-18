@@ -138,6 +138,23 @@ final class Store {
     /// How many sessions' put-away answers are kept: the latest, since a session not seen for a
     /// while is done with, or its answer was seen.
     private static let putAwayKept = 200
+    /// The links MCP servers asked sessions to open that were opened from here (`LinkAsk`), by
+    /// session and asking, the latest last, kept across launches: opening one sends you to the
+    /// browser, and iOS may close the app while you sign in there, so its card offers Continue
+    /// when you come back, as the Mac keeps it in storage for its notch.
+    private(set) var linksOpened: [String] = UserDefaults.standard.stringArray(forKey: "linksOpened") ?? []
+    private static let linksOpenedKept = 50
+
+    /// Whether the link `link` asks `key` to open was opened from here.
+    func linkOpened(_ key: String, _ link: LinkAsk) -> Bool { linksOpened.contains("\(key) \(link.asked)") }
+
+    /// Keeps that the link `link` asks `key` to open was opened from here.
+    func openedLink(_ key: String, _ link: LinkAsk) {
+        let opened = "\(key) \(link.asked)"
+        linksOpened = Array((linksOpened.filter { $0 != opened } + [opened]).suffix(Self.linksOpenedKept))
+        UserDefaults.standard.set(linksOpened, forKey: "linksOpened")
+    }
+
     /// Sessions whose messages are going now: one at a time each, so they arrive in order.
     @ObservationIgnored private var pumping: Set<String> = []
 
@@ -742,6 +759,15 @@ final class Store {
     func prMergeBox(_ pr: PrRow) async throws -> MergeBox {
         let core = try running()
         return try await Task.detached { try core.prMergeBox(device: pr.device, repo: pr.slug, number: pr.number) }.value
+    }
+
+    /// Why a bot's ask's merge isn't to be picked any more, by its PR's merge box as the bot's Mac
+    /// reads it now (the core's `bot_merge_stale`): none while it's as asked, or when it can't be
+    /// read, as the Mac's card leaves its words then.
+    func mergeStale(_ merge: BotMerge, mac: String) async -> String? {
+        guard let core else { return nil }
+        let read = try? await Task.detached { try core.prMergeBox(device: mac, repo: merge.repo, number: merge.number) }.value
+        return read.flatMap { botMergeStale(merge: merge, mergeBox: $0) }
     }
 
     /// Starts signing `account` in on `device` (SignInSheet): the Mac runs its sign-in, and says

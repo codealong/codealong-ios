@@ -3943,6 +3943,12 @@ pub struct Pending {
     /// (`code_ask`): that leads, with the code as written, and `input`, the whole request, is a tap
     /// away.
     pub code: Option<CodeAsk>,
+    /// It's an MCP server asking you to open a link before its agent goes on (`api::Pending::link`,
+    /// Macs from 0.55: Codex's ChatGPT apps asking you to sign in to one, or to reconnect it):
+    /// `label` is what the server says of it and `input` the link. Allow opens it first, and only
+    /// then tells its agent you've been there (`LinkAsk`). A phone older than this shows it as a
+    /// call to allow, whose Allow answers without opening it.
+    pub link: Option<LinkAsk>,
     /// Messages Codealong holds for it while it waits on you (`api::Pending::held`, Macs from
     /// 0.41): another session's, its side conversation's or Codealong's, which would answer what
     /// it asks if typed into it now. They go once it's answered, as they'd have gone then; until
@@ -4086,6 +4092,53 @@ fn wake_ask(w: &api::WakeAsk, live: bool) -> WakeAsk {
     }
 }
 
+/// A link an MCP server asks you to open (`Pending::link`), as the Mac's approval box has it
+/// (SessionApproval.tsx `useLinkAsk`, `approvalCopy`): opening it is yours to do, not its agent's,
+/// which tries the call again as soon as it's allowed, so Allow is Open link, which opens it here,
+/// and once it's open Continue tells its agent, with Open again beside it. Deny declines. No
+/// Always, which would skip opening it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct LinkAsk {
+    /// The link: a web one, as its Mac only hands on.
+    pub url: String,
+    /// Which asking of it this is (its id, and its instance where its Mac stamps one), by which
+    /// the phone keeps having opened it, as the Mac keeps it by session, request and instance: an
+    /// asking again under the same id is opened anew.
+    pub asked: String,
+    /// The line under the buttons until it's opened, and once it is.
+    pub says: String,
+    pub says_opened: String,
+    /// Allow's label, and what it does, until it's opened: it opens the link.
+    pub open: String,
+    pub open_does: String,
+    /// Allow's label once it's opened, what it says while it goes, and what it does: it tells the
+    /// agent, which tries again.
+    pub go_on: String,
+    pub going_on: String,
+    pub go_on_does: String,
+    /// What Deny does.
+    pub denies: String,
+}
+
+/// What a link an MCP server asks you to open comes to (`LinkAsk`), in the Mac's words.
+fn link_ask(url: &str, p: &api::Pending) -> LinkAsk {
+    LinkAsk {
+        url: url.to_string(),
+        asked: match p.instance {
+            Some(i) => format!("{}|{i}", p.id),
+            None => p.id.clone(),
+        },
+        says: "Open it to sign in there, then continue here".into(),
+        says_opened: "Continue once you\u{2019}re done there: its agent tries again".into(),
+        open: "Open link".into(),
+        open_does: "Opens the link in your browser".into(),
+        go_on: "Continue".into(),
+        going_on: "Answering\u{2026}".into(),
+        go_on_does: "Tells its agent you\u{2019}ve been to the link, so it tries again".into(),
+        denies: "Tells it no, and it carries on without it".into(),
+    }
+}
+
 /// An MCP tool's call to run code in a session Codealong runs, as the Mac's card reads it
 /// (SessionApproval.tsx `codeRequest`).
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -4152,7 +4205,9 @@ fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pendin
     // Only a call to allow: what reads as prose, or has a head of its own, isn't one.
     let call = hosted && p.questions.is_empty() && !p.plan && !p.message && p.move_to.is_none() && p.wake.is_none() && p.read.is_none() && p.leaves.is_none();
     Pending {
-        code: p.input.as_deref().filter(|_| call).and_then(|input| code_ask(&p.label, input)),
+        code: p.input.as_deref().filter(|_| call && p.link.is_none()).and_then(|input| code_ask(&p.label, input)),
+        // One its Mac can't answer from here is only to read, as the Mac's box leaves it.
+        link: p.link.as_deref().filter(|_| p.cannot.is_none()).map(|url| link_ask(url, &p)),
         held: p.held.iter().map(|m| held_of(m, named)).collect(),
         held_answers,
         instance: p.instance,
@@ -4168,7 +4223,9 @@ fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pendin
         id: p.id,
         input: p.input,
         cannot: p.cannot,
-        always: p.always,
+        // A link to open is opened before it's allowed, which Always would skip: its Mac offers
+        // none, and a phone doesn't either.
+        always: p.always && p.link.is_none(),
         always_rule: p.always_rule,
         no_once: p.no_once,
         plan: p.plan,
@@ -6101,6 +6158,30 @@ mod tests {
         assert!(pending_of(api::Pending { read: None, ..read }, false, false, none).crossing.is_none());
     }
 
+    /// A link an MCP server asks you to open is opened before its agent is told, as the Mac's box
+    /// has it: Open link, then Continue; never Always, and kept by which asking it is.
+    #[test]
+    fn a_link_to_open_is_opened_before_its_agent_is_told() {
+        const URL: &str = "https://chatgpt.com/apps/northwind/reconnect";
+        let none: Named = &|_| None;
+        let asks = api::Pending { id: "elicitation-e1".into(), label: "Reconnect Northwind on ChatGPT to restore access for this request".into(), input: Some(URL.into()), link: Some(URL.into()), always: true, instance: Some(42), ..Default::default() };
+        let p = pending_of(asks.clone(), true, true, none);
+        let link = p.link.clone().expect("a link to open");
+        assert_eq!((link.url.as_str(), link.asked.as_str()), (URL, "elicitation-e1|42"));
+        assert_eq!((link.open.as_str(), link.go_on.as_str()), ("Open link", "Continue"));
+        assert_eq!((link.says.as_str(), link.says_opened.as_str()), ("Open it to sign in there, then continue here", "Continue once you\u{2019}re done there: its agent tries again"));
+        // What the server says of it heads the card, the link under it; not a call to run code,
+        // nor one to allow from now on.
+        assert_eq!((p.label.as_str(), p.input.as_deref(), p.code.is_none(), p.always), ("Reconnect Northwind on ChatGPT to restore access for this request", Some(URL), true, false));
+        // Its id alone where its Mac stamps no instance.
+        assert_eq!(pending_of(api::Pending { instance: None, ..asks.clone() }, true, true, none).link.unwrap().asked, "elicitation-e1");
+        // One that can't be answered here is only to read; a Mac before 0.55 sends no link, and
+        // it's a call to allow.
+        assert!(pending_of(api::Pending { cannot: Some("Answer it on its Mac".into()), ..asks.clone() }, true, true, none).link.is_none());
+        let older = pending_of(api::Pending { link: None, ..asks }, true, true, none);
+        assert!(older.link.is_none() && older.always);
+    }
+
     /// What Codealong holds for a session while it waits on you says who sent it and when, the
     /// sender a link where this phone lists it, and is offered as the answer only to questions
     /// that take words of your own, as the Mac's card offers it.
@@ -6592,6 +6673,7 @@ mod tests {
             wake: None,
             crossing: None,
             code: None,
+            link: None,
             held: vec![],
             held_answers: false,
             instance: None,
@@ -6642,6 +6724,7 @@ mod tests {
             wake: None,
             crossing: None,
             code: None,
+            link: None,
             held: vec![],
             held_answers: false,
             instance: None,

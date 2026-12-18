@@ -320,7 +320,7 @@ pub fn merge_done_words(act: MergeAct, number: u64, branch: String) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::prs::{AutoMerge, Queued};
 
@@ -336,7 +336,7 @@ mod tests {
         assert!(!merge_rereads(MergeBox { merge_state: "CLEAN".into(), ..open_box() }, "clean".into()));
     }
 
-    fn open_box() -> MergeBox {
+    pub(crate) fn open_box() -> MergeBox {
         MergeBox {
             id: "PR_1".into(),
             head: "abc".into(),

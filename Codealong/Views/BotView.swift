@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 /// A bot's page, as the Mac's bot panel shows it (BotConversation.tsx, BotAsk.tsx): its face, name
@@ -45,6 +46,10 @@ struct BotView: View {
     @State private var session: (key: String, conversation: Conversation)?
     /// Which commands its Mac's shell takes, for Run on a block with no language.
     @State private var commands: UInt32 = 0
+    /// Photos picked to go with what you write, and how many are still being read.
+    @State private var picking = false
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var loadingPhotos = 0
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
 
     private var page: String { Self.prefix + key }
@@ -280,8 +285,12 @@ struct BotView: View {
                     .padding(.horizontal, 6)
                     .transition(.opacity)
             }
-            ReplyBox(open: typing || !text.isEmpty, size: sendSize, attach: nil) {
-                EmptyView()
+            // A photo picked or pasted goes with what you write, kept on its Mac as a session's box
+            // keeps one, as the Mac's bot box takes one since 04b34b2a.
+            ReplyBox(open: typing || !text.isEmpty || !attached.isEmpty, size: sendSize, attach: whyNot == nil ? { picking = true } : nil, attachDisabled: sending) {
+                if !attached.isEmpty {
+                    AttachedRow(images: attached) { id in store.detach(id, from: page) }
+                }
             } field: {
                 ZStack(alignment: .leading) {
                     if text.isEmpty {
@@ -293,7 +302,9 @@ struct BotView: View {
                             .accessibilityHidden(true)
                     }
                     // ⌘⏎ on a keyboard sends, as on the Mac.
-                    WritingField(text: Binding(get: { text }, set: { text = $0 }), focused: $typing, label: placeholder, editable: whyNot == nil && !sending, commandReturn: {
+                    WritingField(text: Binding(get: { text }, set: { text = $0 }), focused: $typing, label: placeholder, editable: whyNot == nil && !sending, pasted: whyNot == nil ? { data in
+                        if let data { attach(data) } else { fail("The image you copied couldn't be read.") }
+                    } : nil, reading: $loadingPhotos, commandReturn: {
                         Task { await send() }
                     })
                 }
@@ -314,6 +325,32 @@ struct BotView: View {
         .padding(.horizontal)
         .padding(.bottom, 6)
         .animation(.snappy, value: said)
+        .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: 6, matching: .images)
+        .onChange(of: picked) { _, items in
+            guard !items.isEmpty else { return }
+            picked = []
+            loadingPhotos += items.count
+            for item in items {
+                Task {
+                    let data = try? await item.loadTransferable(type: Data.self)
+                    loadingPhotos -= 1
+                    if let data { attach(data) } else { fail("That photo couldn't be read from your library.") }
+                }
+            }
+        }
+    }
+
+    /// The images going with what you write, kept on its Mac, under its page's key.
+    private var attached: [AttachedImage] { store.attached[page] ?? [] }
+
+    private func attach(_ data: Data) {
+        guard let device = bot?.device else { return }
+        store.attach(data, to: page, mac: device) { why in fail(why) }
+    }
+
+    private func fail(_ why: String) {
+        said = why
+        saidFailed = true
     }
 
     private var placeholder: String {
@@ -321,8 +358,10 @@ struct BotView: View {
         return "Talk to \(bot?.name ?? "it")"
     }
 
+    /// Words, or images alone, once each is kept on its Mac.
     private var canSend: Bool {
-        whyNot == nil && !busy && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let words = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return whyNot == nil && !busy && (words || !attached.isEmpty) && loadingPhotos == 0 && !attached.contains { $0.state == .keeping }
     }
 
     /// Something asked of its Mac waits on its answer: a send, an answer or its menu's.
@@ -470,12 +509,17 @@ struct BotView: View {
     private func send() async {
         let wrote = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, let talk else { return }
+        // Its images after its words, as the Mac's bot box writes them (todos.ts `withAttachments`).
+        let message = ImagePrep.after(text: wrote, images: attached.compactMap(\.reference))
         sending = true
         text = ""
         defer { sending = false }
         do {
-            said = try await Task.detached { try talk.send(text: wrote) }.value
+            said = try await Task.detached { try talk.send(text: message) }.value
             saidFailed = false
+            // The images went with it; ones attached while it went wait for the next.
+            let sent = Set(attached.filter { image in image.reference.map { message.contains($0) } == true }.map(\.id))
+            for id in sent { store.detach(id, from: page) }
         } catch {
             text = text.isEmpty ? wrote : wrote + "\n\n" + text
             said = words(error)
@@ -701,13 +745,13 @@ private struct BotLineView: View {
             }
         case .quiet(let count, let what, let at, let turns):
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
-        case .ask(let ask, let state, let asked, let dismissed):
+        case .ask(let ask, let state, let asked, let dismissed, let merged):
             // Open, it's answered here; closed, it folds to a line, what you wrote after it a row
             // of its own, as the Mac's conversation has it since ab497393.
             if state == .open {
                 AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, whyNot: whyNot, inConversation: true, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
             } else {
-                PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, pressed: pastOpen)
+                PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, merged: merged, pressed: pastOpen)
             }
         case .tookOver(let text, let at):
             TookOverLine(text: text, at: at)
@@ -802,6 +846,8 @@ private struct PastAskLine: View {
     let state: BotAskState
     let asked: [Question]
     let dismissed: String?
+    /// What its merge's own click came to, where that answered it: "Merged", or "Queued".
+    var merged: String?
     /// A test asked for it open (`PRESS=bot:past`).
     var pressed = false
     @State private var open = false
@@ -817,6 +863,13 @@ private struct PastAskLine: View {
                     Text(AttributedString(state == .dismissed ? "Dismissed · " : "Asked you · ") + MarkdownText.label(markdownLineMarked(text: ask.headline))).lineLimit(1)
                     if state == .superseded {
                         Text("Superseded").fontWeight(.semibold).fixedSize()
+                    }
+                    if let merged {
+                        // In merged PRs' purple, as the Mac's line has it beside its title.
+                        Label(merged, systemImage: "arrow.triangle.merge")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.purple)
+                            .fixedSize()
                     }
                     Spacer(minLength: 0)
                     Ago(at: ask.at).fixedSize()
@@ -1036,6 +1089,10 @@ struct AskCard: View {
             }
             MarkdownText(text: q.question)
             if open {
+                // The choice that merges a PR, apart from the others, as the Mac's tray leads with it.
+                if let merge = ask.merge {
+                    BotMergeCard(merge: merge)
+                }
                 if !q.options.isEmpty {
                     FlowChoices(choices: q.options, picked: draft.picks[q.question] ?? [], busy: busy || whyNot != nil) { label in
                         if quick {
@@ -1179,6 +1236,44 @@ private struct FlowChoices: View {
             if let preview = choice.preview {
                 ChoicePreviewView(preview: preview)
             }
+        }
+    }
+}
+
+/// The choice of a bot's ask that merges a PR (`BotMerge`), set apart from its other choices as the
+/// Mac's tray has it (BotMergeChoice.tsx): the merge's mark and the bot's label for it, the PR as
+/// GitHub named it and what picking it does, the terms it merges on, and in place of a button, that
+/// its Mac merges it, since only a click there does; or that the PR merged, closed or moved on since
+/// the bot asked, by its merge box as its Mac reads it now.
+private struct BotMergeCard: View {
+    let merge: BotMerge
+    @Environment(Store.self) private var store
+    @Environment(\.imageMac) private var mac
+    @State private var stale: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.merge").foregroundStyle(.purple)
+                Text(MarkdownText.label(markdownLineMarked(text: merge.option))).fontWeight(.semibold)
+                Spacer(minLength: 4)
+                Text("Merges a PR").font(.caption2.weight(.semibold)).foregroundStyle(.purple).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(merge.title).font(.subheadline.weight(.medium))
+                Text(merge.what).font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+            Text(merge.terms).font(.caption).foregroundStyle(.secondary)
+            Text(stale ?? merge.there).font(.footnote.weight(.medium))
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.purple.opacity(0.08), in: .rect(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.purple.opacity(0.35)))
+        .accessibilityElement(children: .combine)
+        .task(id: "\(merge.repo)#\(merge.number)@\(merge.head)") {
+            guard let mac else { return }
+            stale = await store.mergeStale(merge, mac: mac)
         }
     }
 }

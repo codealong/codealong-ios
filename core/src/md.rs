@@ -1662,14 +1662,19 @@ fn inline_as(text: &str, links: bool, files: &[crate::SentFile]) -> String {
                 continue;
             }
         } else if c == '!' && rest[1..].starts_with('[') {
-            if let Some((words, _, len)) = link_at(&rest[1..], true) {
-                if !words.is_empty() {
-                    out.push('*');
-                    out.push_str(&escaped(words));
-                    out.push('*');
-                    i += 1 + len;
-                    continue;
+            // An image not shown in place reads as its words in italics, or "image" for none, with
+            // no `!` left over; a web one is a link that opens it in the browser, as the Mac's
+            // Markdown.tsx has it since 01c8df354 (a photo icon there, then the link).
+            if let Some((words, target, len)) = link_at(&rest[1..], true) {
+                let words = escaped(if words.trim().is_empty() { "image" } else { words });
+                if links && is_web(target) {
+                    let to = if target.contains(char::is_whitespace) { format!("<{target}>") } else { target.to_string() };
+                    out.push_str(&format!("*[{words}]({to})*"));
+                } else {
+                    out.push_str(&format!("*{words}*"));
                 }
+                i += 1 + len;
+                continue;
             }
         } else if c == '[' {
             if let Some((words, target, len)) = link_at(rest, false) {
@@ -1880,8 +1885,12 @@ mod tests {
         assert_eq!(inline("<https://example.com>"), "[https://example.com](https://example.com)");
         // Nothing in a code span is a link.
         assert_eq!(inline("`curl https://example.com`"), "`curl https://example.com`");
-        // An image the phone isn't sent reads as its words.
+        // An image the phone isn't sent reads as its words; a web one is a link that opens it,
+        // and one with no words is called an image, with no `!` left over.
         assert_eq!(inline("![image](images/a.png) here"), "*image* here");
+        assert_eq!(inline("See ![Router (H2D)](https://a.io/r.jpg)."), "See *[Router (H2D)](https://a.io/r.jpg)*.");
+        assert_eq!(inline("![](https://a.io/c.png) and ![](images/elsewhere.png)"), "*[image](https://a.io/c.png)* and *image*");
+        assert_eq!(inline("![a *b*](<https://a.io/my chart.png> \"Chart\")"), "*[a \\*b\\*](<https://a.io/my chart.png>)*");
         // Emphasis is left for Swift to draw.
         assert_eq!(inline("**bold** and *it*"), "**bold** and *it*");
         // A word that runs into the scheme isn't a link.

@@ -87,10 +87,15 @@ else woke it for folded into a line you can open, where another of its sessions 
 asks to you (several can be open at once, each with one question or more: its choices as
 buttons, the one it recommends marked, and a box for an answer of your own, one tap answering a
 single question, several answered together, or *Dismiss*, which closes it and tells the bot quietly
-to drop it, as the Mac's does). One that's answered, dismissed or withdrawn folds to a line (*Asked
-you* or *Dismissed*, and what it asked) that opens to its questions with what you picked, and what
-you answered stays in the conversation as yours, a question's header beside each answer. A box at
-the foot writes to it, as yours (remote control on there, as for a reply); what you wrote to its
+to drop it, as the Mac's does). A choice that merges a PR (a Mac of 0.55 or later) is set apart
+from the rest, as the Mac's tray has it: the bot's label for it, the PR, the commit and how it
+merges, and the terms it merges on; only your click in Codealong on the bot's Mac merges it, so here
+it says so in place of a button, or that the PR merged, closed or moved on since the bot asked. One
+that's answered, dismissed or withdrawn folds to a line (*Asked you* or *Dismissed*, and what it
+asked, with *Merged* or *Queued* where its merge answered it) that opens to its questions with what
+you picked, and what you answered stays in the conversation as yours, a question's header beside
+each answer. A box at the foot writes to it, as yours (remote control on there, as for a reply),
+with photos or a pasted image, as a reply takes them; what you wrote to its
 session that waits for its turn to end shows under the conversation with *Send now* and *Remove*
 (a Mac of 0.50 or later); and *Run* beside a shell block in what it said runs it as its session's
 do. Its session is in
@@ -119,7 +124,8 @@ your Macs is listening to a meeting).
 **Read any conversation.** Each session's conversation shows as it does on the Mac: replies as
 formatted text with tables, nested lists, code you can copy and slides to go through (an
 Antigravity artifact's carousel) and the sessions and bots an agent names as links that open them
-(a bot's page, or on a Mac before 0.48 the session it keeps going there), your prompts with their images
+(a bot's page, or on a Mac before 0.48 the session it keeps going there), a web image a reply shows as
+its words, a link that opens it in your browser, your prompts with their images
 and their Markdown drawn too (kept as you typed them), the commands that ran and
 what they printed (the whole of it read from the Mac when you open one it cut to its start and
 end, up to a megabyte), and the questions an agent asked with what you picked. Calls in a row are one
@@ -261,7 +267,10 @@ long.
   from it, or *Send* its message out of the group it's in to a session outside (a Mac of 0.50 or
   later: the card names that session, as a link, and the group, and *Deny* keeps it in), read what a
   tool that runs code is asking to do in a session Codealong runs (what it's for, then the code as
-  written, with *Show JSON* for the whole request), and answer its
+  written, with *Show JSON* for the whole request), open a link an MCP server asks a Codex session
+  to open (a Mac of 0.55 or later: Codex's ChatGPT apps asking you to sign in to one, or reconnect
+  it): *Open link* opens it in your browser, then *Continue* tells its agent, which tries again,
+  with *Open again* beside it, and answer its
   questions (what its Mac can't answer for you says where to go: "Answer in Ghostty on MacBook
   Pro", and why), folded to a line over the box while you read (the question with its bold and
   code, as on the call's line and a bot's *Asked you*) and brought up from that line, each

@@ -66,6 +66,16 @@ enum ImagePrep {
         (images + [text]).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
     }
 
+    /// A message to a bot with its images after its words, a blank line between, each on a line
+    /// of its own, as the Mac's bot box writes them (todos.ts `withAttachments`): one the words
+    /// already refer to isn't added again.
+    static func after(text: String, images: [String]) -> String {
+        let refs = images.filter { !text.contains($0) }
+        if refs.isEmpty { return text }
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty ? refs.joined(separator: "\n") : words + "\n\n" + refs.joined(separator: "\n")
+    }
+
     /// Where a reference says its Mac keeps the image: `images/<hash>.<ext>`.
     static func path(of reference: String) -> String? {
         guard let open = reference.range(of: "](images/"), reference.hasSuffix(")") else { return nil }

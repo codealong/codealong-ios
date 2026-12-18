@@ -245,8 +245,8 @@ impl Core {
             merge_state: b.merge_state,
             review_decision: b.review_decision,
             can_merge: b.can_merge,
-            methods: b.methods.into_iter().map(method).collect(),
-            default_method: b.default_method.map(method),
+            methods: b.methods.into_iter().map(method_of).collect(),
+            default_method: b.default_method.map(method_of),
             merge_title: b.merge_text.title,
             merge_body: b.merge_text.body,
             squash_title: b.squash_text.title,
@@ -257,7 +257,7 @@ impl Core {
             can_bypass: b.can_bypass,
             can_auto: b.can_auto,
             can_stop_auto: b.can_stop_auto,
-            auto: b.auto.map(|a| AutoMerge { method: a.method.map(method), by: a.by, at: a.at }),
+            auto: b.auto.map(|a| AutoMerge { method: a.method.map(method_of), by: a.by, at: a.at }),
             can_update_branch: b.can_update_branch,
             queue: b.queue,
             queued: b.queued.map(|q| Queued { position: q.position, state: q.state }),
@@ -314,7 +314,7 @@ impl Core {
     }
 }
 
-fn method(m: pr::Method) -> MergeMethod {
+pub(crate) fn method_of(m: pr::Method) -> MergeMethod {
     match m {
         pr::Method::Merge => MergeMethod::Merge,
         pr::Method::Squash => MergeMethod::Squash,
