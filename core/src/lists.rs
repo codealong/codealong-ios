@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use codealong_peer::feed::remote_key;
 
+use crate::session_prs::SessionPr;
 use crate::{all_rows, all_worktrees, helpers, in_inbox, inbox_order, now_ms, project_list, Core, Feeds, PrRow, SessionRow, Status, Worktree};
 
 /// Merged and closed PRs stay on the page this long after their last change.
@@ -97,6 +98,8 @@ pub struct WorktreeGroup {
     /// Where a session starts in it, when its Mac lists it as a place to start (a worktree in no
     /// project doesn't).
     pub worktree: Option<Worktree>,
+    /// Its PR, which its heading shows in place of each of its sessions' rows, as the Mac's does.
+    pub pr: Option<SessionPr>,
     pub sessions: Vec<SessionRow>,
 }
 
@@ -395,7 +398,8 @@ pub(crate) fn project_groups(rows: &[SessionRow], worktrees: &HashMap<String, Wo
     for r in listed(rows, project, now).filter(|r| !leads(r)) {
         let id = remote_key(shorts.get(r.device.as_str()).copied().unwrap_or(&r.device), &r.worktree_id);
         let (_, group) = by_worktree.entry(id.clone()).or_insert_with(|| {
-            let group = WorktreeGroup { id: id.clone(), name: r.worktree.clone(), branch: r.branch.clone(), device: r.device.clone(), device_name: r.device_name.clone(), worktree: worktrees.get(&id).cloned(), sessions: Vec::new() };
+            let pr = r.worktree_pr.as_ref().and_then(|w| r.row_prs.iter().find(|p| p.key.eq_ignore_ascii_case(&w.key))).cloned();
+            let group = WorktreeGroup { id: id.clone(), name: r.worktree.clone(), branch: r.branch.clone(), device: r.device.clone(), device_name: r.device_name.clone(), worktree: worktrees.get(&id).cloned(), pr, sessions: Vec::new() };
             (r.project.clone(), group)
         });
         group.sessions.push(r.into_owned());
@@ -885,6 +889,19 @@ mod tests {
         let out = project_groups(&rows, &HashMap::new(), &HashMap::new(), "", NOW);
         // What needs you still comes first, as a lane sorts them on the Mac.
         assert_eq!(out[0].worktrees[0].sessions.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), ["needs", "up", "new"]);
+    }
+
+    #[test]
+    fn a_worktrees_heading_has_its_pr() {
+        let pr = |number: u64| SessionPr { key: format!("northwind/app#{number}"), number, title: "T".into(), url: String::new() };
+        let on = |key: &str, worktree: &str| SessionRow {
+            worktree_pr: Some(crate::WorktreePr { key: "Northwind/app#7".into(), number: 7, url: String::new(), its: false }),
+            row_prs: vec![pr(9), pr(7)],
+            ..in_worktree(key, "App", worktree, Status::Idle, NOW)
+        };
+        let rows = [on("a", "app-1"), on("b", "app-1"), in_worktree("c", "App", "app-2", Status::Idle, NOW - HOUR)];
+        let out = project_groups(&rows, &HashMap::new(), &HashMap::new(), "", NOW);
+        assert_eq!(out[0].worktrees.iter().map(|w| (w.name.as_str(), w.pr.as_ref().map(|p| p.number))).collect::<Vec<_>>(), [("app-1", Some(7)), ("app-2", None)]);
     }
 
     #[test]

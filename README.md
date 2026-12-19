@@ -363,7 +363,8 @@ them. A session on a PR ends the line that says where it is with its number, its
 icon and a mark for where it stands (checks passed or failing, approved, your move), with how many
 more it's on, and so does the line under its title; a tap on the title offers *Open PR*, or all of
 them to pick from. Those are the PRs it worked on, whichever worktree they're from, the ones its
-helpers have open (from a Mac of 0.55 or later), and its worktree's. The menu's *PRs* page lists every PR your
+helpers have open (from a Mac of 0.55 or later), and its worktree's. By project, a worktree's PR is
+beside its name, a tap opening it, and the rows under it show only the ones from other worktrees. The menu's *PRs* page lists every PR your
 Macs know, under tabs for all of them, yours and others', each counting the PRs in it that are
 your move, as the Mac's PRs view does: pinned ones first (one whose review or merge you snoozed out
 of sight until *Show N snoozed* lists it), then what needs you by what it needs

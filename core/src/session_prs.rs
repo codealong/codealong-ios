@@ -153,6 +153,13 @@ impl<'a> SessionPrs<'a> {
         out
     }
 
+    /// The PRs a session's row shows under its worktree's heading (`rowPrsOf` with `inWorktree`):
+    /// `row`'s without the worktree's, which the heading shows.
+    pub(crate) fn row_in_worktree(&self, session: &str, lane: &Lane) -> Vec<SessionPr> {
+        let own = SessionPr::of_lane(lane);
+        self.row(session, lane).into_iter().filter(|p| !own.as_ref().is_some_and(|own| p.is(own))).collect()
+    }
+
     /// The PRs of a bot with no session now (bots.ts `standInBotPrs`): the open ones its helpers
     /// work on, or theirs, latest activity first. Its Mac links a helper's PR to the conversation
     /// it reports to only while that's listed, so they're found by whose helper each is: the
@@ -312,5 +319,9 @@ mod tests {
         assert_eq!(numbers(prs.row("s", &lane(Some(2), PrState::Open))), [3, 2]);
         assert_eq!(numbers(prs.row("s", &lane(Some(1), PrState::Merged))), [3, 2, 1]);
         assert_eq!(numbers(prs.row("other", &lane(Some(9), PrState::Closed))), [9]);
+        // Under its worktree's heading, which has the worktree's, only the others.
+        assert_eq!(numbers(prs.row_in_worktree("s", &lane(Some(2), PrState::Open))), [3]);
+        assert_eq!(numbers(prs.row_in_worktree("s", &lane(None, PrState::Open))), [3, 2]);
+        assert!(prs.row_in_worktree("other", &lane(Some(9), PrState::Closed)).is_empty());
     }
 }

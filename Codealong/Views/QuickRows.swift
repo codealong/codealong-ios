@@ -58,7 +58,8 @@ struct QuickSessionRow: View {
     var compact = false
     var helper: HelperLine?
     /// The PRs it's on, as the PRs listed have them, the first shown and the rest counted; none on
-    /// a PR's own page.
+    /// a PR's own page, nor a helper's under its session, whose row has them. Under its worktree's
+    /// heading, only the ones that isn't on (`SessionRow.prsInWorktree`).
     var prs: [PrRow] = []
 
     var body: some View {
@@ -84,7 +85,9 @@ struct QuickSessionRow: View {
                         .foregroundStyle(helper?.folded == true ? .secondary : .primary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    // A compact row has no line for its chips.
+                    // A compact row has no line for its chips: its PR is beside its time, and its
+                    // title gives way to it.
+                    if compact && helper == nil { PrBadges(prs: prs) }
                     if compact && row.raised != nil {
                         Image(systemName: "arrow.up")
                             .font(.caption.weight(.bold))
@@ -206,16 +209,7 @@ struct QuickSessionRow: View {
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
             // After where it is, which gives way to it: the worktree's name is cut short first.
-            if let pr = prs.first {
-                PrBadge(pr: pr)
-                if prs.count > 1 {
-                    Text(verbatim: "+\(prs.count - 1)")
-                        .font(.footnote.monospaced())
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .accessibilityLabel(prs.count == 2 ? "and another PR" : "and \(prs.count - 1) more PRs")
-                }
-            }
+            PrBadges(prs: prs)
         }
     }
 
@@ -394,6 +388,26 @@ struct QuickPrRow: View {
     private var symbol: String { pr.mark.symbol }
 
     private var color: Color { pr.mark.color }
+}
+
+/// The first of the PRs a session is on, and how many more there are, at the end of its row.
+struct PrBadges: View {
+    let prs: [PrRow]
+
+    var body: some View {
+        if let pr = prs.first {
+            HStack(spacing: 6) {
+                PrBadge(pr: pr)
+                if prs.count > 1 {
+                    Text(verbatim: "+\(prs.count - 1)")
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .accessibilityLabel(prs.count == 2 ? "and another PR" : "and \(prs.count - 1) more PRs")
+                }
+            }
+        }
+    }
 }
 
 /// A session's PR at the end of the line that says where it is, as small as it can say it: its

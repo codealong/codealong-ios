@@ -1494,6 +1494,7 @@ pub(crate) mod tests {
             worktree_pr: None,
             prs: Vec::new(),
             row_prs: Vec::new(),
+            prs_in_worktree: Vec::new(),
             seenable: false,
             unreadable: false,
             stoppable: false,

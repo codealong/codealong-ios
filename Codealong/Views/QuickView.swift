@@ -849,8 +849,8 @@ struct QuickView: View {
         }
     }
 
-    /// A worktree's row: a tap folds its sessions away or brings them back; its ✎ points the start
-    /// bar at it.
+    /// A worktree's row: a tap folds its sessions away or brings them back; its PR's badge opens
+    /// that, and its ✎ points the start bar at it.
     private func worktreeRow(_ w: WorktreeGroup, folded: Bool) -> some View {
         HStack(spacing: 6) {
             Button { toggleFold(w.id) } label: {
@@ -859,14 +859,23 @@ struct QuickView: View {
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .frame(width: 24)
-                    Text(w.name)
-                        .font(.headline)
-                        .lineLimit(1)
+                    let name = Text(w.name).font(.headline).lineLimit(1)
                     if let branch = w.branch, branch != w.name {
-                        Text(branch)
-                            .font(.footnote.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        // Its branch gives way to its name, and goes where too little of it would
+                        // show to read.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) {
+                                name.fixedSize()
+                                Text(branch)
+                                    .font(.footnote.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .frame(minWidth: 50, idealWidth: 50, alignment: .leading)
+                            }
+                            name
+                        }
+                    } else {
+                        name
                     }
                     if store.devices.count > 1 {
                         Text(Names.short(w.deviceName))
@@ -881,10 +890,6 @@ struct QuickView: View {
                             .foregroundStyle(.secondary)
                             .transition(.opacity)
                     }
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(folded ? -90 : 0))
                 }
                 .frame(minHeight: 44)
                 .contentShape(.rect)
@@ -893,6 +898,26 @@ struct QuickView: View {
             .accessibilityLabel("\(w.name), \(w.sessions.count) sessions")
             .accessibilityValue(folded ? "Folded" : "Open")
             .accessibilityHint(folded ? "Shows its sessions" : "Folds its sessions away")
+            if let its = w.pr, let pr = store.pr(its.key) {
+                Button { openPr(its) } label: {
+                    PrBadge(pr: pr)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the PR")
+            }
+            // Past the PR, so the chevrons line up down the list whichever have one.
+            Button { toggleFold(w.id) } label: {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(folded ? -90 : 0))
+                    .frame(minWidth: 24, minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
             if let worktree = w.worktree {
                 Button { startIn(worktree) } label: {
                     Image(systemName: "square.and.pencil")
@@ -1022,8 +1047,10 @@ struct QuickView: View {
     /// A session's row: a tap opens it; its menu and swipes are a session's right-click menu on
     /// the Mac.
     private func sessionButton(_ r: SessionRow, said hit: SaidHit? = nil, compact: Bool = false, branch: HelperBranch? = nil) -> some View {
-        Button { path.append(r.key) } label: {
-            QuickSessionRow(row: r, said: hit, words: matching, showDevice: store.devices.count > 1, showProject: project.isEmpty, compact: compact, helper: branch?.line, prs: store.prs(of: r.rowPrs))
+        // A compact one that isn't a helper's is under its worktree's heading.
+        let prs = branch != nil ? [] : store.prs(of: compact ? r.prsInWorktree : r.rowPrs)
+        return Button { path.append(r.key) } label: {
+            QuickSessionRow(row: r, said: hit, words: matching, showDevice: store.devices.count > 1, showProject: project.isEmpty, compact: compact, helper: branch?.line, prs: prs)
                 .padding(.leading, branch?.inset ?? 0)
                 .frame(minHeight: branch == nil ? nil : 44)
                 .contentShape(.rect)

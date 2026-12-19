@@ -326,6 +326,9 @@ pub struct SessionRow {
     pub prs: Vec<SessionPr>,
     /// The PRs its row shows (`SessionPrs::row`): its open ones, then its worktree's.
     pub row_prs: Vec<SessionPr>,
+    /// The PRs its row shows under its worktree's heading, which shows the worktree's
+    /// (`SessionPrs::row_in_worktree`).
+    pub prs_in_worktree: Vec<SessionPr>,
     /// A finished turn waiting on you to read it, or a reply that asks you something: marking it
     /// seen settles it (the Mac's lanes.ts `seenable`).
     pub seenable: bool,
@@ -2653,6 +2656,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 worktree_pr: lane.pr.as_ref().map(|p| WorktreePr { key: quick::pr_key(&p.url, &format!("{}#{}", lane.repo_slug.as_deref().unwrap_or(&lane.repo), p.number)), number: p.number, url: p.url.clone(), its: on_branch }),
                 prs: linked.page(&s.key, lane, on_branch),
                 row_prs: linked.row(&s.key, lane),
+                prs_in_worktree: linked.row_in_worktree(&s.key, lane),
                 seenable: status == Status::Unread || s.asks,
                 unreadable: !s.asks && !s.archived && matches!(status, Status::Idle | Status::Stopped),
                 // Macs before 2026-09-29 don't say, and stop only the sessions Codealong runs.
@@ -8593,6 +8597,7 @@ mod order_tests {
             worktree_pr: None,
             prs: Vec::new(),
             row_prs: Vec::new(),
+            prs_in_worktree: Vec::new(),
             seenable: false,
             unreadable: false,
             stoppable: false,
