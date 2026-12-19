@@ -11,9 +11,6 @@ struct Composer {
     /// A repo picked in the repo menu, while no worktree is: where new work goes in it, which
     /// follows the place picked before or after it (`worktree(store:project:)`).
     var repo: (project: String, repo: String)?
-    /// Improving Codealong, the start moved to a Mac without Codealong's source: it starts nowhere
-    /// there until you pick where, rather than in another repo (the Mac's `repoOnMachine`).
-    private(set) var lacksSource = false
     var newWorktree = false
     var choices: StartChoices?
     var choicesProblem: String?
@@ -82,11 +79,14 @@ struct Composer {
 
     /// The worktree to start in: the one picked; else where new work goes in the repo picked, else
     /// in the project the list shows, as the Mac's panel picks one, at the place picked (the core's
-    /// `start_worktree_in` and `start_worktree`).
+    /// `start_worktree_in` and `start_worktree`). Improving Codealong, only where one's picked: with
+    /// its source gone from this Mac's list, or on a Mac that hasn't got it, it starts nowhere
+    /// rather than in another repo, as the Mac's does (Quick.tsx `laneWith`).
     @MainActor func worktree(store: Store, project: String) -> Worktree? {
-        guard let device, !(lacksSource && store.improving != nil) else { return nil }
+        guard let device else { return nil }
         if let id = worktreeID, let w = store.worktrees(device).first(where: { $0.id == id }) { return w }
         if let repo, let w = store.startWorktreeIn(device, project: repo.project, repo: repo.repo, newWorktree: false, isolatesIn: isolatesIn) { return w }
+        if store.improving != nil { return nil }
         return store.startWorktree(device, project: project, isolatesIn: isolatesIn)
     }
 
@@ -96,26 +96,22 @@ struct Composer {
     mutating func pick(_ r: StartRepo) {
         worktreeID = nil
         repo = (r.project, r.repo)
-        lacksSource = false
     }
 
     /// The start moved to another Mac, keeping the repo it was going to start in where that Mac
     /// has it, coming back too (the core's `repo_on`); else where new work goes there by default.
-    /// Improving Codealong, which starts nowhere on a Mac without its source, it looks for the
-    /// source improving began with.
+    /// Improving Codealong, moved on from a Mac without its source, it looks for the source
+    /// improving began with.
     @MainActor mutating func move(to mac: String?, store: Store, project: String) {
         guard mac != device else { return }
         let at = worktree(store: store, project: project)
-        let target = store.improving?.target
+        let target = at == nil ? store.improving?.target : nil
         device = mac
         pick(worktree: nil)
         guard let mac, let from = at?.device ?? target?.device, let id = at?.id ?? target?.worktree else { return }
-        if let there = store.repoOn(mac, of: id, from: from) {
-            repo = (there.project, there.repo)
-        } else {
-            // Another repo picked since is only not there.
-            lacksSource = target != nil && (at.map { $0.codealong || $0.codealongIos } ?? true)
-        }
+        guard let there = store.repoOn(mac, of: id, from: from) else { return }
+        // Another repo there has its name too: only a worktree says which.
+        if let worktree = there.worktree { pick(worktree: worktree) } else { repo = (there.project, there.repo) }
     }
 
     /// A worktree picked, in its repo's menu or by its name: a session starts just there.
@@ -129,7 +125,6 @@ struct Composer {
     mutating func pick(worktree id: String?) {
         worktreeID = id
         repo = nil
-        lacksSource = false
     }
 
     /// Where the capsule's start goes: a new worktree is made from its repo's checkout for it,

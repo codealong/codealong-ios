@@ -997,7 +997,10 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 if let Some(i) = place(&mut at, &key, &p.key, None) {
                     add_sessions(&mut out[i].worked_on, sessions.clone());
                     add_sessions(&mut out[i].sessions, sessions);
-                    add_sessions(&mut out[i].sessions, parents);
+                    // The row says whether it's open: a Mac that's behind still has it so.
+                    if out[i].open {
+                        add_sessions(&mut out[i].sessions, parents);
+                    }
                     if card_at_work(p, &replica.lanes) {
                         at_work.insert(i);
                     }
@@ -2278,15 +2281,17 @@ pub(crate) mod tests {
         let card = |state: &str, sessions: &[&str], parents: &[&str]| serde_json::from_value::<codealong_peer::pr::PrCard>(serde_json::json!({"key": "O/App#5", "repo": "O/App", "project": "Apps", "number": 5, "title": "T", "url": "https://github.com/O/App/pull/5", "state": state, "author": null, "head": "b", "sessions": sessions, "helperParents": parents, "helperParentLanes": ["main"]})).unwrap();
         let mut main = Lane::new("main", "Apps", "App");
         main.sessions = vec![Session { status: S::Working, ..Session::new(Harness::Claude, "c", "bot") }];
-        let one = |state: &str| {
-            let mini = Replica { lanes: vec![main.clone()], prs: vec![card(state, &["claude:c:h"], &["claude:c:bot"])], ..Replica::default() };
-            let studio = Replica { prs: vec![card(state, &["claude:c:x"], &["claude:c:boss"])], ..Replica::default() };
+        let of = |here: &str, there: &str| {
+            let mini = Replica { lanes: vec![main.clone()], prs: vec![card(here, &["claude:c:h"], &["claude:c:bot"])], ..Replica::default() };
+            let studio = Replica { prs: vec![card(there, &["claude:c:x"], &["claude:c:boss"])], ..Replica::default() };
             all_prs(&[(mac("mini"), &mini), (mac("studio"), &studio)], &crate::github::You::default()).remove(0)
         };
-        let open = one("open");
+        let open = of("open", "open");
         assert_eq!(open.sessions, ["@mini:claude:c:h", "@mini:claude:c:bot", "@studio:claude:c:x", "@studio:claude:c:boss"]);
         assert_eq!((open.worked_on, open.agent_work), (vec!["@mini:claude:c:h".to_string(), "@studio:claude:c:x".into()], None));
-        assert_eq!(one("merged").sessions, ["@mini:claude:c:h", "@studio:claude:c:x"]);
+        assert_eq!(of("merged", "merged").sessions, ["@mini:claude:c:h", "@studio:claude:c:x"]);
+        // Nor from a Mac that hasn't seen it merge.
+        assert_eq!(of("merged", "open").sessions, ["@mini:claude:c:h", "@studio:claude:c:x"]);
     }
 
     #[test]

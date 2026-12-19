@@ -1,9 +1,11 @@
 //! The PRs a session is on, as its Mac links them: its page's, and its row's.
 
 use crate::quick::pr_key;
-use codealong_peer::model::Lane;
+use codealong_peer::bots::BotCard;
+use codealong_peer::feed::Replica;
+use codealong_peer::model::{Lane, Session};
 use codealong_peer::pr::PrCard;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A PR a session is on, for its row's badge and the way to it from its page and menus.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -34,9 +36,34 @@ impl SessionPr {
     }
 }
 
+/// Whether each PR the Macs list is open, by its key in lower case, as the Mac that has read it
+/// latest says: one that's behind, or not connected, still has a PR open that merged since.
+pub(crate) struct OpenPrs(HashMap<String, (i64, bool)>);
+
+impl OpenPrs {
+    pub(crate) fn of<'a>(macs: impl Iterator<Item = &'a Replica>) -> OpenPrs {
+        let mut latest: HashMap<String, (i64, bool)> = HashMap::new();
+        for p in macs.flat_map(|r| &r.prs) {
+            let now = (p.updated_at, p.state.is_open());
+            let known = latest.entry(pr_key(&p.url, &p.key).to_lowercase()).or_insert(now);
+            // Read at once, one that ended has more to it than one still open.
+            if now.0 > known.0 || (now.0 == known.0 && !now.1) {
+                *known = now;
+            }
+        }
+        OpenPrs(latest)
+    }
+
+    fn has(&self, p: &PrCard) -> bool {
+        self.0.get(&pr_key(&p.url, &p.key).to_lowercase()).map_or(p.state.is_open(), |(_, open)| *open)
+    }
+}
+
 /// The PRs one Mac's PR list links to each of its sessions.
 pub(crate) struct SessionPrs<'a> {
     cards: &'a [PrCard],
+    /// Which of them are open, by their places.
+    open: Vec<bool>,
     /// By a session's key there, its PRs' places in `cards`: open ones first, and of each the
     /// latest activity first.
     by_session: HashMap<&'a str, Vec<usize>>,
@@ -46,10 +73,11 @@ impl<'a> SessionPrs<'a> {
     /// A PR is linked to the sessions that worked on it, and while it's open to the conversation
     /// or bot whose helper did (`PrCard::helper_parents`, Macs since 0.55), so one kept going for
     /// weeks doesn't pile up the merged ones.
-    pub(crate) fn of(cards: &'a [PrCard]) -> SessionPrs<'a> {
+    pub(crate) fn of(cards: &'a [PrCard], open_now: &OpenPrs) -> SessionPrs<'a> {
+        let open: Vec<bool> = cards.iter().map(|p| open_now.has(p)).collect();
         let mut by_session: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, p) in cards.iter().enumerate() {
-            let parents = p.helper_parents.iter().filter(|_| p.state.is_open());
+            let parents = p.helper_parents.iter().filter(|_| open[i]);
             for key in p.sessions.iter().chain(parents) {
                 let on = by_session.entry(key).or_default();
                 if !on.contains(&i) {
@@ -58,14 +86,14 @@ impl<'a> SessionPrs<'a> {
             }
         }
         for on in by_session.values_mut() {
-            on.sort_by_key(|&i| (!cards[i].state.is_open(), std::cmp::Reverse(cards[i].updated_at)));
+            on.sort_by_key(|&i| (!open[i], std::cmp::Reverse(cards[i].updated_at)));
         }
-        SessionPrs { cards, by_session }
+        SessionPrs { cards, open, by_session }
     }
 
-    fn linked(&self, session: &str) -> impl Iterator<Item = &'a PrCard> + '_ {
-        let cards = self.cards;
-        self.by_session.get(session).into_iter().flatten().map(move |&i| &cards[i])
+    /// The PRs linked to a session, each with whether it's open.
+    fn linked(&self, session: &str) -> impl Iterator<Item = (bool, SessionPr)> + '_ {
+        self.by_session.get(session).into_iter().flatten().map(|&i| (self.open[i], SessionPr::of(&self.cards[i])))
     }
 
     /// The PRs a session's page lists (the Mac's lanes.ts `sessionPrs`): the ones its Mac links to
@@ -73,7 +101,7 @@ impl<'a> SessionPrs<'a> {
     /// its Mac doesn't list, one it hasn't read yet or merged over a day ago, comes beside the ones
     /// it links: nothing there says whose it is. The open ones come first.
     pub(crate) fn page(&self, session: &str, lane: &Lane, its: bool) -> Vec<SessionPr> {
-        let mut out: Vec<(bool, SessionPr)> = self.linked(session).map(|p| (p.state.is_open(), SessionPr::of(p))).collect();
+        let mut out: Vec<(bool, SessionPr)> = self.linked(session).collect();
         if let (true, Some(own), Some(pr)) = (its, SessionPr::of_lane(lane), lane.pr.as_ref()) {
             let listed = || self.cards.iter().any(|p| SessionPr::of(p).is(&own));
             if out.is_empty() || (!out.iter().any(|(_, p)| p.is(&own)) && !listed()) {
@@ -88,11 +116,36 @@ impl<'a> SessionPrs<'a> {
     /// its worktree's, whatever came of that and whoever is on its branch, as the row says where
     /// the session is.
     pub(crate) fn row(&self, session: &str, lane: &Lane) -> Vec<SessionPr> {
-        let mut out: Vec<SessionPr> = self.linked(session).filter(|p| p.state.is_open()).map(SessionPr::of).collect();
+        let mut out: Vec<SessionPr> = self.linked(session).filter(|(open, _)| *open).map(|(_, p)| p).collect();
         if let Some(own) = SessionPr::of_lane(lane).filter(|own| !out.iter().any(|p| p.is(own))) {
             out.push(own);
         }
         out
+    }
+
+    /// The PRs of a bot with no session now (bots.ts `standInBotPrs`): the open ones its helpers
+    /// work on, or theirs, latest activity first. Its Mac links a helper's PR to the conversation
+    /// it reports to only while that's listed, so they're found by whose helper each is: the
+    /// bot's, or one of the sessions it had. Codealong's own review of a PR isn't a helper's work
+    /// on it. `sessions` are its Mac's, by their keys there.
+    pub(crate) fn between_sessions(&self, bot: &BotCard, sessions: &HashMap<&str, &Session>) -> Vec<SessionPr> {
+        let named = format!("bot:{}", bot.id);
+        let its: HashSet<&str> = [named.as_str()].into_iter().chain(bot.past.iter().map(|p| p.key.as_str())).chain(bot.kept.as_deref()).filter(|k| !k.is_empty()).collect();
+        let works_for_it = |key: &str| {
+            let mut seen = HashSet::new();
+            let mut at = key;
+            while seen.insert(at) {
+                let Some(parent) = sessions.get(at).and_then(|s| s.helper.as_ref()).filter(|h| h.pr.is_none()).and_then(|h| h.parent.as_deref()) else { return false };
+                if its.contains(parent) || sessions.get(parent).and_then(|s| s.bot.as_ref()).is_some_and(|b| b.id == bot.id) {
+                    return true;
+                }
+                at = parent;
+            }
+            false
+        };
+        let mut on: Vec<usize> = (0..self.cards.len()).filter(|&i| self.open[i] && self.cards[i].sessions.iter().any(|k| works_for_it(k))).collect();
+        on.sort_by_key(|&i| std::cmp::Reverse(self.cards[i].updated_at));
+        on.into_iter().map(|i| SessionPr::of(&self.cards[i])).collect()
     }
 }
 
@@ -110,6 +163,11 @@ mod tests {
         .unwrap()
     }
 
+    /// What the sessions on one Mac that lists `cards` are on, no other Mac listing any.
+    fn alone(cards: &[PrCard]) -> SessionPrs<'_> {
+        SessionPrs::of(cards, &OpenPrs::of([Replica { prs: cards.to_vec(), ..Replica::default() }].iter()))
+    }
+
     fn lane(number: Option<u64>, state: PrState) -> Lane {
         let pr = number.map(|n| Pr { number: n, title: format!("T{n}"), url: format!("https://github.com/northwind/app/pull/{n}"), state, checks: Checks::default(), merge: Merge::Unknown, updated_at: 0, merged_at: None, closed_at: None, stale_approval: None });
         Lane { repo_slug: Some("northwind/app".into()), pr, ..Lane::new("/src/app", "Atlas", "app") }
@@ -122,7 +180,7 @@ mod tests {
     #[test]
     fn a_sessions_page_lists_the_prs_it_worked_on_the_open_ones_first() {
         let cards = [card(1, "merged", 90, &["s"], &[]), card(2, "open", 10, &["s", "t"], &[]), card(3, "draft", 20, &["s"], &[]), card(4, "open", 99, &["t"], &[])];
-        let prs = SessionPrs::of(&cards);
+        let prs = alone(&cards);
         assert_eq!(numbers(prs.page("s", &lane(None, PrState::Open), true)), [3, 2, 1]);
         // The worktree's own, where it's one of them, is there once; another session's isn't its.
         assert_eq!(numbers(prs.page("s", &lane(Some(2), PrState::Open), true)), [3, 2, 1]);
@@ -136,7 +194,7 @@ mod tests {
     #[test]
     fn a_session_its_mac_links_to_no_pr_has_its_worktrees_where_its_on_its_branch() {
         let cards = [card(4, "open", 99, &["t"], &[])];
-        let prs = SessionPrs::of(&cards);
+        let prs = alone(&cards);
         let own = prs.page("s", &lane(Some(4), PrState::Open), true);
         // Found among the PRs listed whatever the case of either's repo.
         assert_eq!(own.iter().map(|p| (p.key.as_str(), p.title.as_str())).collect::<Vec<_>>(), [("northwind/app#4", "T4")]);
@@ -147,16 +205,67 @@ mod tests {
     #[test]
     fn a_helpers_pr_is_its_conversations_too_while_its_open() {
         let cards = [card(5, "open", 10, &["helper"], &["bot"]), card(6, "merged", 20, &["helper"], &["bot"])];
-        let prs = SessionPrs::of(&cards);
+        let prs = alone(&cards);
         assert_eq!(numbers(prs.page("bot", &lane(None, PrState::Open), true)), [5]);
         assert_eq!(numbers(prs.row("bot", &lane(None, PrState::Open))), [5]);
         assert_eq!(numbers(prs.page("helper", &lane(None, PrState::Open), true)), [5, 6]);
     }
 
     #[test]
+    fn a_pr_another_mac_has_seen_merge_is_over_on_one_thats_behind() {
+        let behind = [card(5, "open", 10, &["helper"], &["bot"]), card(6, "open", 5, &["helper"], &[])];
+        let ahead = [card(5, "merged", 20, &[], &[])];
+        let macs = [&behind[..], &ahead[..]].map(|prs| Replica { prs: prs.to_vec(), ..Replica::default() });
+        let open = OpenPrs::of(macs.iter());
+        let prs = SessionPrs::of(&behind, &open);
+        assert!(prs.page("bot", &lane(None, PrState::Open), true).is_empty());
+        assert_eq!(numbers(prs.page("helper", &lane(None, PrState::Open), true)), [6, 5]);
+        assert_eq!(numbers(prs.row("helper", &lane(None, PrState::Open))), [6]);
+        // Reopened since, it's open whatever the one behind says.
+        let again = [card(5, "open", 30, &["helper"], &["bot"])];
+        let macs = [&again[..], &ahead[..]].map(|prs| Replica { prs: prs.to_vec(), ..Replica::default() });
+        assert_eq!(numbers(SessionPrs::of(&again, &OpenPrs::of(macs.iter())).row("bot", &lane(None, PrState::Open))), [5]);
+    }
+
+    /// As the Mac's bots.test.ts has it of `standInBotPrs`.
+    #[test]
+    fn a_bot_between_sessions_has_its_helpers_open_prs() {
+        use codealong_peer::model::{Harness, Helper};
+        let helper = |id: &str, parent: &str, pr: Option<&str>| Session { helper: Some(Helper { parent: Some(parent.into()), pr: pr.map(Into::into), ..Default::default() }), ..Session::new(Harness::Claude, "c", id) };
+        let all = [
+            helper("h1", "bot:b-sec", None),
+            helper("h2", "claude:c:h1", None),
+            helper("h3", "claude:c:old-bot", None),
+            helper("h4", "claude:c:kept-bot", None),
+            helper("rev", "bot:b-sec", Some("northwind/app#9")),
+            // Two that name each other work for nobody.
+            helper("x", "claude:c:y", None),
+            helper("y", "claude:c:x", None),
+        ];
+        let sessions: HashMap<&str, &Session> = all.iter().map(|s| (s.key.as_str(), s)).collect();
+        let cards = [
+            card(1, "open", 50, &["claude:c:h1"], &[]),
+            card(2, "draft", 40, &["claude:c:h2"], &[]),
+            card(3, "approved", 30, &["claude:c:h3"], &[]),
+            card(4, "merged", 60, &["claude:c:h1"], &[]),
+            card(5, "open", 20, &["claude:c:h4"], &[]),
+            card(8, "open", 20, &["claude:c:x"], &[]),
+            card(9, "open", 10, &["claude:c:rev"], &[]),
+        ];
+        let prs = alone(&cards);
+        let bot = |id: &str, kept: Option<&str>, past: &[&str]| -> BotCard {
+            let past: Vec<_> = past.iter().map(|k| serde_json::json!({ "key": k, "n": 1, "from": 0, "to": 100, "ended": "fresh" })).collect();
+            serde_json::from_value(serde_json::json!({ "id": id, "slug": id, "name": id, "kept": kept, "past": past })).unwrap()
+        };
+        assert_eq!(numbers(prs.between_sessions(&bot("b-sec", None, &["claude:c:old-bot"]), &sessions)), [1, 2, 3]);
+        assert_eq!(numbers(prs.between_sessions(&bot("b-kept", Some("claude:c:kept-bot"), &[]), &sessions)), [5]);
+        assert!(prs.between_sessions(&bot("b-other", None, &[]), &sessions).is_empty());
+    }
+
+    #[test]
     fn a_row_shows_its_open_prs_then_its_worktrees() {
         let cards = [card(1, "merged", 90, &["s"], &[]), card(2, "open", 10, &["s"], &[]), card(3, "open", 20, &["s"], &[])];
-        let prs = SessionPrs::of(&cards);
+        let prs = alone(&cards);
         assert_eq!(numbers(prs.row("s", &lane(None, PrState::Open))), [3, 2]);
         assert_eq!(numbers(prs.row("s", &lane(Some(2), PrState::Open))), [3, 2]);
         assert_eq!(numbers(prs.row("s", &lane(Some(1), PrState::Merged))), [3, 2, 1]);

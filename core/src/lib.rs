@@ -2548,6 +2548,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
     let week_start = week_start(now);
     let projects = Projects::of_feeds(feeds);
     let parents = Parents::of(feeds);
+    let open_prs = session_prs::OpenPrs::of(feeds.iter().map(|(_, r)| *r));
     let mut sessions = Vec::new();
     let mut unlisted = Vec::new();
     for (d, replica) in feeds {
@@ -2566,7 +2567,7 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
         // Whether its accounts can be signed in there from here now (`signin`).
         let signs_in_here = signin::sign_in_blocked(d).is_none();
         let mut account_limits = limits::Board::new(&replica.lanes, &replica.usage, now);
-        let linked = session_prs::SessionPrs::of(&replica.prs);
+        let linked = session_prs::SessionPrs::of(&replica.prs, &open_prs);
         let mut seen = std::collections::HashSet::new();
         // A session shows under every lane it worked in; its own lane lists it without a
         // visitor note, so that one goes first.
@@ -7535,26 +7536,38 @@ pub(crate) fn all_worktrees(feeds: &Feeds) -> Vec<Worktree> {
     out
 }
 
-/// The repo of the worktree `id` on the Mac `from` as the Mac `onto` has it, by a worktree of it
-/// there: where a start moved to that Mac goes (the Mac's machineLoad.ts `repoOnMachine`). A
+/// A repo as another Mac has it, for a start moved there (`repo_on_mac`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct RepoThere {
+    pub project: String,
+    pub repo: String,
+    /// The worktree of it to start in, only where that Mac has another repo of its name in its
+    /// project, which the two names alone could as well mean.
+    pub worktree: Option<String>,
+}
+
+/// The repo of the worktree `id` on the Mac `from` as the Mac `onto` has it, where a start moved
+/// to that Mac goes (the Mac's machineLoad.ts `repoOnMachine`). A
 /// checkout of the same GitHub repo, whatever that Mac calls it and though GitHub has renamed it
 /// since, in the same project before another; a repo with none is a folder of its name in its
 /// project. Codealong's own source (the Mac app's, or this app's) is only one that is there too, a
 /// fork of it under another name if that's what there is. None from a chat, or for a repo that Mac
 /// hasn't got, where it's that Mac's own default.
-fn repo_on_mac(feeds: &Feeds, from: &str, id: &str, onto: &str) -> Option<Worktree> {
+fn repo_on_mac(feeds: &Feeds, from: &str, id: &str, onto: &str) -> Option<RepoThere> {
     let all = all_worktrees(feeds);
     let shown = all.iter().find(|w| w.device == from && w.id == id && !w.chat)?;
     let names = |w: &Worktree| feeds.iter().find(|(d, _)| d.key == w.device).and_then(|(_, r)| r.lanes.iter().find(|l| l.id == w.id)).map(slugs).unwrap_or_default();
-    let its = names(shown);
-    let same = |w: &Worktree| {
-        let theirs = names(w);
-        if its.is_empty() { theirs.is_empty() && w.project == shown.project && w.repo == shown.repo } else { theirs.iter().any(|s| its.contains(s)) }
+    let same = |w: &Worktree, of: &Worktree| {
+        let (theirs, its) = (names(w), names(of));
+        if its.is_empty() { theirs.is_empty() && w.project == of.project && w.repo == of.repo } else { theirs.iter().any(|s| its.contains(s)) }
     };
     let source = shown.codealong || shown.codealong_ios;
     let there: Vec<&Worktree> = all.iter().filter(|w| w.device == onto && !w.chat && (!source || (w.codealong, w.codealong_ios) == (shown.codealong, shown.codealong_ios))).collect();
-    let found: Vec<&Worktree> = there.iter().copied().filter(|w| same(w)).collect();
-    found.iter().find(|w| w.project == shown.project).or(found.first()).or(there.first().filter(|_| source)).map(|w| (*w).clone())
+    let found: Vec<&Worktree> = there.iter().copied().filter(|w| same(w, shown)).collect();
+    let to = *found.iter().find(|w| w.project == shown.project).or(found.first()).or(there.first().filter(|_| source))?;
+    let (its, others): (Vec<&Worktree>, Vec<&Worktree>) = all.iter().filter(|w| w.device == onto && !w.chat && w.project == to.project && w.repo == to.repo).partition(|w| same(w, to));
+    let worktree = its.iter().find(|w| w.main).or(its.first()).filter(|_| !others.is_empty()).map(|w| w.id.clone());
+    Some(RepoThere { project: to.project.clone(), repo: to.repo.clone(), worktree })
 }
 
 // ---- improving Codealong ----
@@ -7874,9 +7887,9 @@ impl Core {
         start_worktree_in(&repo_of(&all, &project, &repo), &all, new_worktree, &isolates_in).cloned()
     }
 
-    /// The repo of `worktree` (its id on the Mac `from`) as the Mac `onto` has it, by a worktree
-    /// of it there, for a start moved to that Mac (`repo_on_mac`).
-    pub fn repo_on(&self, from: String, worktree: String, onto: String) -> Option<Worktree> {
+    /// The repo of `worktree` (its id on the Mac `from`) as the Mac `onto` has it, for a start
+    /// moved to that Mac (`repo_on_mac`).
+    pub fn repo_on(&self, from: String, worktree: String, onto: String) -> Option<RepoThere> {
         self.client.with_feeds(|feeds| repo_on_mac(feeds, &from, &worktree, &onto))
     }
 
@@ -10328,21 +10341,27 @@ mod start_tests {
             ],
             ..Replica::default()
         };
-        let onto = |from: &str, lanes: Vec<Lane>| repo_on_mac(&[(mac("book"), &book), (mac("mini"), &Replica { lanes, ..Replica::default() })], "book", from, "mini").map(|w| w.id);
+        let onto = |from: &str, lanes: Vec<Lane>| repo_on_mac(&[(mac("book"), &book), (mac("mini"), &Replica { lanes, ..Replica::default() })], "book", from, "mini").map(|r| (r.repo, r.worktree));
+        let named = |repo: &str| Some((repo.to_string(), None));
         let site = || lane("/m/site", "Atlas", "site", Some("acme/site"));
         // From a worktree of it, to whichever that Mac has, whatever it calls it: in other
         // capitals, under another folder's name, or by the name GitHub gave it since.
-        assert_eq!(onto("/me/api-task", vec![site(), lane("/m/api", "Atlas", "api", Some("Acme/API"))]).as_deref(), Some("/m/api"));
-        assert_eq!(onto("/me/api", vec![site(), lane("/m/acme-api", "Atlas", "acme-api", Some("acme/api"))]).as_deref(), Some("/m/acme-api"));
-        assert_eq!(onto("/me/api", vec![Lane { repo_slug_now: Some("acme/api".into()), ..lane("/m/api", "Atlas", "api", Some("acme/old-api")) }]).as_deref(), Some("/m/api"));
+        assert_eq!(onto("/me/api-task", vec![site(), lane("/m/api", "Atlas", "api", Some("Acme/API"))]), named("api"));
+        assert_eq!(onto("/me/api", vec![site(), lane("/m/acme-api", "Atlas", "acme-api", Some("acme/api"))]), named("acme-api"));
+        assert_eq!(onto("/me/api", vec![Lane { repo_slug_now: Some("acme/api".into()), ..lane("/m/api", "Atlas", "api", Some("acme/old-api")) }]), named("api"));
         // A plain folder of its name isn't it, nor another GitHub repo's.
         assert_eq!(onto("/me/api", vec![lane("/m/api", "Atlas", "api", None), lane("/m/api-g", "Atlas", "api", Some("globex/api"))]), None);
+        // Beside another repo of its name there, a worktree says which: its main checkout.
+        let main = Lane { origin: codealong_peer::model::Origin::Main, last_activity: 1, ..lane("/m/api", "Atlas", "api", Some("acme/api")) };
+        let others = || vec![Lane { last_activity: 9, ..lane("/m/api-g", "Atlas", "api", Some("globex/api")) }, Lane { last_activity: 5, ..lane("/m/api-task", "Atlas", "api", Some("acme/api")) }];
+        assert_eq!(onto("/me/api", [others(), vec![main]].concat()), Some(("api".into(), Some("/m/api".into()))));
+        assert_eq!(onto("/me/api", others()), Some(("api".into(), Some("/m/api-task".into()))));
         // Without a GitHub repo, a plain folder of its name in its project.
-        assert_eq!(onto("/me/notes", vec![lane("/m/notes", "Atlas", "notes", None)]).as_deref(), Some("/m/notes"));
+        assert_eq!(onto("/me/notes", vec![lane("/m/notes", "Atlas", "notes", None)]), named("notes"));
         assert_eq!(onto("/me/notes", vec![lane("/m/notes", "Kestrel", "notes", None)]), None);
         // Codealong's source only among worktrees that are Codealong's, a fork of it too.
         let unrelated = || lane("/m/codealong", "Codealong", "codealong", Some("me/codealong"));
-        assert_eq!(onto("/me/codealong", vec![unrelated(), source(lane("/m/fork", "Codealong", "codealong-fork", Some("codealong/codealong")))]).as_deref(), Some("/m/fork"));
+        assert_eq!(onto("/me/codealong", vec![unrelated(), source(lane("/m/fork", "Codealong", "codealong-fork", Some("codealong/codealong")))]), named("codealong-fork"));
         assert_eq!(onto("/me/codealong", vec![unrelated(), site()]), None);
         // That Mac's own default from a chat, nothing, or a repo it hasn't got.
         assert_eq!(onto("/chats", vec![site(), chats()]), None);

@@ -226,11 +226,11 @@ struct BotView: View {
     private var menu: some View {
         if let session = bot?.session ?? bot?.kept {
             Button("Open its session", systemImage: "text.bubble") { follow(session) }
-            // The PRs its session is on, its helpers' while they're open among them, as the Mac's
-            // panel of a bot has them on chips.
-            OpenPrs(prs: store.rows([session]).first?.prs ?? []) { pr in
-                if let listed = store.pr(pr.key), !listed.slug.isEmpty { follow(PrView.prefix + listed.key) } else if let url = URL(string: pr.url) { openURL(url) }
-            }
+        }
+        // The PRs its session is on, its helpers' while they're open among them, as the Mac's
+        // panel of a bot has them on chips.
+        OpenPrs(prs: bot?.prs ?? []) { pr in
+            if let listed = store.pr(pr.key), !listed.slug.isEmpty { follow(PrView.prefix + listed.key) } else if let url = URL(string: pr.url) { openURL(url) }
         }
         if let bot {
             // Its Mac's own two (bots.ts `botActions`): a new session from its notes, or with none one

@@ -350,7 +350,7 @@ struct StartBar: View {
         let name = Names.short(mac.name)
         if !mac.online { return ("\(name) isn't connected", "\(name) isn't connected.") }
         if !mac.remoteControl { return ("Remote control is off on \(name)", "Remote control is off on \(name): turn it on there in Settings › Devices to start sessions from here.") }
-        if composer.lacksSource, store.improving != nil { return ("Codealong’s source isn’t on \(name)", "Codealong’s source isn’t on \(name): pick another Mac, or a repo to start in.") }
+        if store.improving != nil, worktree == nil { return ("Codealong’s source isn’t on \(name)", "Codealong’s source isn’t on \(name): pick another Mac, or a repo to start in.") }
         return nil
     }
 

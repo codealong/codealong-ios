@@ -12,6 +12,7 @@ use codealong_peer::api::{self, params, BotAsk, BotCard, BotConversation, BotEnd
 use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
+use crate::session_prs::{OpenPrs, SessionPr, SessionPrs};
 use crate::{answer_lines, here_key, md, older_mac, AnswerLine, ChoicePreview, Core, CoreError, Emblem, Feeds, Question, SessionRow, Status};
 
 /// A bot on one of your Macs, as the list's faces and its page show it.
@@ -76,6 +77,9 @@ pub struct BotRow {
     pub schedules: u32,
     /// Its earlier sessions, the latest first: each opened as any archived session is.
     pub past: Vec<BotPastSession>,
+    /// The PRs its session is on (`SessionRow::prs`), as the Mac's panel of it has them on chips;
+    /// between sessions, its helpers' open ones (`SessionPrs::between_sessions`).
+    pub prs: Vec<SessionPr>,
     /// Why it can't start a session as it is.
     pub problem: Option<String>,
     /// When its conversation was last added to: its page reads it again once this moves on.
@@ -343,6 +347,7 @@ fn answer_text(picks: &[BotPick]) -> String {
 pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
     let by_key: HashMap<&str, &SessionRow> = rows.iter().map(|r| (r.key.as_str(), r)).collect();
     let projects = crate::Projects::of_feeds(feeds);
+    let open_prs = OpenPrs::of(feeds.iter().map(|(_, r)| *r));
     let mut out: Vec<BotRow> = feeds
         .iter()
         .flat_map(|(d, replica)| replica.bots.iter().map(move |b| (d, replica, b)))
@@ -376,12 +381,20 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 queued: row.filter(|_| crate::builds_since(&d.app, crate::BOT_QUEUE_SINCE)).map(|r| crate::yours_queued(r.queued.clone())).unwrap_or_default(),
                 next_at: b.next_at,
                 kept: here(&b.kept),
-                session,
                 n: b.n,
                 fresh,
                 since: b.since,
                 schedules: b.schedules,
                 past: b.past.iter().filter(|p| !p.key.is_empty()).map(|p| BotPastSession { key: here_key(&d.short, &p.key), n: p.n, from: p.from, to: p.to, ended: ended_words(p.ended).into() }).collect(),
+                prs: match (row, &session) {
+                    (Some(r), _) => r.prs.clone(),
+                    (None, Some(_)) => Vec::new(),
+                    (None, None) => {
+                        let sessions: HashMap<&str, &codealong_peer::model::Session> = replica.lanes.iter().flat_map(|l| l.sessions.iter()).map(|s| (s.key.as_str(), s)).collect();
+                        SessionPrs::of(&replica.prs, &open_prs).between_sessions(b, &sessions)
+                    }
+                },
+                session,
                 problem: b.problem.clone().filter(|p| !p.trim().is_empty()),
                 said: b.said,
                 // Its project as the list has it, lined up across Macs: what each Mac calls a

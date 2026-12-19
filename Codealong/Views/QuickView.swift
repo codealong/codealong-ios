@@ -195,9 +195,10 @@ struct QuickView: View {
                 // row read for its page while it's open.
                 store.follow(now)
             }
-            // Improve Codealong pressed on this or any other screen: the list takes it up.
+            // Improve Codealong pressed on this or any other screen: the list takes it up. Over, or
+            // cancelled, the next start isn't in Codealong's source for having been.
             .onChange(of: store.improving?.id) { _, id in
-                if id != nil, let target = store.improving?.target { takeUpImprove(target) }
+                if id != nil, let target = store.improving?.target { takeUpImprove(target) } else { composer.pick(worktree: nil) }
             }
             .task(id: query) { await searchSaid() }
             .task(id: "\(query)\u{1}\(startProject)\u{1}\(routeDevice ?? "")") { await suggest() }
@@ -211,8 +212,11 @@ struct QuickView: View {
                 // New worktree turned on for a test at launch (`NEW_WORKTREE=1 scripts/run.sh`).
                 if ProcessInfo.processInfo.environment["CODEALONG_NEW_WORKTREE"] == "1" { composer.newWorktree = true }
             }
-            // A worktree picked in one project isn't where the next project's work goes.
-            .onChange(of: project) { _, _ in composer.pick(worktree: nil) }
+            // A worktree picked in one project isn't where the next project's work goes. Improving
+            // Codealong, it starts in Codealong's whichever the list shows.
+            .onChange(of: project) { _, _ in
+                if store.improving == nil { composer.pick(worktree: nil) }
+            }
             .sensoryFeedback(.selection, trigger: project)
             .sensoryFeedback(.selection, trigger: page)
             .sensoryFeedback(.selection, trigger: order)

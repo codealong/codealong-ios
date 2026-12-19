@@ -947,9 +947,9 @@ final class Store {
         return read
     }
 
-    /// The repo of a worktree on one Mac as another has it, by a worktree of it there (the core's
-    /// rule), for a start moved to that Mac; none where it hasn't got it.
-    func repoOn(_ device: String, of worktree: String, from: String) -> Worktree? {
+    /// The repo of a worktree on one Mac as another has it (the core's rule), for a start moved to
+    /// that Mac; none where it hasn't got it.
+    func repoOn(_ device: String, of worktree: String, from: String) -> RepoThere? {
         core?.repoOn(from: from, worktree: worktree, onto: device)
     }
 
