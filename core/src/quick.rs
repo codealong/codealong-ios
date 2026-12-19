@@ -1462,7 +1462,6 @@ pub(crate) mod tests {
             list_detail: None,
             status,
             stalled: false,
-            waits_in_background: false,
             harness: "Claude Code".into(),
             account: "claude".into(),
             project: "App".into(),

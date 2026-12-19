@@ -249,9 +249,6 @@ pub struct SessionRow {
     pub status: Status,
     /// It says it's working but nothing has happened for a long while.
     pub stalled: bool,
-    /// Working only in that it waits on a command its turn left running in the background (a
-    /// CI watch, a build), which wakes it when it ends: drawn waiting, not running.
-    pub waits_in_background: bool,
     pub harness: String,
     pub account: String,
     pub project: String,
@@ -2623,7 +2620,6 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 list_detail: if working_since.is_some() { without_working_for(s.detail.as_deref()) } else { s.detail.clone() },
                 status,
                 stalled: s.stalled_since.is_some(),
-                waits_in_background: s.waits_in_background(),
                 harness: s.harness.word().to_string(),
                 account: s.account.clone(),
                 project: project.unwrap_or_else(|| lane.project.clone()),
@@ -8565,7 +8561,6 @@ mod order_tests {
             list_detail: None,
             status,
             stalled: false,
-            waits_in_background: false,
             harness: String::new(),
             account: String::new(),
             project: String::new(),
@@ -9556,7 +9551,6 @@ mod order_tests {
         assert!(by("hears").listening);
         assert_eq!(by("hears-needs").mark, Mark::Needs);
         assert_eq!(by("agents").mark, Mark::Waiting);
-        assert!(by("agents").waits_in_background);
         assert_eq!(by("stuck").mark, Mark::Stuck);
         assert!(!by("asks").at_a_prompt, "a reply that asks you something sits at no prompt");
         assert_eq!(by("asks").mark, Mark::Needs);
