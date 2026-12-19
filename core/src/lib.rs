@@ -10477,7 +10477,7 @@ mod start_tests {
         let mut a = account(&[api::Place::Terminal, api::Place::Codealong], None);
         a.name = "codex".into();
         a.harness = Harness::Codex;
-        a.efforts = levels.iter().map(|l| api::ModelOption::new(*l, &l.to_uppercase())).collect();
+        a.efforts = levels.iter().map(|l| api::ModelOption::new(*l, l.to_uppercase())).collect();
         let mut astra = api::ModelOption::new("gpt-6.3-astra", "GPT-6.3 Astra");
         astra.efforts = levels.iter().map(|l| l.to_string()).collect();
         let mut luna = api::ModelOption::new("gpt-6.1-luna", "GPT-6.1 Luna");

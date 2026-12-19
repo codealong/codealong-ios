@@ -184,12 +184,14 @@ pub(crate) fn is_held(device: &str, id: &str) -> bool {
     held().as_ref().is_some_and(|m| m.contains_key(&(device.to_string(), id.to_string())))
 }
 
+type TurnLocks = HashMap<(String, String), Arc<Mutex<()>>>;
+
 /// Each terminal's watch changes take turns (`turn`): a watch said again as the last view lets
 /// it go would otherwise reach its Mac after the stop, and have it send to nobody until it
 /// lapses.
-static TURNS: Mutex<Option<HashMap<(String, String), Arc<Mutex<()>>>>> = Mutex::new(None);
+static TURNS: Mutex<Option<TurnLocks>> = Mutex::new(None);
 
-fn turns() -> MutexGuard<'static, Option<HashMap<(String, String), Arc<Mutex<()>>>>> {
+fn turns() -> MutexGuard<'static, Option<TurnLocks>> {
     TURNS.lock().unwrap_or_else(|e| e.into_inner())
 }
 

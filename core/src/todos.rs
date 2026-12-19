@@ -183,7 +183,7 @@ fn change(draft: TodoDraft, original: Option<TodoRow>) -> TodoChange {
         description: (description != old.description).then_some(description),
         project: (project != old.mac_project).then_some(project),
         // Repeating In progress clears a review or a wait on the Mac.
-        status: (status != old.status).then(|| match status {
+        status: (status != old.status).then_some(match status {
             TodoStatus::Todo => api::TodoStatus::Todo,
             TodoStatus::InProgress => api::TodoStatus::InProgress,
             TodoStatus::Done => api::TodoStatus::Done,
