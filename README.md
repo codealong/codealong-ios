@@ -166,19 +166,19 @@ says which at the end of its conversation: one you allowed in your terminal (*Ru
 or one its turn left running in the background. A line above its box counts the commands its agent
 left running in the background (a Claude Code session's shells and Monitors, a Codex thread's
 background terminals), and a tap lists them with where each stands and the last of what it printed,
-read again as it runs. When a command needs input in a Codealong terminal on the Mac, a card
-opens with the last few lines. Tap its heading to fold it down to a line or open it again.
-Folding keeps your draft and sends nothing. Each new question opens the card again. Tap the
-output—or *Terminal* in the session's menu—to open the Terminal sheet, which shows each of the
-session's Codealong terminals as a tab, live in color at its Mac's size (drag sideways or pinch to
-fit its width). With remote control on, you can answer from the card (with its row of keys and a
-line to type into, hidden for passwords) or in the terminal with the phone's keyboard and a bar of
-keys it lacks, scroll back by dragging up or down when it fits on screen, paste (confirming
-multi-line pastes that would run as they're pasted), open a *New shell* in the session's folder, or
-*Fit to this phone* until the sheet closes. An older Mac asks you to answer there. Its *More* menu
-closes a terminal you opened, or one a command ran in, hanging up on what runs there, as the × on
-its tab on the Mac does (a Mac of 0.54 or later); not the one the session itself runs in, which Mark
-as done ends.
+read again as it runs. When a command needs input in a Codealong terminal on a Mac of 0.51 or later, a card opens with
+the last few lines (an older Mac asks you to answer on the Mac). Tap its heading to fold it down to
+a line or open it again. Folding keeps your draft and sends nothing. Each new question opens the
+card again. Tap the output—or *Terminal* in the session's menu while that Mac is online (0.51 or
+later)—to open the Terminal sheet, which shows each of the session's Codealong terminals as a tab,
+live in color at its Mac's size (drag sideways or pinch to fit its width). With remote control on,
+you can answer from the card (with its row of keys and a line to type into, hidden for passwords) or
+in the sheet with the phone's keyboard and a bar of keys it lacks, scroll back by dragging up or
+down when it fits on screen, and open a *New shell* in the session's folder. Under remote control
+too, the sheet's *More* menu pastes (confirming multi-line pastes that would run as they're pasted),
+toggles *Fit to this phone* until the sheet closes, and closes a terminal you opened or one a command
+ran in, hanging up on what runs there, as the × on its tab on the Mac does (a Mac of 0.54 or
+later); not the one the session itself runs in, which Mark as done ends.
 
 A session whose helper waits in its terminal before it starts (Codex's review of a repo's hooks)
 shows what the helper is asking. Answer from the helper's line on the Mac.
