@@ -571,8 +571,10 @@ pub struct BotLine {
 #[derive(uniffi::Enum, Clone, Debug, PartialEq)]
 pub enum BotLineKind {
     /// What you wrote to it. An answer to one of its asks says what you answered each question a
-    /// line at a time (`answers`), as the Mac's bubble of your answers does; else it's `text`.
-    You { text: String, at: i64, answers: Vec<AnswerLine> },
+    /// line at a time (`answers`), as the Mac's bubble of your answers does; else it's `text`. A
+    /// command you ran in a terminal for its session is the command and what it printed (`ran`),
+    /// in place of the words that told the session.
+    You { text: String, at: i64, answers: Vec<AnswerLine>, ran: Option<BotRan> },
     /// A reply, a post, or a turn that failed: what it says to you.
     Said {
         /// Its words, in Markdown.
@@ -611,6 +613,25 @@ pub enum BotLineKind {
     Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String>, merged: Option<String>, merge_said: Option<String> },
     /// Another of its sessions took over.
     TookOver { text: String, at: i64 },
+}
+
+/// A command you ran in a terminal for a bot's session, as its Mac reads it back from the words
+/// that told the session (`api::Ran`, Macs since 0.56; an older one's shows those words), shown as a
+/// session's page shows one (`Item::input`, `output`, `ran_note`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotRan {
+    pub command: String,
+    /// What it printed, when it printed anything.
+    pub output: Option<String>,
+    /// What came of it, when that's news: "Exited with status 1", "Printed nothing".
+    pub note: Option<String>,
+    pub failed: bool,
+}
+
+impl From<&api::Ran> for BotRan {
+    fn from(r: &api::Ran) -> BotRan {
+        BotRan { command: r.command.clone(), output: r.output.clone().filter(|o| !o.is_empty()), note: Some(r.note.clone()).filter(|n| !n.is_empty()), failed: r.failed }
+    }
 }
 
 /// Where an ask in the conversation stands.
@@ -726,7 +747,7 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32,
             BotEntryKind::Dismiss => continue,
             BotEntryKind::You => {
                 let asked = e.reply_to.as_ref().and_then(|k| asks.get(k)).map(Vec::as_slice).unwrap_or_default();
-                BotLineKind::You { text: e.text.clone(), at: e.at, answers: answer_lines(asked, &e.answers) }
+                BotLineKind::You { text: e.text.clone(), at: e.at, answers: answer_lines(asked, &e.answers), ran: e.ran.as_ref().map(BotRan::from) }
             }
             BotEntryKind::TookOver => BotLineKind::TookOver { text: if e.text.trim().is_empty() { format!("Session {} took over", e.n) } else { e.text.clone() }, at: e.at },
             BotEntryKind::Reply | BotEntryKind::Post | BotEntryKind::Turn => {
@@ -1214,6 +1235,23 @@ mod tests {
         // One quiet turn alone says what woke it, or that something did.
         let BotLineKind::Quiet { count, what, .. } = &bot_lines(&[turn(1, "")], "m1", None)[0].kind else { panic!() };
         assert_eq!((count.as_str(), what.as_str()), ("1 quiet turn", "Something else"));
+    }
+
+    /// A command you ran for its session is the command and what it printed, as its Mac reads it
+    /// back; what a Mac from before sends, or you wrote yourself, is as you wrote it.
+    #[test]
+    fn a_command_you_ran_for_a_bots_session_shows_what_it_printed() {
+        let report = "[Codealong \u{b7} user ran in terminal \u{b7} exit 1]\n\n```\nnpm test\n```";
+        let sent = |ran: serde_json::Value| serde_json::from_value::<BotEntry>(serde_json::json!({ "kind": "you", "at": 4, "text": report, "ran": ran })).unwrap();
+        let ran = |e: BotEntry| match bot_lines(&[e], "m1", None).pop().unwrap().kind {
+            BotLineKind::You { ran, .. } => ran,
+            _ => panic!(),
+        };
+        let failed = sent(serde_json::json!({ "command": "npm test", "shell": true, "cwd": "/Users/me/projects/atlas", "output": "FAIL auth.test.ts", "note": "Exited with status 1", "failed": true }));
+        assert_eq!(ran(failed), Some(BotRan { command: "npm test".into(), output: Some("FAIL auth.test.ts".into()), note: Some("Exited with status 1".into()), failed: true }));
+        // One that went well says nothing of how it ended.
+        assert_eq!(ran(sent(serde_json::json!({ "command": "git status", "output": "clean" }))), Some(BotRan { command: "git status".into(), output: Some("clean".into()), note: None, failed: false }));
+        assert_eq!(ran(entry(BotEntryKind::You, 4, report)), None);
     }
 
     /// Each ask's state, what its questions show you picked (each question's picks and own words

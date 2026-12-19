@@ -1019,7 +1019,7 @@ struct QuickView: View {
     /// the Mac.
     private func sessionButton(_ r: SessionRow, said hit: SaidHit? = nil, compact: Bool = false, branch: HelperBranch? = nil) -> some View {
         Button { path.append(r.key) } label: {
-            QuickSessionRow(row: r, said: hit, words: matching, showDevice: store.devices.count > 1, showProject: project.isEmpty, compact: compact, helper: branch?.line, pr: r.worktreePr.flatMap { store.pr($0.key) })
+            QuickSessionRow(row: r, said: hit, words: matching, showDevice: store.devices.count > 1, showProject: project.isEmpty, compact: compact, helper: branch?.line, prs: store.prs(of: r.rowPrs))
                 .padding(.leading, branch?.inset ?? 0)
                 .frame(minHeight: branch == nil ? nil : 44)
                 .contentShape(.rect)
@@ -1069,9 +1069,7 @@ struct QuickView: View {
         // needs remote control on there too.
         let online = store.devices.contains { $0.key == r.device && $0.online }
         Section {
-            if let pr = r.worktreePr {
-                Button("Open PR #\(String(pr.number))", systemImage: "arrow.triangle.pull") { openPr(pr) }
-            }
+            OpenPrs(prs: r.rowPrs, open: openPr)
             if let worktree = store.worktrees(r.device).first(where: { $0.id == r.worktreeId }) {
                 Button("New session here…", systemImage: "square.and.pencil") { startIn(worktree) }
             }
@@ -1230,7 +1228,7 @@ struct QuickView: View {
 
     /// A session's PR: its page here where the PRs listed have it and its Mac can read it there,
     /// as a PR's row opens, else on GitHub.
-    private func openPr(_ wp: WorktreePr) {
+    private func openPr(_ wp: SessionPr) {
         if let pr = store.pr(wp.key), !pr.slug.isEmpty {
             path.append(PrView.prefix + pr.key)
         } else if let url = URL(string: wp.url) {

@@ -98,8 +98,9 @@ each answer. A box at the foot writes to it, as yours (remote control on there, 
 with photos or a pasted image, as a reply takes them; what you wrote to its
 session that waits for its turn to end shows under the conversation with *Send now* and *Remove*
 (a Mac of 0.50 or later); and *Run* beside a shell block in what it said runs it as its session's
-do. Its session is in
-the ⋯ menu and a tap away from each of its turns, and a link to a bot opens its page. The ⋯ menu
+do, the command then showing in the conversation as one you ran, with what it printed (a Mac of 0.56
+or later). Its session and the PRs that's on are in
+the ⋯ menu, and the session a tap away from each of its turns, and a link to a bot opens its page. The ⋯ menu
 also starts it afresh (a new session takes over from its notes; *Wake now* with none), pauses its
 schedules or resumes them, and lists its earlier sessions to open. Its oldest open ask shows over the
 box of the session it keeps going too, answered or dismissed there the same way, as the Mac docks its asks over
@@ -352,9 +353,11 @@ found by name in the search. A turn its own agent marked seen says so rather tha
 
 **Review and merge PRs.** The PRs that wait on your review are listed after the sessions whose
 turn ended (*Review requested*), longest waiting first, and the *Sessions* menu at the top counts
-them. A session whose worktree has a PR ends the line that says where it is with its number, its
-icon and a mark for where it stands (checks passed or failing, approved, your move), and so does
-the line under its title; a tap on the title offers *Open PR*. The menu's *PRs* page lists every PR your
+them. A session on a PR ends the line that says where it is with its number, its
+icon and a mark for where it stands (checks passed or failing, approved, your move), with how many
+more it's on, and so does the line under its title; a tap on the title offers *Open PR*, or all of
+them to pick from. Those are the PRs it worked on, whichever worktree they're from, the ones its
+helpers have open (from a Mac of 0.55 or later), and its worktree's. The menu's *PRs* page lists every PR your
 Macs know, under tabs for all of them, yours and others', each counting the PRs in it that are
 your move, as the Mac's PRs view does: pinned ones first (one whose review or merge you snoozed out
 of sight until *Show N snoozed* lists it), then what needs you by what it needs
@@ -379,7 +382,8 @@ that Mac; reading and snoozing a review don't.
 **Start new work.** Type a prompt in the same box and start it with the capsule at the bottom,
 which says where it starts: its menu picks the Mac (each saying how busy it is, *Calm*, *Busy* or
 *Strained*, as its machine menu and the Macs sheet say it; the Macs sheet says too when its disk
-is getting full or almost full, from a Mac of 0.54 or later), the repo (a sheet of the Mac's repos under
+is getting full or almost full, from a Mac of 0.54 or later), which keeps the repo where that Mac
+has it, found by its GitHub repo whatever that Mac calls it, the repo (a sheet of the Mac's repos under
 their projects, each saying where a session would start in it) and the worktree in it (the main
 checkout first, then *New worktree* and the ones ready for new work), or *General chat*, in a folder of its own and
 no repo, and the account, model, effort (its *Default* saying what it comes to, from a Mac of 0.44
@@ -402,7 +406,8 @@ your Macs (a checkout of [codealong-ios](https://github.com/codealong/codealong-
 it, its main checkout on a connected Mac first), and asks how to improve Codealong: describe it
 and start, and the session gets your words with the picture after them, as the Mac's own Improve
 Codealong button sends its windows. With no Mac holding this app's source it goes to the Mac
-app's, which a Codealong from October 12 or later marks.
+app's, which a Codealong from October 12 or later marks. Moved to a Mac that hasn't got that source, it
+waits for you to pick another Mac or a repo rather than start in one of that Mac's own.
 
 **Write ahead.** A message shows in the conversation the moment you send it, marked sending, then
 sent, so you can write the next one or move on. One that doesn't go comes back to its box.

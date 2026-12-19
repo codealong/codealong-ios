@@ -710,6 +710,11 @@ final class Store {
         prs.first { $0.key == key } ?? prs.first { $0.knownAs.contains(key.lowercased()) }
     }
 
+    /// The PRs listed among the ones a session is on (`SessionRow.prs`, `rowPrs`), in their order.
+    func prs(of linked: [SessionPr]) -> [PrRow] {
+        linked.compactMap { pr($0.key) }
+    }
+
     /// A PR's description, reviews, comments, changed files and your draft review of it, as its
     /// Mac's `gh` reads them; kept, so its page opens with it at once next time (`prDetails`).
     /// Reads of one PR can overlap (one ahead, its page's, one after a review): only the latest
@@ -940,6 +945,12 @@ final class Store {
         let read = try await Task.detached { try core.startChoices(device: device) }.value
         choices[device] = read
         return read
+    }
+
+    /// The repo of a worktree on one Mac as another has it, by a worktree of it there (the core's
+    /// rule), for a start moved to that Mac; none where it hasn't got it.
+    func repoOn(_ device: String, of worktree: String, from: String) -> Worktree? {
+        core?.repoOn(from: from, worktree: worktree, onto: device)
     }
 
     /// Where new work starts on `device` in `project` unless you pick a worktree, at a place that

@@ -732,10 +732,8 @@ struct SessionView: View {
         if canStop {
             Button("Stop", systemImage: "stop.circle") { Task { await stop() } }
         }
-        if let pr = row?.worktreePr {
-            Button("Open PR #\(String(pr.number))", systemImage: "arrow.triangle.pull") {
-                if let listed = store.pr(pr.key) { openPr(listed) } else if let url = URL(string: pr.url) { openURL(url) }
-            }
+        OpenPrs(prs: row?.prs ?? []) { pr in
+            if let listed = store.pr(pr.key) { openPr(listed) } else if let url = URL(string: pr.url) { openURL(url) }
         }
         if row?.sides == true {
             Button("Ask on the side", systemImage: "bubble.left.and.text.bubble.right") { aside = SideAsk() }
@@ -2410,9 +2408,9 @@ struct SessionView: View {
         // The menu's Started by, which opens the bot that started it.
         case "startedby":
             if let by = row?.startedBy { follow(BotView.prefix + by.bot) }
-        // Open PR under the title, which opens its worktree's.
+        // Open PR under the title, which opens the first it's on.
         case "pr":
-            if let pr = row?.worktreePr.flatMap({ store.pr($0.key) }) { openPr(pr) }
+            if let pr = row.flatMap({ store.prs(of: $0.prs).first }) { openPr(pr) }
         // Stop on the first command still running, said under the notes as the list says it.
         case "taskstop":
             if let first = row?.background?.commands.first(where: \.running) { said = await store.stopTask(key, id: first.id) }
@@ -4224,21 +4222,9 @@ private struct ItemView: View {
     var body: some View {
         switch item.kind {
         case .you where item.input != nil:
-            // A command you ran in the session's shell, as typed there, led by its `!`, and what
-            // it printed.
-            VStack(alignment: .leading, spacing: 6) {
-                Block(text: "! \(item.input ?? "")")
+            RanCommand(command: item.input ?? "", note: item.ranNote, failed: item.failed) {
                 if let output = item.output, !output.isEmpty { OutputView(item: item, output: output, auto: false) }
-                // What came of it, as its Mac says: how it exited, that it printed nothing, or
-                // that only its last lines are here (ThreadRows.tsx `RanCommand`).
-                if let note = item.ranNote {
-                    Text(verbatim: note)
-                        .font(.caption)
-                        .foregroundStyle(item.failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                        .textSelection(.enabled)
-                }
             }
-            .padding(.leading, 40)
         case .you:
             VStack(alignment: .trailing, spacing: 6) {
                 HStack {
@@ -4279,6 +4265,40 @@ private struct ItemView: View {
             } else {
                 MarkdownText(text: item.text).foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+/// A command you ran in a session's shell, or in a terminal for it, as typed there, led by its `!`,
+/// and what it printed (ThreadRows.tsx `RanCommand`).
+struct RanCommand<Output: View>: View {
+    let command: String
+    /// What came of it, as its Mac says: how it exited, that it printed nothing, or that only its
+    /// last lines are here.
+    let note: String?
+    let failed: Bool
+    @ViewBuilder let output: Output
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Block(text: "! \(command)")
+            output
+            if let note {
+                Text(verbatim: note)
+                    .font(.caption)
+                    .foregroundStyle(failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(.leading, 40)
+    }
+}
+
+extension RanCommand where Output == Block? {
+    /// With all it printed at hand, as a bot's conversation has it.
+    init(_ ran: BotRan) {
+        self.init(command: ran.command, note: ran.note, failed: ran.failed) {
+            if let printed = ran.output { Block(text: printed, failed: ran.failed) }
         }
     }
 }
@@ -5037,7 +5057,7 @@ private struct WaitsOnLine: View {
 
 /// A tool's input or output as it was written, every character of it, its web links opening (the
 /// core's `linked_output`), scrolling both ways past a few lines, with a button that copies it.
-private struct Block: View {
+struct Block: View {
     /// What it shows, in pieces of whole lines laid out only as they scroll into view: the whole
     /// of an output its Mac cut for the page can be a megabyte (the core's `FullOutput`). Text
     /// the page has is one piece.

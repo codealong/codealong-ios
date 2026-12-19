@@ -167,7 +167,7 @@ struct StartBar: View {
         Menu {
             Section(happens) {
                 if store.devices.count > 1 {
-                    Picker(selection: Binding(get: { composer.device }, set: { composer.device = $0; lastDevice = $0 ?? "" })) {
+                    Picker(selection: Binding(get: { composer.device }, set: { composer.move(to: $0, store: store, project: project); lastDevice = $0 ?? "" })) {
                         // How busy each is, as the Mac's machine menu says it, for choosing where
                         // to start: a strained one starts a session as slowly as it does everything.
                         ForEach(store.devices, id: \.key) { d in
@@ -350,6 +350,7 @@ struct StartBar: View {
         let name = Names.short(mac.name)
         if !mac.online { return ("\(name) isn't connected", "\(name) isn't connected.") }
         if !mac.remoteControl { return ("Remote control is off on \(name)", "Remote control is off on \(name): turn it on there in Settings › Devices to start sessions from here.") }
+        if composer.lacksSource, store.improving != nil { return ("Codealong’s source isn’t on \(name)", "Codealong’s source isn’t on \(name): pick another Mac, or a repo to start in.") }
         return nil
     }
 

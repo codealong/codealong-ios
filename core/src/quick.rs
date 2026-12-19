@@ -132,11 +132,13 @@ pub struct PrRow {
     pub additions: u64,
     pub deletions: u64,
     pub changed_files: u64,
-    /// The sessions that worked on it, by their keys here (`@<device>:<key>`), its primary one
-    /// first. Where a Mac sends no PR list, its worktree's sessions count.
+    /// The sessions on it, by their keys here (`@<device>:<key>`), its primary one first: the ones
+    /// that worked on it, then while it's open the conversation or bot whose helper did
+    /// (`PrCard::helper_parents`), as the Mac's panel lists them. Where a Mac sends no PR list, its
+    /// worktree's sessions count.
     pub sessions: Vec<String>,
     /// The sessions a Mac's PR card says worked on it (`PrCard::sessions`), by their keys here,
-    /// without the worktree's that `sessions` adds where a Mac sends no PR list (`pr_owners`).
+    /// without the helpers' conversations and the worktree's that `sessions` adds (`pr_owners`).
     pub worked_on: Vec<String>,
     /// The session a Mac tells of what happens on it; none from Macs before 2026-10-29.
     pub primary: Option<PrPrimary>,
@@ -986,6 +988,8 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
         for p in &replica.prs {
             let key = pr_key(&p.url, &p.key);
             let sessions: Vec<String> = p.sessions.iter().map(|k| remote_key(&d.short, k)).collect();
+            // Listed with it, not at work on it (`card_at_work`): what they do isn't the PR's.
+            let parents: Vec<String> = p.helper_parents.iter().filter(|_| p.state.is_open()).map(|k| remote_key(&d.short, k)).collect();
             if !first_seen(&mut seen, &key, &p.key) {
                 // Another Mac lists it too: the sessions there worked on it as well, and where no Mac
                 // of your account has said whose move it is, it can, while the Mac it's asked of
@@ -993,6 +997,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 if let Some(i) = place(&mut at, &key, &p.key, None) {
                     add_sessions(&mut out[i].worked_on, sessions.clone());
                     add_sessions(&mut out[i].sessions, sessions);
+                    add_sessions(&mut out[i].sessions, parents);
                     if card_at_work(p, &replica.lanes) {
                         at_work.insert(i);
                     }
@@ -1070,7 +1075,11 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 deletions: p.deletions,
                 changed_files: p.changed_files,
                 worked_on: sessions.clone(),
-                sessions,
+                sessions: {
+                    let mut all = sessions;
+                    add_sessions(&mut all, parents);
+                    all
+                },
                 primary: primary_of(p, d),
                 labels: p.labels.iter().map(PrLabelRow::of).collect(),
                 stale,
@@ -1482,6 +1491,8 @@ pub(crate) mod tests {
             asks: false,
             pr: None,
             worktree_pr: None,
+            prs: Vec::new(),
+            row_prs: Vec::new(),
             seenable: false,
             unreadable: false,
             stoppable: false,
@@ -2254,6 +2265,28 @@ pub(crate) mod tests {
         let work: Vec<(u64, Option<PrAgentWork>)> = all_prs(&feeds, &crate::github::You::default()).iter().map(|p| (p.number, p.agent_work)).collect();
         use PrAgentWork::{Fixing, Working};
         assert_eq!(work, vec![(1, Some(Fixing)), (2, Some(Working)), (3, None), (4, None), (5, Some(Fixing)), (6, None), (7, None), (8, None), (9, Some(Fixing))]);
+    }
+
+    /// The conversation or bot whose helper made a PR is listed with it while it's open, after the
+    /// ones that worked on it, and what it does isn't the PR's (PrsView.tsx `prSessionsNow`).
+    #[test]
+    fn a_helpers_conversation_is_listed_on_its_pr_and_isnt_at_work_on_it() {
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::{Harness, Lane, Session, Status as S};
+        let mac = |key: &str| Device { key: key.into(), short: key.into(), name: key.into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
+        let card = |state: &str, sessions: &[&str], parents: &[&str]| serde_json::from_value::<codealong_peer::pr::PrCard>(serde_json::json!({"key": "O/App#5", "repo": "O/App", "project": "Apps", "number": 5, "title": "T", "url": "https://github.com/O/App/pull/5", "state": state, "author": null, "head": "b", "sessions": sessions, "helperParents": parents, "helperParentLanes": ["main"]})).unwrap();
+        let mut main = Lane::new("main", "Apps", "App");
+        main.sessions = vec![Session { status: S::Working, ..Session::new(Harness::Claude, "c", "bot") }];
+        let one = |state: &str| {
+            let mini = Replica { lanes: vec![main.clone()], prs: vec![card(state, &["claude:c:h"], &["claude:c:bot"])], ..Replica::default() };
+            let studio = Replica { prs: vec![card(state, &["claude:c:x"], &["claude:c:boss"])], ..Replica::default() };
+            all_prs(&[(mac("mini"), &mini), (mac("studio"), &studio)], &crate::github::You::default()).remove(0)
+        };
+        let open = one("open");
+        assert_eq!(open.sessions, ["@mini:claude:c:h", "@mini:claude:c:bot", "@studio:claude:c:x", "@studio:claude:c:boss"]);
+        assert_eq!((open.worked_on, open.agent_work), (vec!["@mini:claude:c:h".to_string(), "@studio:claude:c:x".into()], None));
+        assert_eq!(one("merged").sessions, ["@mini:claude:c:h", "@studio:claude:c:x"]);
     }
 
     #[test]

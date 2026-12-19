@@ -57,8 +57,9 @@ struct QuickSessionRow: View {
     var showProject = true
     var compact = false
     var helper: HelperLine?
-    /// Its worktree's PR, as the PRs listed have it; none on that PR's own page.
-    var pr: PrRow? = nil
+    /// The PRs it's on, as the PRs listed have them, the first shown and the rest counted; none on
+    /// a PR's own page.
+    var prs: [PrRow] = []
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -205,8 +206,15 @@ struct QuickSessionRow: View {
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
             // After where it is, which gives way to it: the worktree's name is cut short first.
-            if let pr {
+            if let pr = prs.first {
                 PrBadge(pr: pr)
+                if prs.count > 1 {
+                    Text(verbatim: "+\(prs.count - 1)")
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .accessibilityLabel(prs.count == 2 ? "and another PR" : "and \(prs.count - 1) more PRs")
+                }
             }
         }
     }
@@ -411,6 +419,28 @@ struct PrBadge: View {
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("PR \(pr.number), \(pr.standing.words)")
+    }
+}
+
+/// A menu's way to the PRs a session is on: the one it has, or a menu of them, each with its title,
+/// where the Mac has a chip for each on the session's header.
+struct OpenPrs: View {
+    let prs: [SessionPr]
+    let open: (SessionPr) -> Void
+
+    var body: some View {
+        if prs.count == 1, let pr = prs.first {
+            Button("Open PR #\(String(pr.number))", systemImage: "arrow.triangle.pull") { open(pr) }
+        } else if !prs.isEmpty {
+            Menu("Open a PR", systemImage: "arrow.triangle.pull") {
+                ForEach(prs, id: \.key) { pr in
+                    Button { open(pr) } label: {
+                        // Verbatim: a localized number would be written #1,244.
+                        Text(verbatim: "#\(pr.number) \(pr.title)")
+                    }
+                }
+            }
+        }
     }
 }
 

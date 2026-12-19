@@ -159,7 +159,7 @@ struct TitleBlock: View {
         // A session opened from a search that found it outside the list too.
         switch store.waiting(key) ?? store.row(key).map(Waiting.session) {
         case .pr(let pr):
-            dropping(pr: nil) {
+            dropping(prs: []) {
                 HStack(spacing: 5) {
                     // Verbatim: a localized number would be written #1,244.
                     Text(verbatim: "#\(pr.number)").font(.headline)
@@ -167,8 +167,8 @@ struct TitleBlock: View {
                 }
             }
         case .session(let row):
-            let pr = row.worktreePr.flatMap { store.pr($0.key) }
-            dropping(pr: pr) { sessionTitle(row, pr: pr) }
+            let prs = store.prs(of: row.prs)
+            dropping(prs: prs) { sessionTitle(row, prs: prs) }
         case nil where key == EndView.key:
             EmptyView()
         case nil:
@@ -181,13 +181,13 @@ struct TitleBlock: View {
     /// than around it: a menu's label takes the width it would like, and a long title went under
     /// the bar's buttons.
     @ViewBuilder
-    private func dropping(pr: PrRow?, @ViewBuilder title: () -> some View) -> some View {
+    private func dropping(prs: [PrRow], @ViewBuilder title: () -> some View) -> some View {
         if let jump {
             let shown = title()
             shown
                 .accessibilityHidden(true)
                 .overlay {
-                    WaitingMenu(after: after, jump: jump, pr: pr, openPr: openPr)
+                    WaitingMenu(after: after, jump: jump, prs: prs, openPr: openPr)
                         .accessibilityLabel { _ in shown }
                         .accessibilityHint("Shows what else waits on you")
                 }
@@ -204,8 +204,8 @@ struct TitleBlock: View {
             .accessibilityHidden(true)
     }
 
-    /// A session's title, and under it where it is, its PR and its labels.
-    private func sessionTitle(_ row: SessionRow, pr: PrRow?) -> some View {
+    /// A session's title, and under it where it is, the PRs it's on and its labels.
+    private func sessionTitle(_ row: SessionRow, prs: [PrRow]) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if let emblem = row.emblem {
@@ -219,31 +219,32 @@ struct TitleBlock: View {
             // The time is read again every half a minute, so it doesn't stand still between feeds.
             if let o = row.orchestrator {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    placeLine([String(Clock.text(o.header, now: context.date).characters), store.devices.count > 1 ? Names.short(row.deviceName) : nil].compactMap { $0 }.joined(separator: " · "), row: row, pr: pr)
+                    placeLine([String(Clock.text(o.header, now: context.date).characters), store.devices.count > 1 ? Names.short(row.deviceName) : nil].compactMap { $0 }.joined(separator: " · "), row: row, prs: prs)
                 }
             } else if let bot = row.bot {
                 // A bot's session says whose it is and which of its sessions, as the Mac's header
                 // does over its title, then where it is.
-                placeLine("\(bot.handle), \(bot.session) · \(Names.short(row.deviceName)) · \(row.project)\(row.archived ? " · Archived" : "")", row: row, pr: pr)
+                placeLine("\(bot.handle), \(bot.session) · \(Names.short(row.deviceName)) · \(row.project)\(row.archived ? " · Archived" : "")", row: row, prs: prs)
             } else {
-                placeLine("\(Names.short(row.deviceName)) · \(row.project)\(row.archived ? " · Archived" : "")", row: row, pr: pr)
+                placeLine("\(Names.short(row.deviceName)) · \(row.project)\(row.archived ? " · Archived" : "")", row: row, prs: prs)
             }
         }
     }
 
-    /// The line under a session's title: where it is, then its labels and its PR.
-    private func placeLine(_ place: String, row: SessionRow, pr: PrRow?) -> some View {
+    /// The line under a session's title: where it is, then its labels and the first of its PRs,
+    /// with how many more there are.
+    private func placeLine(_ place: String, row: SessionRow, prs: [PrRow]) -> some View {
         // The PR stays whole: where it is and its labels give way to it, as on a session's row.
         HStack(spacing: 0) {
             withLabels(Text(place), row.labels).lineLimit(1)
-            if let pr {
-                Text("\(Text(verbatim: " · "))\(prText(pr))").fixedSize()
+            if let pr = prs.first {
+                Text("\(Text(verbatim: " · "))\(prText(pr))\(Text(verbatim: prs.count > 1 ? " +\(prs.count - 1)" : ""))").fixedSize()
             }
         }
         .font(.caption2)
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([place, pr.map { "PR \($0.number), \($0.standing.words)" }, row.labels.isEmpty ? nil : labelsSaid(row.labels)].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([place, prs.first.map { "PR \($0.number), \($0.standing.words)" }, prs.count > 1 ? "and \(prs.count - 1) more" : nil, row.labels.isEmpty ? nil : labelsSaid(row.labels)].compactMap { $0 }.joined(separator: ", "))
     }
 
     /// A PR as the line under a session's title names it: its icon, number and where it stands, as
@@ -257,13 +258,13 @@ struct TitleBlock: View {
 
 /// What else waits on you, dropped down from a page's title: the sessions and PRs a swipe goes
 /// through, in its order, the next first, each with its state, project and how long it has waited;
-/// then a session's PR. Picking one goes straight to it. It stays as it stood when it was opened
+/// then the PRs a session is on. Picking one goes straight to it. It stays as it stood when it was opened
 /// (`HeldMenu`): what waits changes every few seconds with several agents at work, and the list
 /// would move under your finger.
 private struct WaitingMenu: View {
     let after: [Waiting]
     let jump: (Waiting) -> Void
-    let pr: PrRow?
+    let prs: [PrRow]
     let openPr: ((PrRow) -> Void)?
     /// The inbox's project: with one picked, all of them are in it.
     @AppStorage("project") private var project = ""
@@ -284,9 +285,17 @@ private struct WaitingMenu: View {
     }
 
     private var opensPr: UIMenuElement? {
-        guard let pr, let openPr else { return nil }
+        guard let first = prs.first, let openPr else { return nil }
+        let image = UIImage(systemName: "arrow.triangle.pull")
+        guard prs.count > 1 else {
+            return UIMenu(options: .displayInline, children: [
+                UIAction(title: "Open PR #\(first.number)", image: image) { _ in openPr(first) },
+            ])
+        }
         return UIMenu(options: .displayInline, children: [
-            UIAction(title: "Open PR #\(pr.number)", image: UIImage(systemName: "arrow.triangle.pull")) { _ in openPr(pr) },
+            UIMenu(title: "Open a PR", image: image, children: prs.map { pr in
+                UIAction(title: "#\(pr.number) \(pr.title)", subtitle: pr.standing.words) { _ in openPr(pr) }
+            }),
         ])
     }
 

@@ -16,6 +16,7 @@ struct BotView: View {
     /// Opens another page over this one: a session, a PR or another bot.
     var follow: (String) -> Void = { _ in }
     @Environment(Store.self) private var store
+    @Environment(\.openURL) private var openURL
     /// The bot as the core last listed it: read once per change it reports, as every row is
     /// rebuilt to find it.
     @State private var bot: BotRow?
@@ -225,6 +226,11 @@ struct BotView: View {
     private var menu: some View {
         if let session = bot?.session ?? bot?.kept {
             Button("Open its session", systemImage: "text.bubble") { follow(session) }
+            // The PRs its session is on, its helpers' while they're open among them, as the Mac's
+            // panel of a bot has them on chips.
+            OpenPrs(prs: store.rows([session]).first?.prs ?? []) { pr in
+                if let listed = store.pr(pr.key), !listed.slug.isEmpty { follow(PrView.prefix + listed.key) } else if let url = URL(string: pr.url) { openURL(url) }
+            }
         }
         if let bot {
             // Its Mac's own two (bots.ts `botActions`): a new session from its notes, or with none one
@@ -710,7 +716,9 @@ private struct BotLineView: View {
 
     var body: some View {
         switch line.kind {
-        case .you(let text, _, let answers):
+        case .you(_, _, _, let ran?):
+            RanCommand(ran)
+        case .you(let text, _, let answers, nil):
             HStack {
                 Spacer(minLength: 40)
                 Group {
