@@ -184,7 +184,7 @@ struct StartBar: View {
                     Text(repoName)
                 }
                 .disabled(composer.device == nil)
-                if let w = worktree, !w.chat, let device = composer.device, let trees = store.repoWorktrees(device, project: w.project, repo: w.repo) {
+                if let w = worktree, !w.chat, let device = composer.device, let trees = store.repoWorktrees(device, of: w.id) {
                     worktreeMenu(trees, at: w)
                 }
             }

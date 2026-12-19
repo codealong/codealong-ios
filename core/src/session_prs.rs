@@ -50,17 +50,20 @@ impl OpenPrs {
         let mut out = OpenPrs { by_name: HashMap::new(), latest: Vec::new() };
         for p in macs.flat_map(|r| &r.prs) {
             let now = (p.updated_at, p.state.is_open());
-            let at = out.place(p).unwrap_or_else(|| {
-                out.latest.push(now);
-                out.latest.len() - 1
-            });
-            for name in OpenPrs::names(p) {
-                out.by_name.entry(name).or_insert(at);
+            let names = OpenPrs::names(p);
+            let known: Vec<usize> = names.iter().filter_map(|name| out.by_name.get(name)).copied().collect();
+            // One that has both the old name and the new says two read before it are one PR.
+            let latest = known.iter().map(|&i| out.latest[i]).fold(now, later);
+            let at = known.first().copied().unwrap_or(out.latest.len());
+            if at == out.latest.len() {
+                out.latest.push(latest);
             }
-            // Read at once, one that ended has more to it than one still open.
-            let known = &mut out.latest[at];
-            if now.0 > known.0 || (now.0 == known.0 && !now.1) {
-                *known = now;
+            out.latest[at] = latest;
+            for place in out.by_name.values_mut().filter(|i| known.contains(i)) {
+                *place = at;
+            }
+            for name in names {
+                out.by_name.insert(name, at);
             }
         }
         out
@@ -78,6 +81,12 @@ impl OpenPrs {
     pub(crate) fn has(&self, p: &PrCard) -> bool {
         self.place(p).map_or(p.state.is_open(), |i| self.latest[i].1)
     }
+}
+
+/// Of two words on a PR, when each was and whether it's open, the later; of two at once, the one
+/// that it ended, which has more to it.
+fn later(a: (i64, bool), b: (i64, bool)) -> (i64, bool) {
+    if b.0 > a.0 || (b.0 == a.0 && !b.1) { b } else { a }
 }
 
 /// The PRs one Mac's PR list links to each of its sessions.
@@ -244,8 +253,16 @@ mod tests {
         assert_eq!(numbers(prs.row("helper", &lane(None, PrState::Open))), [6]);
         // So it is where that Mac has the repo by the name it has now.
         let renamed = PrCard { url: "https://github.com/northwind/web/pull/5".into(), ..ahead[0].clone() };
-        let macs = [&behind[..], &[renamed][..]].map(|prs| Replica { prs: prs.to_vec(), ..Replica::default() });
+        let macs = [&behind[..], std::slice::from_ref(&renamed)].map(|prs| Replica { prs: prs.to_vec(), ..Replica::default() });
         assert!(SessionPrs::of(&behind, &OpenPrs::of(macs.iter())).row("bot", &lane(None, PrState::Open)).is_empty());
+        // And where only a third, read last, has both names.
+        let new = PrCard { key: "northwind/web#5".into(), ..renamed.clone() };
+        let both = PrCard { updated_at: 5, ..renamed.clone() };
+        for order in [[0, 1, 2], [1, 0, 2], [2, 1, 0], [0, 2, 1]] {
+            let macs = [&behind[..], std::slice::from_ref(&new), std::slice::from_ref(&both)].map(|prs| Replica { prs: prs.to_vec(), ..Replica::default() });
+            let open = OpenPrs::of(order.iter().map(|&i| &macs[i]));
+            assert!(SessionPrs::of(&behind, &open).row("bot", &lane(None, PrState::Open)).is_empty(), "{order:?}");
+        }
         // Reopened since, it's open whatever the one behind says.
         let again = [card(5, "open", 30, &["helper"], &["bot"])];
         let macs = [&again[..], &ahead[..]].map(|prs| Replica { prs: prs.to_vec(), ..Replica::default() });

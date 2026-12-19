@@ -974,10 +974,11 @@ final class Store {
         return core?.startRepos(device: device, project: project, isolatesIn: isolatesIn) ?? []
     }
 
-    /// A repo's worktrees on `device` as the worktree menu lists them (the core's rule).
-    func repoWorktrees(_ device: String, project: String, repo: String) -> RepoWorktrees? {
+    /// The worktrees of the repo a worktree on `device` is of, as the worktree menu lists them (the
+    /// core's rule).
+    func repoWorktrees(_ device: String, of worktree: String) -> RepoWorktrees? {
         _ = tick
-        return core?.repoWorktrees(device: device, project: project, repo: repo)
+        return core?.repoWorktrees(device: device, worktree: worktree)
     }
 
     /// Where a session starts in a repo on `device` unless you pick its worktree, at a place that

@@ -7544,13 +7544,13 @@ fn same_repo(feeds: &Feeds, w: &Worktree, of: &Worktree) -> bool {
     if its.is_empty() { theirs.is_empty() && w.project == of.project && w.repo == of.repo } else { theirs.iter().any(|s| its.contains(s)) }
 }
 
-/// The checkout a new worktree is made from for a start in the worktree `id` on `device`
-/// (`made_from`): of its own repo, where that Mac has another of its name in its project.
-fn new_worktree_from(feeds: &Feeds, device: &str, id: &str) -> Option<Worktree> {
+/// The worktrees of the repo the worktree `id` on `device` is of, it among them, the most recently
+/// active first: not another repo's that has its name in its project there, as two GitHub repos
+/// can. None for a chat, or one that Mac doesn't list.
+fn repo_around(feeds: &Feeds, device: &str, id: &str) -> Vec<Worktree> {
     let all = all_worktrees(feeds);
-    let at = all.iter().find(|w| w.device == device && w.id == id && !w.chat)?;
-    let of: Vec<&Worktree> = all.iter().filter(|w| w.device == device && !w.chat && w.project == at.project && w.repo == at.repo && same_repo(feeds, w, at)).collect();
-    made_from(&of).cloned()
+    let Some(at) = all.iter().find(|w| w.device == device && w.id == id && !w.chat) else { return Vec::new() };
+    all.iter().filter(|w| w.device == device && !w.chat && w.project == at.project && w.repo == at.repo && same_repo(feeds, w, at)).cloned().collect()
 }
 
 /// A repo as another Mac has it, for a start moved there (`repo_on_mac`).
@@ -7886,10 +7886,11 @@ impl Core {
         start_repos(&self.worktrees(device), &project, &isolates_in)
     }
 
-    /// A repo's worktrees on `device` as the worktree menu lists them (`repo_worktrees`).
-    pub fn repo_worktrees(&self, device: String, project: String, repo: String) -> RepoWorktrees {
-        let all = self.worktrees(device);
-        repo_worktrees(&repo_of(&all, &project, &repo))
+    /// The worktrees of the repo `worktree` (its id on `device`) is of, as the worktree menu lists
+    /// them (`repo_worktrees`).
+    pub fn repo_worktrees(&self, device: String, worktree: String) -> RepoWorktrees {
+        let of = self.client.with_feeds(|feeds| repo_around(feeds, &device, &worktree));
+        repo_worktrees(&of.iter().collect::<Vec<_>>())
     }
 
     /// Where a session starts in a repo on `device` unless you pick its worktree, at a place that
@@ -7901,9 +7902,10 @@ impl Core {
     }
 
     /// The checkout a new worktree is made from for a start in `worktree` (its id on `device`),
-    /// whichever of its repo's that is (`new_worktree_from`).
+    /// whichever of its repo's that is (`made_from`).
     pub fn new_worktree_from(&self, device: String, worktree: String) -> Option<Worktree> {
-        self.client.with_feeds(|feeds| new_worktree_from(feeds, &device, &worktree))
+        let of = self.client.with_feeds(|feeds| repo_around(feeds, &device, &worktree));
+        made_from(&of.iter().collect::<Vec<_>>()).cloned()
     }
 
     /// The repo of `worktree` (its id on the Mac `from`) as the Mac `onto` has it, for a start
@@ -10376,13 +10378,20 @@ mod start_tests {
         let main_of_api = main.clone();
         assert_eq!(onto("/me/api", [others(), vec![main]].concat()), Some(("api".into(), Some("/m/api".into()))));
         assert_eq!(onto("/me/api", others()), Some(("api".into(), Some("/m/api-task".into()))));
-        // A new worktree is then made from that repo's checkout, though the other's is as much a
-        // main checkout, worked in since.
+        // A new worktree is then made from that repo's checkout, and the worktree menu lists that
+        // repo's, though the other's is as much a main checkout, worked in since.
         let mut both = [others(), vec![main_of_api]].concat();
         both[0].origin = codealong_peer::model::Origin::Main;
         let mini = Replica { lanes: both, ..Replica::default() };
-        let from = |id: &str| new_worktree_from(&[(mac("mini"), &mini)], "mini", id).map(|w| w.id);
-        assert_eq!((from("/m/api"), from("/m/api-task"), from("/m/api-g")), (Some("/m/api".into()), Some("/m/api".into()), Some("/m/api-g".into())));
+        let menu = |id: &str| {
+            let of = repo_around(&[(mac("mini"), &mini)], "mini", id);
+            let trees = repo_worktrees(&of.iter().collect::<Vec<_>>());
+            (trees.from.map(|w| w.id), trees.main.map(|w| w.id), trees.others.into_iter().map(|w| w.id).collect::<Vec<_>>())
+        };
+        let its = (Some("/m/api".to_string()), Some("/m/api".to_string()), vec!["/m/api-task".to_string()]);
+        assert_eq!((menu("/m/api"), menu("/m/api-task")), (its.clone(), its));
+        assert_eq!(menu("/m/api-g"), (Some("/m/api-g".into()), Some("/m/api-g".into()), vec![]));
+        assert_eq!(menu("/gone"), (None, None, vec![]));
         // Without a GitHub repo, a plain folder of its name in its project.
         assert_eq!(onto("/me/notes", vec![lane("/m/notes", "Atlas", "notes", None)]), named("notes"));
         assert_eq!(onto("/me/notes", vec![lane("/m/notes", "Kestrel", "notes", None)]), None);
