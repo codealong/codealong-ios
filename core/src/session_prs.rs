@@ -105,12 +105,14 @@ impl<'a> SessionPrs<'a> {
     /// weeks doesn't pile up the merged ones.
     pub(crate) fn of(cards: &'a [PrCard], open_now: &OpenPrs) -> SessionPrs<'a> {
         let open: Vec<bool> = cards.iter().map(|p| open_now.has(p)).collect();
+        // A Mac can list one PR under both names of a renamed repo: the two have one URL.
+        let keys: Vec<String> = cards.iter().map(|p| pr_key(&p.url, &p.key).to_lowercase()).collect();
         let mut by_session: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, p) in cards.iter().enumerate() {
             let parents = p.helper_parents.iter().filter(|_| open[i]);
             for key in p.sessions.iter().chain(parents) {
                 let on = by_session.entry(key).or_default();
-                if !on.contains(&i) {
+                if !on.iter().any(|&j| keys[j] == keys[i]) {
                     on.push(i);
                 }
             }
@@ -323,5 +325,9 @@ mod tests {
         assert_eq!(numbers(prs.row_in_worktree("s", &lane(Some(2), PrState::Open))), [3]);
         assert_eq!(numbers(prs.row_in_worktree("s", &lane(None, PrState::Open))), [3, 2]);
         assert!(prs.row_in_worktree("other", &lane(Some(9), PrState::Closed)).is_empty());
+        // One its Mac lists under both names of its repo is one.
+        let twice = [card(3, "open", 20, &["s"], &[]), PrCard { key: "Northwind/Old#3".into(), ..card(3, "open", 20, &["s"], &["s"]) }];
+        let prs = alone(&twice);
+        assert_eq!((numbers(prs.row_in_worktree("s", &lane(None, PrState::Open))), numbers(prs.page("s", &lane(None, PrState::Open), true))), (vec![3], vec![3]));
     }
 }
