@@ -36,26 +36,47 @@ impl SessionPr {
     }
 }
 
-/// Whether each PR the Macs list is open, by its key in lower case, as the Mac that has read it
-/// latest says: one that's behind, or not connected, still has a PR open that merged since.
-pub(crate) struct OpenPrs(HashMap<String, (i64, bool)>);
+/// Whether each PR the Macs list is open, as the Mac that has read it latest says: one that's
+/// behind, or not connected, still has a PR open that merged since. Found by its key and by its
+/// Mac's own for it, in lower case, as quick.rs `all_prs` finds one: a Mac from before its repo was
+/// renamed names it the old way.
+pub(crate) struct OpenPrs {
+    by_name: HashMap<String, usize>,
+    latest: Vec<(i64, bool)>,
+}
 
 impl OpenPrs {
     pub(crate) fn of<'a>(macs: impl Iterator<Item = &'a Replica>) -> OpenPrs {
-        let mut latest: HashMap<String, (i64, bool)> = HashMap::new();
+        let mut out = OpenPrs { by_name: HashMap::new(), latest: Vec::new() };
         for p in macs.flat_map(|r| &r.prs) {
             let now = (p.updated_at, p.state.is_open());
-            let known = latest.entry(pr_key(&p.url, &p.key).to_lowercase()).or_insert(now);
+            let at = out.place(p).unwrap_or_else(|| {
+                out.latest.push(now);
+                out.latest.len() - 1
+            });
+            for name in OpenPrs::names(p) {
+                out.by_name.entry(name).or_insert(at);
+            }
             // Read at once, one that ended has more to it than one still open.
+            let known = &mut out.latest[at];
             if now.0 > known.0 || (now.0 == known.0 && !now.1) {
                 *known = now;
             }
         }
-        OpenPrs(latest)
+        out
     }
 
-    fn has(&self, p: &PrCard) -> bool {
-        self.0.get(&pr_key(&p.url, &p.key).to_lowercase()).map_or(p.state.is_open(), |(_, open)| *open)
+    fn names(p: &PrCard) -> [String; 2] {
+        [pr_key(&p.url, &p.key).to_lowercase(), p.key.to_lowercase()]
+    }
+
+    fn place(&self, p: &PrCard) -> Option<usize> {
+        OpenPrs::names(p).iter().find_map(|name| self.by_name.get(name)).copied()
+    }
+
+    /// Whether `p`, one Mac's card, is of a PR that's open now.
+    pub(crate) fn has(&self, p: &PrCard) -> bool {
+        self.place(p).map_or(p.state.is_open(), |i| self.latest[i].1)
     }
 }
 
@@ -221,6 +242,10 @@ mod tests {
         assert!(prs.page("bot", &lane(None, PrState::Open), true).is_empty());
         assert_eq!(numbers(prs.page("helper", &lane(None, PrState::Open), true)), [6, 5]);
         assert_eq!(numbers(prs.row("helper", &lane(None, PrState::Open))), [6]);
+        // So it is where that Mac has the repo by the name it has now.
+        let renamed = PrCard { url: "https://github.com/northwind/web/pull/5".into(), ..ahead[0].clone() };
+        let macs = [&behind[..], &[renamed][..]].map(|prs| Replica { prs: prs.to_vec(), ..Replica::default() });
+        assert!(SessionPrs::of(&behind, &OpenPrs::of(macs.iter())).row("bot", &lane(None, PrState::Open)).is_empty());
         // Reopened since, it's open whatever the one behind says.
         let again = [card(5, "open", 30, &["helper"], &["bot"])];
         let macs = [&again[..], &ahead[..]].map(|prs| Replica { prs: prs.to_vec(), ..Replica::default() });

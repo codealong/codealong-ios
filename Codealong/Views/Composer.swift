@@ -133,7 +133,7 @@ struct Composer {
     @MainActor func startWorktree(store: Store, project: String) -> Worktree? {
         guard let w = worktree(store: store, project: project) else { return nil }
         guard takesNewWorktree, newWorktree, !w.chat, let device else { return w }
-        return store.startWorktreeIn(device, project: w.project, repo: w.repo, newWorktree: true) ?? w
+        return store.newWorktreeFrom(device, worktree: w.id) ?? w
     }
 
     /// Starting from the capsule does what `s` does: it starts in the same worktree, in a new one

@@ -947,6 +947,12 @@ final class Store {
         return read
     }
 
+    /// The checkout a new worktree is made from for a start in a worktree on `device` (the core's
+    /// rule).
+    func newWorktreeFrom(_ device: String, worktree: String) -> Worktree? {
+        core?.newWorktreeFrom(device: device, worktree: worktree)
+    }
+
     /// The repo of a worktree on one Mac as another has it (the core's rule), for a start moved to
     /// that Mac; none where it hasn't got it.
     func repoOn(_ device: String, of worktree: String, from: String) -> RepoThere? {
