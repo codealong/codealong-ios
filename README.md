@@ -136,7 +136,7 @@ draws them by default: a tap opens either, and a turn still going, one where a c
 call that made a page, handed you files (pictures up to 20 MB show in place, and a tap opens them
 or any other file—films, recordings, PDFs, text—in Quick Look, read from its Mac and cached here;
 local file links written in an agent's reply open the same way, and a picture a reply shows from
-its Mac, `![chart](/tmp/chart.png)`, in a paragraph or a list, shows in its place with what it's
+its Mac, `![chart](/tmp/chart.png)`, in a paragraph, a list or a slide, shows in its place with what it's
 called under it, read from a Mac of 0.53 or later; an older one leaves its words, unless the reply
 links the file too)
 or asked you questions stay in view. What Codealong sent a
@@ -169,10 +169,16 @@ background terminals), and a tap lists them with where each stands and the last 
 read again as it runs. When a command needs input in a Codealong terminal on the Mac, a card
 opens with the last few lines. Tap its heading to fold it down to a line or open it again.
 Folding keeps your draft and sends nothing. Each new question opens the card again. Tap the
-output to open the full terminal. With remote control on, you can answer from the card or the
-terminal. An older Mac asks you to answer there. Its *More* menu closes a terminal you opened, or
-one a command ran in, hanging up on what runs there, as the × on its tab on the Mac does (a Mac of
-0.54 or later); not the one the session itself runs in, which Mark as done ends.
+output—or *Terminal* in the session's menu—to open the Terminal sheet, which shows each of the
+session's Codealong terminals as a tab, live in color at its Mac's size (drag sideways or pinch to
+fit its width). With remote control on, you can answer from the card (with its row of keys and a
+line to type into, hidden for passwords) or in the terminal with the phone's keyboard and a bar of
+keys it lacks, scroll back by dragging up or down when it fits on screen, paste (confirming
+multi-line pastes that would run as they're pasted), open a *New shell* in the session's folder, or
+*Fit to this phone* until the sheet closes. An older Mac asks you to answer there. Its *More* menu
+closes a terminal you opened, or one a command ran in, hanging up on what runs there, as the × on
+its tab on the Mac does (a Mac of 0.54 or later); not the one the session itself runs in, which Mark
+as done ends.
 
 A session whose helper waits in its terminal before it starts (Codex's review of a repo's hooks)
 shows what the helper is asking. Answer from the helper's line on the Mac.
