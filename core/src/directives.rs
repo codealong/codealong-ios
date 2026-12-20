@@ -499,9 +499,9 @@ mod tests {
         assert_eq!(
             parts,
             [
-                (0, list(1, &["One"])),
+                (0, list(1, &["One", ""])),
                 (1, step(StepKind::Staged, "Staged", None)),
-                (0, list(3, &["Three"])),
+                (0, list(3, &["Three", ""])),
                 (1, MdBlock::Card { kind: CardKind::Writing, label: "Writing".into(), fields: vec![], versions: vec![version("", "Hi\n  there")] }),
                 (0, list(5, &["Five"])),
             ]

@@ -238,7 +238,7 @@ const CARDS_DEEP: u8 = 3;
 /// `CARDS_DEEP`, its words as they're written.
 fn card_blocks(versions: &[CardVersion], cards: u8) -> Vec<MdBlock> {
     match versions.first() {
-        Some(v) if cards < CARDS_DEEP => blocks(&v.text),
+        Some(v) if cards < CARDS_DEEP => parts(&v.text).into_iter().map(|(_, b)| b).collect(),
         Some(v) => vec![MdBlock::Code { text: v.text.clone(), run: CodeRun::No }],
         None => Vec::new(),
     }
@@ -730,9 +730,10 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
                     break;
                 }
                 let (_, text) = item(l).expect("a sibling is an item");
-                // One that starts as what a directive draws is read as that, with what's under it.
+                // One that starts as what a directive draws is read as that, with what's under it,
+                // under its own marker.
                 let drawn = directives::opens(text);
-                let mut own = text.to_string();
+                let mut own = if drawn { String::new() } else { text.to_string() };
                 i += 1;
                 // Its wrapped lines: indented under it, and no block of their own.
                 while !drawn && i < lines.len() && !lines[i].trim().is_empty() && indent_of(lines[i]) > at && !starts_block(lines[i]) {
@@ -740,9 +741,7 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
                     own.push_str(lines[i].trim());
                     i += 1;
                 }
-                if !drawn {
-                    items.push(own);
-                }
+                items.push(own);
                 let mut under: Vec<&str> = Vec::new();
                 // How many backticks opened the fence it's in, while it's in one.
                 let mut fence = 0;
@@ -768,10 +767,8 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
                 if drawn || under.iter().any(|m| !m.trim().is_empty()) {
                     // The items so far, then what's under the last of them; the list goes on
                     // after it, numbered on.
-                    let n = items.len() as u32 + u32::from(drawn);
-                    if !items.is_empty() {
-                        out.push((depth, MdBlock::List { ordered, start, items: std::mem::take(&mut items) }));
-                    }
+                    let n = items.len() as u32;
+                    out.push((depth, MdBlock::List { ordered, start, items: std::mem::take(&mut items) }));
                     if ordered {
                         // A list numbered as far as numbers go stays there.
                         start = start.saturating_add(n);

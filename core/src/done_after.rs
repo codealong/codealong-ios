@@ -148,12 +148,11 @@ pub struct PutBack {
 /// The box with the messages that didn't go back in it, in order, before what's written there now
 /// (`draft`), a blank line apart. Where one was to be marked done after, the box is `/done` and
 /// them, so sent again it still is, and a prompt that reads as another command (`/done /fork …`)
-/// isn't taken for that.
+/// isn't taken for that. What's only written there, `/done` or not, makes none of them one.
 #[uniffi::export]
 pub fn put_back(sends: Vec<PutBack>, draft: String) -> String {
-    let written = typed(&draft);
-    let done = written.is_some() || sends.iter().any(|s| s.done_after);
-    let now = written.unwrap_or(&draft);
+    let done = sends.iter().any(|s| s.done_after);
+    let now = typed(&draft).filter(|_| done).unwrap_or(&draft);
     let words = sends.iter().map(|s| s.text.as_str()).chain((!now.is_empty()).then_some(now)).collect::<Vec<_>>().join("\n\n");
     if done { format!("/done {words}") } else { words }
 }
@@ -175,6 +174,11 @@ impl Core {
     /// there.
     pub fn done_after(&self, key: String, armed: bool) -> Result<String, CoreError> {
         let (device, own) = split_remote(&key).ok_or_else(|| CoreError::Failed("That isn't a session on one of your Macs.".into()))?;
+        // Calling it off isn't held to a version: only a Mac that knows it has one armed, whatever
+        // its build says it is, and one gone back to an older refuses it.
+        if armed {
+            known(&self.client, device)?;
+        }
         let params = serde_json::to_value(params::DoneAfter { key: own.into(), armed }).map_err(|e| CoreError::Failed(e.to_string()))?;
         let said = self.client.ask(device, api::SESSION_DONE_AFTER, params, ACT_WAIT).map_err(|e| older_mac(e, &self.client, device, "mark a session done after its turn from here"))?;
         Ok(said.as_str().unwrap_or_default().to_string())
@@ -285,7 +289,9 @@ mod tests {
         assert_eq!(put_back(vec![sent("One", false), sent("Two", true)], "Three".into()), "/done One\n\nTwo\n\nThree");
         // One being written goes on being one, once.
         assert_eq!(put_back(vec![sent("One", true)], "/done Two".into()), "/done One\n\nTwo");
-        assert_eq!(put_back(vec![sent("One", false)], "/done".into()), "/done One");
+        assert_eq!(put_back(vec![sent("One", true)], "/done".into()), "/done One");
+        // What's only written makes none of them one.
+        assert_eq!(put_back(vec![sent("One", false)], "/done".into()), "One\n\n/done");
         // Read again, it's the same prompt.
         let r = SessionRow { sends_done: true, ..row("a", "Map", Status::Idle, 0) };
         assert_eq!(done_command(r, put_back(vec![sent("/fork it", true)], String::new()), false, false, false), Some(DoneCommand::Send { prompt: "/fork it".into() }));

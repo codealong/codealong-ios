@@ -1219,7 +1219,8 @@ struct SessionView: View {
                 }
                 .disabled(!canSend)
             }
-            if let onward {
+            // `/done` alone sends nothing to go on from.
+            if let onward, !doneAlone {
                 Button {
                     Task { await send(thenNext: true) }
                 } label: {
@@ -2560,6 +2561,14 @@ struct SessionView: View {
         // Most of what's written isn't a command, so the core isn't asked of it.
         guard let row, draft.contains("/done") else { return nil }
         return doneCommand(row: row, text: draft, attached: !attached.isEmpty, waiting: pending != nil, aside: false)
+    }
+
+    /// It's `/done` with nothing to send: it's for the turn it's taking, or can't be done now.
+    private var doneAlone: Bool {
+        switch doneTyped {
+        case nil, .send: false
+        case .arm, .refused: true
+        }
     }
 
     /// Has it marked done once the turn it's taking finishes, or calls that off, as the Mac's menu
