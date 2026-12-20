@@ -427,9 +427,10 @@ dependencies = [
 [[package]]
 name = "codealong-peer"
 version = "0.1.0"
-source = "git+https://github.com/codealong/codealong.git?rev=dfc68fe7eee26cecd61b49ae8d018ea86f73a12e#dfc68fe7eee26cecd61b49ae8d018ea86f73a12e"
+source = "git+https://github.com/codealong/codealong.git?rev=894d22b00bf29799dbde55a9778b865f57dbbd04#894d22b00bf29799dbde55a9778b865f57dbbd04"
 dependencies = [
  "anyhow",
+ "codealong-peer-types",
  "data-encoding",
  "iroh",
  "memchr",
@@ -437,6 +438,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "codealong-peer-types"
+version = "0.1.0"
+source = "git+https://github.com/codealong/codealong.git?rev=894d22b00bf29799dbde55a9778b865f57dbbd04#894d22b00bf29799dbde55a9778b865f57dbbd04"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

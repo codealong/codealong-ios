@@ -26,6 +26,7 @@ const _CHECKOUT: Option<&str> = option_env!("CODEALONG_IOS_CHECKOUT");
 mod github;
 mod archive;
 mod bots;
+mod done_after;
 mod helpers;
 mod kept;
 mod limits;
@@ -488,6 +489,15 @@ pub struct SessionRow {
     /// How long what was made for a Done one is kept, for the chip beside it (LaneRow.tsx
     /// `DoneChip`). None for one Archived, and from a Mac before 0.54, which keeps no such record.
     pub kept: Option<DoneKeptChip>,
+    /// That it's marked done by its Mac once its turn finishes (Done after turn), or why one that
+    /// was to be stayed open (`done_after::note`). None from Macs before 0.57.
+    pub done_after: Option<done_after::DoneAfterNote>,
+    /// Its menu offers Done after this turn, or calling it off while it's armed
+    /// (`done_after::offered`).
+    pub arms_done: bool,
+    /// Send can mark it done after the turn it starts (`done_after::sends_done`), and `/done` in
+    /// its box is that.
+    pub sends_done: bool,
     /// Moved to the top of what waits on you, here or from a Mac, by you or by an agent: every
     /// queue goes to it first until you take it up. None from Macs before 2026-10-29.
     pub raised: Option<Raised>,
@@ -2708,6 +2718,9 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 archived: s.archived,
                 done,
                 kept,
+                done_after: done_after::note(s),
+                arms_done: done_after::offered(s, &d.app),
+                sends_done: done_after::sends_done(s, &d.app),
                 raised: s.raised.as_ref().map(Raised::from),
                 labels: s.labels.iter().map(SessionLabel::from).collect(),
                 agent_seen: s.agent_seen.as_ref().map(agent_seen_words),
@@ -5345,8 +5358,12 @@ impl Conversation {
     }
 
     /// Sends the session a prompt, where it runs on its Mac; with `now`, into the turn it's taking
-    /// at once (one whose row says `steerable`). Says how it went.
-    pub fn send(&self, text: String, now: bool) -> Result<SendOutcome, CoreError> {
+    /// at once (one whose row says `steerable`); with `done_after`, marked done by its Mac once
+    /// the turn it starts finishes (one whose row says `sends_done`). Says how it went.
+    pub fn send(&self, text: String, now: bool, done_after: bool) -> Result<SendOutcome, CoreError> {
+        if done_after {
+            return self.send_done(api::SESSION_SEND, params::Send { key: self.key.clone(), text, now, done_after, ..Default::default() });
+        }
         Ok(self.client.send(&self.device, &self.key, &text, now)?.into())
     }
 
@@ -5469,11 +5486,15 @@ impl Conversation {
     }
 
     /// Goes on with it where `place` says (one of its account's `resumes`), on `model` and
-    /// `effort` where that place takes them, on `prompt`. Says how it went, as a send does.
-    pub fn resume(&self, place: String, model: Option<String>, effort: Option<String>, prompt: String) -> Result<SendOutcome, CoreError> {
+    /// `effort` where that place takes them, on `prompt`, marked done after it with `done_after`.
+    /// Says how it went, as a send does.
+    pub fn resume(&self, place: String, model: Option<String>, effort: Option<String>, prompt: String, done_after: bool) -> Result<SendOutcome, CoreError> {
         let place = api::Place::from_word(&place).ok_or_else(|| CoreError::Failed(format!("{place} isn't a place a session can go on in.")))?;
         let takes = place_takes_model(place, true);
         let resume = api::ResumeIn { place, model: model.filter(|_| takes), effort: effort.filter(|_| takes) };
+        if done_after {
+            return self.send_done(api::SESSION_RESUME, params::Resume { key: self.key.clone(), resume, prompt, done_after });
+        }
         Ok(self.client.resume(&self.device, &self.key, resume, &prompt)?.into())
     }
 
@@ -8643,6 +8664,9 @@ mod order_tests {
             archived: false,
             done: false,
             kept: None,
+            done_after: None,
+            arms_done: false,
+            sends_done: false,
             raised: None,
             labels: vec![],
             agent_seen: None,

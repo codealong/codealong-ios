@@ -854,6 +854,14 @@ final class Store {
         try await Task.detached { try core.quiet(keys: [key], quiet: on) }.value
     }
 
+    /// Has its Mac mark a session done once the turn it's taking finishes with nothing left for
+    /// you, or calls that off. What its Mac said of it.
+    @discardableResult
+    func doneAfter(_ key: String, _ armed: Bool) async throws -> String {
+        let core = try running()
+        return try await Task.detached { try core.doneAfter(key: key, armed: armed) }.value
+    }
+
     /// Moves a session to the top of what waits on you, or back in line, on its Mac: every queue
     /// goes to it first until you take it up.
     func raise(_ key: String, _ on: Bool) async throws {
@@ -1288,8 +1296,8 @@ final class Store {
                 let sent = try await Task.detached {
                     let conv = try core.conversation(key: key)
                     switch next.how {
-                    case .send(let now): return try conv.send(text: next.text, now: now)
-                    case .resume(let place, let model, let effort): return try conv.resume(place: place, model: model, effort: effort, prompt: next.text)
+                    case .send(let now, let doneAfter): return try conv.send(text: next.text, now: now, doneAfter: doneAfter)
+                    case .resume(let place, let model, let effort, let doneAfter): return try conv.resume(place: place, model: model, effort: effort, prompt: next.text, doneAfter: doneAfter)
                     case .steer(let id): return SendOutcome(message: try conv.steer(id: id), queued: nil, uncertain: false, toBot: false)
                     }
                 }.value
@@ -1573,10 +1581,11 @@ struct Outgoing: Identifiable, Equatable {
     var card: HeldCard?
 
     enum How: Equatable {
-        /// A message, into the running turn at once with `now`.
-        case send(now: Bool)
+        /// A message, into the running turn at once with `now`; with `doneAfter`, its Mac marks the
+        /// session done once the turn it starts finishes with nothing left for you.
+        case send(now: Bool, doneAfter: Bool = false)
         /// Going on with a session that isn't running, where and on what you picked.
-        case resume(place: String, model: String?, effort: String?)
+        case resume(place: String, model: String?, effort: String?, doneAfter: Bool = false)
         /// A message the session's harness held (by its id there), sent into the turn now.
         case steer(String)
     }

@@ -25,6 +25,8 @@ struct WritingField: View {
     var session: String?
     /// ⌘⏎ on a keyboard.
     var commandReturn: (() -> Void)?
+    /// ⌥⌘⏎ on a keyboard.
+    var optionCommandReturn: (() -> Void)?
     @Environment(\.dynamicTypeSize) private var size
     @Environment(Store.self) private var store
 
@@ -78,6 +80,7 @@ private struct Words: UIViewRepresentable {
         view.pasted = field.pasted
         view.reading = field.reading
         view.commandReturn = field.commandReturn
+        view.optionCommandReturn = field.optionCommandReturn
         // By what's written, so a prediction showing after it isn't taken away at each update.
         if view.written != field.text {
             view.text = field.text
@@ -165,6 +168,7 @@ private struct Words: UIViewRepresentable {
         var pasted: ((Data?) -> Void)?
         var reading: Binding<Int> = .constant(0)
         var commandReturn: (() -> Void)?
+        var optionCommandReturn: (() -> Void)?
         /// Whether it should have the keyboard, kept for when it's in a window to take it.
         var wantsFocus = false
 
@@ -271,6 +275,7 @@ private struct Words: UIViewRepresentable {
         override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
             if action == #selector(paste(_:)) && pastesImages { return true }
             if action == #selector(commandReturned) { return commandReturn != nil }
+            if action == #selector(optionCommandReturned) { return optionCommandReturn != nil }
             return super.canPerformAction(action, withSender: sender)
         }
 
@@ -296,12 +301,18 @@ private struct Words: UIViewRepresentable {
 
         override var keyCommands: [UIKeyCommand]? {
             let send = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(commandReturned))
+            let sendDone = UIKeyCommand(input: "\r", modifierFlags: [.command, .alternate], action: #selector(optionCommandReturned))
             send.wantsPriorityOverSystemBehavior = true
-            return (super.keyCommands ?? []) + [send]
+            sendDone.wantsPriorityOverSystemBehavior = true
+            return (super.keyCommands ?? []) + [send, sendDone]
         }
 
         @objc private func commandReturned() {
             commandReturn?()
+        }
+
+        @objc private func optionCommandReturned() {
+            optionCommandReturn?()
         }
     }
 }

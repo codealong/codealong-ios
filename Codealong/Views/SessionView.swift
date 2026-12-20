@@ -204,6 +204,8 @@ struct SessionView: View {
     /// `hold`): one's warning doesn't let the other end the work.
     @State private var heldAt: [Bool: Date] = [:]
     @State private var finishing = false
+    /// Done after turn is being asked of its Mac, or called off.
+    @State private var settingDoneAfter = false
     @State private var archiving = false
     /// Mark as done asks what becomes of its helpers whose work isn't over, as the Mac's does.
     @State private var helpersAsk: HelpersAsked?
@@ -830,6 +832,10 @@ struct SessionView: View {
             Button(finishing ? "Wrapping up…" : "Mark as done", systemImage: "checkmark.circle") { Task { await markDone() } }
                 .disabled(!online || finishing || archiving)
         }
+        if row?.armsDone == true {
+            DoneAfterButton(note: row?.doneAfter) { armed in Task { await setDoneAfter(armed) } }
+                .disabled(!canAct || settingDoneAfter)
+        }
         // An archived one is in no list to wait in or lead: unarchived, it can be.
         if row?.archived != true {
             // It joins the top of what waits on you rather than leaving it, so you stay here.
@@ -1033,6 +1039,9 @@ struct SessionView: View {
             if let seen = row?.agentSeen {
                 SessionNote(words: seen, symbol: "eye", tint: .secondary)
             }
+            if let after = row?.doneAfter {
+                DoneAfterLine(note: after, cancel: canAct ? { Task { await setDoneAfter(false) } } : nil, asking: settingDoneAfter)
+            }
             if let commands = row?.background {
                 BackgroundLine(background: commands) { background = BackgroundShown() }
             }
@@ -1108,6 +1117,10 @@ struct SessionView: View {
                             // ⌘⏎ on a keyboard sends and goes on, as on the Mac.
                             guard canSend else { return }
                             Task { await send(thenNext: true) }
+                        } optionCommandReturn: {
+                            // ⌥⌘⏎ sends, marks done after and goes on, as on the Mac.
+                            guard canSend && canSendDone else { return }
+                            Task { await send(thenNext: true, doneAfter: true) }
                         }
                     }
                 } tools: {
@@ -1203,6 +1216,16 @@ struct SessionView: View {
                 }
                 .disabled(!canSend)
             }
+            // Goes on too while something else waits, as the Mac's does.
+            if canSendDone {
+                Button {
+                    Task { await send(thenNext: onward?.waiting != nil, doneAfter: true) }
+                } label: {
+                    Label(onward?.waiting != nil ? "Send, mark done and go to next" : "Send and mark done", systemImage: "checkmark.circle")
+                    Text("Marks done once finished without follow-up")
+                }
+                .disabled(!canSend)
+            }
         }
     }
 
@@ -1246,13 +1269,26 @@ struct SessionView: View {
         let words = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // Images alone are a reply too, once each is kept on its Mac; a deny takes only words.
         let images = !attached.isEmpty && !denying
-        // A command led by `!` runs on its Mac whatever the session waits on there.
-        let elsewhere = waitsElsewhere && !bangCommand(text: draft)
+        // A command led by `!` runs on its Mac whatever the session waits on there, and `/done`
+        // alone is for its turn, not an answer.
+        let elsewhere = waitsElsewhere && !bangCommand(text: draft) && doneTyped == nil
         return canAct && !sending && !elsewhere && (words || images) && loadingPhotos == 0 && !attached.contains { $0.state == .keeping }
     }
 
     /// What's written can go into the turn it's taking at once.
     private var canSendNow: Bool { canAct && row?.steerable == true && pending == nil }
+
+    /// What's written can be marked done after the turn it starts: a message to it, not one that
+    /// answers what it waits on, nor a command that goes elsewhere (`!`, `/fork`, `/side`).
+    private var canSendDone: Bool {
+        canAct && row?.sendsDone == true && pending == nil && !bangCommand(text: draft) && !Self.forks(draft) && SideAsk.question(in: draft.trimmingCharacters(in: .whitespacesAndNewlines)) == nil
+    }
+
+    /// What's written is `/fork`, with a prompt for the copy or without.
+    private static func forks(_ text: String) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text == "/fork" || text.hasPrefix("/fork ")
+    }
 
     /// Its turn is running and its Mac can stop it.
     private var canStop: Bool { canAct && row?.stoppable == true }
@@ -1878,16 +1914,36 @@ struct SessionView: View {
     /// into the turn it's taking at once. While it waits on a call that can be answered here, it
     /// denies the call and tells it what you wrote instead; while it isn't running, it goes on
     /// where you picked. `/fork [prompt]` forks it instead, and `/side [question]` asks it on the
-    /// side. One that fails stays, saying why.
-    private func send(text reply: String? = nil, thenNext: Bool = false, now: Bool = false) async {
+    /// side. With `doneAfter`, or as `/done <prompt>`, its Mac marks it done once that turn finishes
+    /// with nothing left for you; `/done` alone has the turn it's taking do that, or calls it off.
+    /// One that fails stays, saying why.
+    private func send(text reply: String? = nil, thenNext: Bool = false, now: Bool = false, doneAfter: Bool = false) async {
         guard let conv = conversation else { return }
         // A suggested reply goes as it is, and what's being written stays in the box.
-        let text = reply ?? draft
+        var text = reply ?? draft
+        var doneAfter = doneAfter
+        if reply == nil, let command = doneTyped {
+            switch command {
+            case .refused(let why):
+                said = why
+                return
+            case .arm(let armed):
+                draft = ""
+                typing = false
+                await setDoneAfter(armed)
+                return
+            case .send(let prompt):
+                text = prompt
+                doneAfter = true
+            }
+        }
         let clear = { if reply == nil { draft = "" } }
         // The images attached go first, each on a line of its own, as the Mac's box writes them.
         let images = reply == nil ? attached.compactMap(\.reference) : []
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if reply == nil && (trimmed == "/fork" || trimmed.hasPrefix("/fork ")) {
+        // After `/done`, what's left is a prompt, whatever it starts with, as on the Mac.
+        let typed = reply == nil && !doneAfter
+        if typed && Self.forks(text) {
             // A copy started on `/login` would wait on a sign-in nobody sees, as the session would.
             if let why = loginKept(text: String(trimmed.dropFirst("/fork".count)), account: row?.account ?? "Its account") {
                 said = why
@@ -1909,7 +1965,7 @@ struct SessionView: View {
             return
         }
         // Claude Code's own is /btw, Codex's /side; typed here, either asks on the side from here.
-        if reply == nil, row?.sides == true, let question = SideAsk.question(in: trimmed) {
+        if typed, row?.sides == true, let question = SideAsk.question(in: trimmed) {
             // Nor asked on the side, where it would reach a background copy of it.
             if let why = loginKept(text: question, account: row?.account ?? "Its account") {
                 said = why
@@ -1927,7 +1983,7 @@ struct SessionView: View {
         // A command led by `!` runs on its Mac for it, as `!` in the Mac's box runs one, rather
         // than going to it as words. It doesn't reach the session, so it runs while the session
         // waits on you too, rather than answering what it waits on.
-        if reply == nil, bangCommand(text: text) {
+        if typed, bangCommand(text: text) {
             if !attached.isEmpty {
                 said = "A command runs with words only: take the images off to run it, or send them in a reply."
                 return
@@ -1943,9 +1999,9 @@ struct SessionView: View {
                 // A level the model it goes on with doesn't take isn't sent: the menu dropped it.
                 let taken = resumeEffort.flatMap { e in rules.goesOnEfforts(picked: resumeModel).contains { $0.id == e } ? e : nil }
                 let (model, effort) = resumeTakesModel ? (resumeModel, taken) : (nil, nil)
-                how = .resume(place: place.id, model: model, effort: effort)
+                how = .resume(place: place.id, model: model, effort: effort, doneAfter: doneAfter)
             } else {
-                how = .send(now: now)
+                how = .send(now: now, doneAfter: doneAfter)
             }
             clear()
             if !images.isEmpty { store.attached[key] = nil }
@@ -1953,7 +2009,7 @@ struct SessionView: View {
             store.post(key, title: title, text: ImagePrep.prompt(images: images, text: text), how: how)
             store.dealtWith(key)
             if thenNext, let onward {
-                moveOn(to: onward, outcome: Outcome(.sent, "Sending to “\(title)”…"))
+                moveOn(to: onward, outcome: Outcome(.sent, doneAfter ? "Sending to “\(title)”. Marks done when finished." : "Sending to “\(title)”…"))
                 return
             }
             if after.isEmpty { said = "Nothing else waits on you." }
@@ -2287,7 +2343,7 @@ struct SessionView: View {
     /// that label on, or takes it off where it wears it, as Labels › and New label… do. `box`
     /// opens the reply box, as a tap on it does, and `mode:<id>` picks that mode in the menu beside
     /// Send, where it offers one; `autosnooze` presses Auto snooze, first in its Snooze menu, and
-    /// `pin` Pin or Unpin.
+    /// `pin` Pin or Unpin; `doneafter` presses Done after this turn, or Cancel done after turn.
     private func pressed(_ what: String) async {
         let held = heldShown.first
         if what.hasPrefix("mode:") {
@@ -2358,6 +2414,8 @@ struct SessionView: View {
         case "box": if canAct { typing = true }
         // Pin or Unpin in its menu.
         case "pin": if online { await pin() }
+        // Done after this turn in its menu, or calling it off.
+        case "doneafter": if canAct, row?.armsDone == true { await setDoneAfter(row?.doneAfter?.armed != true) }
         // Try again beside the note of an API error that ended its last turn.
         case "tryagain":
             if let error = row?.apiError, error.button != nil, canAct, pending == nil, (store.outgoing[key] ?? []).isEmpty { await send(text: error.message) }
@@ -2468,6 +2526,27 @@ struct SessionView: View {
         do {
             try await store.label(key, add: on ? [by] : [], remove: on ? [] : [by])
             said = on ? "Labelled \(name)." : "\(name) taken off."
+        } catch {
+            said = words(error)
+        }
+    }
+
+    /// What's in the box as `/done` (the core's `done_command`), nil when it isn't that.
+    private var doneTyped: DoneCommand? {
+        // Most of what's written isn't a command, so the core isn't asked of it.
+        guard let row, draft.contains("/done") else { return nil }
+        return doneCommand(row: row, text: draft, attached: !attached.isEmpty, waiting: pending != nil)
+    }
+
+    /// Has it marked done once the turn it's taking finishes, or calls that off, as the Mac's menu
+    /// does. The line over the box says it's on, once its Mac has it so.
+    private func setDoneAfter(_ armed: Bool) async {
+        guard !settingDoneAfter else { return }
+        settingDoneAfter = true
+        defer { settingDoneAfter = false }
+        do {
+            let answer = try await store.doneAfter(key, armed)
+            said = armed ? nil : answer
         } catch {
             said = words(error)
         }
@@ -5401,6 +5480,9 @@ struct SessionGlance: View {
             }
             if let seen = row?.agentSeen {
                 SessionNote(words: seen, symbol: "eye", tint: .secondary)
+            }
+            if let after = row?.doneAfter {
+                DoneAfterLine(note: after, cancel: canAct ? {} : nil)
             }
             if let commands = row?.background {
                 BackgroundLine(background: commands) {}

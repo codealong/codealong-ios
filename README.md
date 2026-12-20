@@ -216,7 +216,7 @@ right to go back to the one you came from, leaving this one as it is. Tap the ti
 everything else that waits, the next first, and go straight to any of it, which leaves this one as
 it is too; the list stays as it was when you opened it, whatever changes meanwhile. One you replied to, one
 still working, and one waiting on you to allow something are left as they are, and holding *Send* sends and goes straight
-on. A PR's page has the same bar over its review box: swiping on from a review you haven't given
+on, or marks it done after too. A PR's page has the same bar over its review box: swiping on from a review you haven't given
 brings it round again later, a tap on the bar snoozes it instead, and a review you give goes on by
 itself once GitHub has it. The next one is read ahead,
 so it shows at once. On the last one the bar says nothing else waits, and going on goes to a page that says so,
@@ -320,6 +320,12 @@ long.
   in front, no window, on the app's own model) as the Mac's place chip lists them;
 - fork it, go on from before one of your prompts with an edit of it (hold the prompt, *Edit from
   here*), or mark it done (closing it where its Mac can);
+- have its Mac mark it done by itself once a turn finishes with nothing left for you (a Mac of 0.57
+  or later): hold *Send* and pick *Send and mark done* (⌥⌘⏎ on a keyboard), or write `/done` and the
+  prompt in its box; for the turn it's taking, *Done after this turn* in its menu or its row's, or
+  `/done` alone. Its row and page say it's on, with *Cancel* beside it, and where the turn asks you
+  something, leaves a next step, ends on an error or leaves changes unsaved, it stays open and says
+  why it wasn't marked done;
 - ask a Claude Code, Codex or Antigravity session something on the side (*Ask on the side* in its menu, or
   `/side` and a question in its box, as on the Mac): a throwaway copy of its conversation answers
   on its Mac as you watch, saying how long it has been at it, and the session carries on and never

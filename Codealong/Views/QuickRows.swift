@@ -191,6 +191,12 @@ struct QuickSessionRow: View {
             if row.agentSeen != nil {
                 Chip(words: "Seen by agent", symbol: "eye", tint: .secondary)
             }
+            // Marked done once its turn finishes, or why it wasn't after all, as the Mac's chip
+            // says it; the rest is its tooltip there, its spoken label here and its page's line.
+            if let after = row.doneAfter {
+                Chip(words: after.chip, symbol: after.symbol, tint: after.tint)
+                    .accessibilityLabel(after.says)
+            }
             // Done, how long what was made for it is kept, or Kept past its days, as the Mac's
             // DoneChip says; what that means is its tooltip there, its spoken label here.
             if let kept = row.kept {

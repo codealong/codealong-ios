@@ -1180,6 +1180,11 @@ struct QuickView: View {
                 Button("Mark as done", systemImage: "checkmark.circle") { markDone(r) }
                     .disabled(!online || asking.contains("finish:" + r.key))
             }
+            // Its row's chip says it's on.
+            if r.armsDone {
+                DoneAfterButton(note: r.doneAfter) { armed in actOnce("doneafter:" + r.key) { try await store.doneAfter(r.key, armed) } }
+                    .disabled(store.cannotReach(r) != nil || asking.contains("doneafter:" + r.key))
+            }
             if r.archived {
                 Button("Unarchive", systemImage: "tray.and.arrow.up") { act { try await store.unarchive(r.key) } }
                     .disabled(!online)
