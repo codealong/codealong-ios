@@ -103,7 +103,11 @@ fn with_pictures(text: &str, files: &[crate::SentFile]) -> Vec<MdBlock> {
     let mut out = Vec::new();
     if files.iter().any(|f| f.kind == crate::FileKind::Picture) {
         let mut from = 0;
+        let directives = directives::spans(text);
         for (at, len, alt, path) in pictures_at(text) {
+            if directives.iter().any(|d| d.contains(&at)) {
+                continue;
+            }
             let Some(file) = files.iter().find(|f| f.kind == crate::FileKind::Picture && f.path == path) else { continue };
             if text[..at].ends_with('[') {
                 continue;
@@ -221,13 +225,28 @@ fn prompt_words(text: &str) -> String {
 pub fn markdown_line_marked(text: String) -> String {
     let mut words = Vec::new();
     for (_, b) in parts(&text) {
-        marked_words(b, &mut words);
+        marked_words(b, &mut words, 0);
     }
     words.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A block's inline Markdown, for `markdown_line_marked`, each slide's in turn.
-fn marked_words(b: MdBlock, words: &mut Vec<String>) {
+/// How many cards deep one in another is read on a line: each one never closed holds the rest of
+/// the reply, so a reply of nothing else would be read again for each, without end.
+const CARDS_DEEP: u8 = 3;
+
+/// The blocks of the version a card shows first, the card being `cards` deep in others; past
+/// `CARDS_DEEP`, its words as they're written.
+fn card_blocks(versions: &[CardVersion], cards: u8) -> Vec<MdBlock> {
+    match versions.first() {
+        Some(v) if cards < CARDS_DEEP => blocks(&v.text),
+        Some(v) => vec![MdBlock::Code { text: v.text.clone(), run: CodeRun::No }],
+        None => Vec::new(),
+    }
+}
+
+/// A block's inline Markdown, for `markdown_line_marked`, each slide's in turn, `cards` deep in
+/// cards.
+fn marked_words(b: MdBlock, words: &mut Vec<String>, cards: u8) {
     match b {
         MdBlock::Heading { text, .. } | MdBlock::Paragraph { text } | MdBlock::Quote { text } => words.push(inline(&text)),
         MdBlock::List { items, .. } => words.extend(items.iter().map(|i| inline(i))),
@@ -247,14 +266,14 @@ fn marked_words(b: MdBlock, words: &mut Vec<String>) {
         MdBlock::Comment { title, place, text } => words.extend([inline(&title)].into_iter().chain(place.map(|p| escaped(&p))).chain(text.map(|t| inline(&t)))),
         MdBlock::Card { label, versions, .. } => {
             words.push(escaped(&label));
-            for (_, b) in versions.first().map(|v| parts(&v.text)).unwrap_or_default() {
-                marked_words(b, words);
+            for b in card_blocks(&versions, cards) {
+                marked_words(b, words, cards + 1);
             }
         }
         MdBlock::Carousel { slides } => {
             for slide in slides {
                 for (_, b) in parts(&slide) {
-                    marked_words(b, words);
+                    marked_words(b, words, cards);
                 }
             }
         }
@@ -711,15 +730,19 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
                     break;
                 }
                 let (_, text) = item(l).expect("a sibling is an item");
+                // One that starts as what a directive draws is read as that, with what's under it.
+                let drawn = directives::opens(text);
                 let mut own = text.to_string();
                 i += 1;
                 // Its wrapped lines: indented under it, and no block of their own.
-                while i < lines.len() && !lines[i].trim().is_empty() && indent_of(lines[i]) > at && !starts_block(lines[i]) {
+                while !drawn && i < lines.len() && !lines[i].trim().is_empty() && indent_of(lines[i]) > at && !starts_block(lines[i]) {
                     own.push_str(joint);
                     own.push_str(lines[i].trim());
                     i += 1;
                 }
-                items.push(own);
+                if !drawn {
+                    items.push(own);
+                }
                 let mut under: Vec<&str> = Vec::new();
                 // How many backticks opened the fence it's in, while it's in one.
                 let mut fence = 0;
@@ -742,17 +765,19 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
                     under.push(m);
                     i += 1;
                 }
-                if under.iter().any(|m| !m.trim().is_empty()) {
+                if drawn || under.iter().any(|m| !m.trim().is_empty()) {
                     // The items so far, then what's under the last of them; the list goes on
                     // after it, numbered on.
-                    let n = items.len() as u32;
-                    out.push((depth, MdBlock::List { ordered, start, items: std::mem::take(&mut items) }));
+                    let n = items.len() as u32 + u32::from(drawn);
+                    if !items.is_empty() {
+                        out.push((depth, MdBlock::List { ordered, start, items: std::mem::take(&mut items) }));
+                    }
                     if ordered {
                         // A list numbered as far as numbers go stays there.
                         start = start.saturating_add(n);
                     }
                     let cut = under.iter().filter(|m| !m.trim().is_empty()).map(|m| leading_spaces(m)).min().unwrap_or(0);
-                    let inner: Vec<&str> = under.iter().map(|m| &m[leading_spaces(m).min(cut)..]).collect();
+                    let inner: Vec<&str> = drawn.then_some(text).into_iter().chain(under.iter().map(|m| &m[leading_spaces(m).min(cut)..])).collect();
                     read_blocks(&inner.join("\n"), depth + 1, written, out);
                 }
             }
@@ -1453,7 +1478,7 @@ pub(crate) fn one_line(text: &str) -> (String, bool) {
     let mut words = Vec::new();
     let mut links = false;
     for (_, b) in parts(text) {
-        block_words(b, &mut words, &mut links);
+        block_words(b, &mut words, &mut links, 0);
     }
     let line = words.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= LINE_MAX {
@@ -1543,8 +1568,8 @@ fn without_marker(line: &str) -> &str {
     }
 }
 
-/// A block's words as it reads (`one_line`), each slide's in turn.
-fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool) {
+/// A block's words as it reads (`one_line`), each slide's in turn, `cards` deep in cards.
+fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool, cards: u8) {
     match b {
         MdBlock::Heading { text, .. } | MdBlock::Paragraph { text } | MdBlock::Quote { text } => words.push(plain(&inline(&text), links)),
         MdBlock::List { items, .. } => words.extend(items.iter().map(|i| plain(&inline(i), links))),
@@ -1562,14 +1587,14 @@ fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool) {
                 words.extend(versions.iter().map(|v| v.label.clone()));
             }
             words.extend(fields.into_iter().flat_map(|f| [f.name, f.value]));
-            for (_, b) in versions.first().map(|v| parts(&v.text)).unwrap_or_default() {
-                block_words(b, words, links);
+            for b in card_blocks(&versions, cards) {
+                block_words(b, words, links, cards + 1);
             }
         }
         MdBlock::Carousel { slides } => {
             for slide in slides {
                 for (_, b) in parts(&slide) {
-                    block_words(b, words, links);
+                    block_words(b, words, links, cards);
                 }
             }
         }

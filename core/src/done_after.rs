@@ -81,17 +81,28 @@ pub(crate) fn offered(s: &Session, app: &str) -> bool {
     takes(s) && (s.done_after.is_some() || (busy && builds_since(app, DONE_AFTER_SINCE)))
 }
 
-/// What's in a session's box as `/done`, with whether images go with it (`attached`) and whether it
-/// waits on you to answer something (`waiting`): none when it isn't that, or its Mac doesn't know
-/// it, where it goes as the words it is, as in that Mac's own box.
+/// What follows `/done` where `text` is that; none where it isn't.
+fn typed(text: &str) -> Option<&str> {
+    text.trim().strip_prefix("/done").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).map(str::trim)
+}
+
+/// What's in a session's box as `/done`, or in the box of its side conversation (`aside`), with
+/// whether images go with it (`attached`) and whether it waits on you to answer something
+/// (`waiting`): none when it isn't that, or the session takes none (an archived one's, a bot's, an
+/// orchestrator's), where it goes as the words it is, as from the Mac's box. A Mac from before
+/// it is said to need updating, rather than its agent sent a command it doesn't know.
 #[uniffi::export]
-pub fn done_command(row: SessionRow, text: String, attached: bool, waiting: bool) -> Option<DoneCommand> {
-    let text = text.trim();
-    let rest = text.strip_prefix("/done").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))?;
-    if !row.sends_done {
+pub fn done_command(row: SessionRow, text: String, attached: bool, waiting: bool, aside: bool) -> Option<DoneCommand> {
+    let prompt = typed(&text)?;
+    if row.archived || row.orchestrator.is_some() || row.bot.as_ref().is_some_and(|b| b.current) {
         return None;
     }
-    let prompt = rest.trim();
+    if aside {
+        return Some(DoneCommand::Refused { why: "/done works in the session\u{2019}s box, not in a side conversation.".into() });
+    }
+    if !row.sends_done {
+        return Some(DoneCommand::Refused { why: update(&row.device_name) });
+    }
     Some(if prompt.is_empty() && !attached {
         DoneCommand::Arm { armed: !row.done_after.is_some_and(|n| n.armed) }
     } else if waiting {
@@ -119,7 +130,32 @@ fn known(client: &Client, device: &str) -> Result<(), CoreError> {
     if client.devices().iter().any(|d| (d.key == device || d.short == device) && builds_since(&d.app, DONE_AFTER_SINCE)) {
         return Ok(());
     }
-    Err(CoreError::Failed(format!("Update Codealong on {} to mark a session done after its turn from here.", mac_name(client, device))))
+    Err(CoreError::Failed(update(&mac_name(client, device))))
+}
+
+fn update(mac: &str) -> String {
+    format!("Update Codealong on {mac} to mark a session done after its turn from here.")
+}
+
+/// A message that didn't go, to put back in the box.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct PutBack {
+    pub text: String,
+    /// It was to be marked done after.
+    pub done_after: bool,
+}
+
+/// The box with the messages that didn't go back in it, in order, before what's written there now
+/// (`draft`), a blank line apart. Where one was to be marked done after, the box is `/done` and
+/// them, so sent again it still is, and a prompt that reads as another command (`/done /fork …`)
+/// isn't taken for that.
+#[uniffi::export]
+pub fn put_back(sends: Vec<PutBack>, draft: String) -> String {
+    let written = typed(&draft);
+    let done = written.is_some() || sends.iter().any(|s| s.done_after);
+    let now = written.unwrap_or(&draft);
+    let words = sends.iter().map(|s| s.text.as_str()).chain((!now.is_empty()).then_some(now)).collect::<Vec<_>>().join("\n\n");
+    if done { format!("/done {words}") } else { words }
 }
 
 impl Conversation {
@@ -209,7 +245,7 @@ mod tests {
     #[test]
     fn done_typed_in_the_box_sends_its_prompt_or_arms_the_turn() {
         let r = SessionRow { sends_done: true, ..row("a", "Map", Status::Working, 0) };
-        let typed = |r: &SessionRow, text: &str| done_command(r.clone(), text.into(), false, false);
+        let typed = |r: &SessionRow, text: &str| done_command(r.clone(), text.into(), false, false, false);
         let send = |prompt: &str| Some(DoneCommand::Send { prompt: prompt.into() });
         assert_eq!(typed(&r, " /done merge it\nthen tidy up "), send("merge it\nthen tidy up"));
         assert_eq!(typed(&r, "/done\nmerge it"), send("merge it"));
@@ -220,14 +256,39 @@ mod tests {
         let open = SessionRow { done_after: Some(DoneAfterNote { armed: false, chip: String::new(), says: String::new() }), ..r.clone() };
         assert_eq!(typed(&open, "/done"), Some(DoneCommand::Arm { armed: true }));
         // An image alone is a prompt.
-        assert_eq!(done_command(r.clone(), "/done".into(), true, false), send(""));
+        assert_eq!(done_command(r.clone(), "/done".into(), true, false, false), send(""));
         // What's typed would answer what it waits on, so only `/done` alone goes then.
-        assert!(matches!(done_command(r.clone(), "/done merge it".into(), false, true), Some(DoneCommand::Refused { .. })));
-        assert_eq!(done_command(r.clone(), "/done".into(), false, true), Some(DoneCommand::Arm { armed: true }));
+        assert!(matches!(done_command(r.clone(), "/done merge it".into(), false, true, false), Some(DoneCommand::Refused { .. })));
+        assert_eq!(done_command(r.clone(), "/done".into(), false, true, false), Some(DoneCommand::Arm { armed: true }));
         for other in ["/donewith it", "done", "is it /done", ""] {
             assert_eq!(typed(&r, other), None, "{other}");
         }
-        assert_eq!(typed(&SessionRow { sends_done: false, ..r }, "/done merge it"), None, "a Mac from before takes it as words");
+        // Not in a side conversation, nor to a Mac from before, whose agent would be sent it.
+        let refused = |c: Option<DoneCommand>| match c {
+            Some(DoneCommand::Refused { why }) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(refused(done_command(r.clone(), "/done merge it".into(), false, false, true)).contains("not in a side conversation"));
+        assert_eq!(done_command(r.clone(), "what\u{2019}s done?".into(), false, false, true), None);
+        let older = SessionRow { sends_done: false, ..r.clone() };
+        assert_eq!(refused(typed(&older, "/done merge it")), "Update Codealong on Mac to mark a session done after its turn from here.");
+        // An archived session takes none, so it's words there, as from the Mac's box.
+        assert_eq!(typed(&SessionRow { archived: true, ..older }, "/done merge it"), None);
+    }
+
+    #[test]
+    fn what_didnt_go_is_back_in_the_box_still_to_be_marked_done_after() {
+        let sent = |text: &str, done_after: bool| PutBack { text: text.into(), done_after };
+        assert_eq!(put_back(vec![sent("One", false), sent("Two", false)], "Three".into()), "One\n\nTwo\n\nThree");
+        assert_eq!(put_back(vec![sent("One", false)], String::new()), "One");
+        assert_eq!(put_back(vec![sent("/fork it", true)], String::new()), "/done /fork it");
+        assert_eq!(put_back(vec![sent("One", false), sent("Two", true)], "Three".into()), "/done One\n\nTwo\n\nThree");
+        // One being written goes on being one, once.
+        assert_eq!(put_back(vec![sent("One", true)], "/done Two".into()), "/done One\n\nTwo");
+        assert_eq!(put_back(vec![sent("One", false)], "/done".into()), "/done One");
+        // Read again, it's the same prompt.
+        let r = SessionRow { sends_done: true, ..row("a", "Map", Status::Idle, 0) };
+        assert_eq!(done_command(r, put_back(vec![sent("/fork it", true)], String::new()), false, false, false), Some(DoneCommand::Send { prompt: "/fork it".into() }));
     }
 
     #[test]

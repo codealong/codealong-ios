@@ -11,6 +11,10 @@ struct DirectiveCard: View {
     /// In a prompt of yours, drawn as the rest of it is (`MarkdownText.written`).
     var written = false
     var files: [SentFile] = []
+    /// How many cards it's in. Past a few, what it holds shows as it's written: one never closed
+    /// holds the rest of the reply, so a reply of nothing else would nest without end.
+    var cards = 0
+    private static let deepest = 3
     @State private var picked = 0
 
     var body: some View {
@@ -54,7 +58,13 @@ struct DirectiveCard: View {
                 .font(.subheadline)
                 Divider()
             }
-            if !text.isEmpty { MarkdownText(text: text, written: written, files: files) }
+            if !text.isEmpty {
+                if cards < Self.deepest {
+                    MarkdownText(text: text, written: written, files: files, cards: cards + 1)
+                } else {
+                    Text(verbatim: text)
+                }
+            }
         }
         .modifier(CardBox())
     }

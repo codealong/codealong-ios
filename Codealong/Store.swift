@@ -1336,8 +1336,7 @@ final class Store {
             return true
         }
         outgoing[key] = list.filter { o in !back.contains { $0.id == o.id } }
-        let draft = drafts[key] ?? ""
-        drafts[key] = (back.map(\.text) + (draft.isEmpty ? [] : [draft])).joined(separator: "\n\n")
+        drafts[key] = putBack(sends: back.map { PutBack(text: $0.text, doneAfter: $0.doneAfter) }, draft: drafts[key] ?? "")
         let away = "Your message to “\(title)” didn't go: \(why) It's back in its box."
         sendNotes[key] = SendNote(here: "Your message didn't go: \(why) It's back in the box.", away: .problem(away))
         if showing != key { notice = away }
@@ -1597,6 +1596,14 @@ struct Outgoing: Identifiable, Equatable {
         /// Its Mac took it, and said this; `held` is the id the session's harness holds it under
         /// until its turn ends, where its send said one (the Codex app's queue).
         case sent(String, at: Date, held: String? = nil)
+    }
+
+    /// Its Mac marks the session done once the turn it starts finishes.
+    var doneAfter: Bool {
+        switch how {
+        case .send(_, let after), .resume(_, _, _, let after): after
+        case .steer: false
+        }
     }
 
     /// The id the session's harness holds it under, where its send said one.

@@ -8,7 +8,7 @@
 //! run's inbox item, a chat it started, what it did in the browser, its run archived. md.rs reads
 //! them among a reply's blocks and words; in code they're code.
 
-use crate::md::{escaped, fence_ticks, is_web, pr_label, MdBlock};
+use crate::md::{closes_fence, escaped, fence_ticks, is_web, pr_label, MdBlock};
 
 /// What a wrapped block is, for its mark: a writing block's variant, else any other's.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +243,23 @@ pub(crate) fn opens(line: &str) -> bool {
     line.trim_start().starts_with("::") && (card_open(line).is_some() || opens_leaf(line))
 }
 
+/// The code fence open so far down a text read by the line, by how many backticks opened it: one of
+/// four can hold one of three, which the Mac's reading takes for its end.
+#[derive(Default)]
+struct Fence(Option<usize>);
+
+impl Fence {
+    /// Reads `line`, and whether it's code: in a fence, or one's own line.
+    fn read(&mut self, line: &str) -> bool {
+        match self.0 {
+            Some(ticks) if closes_fence(line, ticks) => self.0 = None,
+            Some(_) => {}
+            None => self.0 = fence_ticks(line),
+        }
+        self.0.is_some()
+    }
+}
+
 /// The blocks the directives at line `i` are, and the line after them; none where there's none.
 /// A block one wraps holds what's up to its `:::`, or, still being written, all that's left; a
 /// `:::` inside a code block in it is the code's. Codex's steps in git one after another in one
@@ -252,10 +269,9 @@ pub(crate) fn blocks_at(lines: &[&str], i: usize) -> Option<(MdBlock, usize)> {
         return None;
     }
     if let Some((name, attrs)) = card_open(lines[i]) {
-        let mut fenced = false;
+        let mut fence = Fence::default();
         let mut j = i + 1;
-        while j < lines.len() && (fenced || lines[j].trim() != ":::") {
-            fenced ^= fence_ticks(lines[j]).is_some();
+        while j < lines.len() && (fence.read(lines[j]) || lines[j].trim() != ":::") {
             j += 1;
         }
         return Some((card(name, &Attrs::of(attrs), &lines[i + 1..j]), j + 1));
@@ -316,7 +332,7 @@ fn versions(body: &[&str]) -> Vec<CardVersion> {
     let mut out: Vec<CardVersion> = Vec::new();
     let mut label = String::new();
     let mut lines: Vec<&str> = Vec::new();
-    let mut fenced = false;
+    let mut fence = Fence::default();
     let mut end = |label: &str, lines: &mut Vec<&str>| {
         let text = std::mem::take(lines).join("\n").trim().to_string();
         if !label.is_empty() || !text.is_empty() {
@@ -324,7 +340,7 @@ fn versions(body: &[&str]) -> Vec<CardVersion> {
         }
     };
     for line in body {
-        fenced ^= fence_ticks(line).is_some();
+        let fenced = fence.read(line);
         let tone = line.trim_start().strip_prefix("---tone").filter(|r| !fenced && r.starts_with(char::is_whitespace)).map(str::trim).filter(|t| !t.is_empty());
         match tone {
             Some(tone) => {
@@ -368,6 +384,19 @@ pub(crate) fn inline_at(rest: &str, before: Option<char>) -> Option<(Inline, usi
         return Some((what, len));
     }
     None
+}
+
+/// Where the directives among a line's words are (`inline_at`), in order: what's in one is its own
+/// (a follow-up's prompt can show a picture), and nothing to draw.
+pub(crate) fn spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(":codex-").map(|at| from + at) {
+        let len = inline_at(&text[at..], text[..at].chars().next_back()).map(|(_, len)| len);
+        out.extend(len.map(|len| at..at + len));
+        from = at + len.unwrap_or(1);
+    }
+    out
 }
 
 /// How a link to a follow-up starts: the phone's own, which puts its prompt in the box.
@@ -455,9 +484,35 @@ mod tests {
         assert_eq!(card(":::writing{variant=\"standard\"}"), ("Writing".into(), vec![]));
         // What's before the first version is one too, and one in a code block is the code's.
         assert_eq!(card(":::writing\nIntro\n---tone Short\nHi\n:::").1, [version("Version 1", "Intro"), version("Short", "Hi")]);
+        // A fence of four holds one of three.
+        let four = "````\n```\n:::\n---tone Short\n```\n````";
+        assert_eq!(card(&format!(":::writing\n{four}\n:::")).1, [version("", four)]);
         assert_eq!(card(":::note\n```\n---tone Short\n:::\n```\nDone.\n:::"), ("Note".into(), vec![version("", "```\n---tone Short\n:::\n```\nDone.")]));
         // Under a list's item, as the item's.
         assert_eq!(blocks("- Draft:\n  :::writing\n  Hi\n  :::\n- Next").len(), 3);
+    }
+
+    #[test]
+    fn one_that_leads_a_lists_item_is_read_as_one() {
+        let list = |start: u32, items: &[&str]| MdBlock::List { ordered: true, start, items: items.iter().map(|i| i.to_string()).collect() };
+        let parts = crate::md::parts("1. One\n2. ::git-stage{cwd=\"/w\"}\n3. Three\n4. :::writing\n\n   Hi\n     there\n   :::\n5. Five");
+        assert_eq!(
+            parts,
+            [
+                (0, list(1, &["One"])),
+                (1, step(StepKind::Staged, "Staged", None)),
+                (0, list(3, &["Three"])),
+                (1, MdBlock::Card { kind: CardKind::Writing, label: "Writing".into(), fields: vec![], versions: vec![version("", "Hi\n  there")] }),
+                (0, list(5, &["Five"])),
+            ]
+        );
+    }
+
+    #[test]
+    fn cards_never_closed_dont_nest_without_end() {
+        let open = ":::note\n".repeat(50_000) + "Hi";
+        assert!(one_line(&open).0.starts_with("Note Note Note"));
+        assert!(!crate::md::markdown_line_marked(open).is_empty());
     }
 
     #[test]
@@ -514,6 +569,11 @@ mod tests {
         for other in ["codealong://session/claude:work:a", "https://northwind.dev/followup/a", "codealong://followup/", "codealong://followup/%20", ""] {
             assert_eq!(follow_up_prompt(other.into()), None, "{other}");
         }
+        // A picture in its prompt is the prompt's, though the reply shows it too.
+        let picture = crate::SentFile { path: "/tmp/chart.png".into(), name: "chart.png".into(), folder: "/tmp".into(), kind: crate::FileKind::Picture, cursor: 5, n: 1, index: 0, shown: true };
+        let both = "![chart](/tmp/chart.png) :codex-followup[Review]{prompt=\"Look at ![chart](/tmp/chart.png)\"}";
+        let read = markdown_with_files(both.into(), vec![picture]);
+        assert!(matches!(&read[..], [a, b] if matches!(a.block, MdBlock::Picture { .. }) && matches!(&b.block, MdBlock::Paragraph { text } if text.starts_with("[Review](codealong://followup/Look"))), "{read:?}");
         // With no prompt, or on a line, it's its words.
         assert_eq!(inline(":codex-followup[Go on]{}"), "Go on");
         assert_eq!(one_line("Next: :codex-followup[Go on]{prompt=\"Go\"}"), ("Next: Go on".into(), true));

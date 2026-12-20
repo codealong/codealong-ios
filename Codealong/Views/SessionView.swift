@@ -1136,8 +1136,8 @@ struct SessionView: View {
                             Task { await send(thenNext: true) }
                         } optionCommandReturn: {
                             // ⌥⌘⏎ sends, marks done after and goes on, as on the Mac.
-                            guard canSend && canSendDone else { return }
-                            Task { await send(thenNext: true, doneAfter: true) }
+                            guard canSend && (canSendDone || doneTyped != nil) else { return }
+                            Task { await send(thenNext: true, doneAfter: doneTyped == nil) }
                         }
                     }
                 } tools: {
@@ -1292,13 +1292,13 @@ struct SessionView: View {
         return canAct && !sending && !elsewhere && (words || images) && loadingPhotos == 0 && !attached.contains { $0.state == .keeping }
     }
 
-    /// What's written can go into the turn it's taking at once.
-    private var canSendNow: Bool { canAct && row?.steerable == true && pending == nil }
+    /// What's written can go into the turn it's taking at once: not `/done`, which goes one way.
+    private var canSendNow: Bool { canAct && row?.steerable == true && pending == nil && doneTyped == nil }
 
     /// What's written can be marked done after the turn it starts: a message to it, not one that
-    /// answers what it waits on, nor a command that goes elsewhere (`!`, `/fork`, `/side`).
+    /// answers what it waits on, nor a command (`/done` itself, `!`, `/fork`, `/side`).
     private var canSendDone: Bool {
-        canAct && row?.sendsDone == true && pending == nil && !bangCommand(text: draft) && !Self.forks(draft) && SideAsk.question(in: draft.trimmingCharacters(in: .whitespacesAndNewlines)) == nil
+        canAct && row?.sendsDone == true && pending == nil && doneTyped == nil && !bangCommand(text: draft) && !Self.forks(draft) && SideAsk.question(in: draft.trimmingCharacters(in: .whitespacesAndNewlines)) == nil
     }
 
     /// What's written is `/fork`, with a prompt for the copy or without.
@@ -1938,7 +1938,13 @@ struct SessionView: View {
         guard let conv = conversation else { return }
         // A suggested reply goes as it is, and what's being written stays in the box.
         var text = reply ?? draft
-        var doneAfter = doneAfter
+        var (now, doneAfter) = (now, doneAfter)
+        // A menu can offer it, and what it waits on come up before it's picked: what's written
+        // would answer that instead.
+        if doneAfter && !canSendDone {
+            said = pending == nil ? "It can’t be marked done after this from here now." : "It’s waiting on you now: answer that first."
+            return
+        }
         if reply == nil, let command = doneTyped {
             switch command {
             case .refused(let why):
@@ -1952,6 +1958,7 @@ struct SessionView: View {
             case .send(let prompt):
                 text = prompt
                 doneAfter = true
+                now = false
             }
         }
         let clear = { if reply == nil { draft = "" } }
@@ -2552,7 +2559,7 @@ struct SessionView: View {
     private var doneTyped: DoneCommand? {
         // Most of what's written isn't a command, so the core isn't asked of it.
         guard let row, draft.contains("/done") else { return nil }
-        return doneCommand(row: row, text: draft, attached: !attached.isEmpty, waiting: pending != nil)
+        return doneCommand(row: row, text: draft, attached: !attached.isEmpty, waiting: pending != nil, aside: false)
     }
 
     /// Has it marked done once the turn it's taking finishes, or calls that off, as the Mac's menu

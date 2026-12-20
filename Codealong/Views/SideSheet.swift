@@ -584,6 +584,11 @@ struct SideSheet: View {
     private func send(now: Bool = false) async {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
+        // `/done` is for the session's turn: the copy isn't sent it, and the box keeps it.
+        if let row, case .refused(let why)? = doneCommand(row: row, text: question, attached: false, waiting: false, aside: true) {
+            problem = why
+            return
+        }
         // Out of the box as it goes, so the box isn't asked again while it's on its way (the
         // sheet put away and opened again, say), and what Edit or Stop takes back meanwhile is
         // all that's left there. It's back if it didn't go.

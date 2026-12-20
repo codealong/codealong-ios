@@ -16,6 +16,8 @@ struct MarkdownText: View {
     /// Local files linked in this message (`Item.files`), so matching file links become clickable
     /// `codealong://sent/…` links the phone can download and open in Quick Look.
     var files: [SentFile] = []
+    /// How many cards it's in (`DirectiveCard`).
+    var cards = 0
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 20
 
     var body: some View {
@@ -63,14 +65,14 @@ struct MarkdownText: View {
         case .rule:
             Divider().padding(.vertical, 4)
         case .carousel(let slides):
-            CarouselView(slides: slides, written: written, files: files)
+            CarouselView(slides: slides, written: written, files: files, cards: cards)
         case .picture(let file, let alt):
             // Read from its Mac and shown in its place, as a picture an agent sends you is.
             // Its own view for each picture, so a slide's in a carousel isn't the last one's.
             SentFilesView(files: [file], caption: nil, label: alt.isEmpty ? nil : alt)
                 .id("\(file.cursor) \(file.n) \(file.index)")
         case .card(let kind, let label, let fields, let versions):
-            DirectiveCard(kind: kind, label: label, fields: fields, versions: versions, written: written, files: files)
+            DirectiveCard(kind: kind, label: label, fields: fields, versions: versions, written: written, files: files, cards: cards)
         case .comment(let title, let place, let text):
             CodeCommentCard(title: title, place: place, text: text)
         case .step(let icon, let text, let detail):
@@ -100,6 +102,7 @@ private struct CarouselView: View {
     /// In a prompt of yours, each slide is drawn as your prompt is (`MarkdownText.written`).
     var written = false
     var files: [SentFile] = []
+    var cards = 0
     @State private var at = 0
 
     var body: some View {
@@ -121,7 +124,7 @@ private struct CarouselView: View {
                 .buttonStyle(.borderless)
             }
             if slides.indices.contains(index) {
-                MarkdownText(text: slides[index], written: written, files: files)
+                MarkdownText(text: slides[index], written: written, files: files, cards: cards)
             }
         }
         .padding(10)
