@@ -381,6 +381,16 @@ struct BotView: View {
             follow(PrView.prefix + pr.key)
             return .handled
         }
+        // A follow-up Codex offers goes in the box, as on a session's page.
+        if let prompt = followUpPrompt(url: url.absoluteString) {
+            if let whyNot {
+                store.notice = whyNot
+            } else if !sending {
+                text = text.allSatisfy(\.isWhitespace) ? prompt : text + "\n\n" + prompt
+                typing = true
+            }
+            return .handled
+        }
         guard url.scheme?.lowercased() == "codealong" else { return .systemAction }
         // Only its Mac's, which names them as the link does, kept after that Mac is unlinked: the
         // core then names nothing but a link written with its own Mac (`link_mac`).

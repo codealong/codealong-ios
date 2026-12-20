@@ -69,6 +69,12 @@ struct MarkdownText: View {
             // Its own view for each picture, so a slide's in a carousel isn't the last one's.
             SentFilesView(files: [file], caption: nil, label: alt.isEmpty ? nil : alt)
                 .id("\(file.cursor) \(file.n) \(file.index)")
+        case .card(let kind, let label, let fields, let versions):
+            DirectiveCard(kind: kind, label: label, fields: fields, versions: versions, written: written, files: files)
+        case .comment(let title, let place, let text):
+            CodeCommentCard(title: title, place: place, text: text)
+        case .step(let icon, let text, let detail):
+            StepLine(icon: icon, text: text, detail: detail)
         }
     }
 

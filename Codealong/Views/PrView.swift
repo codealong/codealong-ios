@@ -86,6 +86,8 @@ struct PrView: View {
     /// or says at once that it names none; the rest open as they would anywhere, a session's
     /// through the app's own link handling.
     private func openLink(_ url: URL) -> OpenURLAction.Result {
+        // A follow-up Codex offered in a comment has no box to go in here: it's its words.
+        if followUpPrompt(url: url.absoluteString) != nil { return .discarded }
         guard url.scheme?.lowercased() == "codealong", url.host()?.lowercased() == "bot" else { return .systemAction }
         if let device = pr?.device, let named = store.sessionNamed(url, on: device) {
             store.openWhenListed = named

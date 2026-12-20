@@ -285,6 +285,11 @@ struct SessionView: View {
             aside = side.id.map { SideAsk(reading: $0) } ?? SideAsk(sentAt: side.at)
             return .handled
         }
+        if let prompt = followUpPrompt(url: url.absoluteString) {
+            if fromSide { aside = nil }
+            putInBox(prompt)
+            return .handled
+        }
         if let linked = sentLink(url: url.absoluteString) {
             if fromSide { aside = nil }
             openLinkedFile(linked)
@@ -298,6 +303,18 @@ struct SessionView: View {
         guard url.scheme?.lowercased() == "codealong", ["session", "bot"].contains(url.host()?.lowercased()) else { return .systemAction }
         followNamed(url, fromSide: fromSide)
         return .handled
+    }
+
+    /// A follow-up Codex offers, tapped in its reply, goes in the box after what's written there, to
+    /// send or change, as a click on it does on the Mac.
+    private func putInBox(_ prompt: String) {
+        guard canAct, !movedOn else {
+            store.notice = whyNot ?? "This session moved on as a copy: open that to follow up."
+            return
+        }
+        guard !sending else { return }
+        draft = draft.allSatisfy(\.isWhitespace) ? prompt : draft + "\n\n" + prompt
+        typing = true
     }
 
     /// Follows the session a link names; while its Mac is being asked for it (an archived one it

@@ -26,6 +26,7 @@ const _CHECKOUT: Option<&str> = option_env!("CODEALONG_IOS_CHECKOUT");
 mod github;
 mod archive;
 mod bots;
+mod directives;
 mod done_after;
 mod helpers;
 mod kept;
@@ -3861,6 +3862,15 @@ pub struct SentPart {
     pub changed: i64,
 }
 
+/// A path on a Mac with `/Users/<you>` as `~`, as the Mac writes a home folder.
+pub(crate) fn home_as_tilde(path: &str) -> String {
+    let mut parts = path.splitn(4, '/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(""), Some("Users"), Some(_), rest) => format!("~{}", rest.map(|r| format!("/{r}")).unwrap_or_default()),
+        _ => path.to_string(),
+    }
+}
+
 impl SentFile {
     /// The files the call `i` handed you, in its order.
     fn of_call(i: &api::Item) -> Vec<SentFile> {
@@ -3870,13 +3880,7 @@ impl SentFile {
 
     fn of(path: &str) -> SentFile {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        // `/Users/<you>` as `~`, as the Mac writes a home folder.
-        let mut parts = folder.splitn(4, '/');
-        let folder = match (parts.next(), parts.next(), parts.next(), parts.next()) {
-            (Some(""), Some("Users"), Some(_), rest) => format!("~{}", rest.map(|r| format!("/{r}")).unwrap_or_default()),
-            _ => folder.to_string(),
-        };
-        SentFile { path: path.to_string(), name: name.to_string(), folder, kind: FileKind::of(name), cursor: 0, n: 0, index: 0, shown: false }
+        SentFile { path: path.to_string(), name: name.to_string(), folder: home_as_tilde(folder), kind: FileKind::of(name), cursor: 0, n: 0, index: 0, shown: false }
     }
 
     /// The pictures an agent's reply `i` shows from its Mac (`md::shown_pictures`) that aren't

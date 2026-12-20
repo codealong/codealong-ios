@@ -126,7 +126,10 @@ your Macs is listening to a meeting).
 formatted text with tables, nested lists, code you can copy and slides to go through (an
 Antigravity artifact's carousel) and the sessions and bots an agent names as links that open them
 (a bot's page, or on a Mac before 0.48 the session it keeps going there), a web image a reply shows as
-its words, a link that opens it in your browser, your prompts with their images
+its words, a link that opens it in your browser, what Codex writes for its own app to draw (a piece
+of writing to use elsewhere on a card, its versions to pick between and copy; a comment on lines of a
+file; its steps in git as one line, their PR a link; and the follow-ups it offers, which a tap puts
+in the box), your prompts with their images
 and their Markdown drawn too (kept as you typed them), the commands that ran and
 what they printed (the whole of it read from the Mac when you open one it cut to its start and
 end, up to a megabyte), and the questions an agent asked with what you picked. Calls in a row are one

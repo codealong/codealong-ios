@@ -10,8 +10,11 @@
 //! and indentation stay (`prompt_markdown`), and the images Codealong kept for them are shown apart
 //! (`prompt_parts`). A tool's output isn't Markdown, but its web links open too (`linked_output`).
 //! A picture a reply shows from its Mac (`![alt](/full/path.png)`) is a block of its own where its
-//! Mac answers for it by its path (`SentFile::shown`, `shown_pictures`), else its words.
+//! Mac answers for it by its path (`SentFile::shown`, `shown_pictures`), else its words. What
+//! Codex's app draws in a reply (a piece of writing to use elsewhere, a step it took in git, a
+//! follow-up to tap) is read by directives.rs.
 
+use crate::directives::{self, CardField, CardKind, CardVersion, StepKind};
 use crate::run::{code_run, fence_lang, CodeRun};
 
 /// A block of what an agent wrote.
@@ -35,6 +38,16 @@ pub enum MdBlock {
     /// (`SentFile::shown`) and shown in its place, as the Mac's LocalImage.tsx shows one from
     /// another machine, with what it's called (`alt`) under it. A paragraph is cut around it.
     Picture { file: crate::SentFile, alt: String },
+    /// A piece of writing to use elsewhere, as Codex wraps one, or another block it wraps, as a
+    /// card (the Mac's Markdown.tsx `DirectiveCard`): what it is, an email's recipients and
+    /// subject, and its versions, the first shown; none of those while nothing's in it yet.
+    Card { kind: CardKind, label: String, fields: Vec<CardField>, versions: Vec<CardVersion> },
+    /// A comment Codex attached to lines of a file: its title, where (`~/app/retry.rs:3–5`), and
+    /// what it says.
+    Comment { title: String, place: Option<String>, text: Option<String> },
+    /// What Codex says it did, on a line of its own: its steps in git as one, an inbox item, a
+    /// chat it started, with a line under it (plain words).
+    Step { icon: StepKind, text: String, detail: Option<String> },
 }
 
 /// How a table's column lines up, as its delimiter row says (`:--`, `:-:`, `--:`).
@@ -155,6 +168,8 @@ fn settled(b: MdBlock, files: &[crate::SentFile]) -> MdBlock {
         MdBlock::Paragraph { text } => MdBlock::Paragraph { text: inline_with(&text, files) },
         MdBlock::List { ordered, start, items } => MdBlock::List { ordered, start, items: items.iter().map(|i| inline_with(i, files)).collect() },
         MdBlock::Quote { text } => MdBlock::Quote { text: inline_with(&text, files) },
+        MdBlock::Step { icon, text, detail } => MdBlock::Step { icon, text: inline_with(&text, files), detail },
+        MdBlock::Comment { title, place, text } => MdBlock::Comment { title: inline_with(&title, files), place, text: text.map(|t| inline_with(&t, files)) },
         MdBlock::Table { align, head, rows } => MdBlock::Table { align, head: head.iter().map(|c| inline_with(c, files)).collect(), rows: rows.iter().map(|r| r.iter().map(|c| inline_with(c, files)).collect()).collect() },
         other => other,
     }
@@ -228,6 +243,14 @@ fn marked_words(b: MdBlock, words: &mut Vec<String>) {
         }
         MdBlock::Rule => {}
         MdBlock::Picture { alt, .. } => words.push(escaped(&alt)),
+        MdBlock::Step { text, detail, .. } => words.extend([inline(&text)].into_iter().chain(detail.map(|d| escaped(&d)))),
+        MdBlock::Comment { title, place, text } => words.extend([inline(&title)].into_iter().chain(place.map(|p| escaped(&p))).chain(text.map(|t| inline(&t)))),
+        MdBlock::Card { label, versions, .. } => {
+            words.push(escaped(&label));
+            for (_, b) in versions.first().map(|v| parts(&v.text)).unwrap_or_default() {
+                marked_words(b, words);
+            }
+        }
         MdBlock::Carousel { slides } => {
             for slide in slides {
                 for (_, b) in parts(&slide) {
@@ -449,7 +472,7 @@ fn leading_spaces(line: &str) -> usize {
 
 /// A line that starts a block of its own, rather than going on with the text before it.
 fn starts_block(line: &str) -> bool {
-    item(line).is_some() || is_fence(line) || heading(line.trim_start()).is_some() || is_quote(line) || is_rule(line)
+    item(line).is_some() || is_fence(line) || heading(line.trim_start()).is_some() || is_quote(line) || is_rule(line) || directives::opens(line)
 }
 
 /// A line that opens a fenced code block: three backticks or more.
@@ -632,6 +655,11 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
             out.push((depth, MdBlock::Code { text, run }));
             continue;
         }
+        if let Some((block, next)) = directives::blocks_at(&lines, i) {
+            out.push((depth, block));
+            i = next;
+            continue;
+        }
         if let Some((level, text)) = heading(line) {
             out.push((depth, MdBlock::Heading { level, text: text.to_string() }));
             i += 1;
@@ -746,7 +774,7 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
         let mut body = Vec::new();
         while i < lines.len() {
             let l = lines[i];
-            if l.trim().is_empty() || heading(l).is_some() || is_fence(l) || is_quote(l) || item(l).is_some() || table_at(&lines, i) {
+            if l.trim().is_empty() || heading(l).is_some() || is_fence(l) || is_quote(l) || item(l).is_some() || table_at(&lines, i) || directives::opens(l) {
                 break;
             }
             body.push(if written { l.trim_end() } else { l.trim() });
@@ -809,7 +837,7 @@ fn scheme_len(s: &str) -> usize {
     }
 }
 
-fn is_web(url: &str) -> bool {
+pub(crate) fn is_web(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
 }
@@ -1121,7 +1149,7 @@ fn parse_bare_dest(s: &str) -> Option<(&str, usize)> {
 }
 
 /// Percent-decodes `%XX` escapes like the Mac's `urlencoding::decode`, leaving stray `%` literal.
-fn percent_decode(s: &str) -> Option<String> {
+pub(crate) fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -1524,6 +1552,20 @@ fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool) {
         MdBlock::Code { text, .. } => words.push(text),
         MdBlock::Rule => {}
         MdBlock::Picture { alt, .. } => words.push(alt),
+        // As it's drawn (directives.ts `plainDirectives`): a card's top, then the version it
+        // shows first.
+        MdBlock::Step { text, detail, .. } => words.extend([plain(&inline(&text), links)].into_iter().chain(detail)),
+        MdBlock::Comment { title, place, text } => words.extend([plain(&inline(&title), links)].into_iter().chain(place).chain(text.map(|t| plain(&inline(&t), links)))),
+        MdBlock::Card { label, fields, versions, .. } => {
+            words.push(label);
+            if versions.len() > 1 {
+                words.extend(versions.iter().map(|v| v.label.clone()));
+            }
+            words.extend(fields.into_iter().flat_map(|f| [f.name, f.value]));
+            for (_, b) in versions.first().map(|v| parts(&v.text)).unwrap_or_default() {
+                block_words(b, words, links);
+            }
+        }
         MdBlock::Carousel { slides } => {
             for slide in slides {
                 for (_, b) in parts(&slide) {
@@ -1738,6 +1780,23 @@ fn inline_as(text: &str, links: bool, files: &[crate::SentFile]) -> String {
                 i += len;
                 continue;
             }
+        } else if let Some((directive, len)) = (c == ':').then(|| directives::inline_at(rest, text[..i].chars().next_back())).flatten() {
+            match directive {
+                // A tap puts its prompt in the box, as a click on it does on the Mac.
+                directives::Inline::FollowUp { label, prompt } if links && !prompt.is_empty() => out.push_str(&directives::follow_up_link(&label, &prompt)),
+                directives::Inline::FollowUp { label, .. } => out.push_str(&escaped(&label)),
+                // One its Mac hands over too opens; else it's the file's name.
+                directives::Inline::File(path) => {
+                    let name = path.rsplit('/').next().unwrap_or_default();
+                    match match_sent_file(&path, files).filter(|_| links) {
+                        Some(f) => out.push_str(&format!("[{}]({SENT_LINK}{}/{}/{})", escaped(name), f.cursor, f.n, f.index)),
+                        None => out.push_str(&directives::code(name)),
+                    }
+                }
+                directives::Inline::Annotation(words) => out.push_str(&format!("*{}*", escaped(&words))),
+            }
+            i += len;
+            continue;
         } else if c == '*' || c == '_' {
             if let Some((mark, inner, len)) = emphasis_at(rest, text[..i].chars().next_back()) {
                 out.push_str(mark);
