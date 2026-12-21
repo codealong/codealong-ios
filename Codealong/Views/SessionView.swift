@@ -2270,7 +2270,7 @@ struct SessionView: View {
             // Only while this page is still the one shown (`openFork`).
             if let copy = started.key, here && lease == shown {
                 forkCopy = copy
-                store.openWhenListed = copy
+                store.openCopyWhenListed(copy)
             }
         } catch {
             said = words(error)
@@ -2313,7 +2313,7 @@ struct SessionView: View {
             if let message = started.message { store.notice = message }
             guard here && lease == shown else { return }
             forkCopy = copy
-            store.openWhenListed = copy
+            store.openCopyWhenListed(copy)
         } catch {
             said = words(error)
         }

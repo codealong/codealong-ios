@@ -776,9 +776,10 @@ pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, 
         });
         updates.clear();
     };
-    // The questions of the asks read so far, by their keys: an answer to one, which stays in the
-    // conversation as yours, says what it answered by them (botConversation.ts `botRows`).
-    let mut asks: HashMap<String, Vec<api::Question>> = HashMap::new();
+    // The questions of the asks read, by their keys: an answer to one, which stays in the
+    // conversation as yours, says what it answered by them (botConversation.ts `botRows`), wherever
+    // it sorts (`ask_state`).
+    let asks: HashMap<String, Vec<api::Question>> = entries.iter().filter(|e| e.kind == BotEntryKind::Ask).filter_map(BotAsk::from_entry).map(|a| (a.target_key(), a.questions)).collect();
     for (i, e) in entries.iter().enumerate() {
         // What closes an ask without a word of yours shows on the ask's line.
         if e.kind == BotEntryKind::Dismiss {
@@ -808,7 +809,6 @@ pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, 
                 let asked = if state == BotAskState::Open { Vec::new() } else { ask.questions.iter().map(|q| crate::question_with(q, picked, false)).collect() };
                 let merged = ask.merge.as_ref().filter(|m| state == BotAskState::Answered && picked.is_some_and(|p| p.values().flatten().any(|l| *l == m.option))).map(|m| if m.queue { "Queued" } else { "Merged" }.to_string());
                 let merge_said = by.filter(|_| merged.is_some()).map(|b| b.text.trim().to_string()).filter(|t| !t.is_empty());
-                asks.insert(ask.target_key(), ask.questions.clone());
                 BotLineKind::Ask { ask: ask_view(&ask), state, asked, dismissed, merged, merge_said }
             }
             BotEntryKind::Dismiss => continue,
@@ -1283,6 +1283,17 @@ mod tests {
         let lines = bot_lines(&[ask, answered], "m1", None);
         let BotLineKind::Ask { state, .. } = &lines.iter().find(|l| matches!(l.kind, BotLineKind::Ask { .. })).unwrap().kind else { panic!() };
         assert_eq!(*state, BotAskState::Answered);
+
+        // What you answered says it by the ask's questions, in their order and by their headers.
+        let q = |text: &str, header: &str| api::Question { question: text.into(), header: Some(header.into()), options: vec![], multi_select: false, form: None };
+        let asked = BotEntry { kind: BotEntryKind::Ask, at: 20, id: "ask-b".into(), questions: vec![q("Which channel?", "Channel"), q("Ship today?", "Ship")], ..BotEntry::default() };
+        let key = BotAsk::from_entry(&asked).unwrap().target_key();
+        let picks = [("Ship today?", "Yes"), ("Which channel?", "Beta")].map(|(q, a)| (q.to_string(), vec![a.to_string()])).into_iter().collect();
+        let answer = BotEntry { kind: BotEntryKind::You, at: 19, text: "- Channel: Beta\n- Ship: Yes".into(), reply_to: Some(key), answers: picks, ..BotEntry::default() };
+        let lines = bot_lines(&[asked, answer], "m1", None);
+        let BotLineKind::You { answers, .. } = &lines.iter().find(|l| matches!(l.kind, BotLineKind::You { .. })).unwrap().kind else { panic!() };
+        let said: Vec<(Option<&str>, &str)> = answers.iter().map(|a| (a.header.as_deref(), a.answer.as_str())).collect();
+        assert_eq!(said, [(Some("Channel"), "Beta"), (Some("Ship"), "Yes")]);
     }
 
     /// As the Mac's botConversation.test.ts has it: what a bot said along a turn of yours shows in

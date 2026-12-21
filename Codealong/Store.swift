@@ -1018,6 +1018,16 @@ final class Store {
         return try await Task.detached { try core.forkAt(key: key, at: at, prompt: prompt) }.value
     }
 
+    /// Opens a fork's copy once it's listed, for as long as its Mac takes to list one, as the Mac's
+    /// window waits for it: one listed only later isn't opened then, from wherever you are.
+    func openCopyWhenListed(_ copy: String) {
+        openWhenListed = copy
+        Task {
+            try? await Task.sleep(for: .seconds(60))
+            if openWhenListed == copy { openWhenListed = nil }
+        }
+    }
+
     /// Puts the prompt a fork went back before in the copy's box, as the Mac's window drafts it
     /// there: its words, and the images it came with, kept on the copy's Mac, which is its own.
     /// The images go in with the words, so a send goes with both, and are drawn as they're read.

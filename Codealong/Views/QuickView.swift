@@ -18,6 +18,8 @@ struct QuickView: View {
     /// Pick a time… in a row's Snooze menu, asking for the time.
     @State private var snoozing: SnoozePick?
     @State private var path: [String] = []
+    /// The copy a row's Fork opens once it's listed, while the list stays where it was.
+    @State private var rowFork: String?
     @AppStorage("page") private var page = Page.sessions
     @AppStorage("order") private var order = Order.needs
     /// Whose PRs the PRs page lists, as the Mac's PRs view's tabs: every one, yours or others'.
@@ -183,6 +185,7 @@ struct QuickView: View {
             // changes neither its sessions nor its PRs as it comes.
             .onChange(of: store.tick) { _, _ in openListed() }
             .onChange(of: store.openWhenListed) { _, _ in openListed() }
+            .onChange(of: path) { _, _ in dropRowFork() }
             // The first that wait on you are the likeliest to be opened: read them ahead, so they
             // show at once. Again as they change, and once a Mac connects.
             .task(id: "\(firstWaiting)\(store.devices.filter(\.online).count)") {
@@ -1286,8 +1289,12 @@ struct QuickView: View {
             // What its Mac says of it (a worktree it made again, another folder) is told either way.
             if let message = started.message { store.notice = message }
             if let key = started.key {
-                // Only from where you forked it: a page opened meanwhile isn't taken from you.
-                if path == from { store.openWhenListed = key }
+                // Only from where you forked it, and while you stay there: a page opened
+                // meanwhile isn't taken from you.
+                if path == from {
+                    rowFork = key
+                    store.openCopyWhenListed(key)
+                }
             } else if started.message == nil {
                 store.notice = opens ? "Forked “\(r.title)”: its Mac didn’t say which session the copy is." : "Forked “\(r.title)”: the copy waits for a prompt in the background on its Mac."
             }
@@ -1637,6 +1644,12 @@ struct QuickView: View {
         composer.device = target.device
         composer.pick(worktree: target.worktree)
         typing = true
+    }
+
+    /// A row's fork not listed yet doesn't take you from a page you opened meanwhile.
+    private func dropRowFork() {
+        if let copy = rowFork, store.openWhenListed == copy { store.openWhenListed = nil }
+        rowFork = nil
     }
 
     private func openListed() {
