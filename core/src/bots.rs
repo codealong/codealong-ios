@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use codealong_peer::api::{self, params, BotAsk, BotCard, BotConversation, BotEnded, BotEntry, BotEntryKind};
+use codealong_peer::bots::BotAlong;
 use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
@@ -626,6 +627,28 @@ pub enum BotLineKind {
     Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String>, merged: Option<String>, merge_said: Option<String> },
     /// Another of its sessions took over.
     TookOver { text: String, at: i64 },
+    /// What it said along a turn of yours, in a row, as one line open to each in full
+    /// (BotConversation.tsx `Updates`), from a Mac of 0.58 or later: its answers to what you sent
+    /// into the turn show as `Said`.
+    Updates {
+        /// "3 updates".
+        count: String,
+        /// The latest's first line, in Markdown, for the line folded.
+        latest: String,
+        /// When the latest was said.
+        at: i64,
+        updates: Vec<BotUpdate>,
+    },
+}
+
+/// One thing a bot said along a turn of yours (`BotLineKind::Updates`), whole.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotUpdate {
+    /// Its words, in Markdown.
+    pub text: String,
+    pub at: i64,
+    /// The session its turn was in, by its key here: its page shows the whole turn.
+    pub session: Option<String>,
 }
 
 /// A command you ran in a terminal for a bot's session, as its Mac reads it back from the words
@@ -698,13 +721,20 @@ fn is_quiet(e: &BotEntry) -> bool {
     !e.failed && (e.kind == BotEntryKind::Turn || (e.kind == BotEntryKind::Reply && e.text.trim().is_empty()))
 }
 
-/// The rows `entries` show as, oldest first (botConversation.ts `botRows`): quiet turns in a row
-/// are one row, and a question is paired with what you wrote next, or the question asked next. A
+/// The rows `entries` show as, in the order they happened (botConversation.ts `botRows`,
+/// `inTimeOrder`): quiet turns in a row are one row, and so are a turn's updates on the way, and a
+/// question is paired with what you wrote next, or the question asked next. The log is in the
+/// order it was written, which is later for a turn's reply than for what you sent while it went
+/// on, and for what it said along a turn than for what you sent as it said it; entries of one time
+/// keep the log's order. A
 /// session's key is made one here with `short`, its Mac's. `current` is the session its bot keeps
 /// going, by its number and its key there: a turn of that number opens it, as a copy that was
 /// moved or resumed goes on as the same session under another key (BotConversation.tsx
 /// `current`).
-pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32, &str)>) -> Vec<BotLine> {
+pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, &str)>) -> Vec<BotLine> {
+    let mut entries = logged.to_vec();
+    entries.sort_by_key(|e| e.at);
+    let entries = &entries[..];
     let here = |e: &BotEntry| match current {
         Some((n, key)) if n > 0 && e.n == n && !key.is_empty() => Some(remote_key(short, key)),
         // One from before the bot moved here names the Mac it was on.
@@ -728,6 +758,22 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32,
         });
         quiet.clear();
     };
+    // The updates of the line being made, folded once the run ends.
+    let mut updates: Vec<&BotEntry> = Vec::new();
+    let fold_updates = |updates: &mut Vec<&BotEntry>, out: &mut Vec<BotLine>| {
+        let (Some(first), Some(last)) = (updates.first(), updates.last()) else { return };
+        let n = updates.len();
+        out.push(BotLine {
+            id: format!("u{}", first.at),
+            kind: BotLineKind::Updates {
+                count: if n == 1 { "1 update".into() } else { format!("{n} updates") },
+                latest: last.text.trim().lines().next().unwrap_or_default().to_string(),
+                at: last.at,
+                updates: updates.iter().map(|e| BotUpdate { text: e.text.clone(), at: e.at, session: here(e) }).collect(),
+            },
+        });
+        updates.clear();
+    };
     // The questions of the asks read so far, by their keys: an answer to one, which stays in the
     // conversation as yours, says what it answered by them (botConversation.ts `botRows`).
     let mut asks: HashMap<String, Vec<api::Question>> = HashMap::new();
@@ -736,6 +782,12 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32,
         if e.kind == BotEntryKind::Dismiss {
             continue;
         }
+        if e.along == Some(BotAlong::Update) {
+            fold(&mut quiet, &mut out);
+            updates.push(e);
+            continue;
+        }
+        fold_updates(&mut updates, &mut out);
         if e.kind != BotEntryKind::Ask && is_quiet(e) {
             quiet.push(e);
             continue;
@@ -779,6 +831,7 @@ pub(crate) fn bot_lines(entries: &[BotEntry], short: &str, current: Option<(u32,
         out.push(BotLine { id, kind });
     }
     fold(&mut quiet, &mut out);
+    fold_updates(&mut updates, &mut out);
     out
 }
 
@@ -1209,8 +1262,42 @@ mod tests {
                 BotLineKind::Quiet { .. } => "quiet",
                 BotLineKind::Ask { .. } => "ask",
                 BotLineKind::TookOver { .. } => "took-over",
+                BotLineKind::Updates { .. } => "updates",
             })
             .collect()
+    }
+
+    /// As the Mac's botConversation.test.ts has it: what a bot said along a turn of yours shows in
+    /// the order it was said, though its log has it after what you sent meanwhile; its answer to
+    /// that shows whole under it, and the updates in a row fold into a line with the latest.
+    #[test]
+    fn updates_along_a_turn_fold_into_a_line_in_time_order() {
+        let reply = |at: i64, text: &str, along: Option<BotAlong>| BotEntry { kind: BotEntryKind::Reply, at, text: text.into(), along, session: "claude:atlas:s1".into(), ..BotEntry::default() };
+        let entries = vec![
+            entry(BotEntryKind::You, 1, "Run the tests"),
+            reply(3, "Running the unit tests first.\nThen the browser ones.", Some(BotAlong::Update)),
+            // Written after what you sent at 5, though said before it.
+            reply(4, "**Unit tests** pass.", Some(BotAlong::Update)),
+            entry(BotEntryKind::You, 5, "ETA?"),
+            reply(6, "About two minutes.", Some(BotAlong::Answer)),
+            reply(7, "Browser tests started.", Some(BotAlong::Update)),
+            BotEntry { from: Some(1), ..reply(9, "All green.", None) },
+            // A quiet turn after updates is a line of its own.
+            BotEntry { kind: BotEntryKind::Turn, at: 10, cause: "Weekday sweep".into(), ..BotEntry::default() },
+        ];
+        let mut logged = entries.clone();
+        logged.swap(2, 3);
+        let lines = bot_lines(&logged, "m1", None);
+        assert_eq!(kinds(&lines), ["you", "updates", "you", "said", "updates", "said", "quiet"]);
+        let BotLineKind::Updates { count, latest, at, updates } = &lines[1].kind else { panic!() };
+        assert_eq!((count.as_str(), latest.as_str(), *at), ("2 updates", "**Unit tests** pass.", 4));
+        assert_eq!(updates[0].text, "Running the unit tests first.\nThen the browser ones.");
+        assert_eq!(updates[0].session.as_deref(), Some("@m1:claude:atlas:s1"));
+        assert_eq!(lines[1].id, "u3");
+        let BotLineKind::Said { text, .. } = &lines[3].kind else { panic!() };
+        assert_eq!(text, "About two minutes.");
+        let BotLineKind::Updates { count, latest, .. } = &lines[4].kind else { panic!() };
+        assert_eq!((count.as_str(), latest.as_str()), ("1 update", "Browser tests started."));
     }
 
     /// As the Mac's botConversation.test.ts has it: quiet turns in a row fold into one line, a turn
@@ -1726,9 +1813,9 @@ mod tests {
     #[test]
     fn a_turn_of_its_session_now_opens_it_under_its_key_now() {
         let turn = |n: u32, key: &str| BotEntry { kind: BotEntryKind::Reply, at: n as i64, text: "Done.".into(), session: key.into(), n, ..BotEntry::default() };
-        let lines = bot_lines(&[turn(2, "claude:atlas:old"), turn(1, "claude:atlas:first")], "m1", Some((2, "claude:atlas:moved")));
+        let lines = bot_lines(&[turn(1, "claude:atlas:first"), turn(2, "claude:atlas:old")], "m1", Some((2, "claude:atlas:moved")));
         let sessions: Vec<Option<String>> = lines.iter().map(|l| match &l.kind { BotLineKind::Said { session, .. } => session.clone(), _ => None }).collect();
-        assert_eq!(sessions, [Some("@m1:claude:atlas:moved".into()), Some("@m1:claude:atlas:first".into())]);
+        assert_eq!(sessions, [Some("@m1:claude:atlas:first".into()), Some("@m1:claude:atlas:moved".into())]);
         // One from before its bot moved to this Mac opens on the Mac it was on.
         let lines = bot_lines(&[turn(1, "@m2:claude:atlas:first")], "m1", Some((2, "claude:atlas:now")));
         let BotLineKind::Said { session, .. } = &lines[0].kind else { panic!() };

@@ -177,6 +177,8 @@ struct SessionView: View {
     @State private var switching = false
     /// A prompt of yours being edited, to go on from just before it (Edit from here).
     @State private var editing: Item?
+    /// A message Fork from here asks for your prompt for, before it forks.
+    @State private var forkAsking: ForkAsk?
     /// Pick a time… in its Snooze menu, asking for the time.
     @State private var snoozing: SnoozePick?
     /// Its account being signed in on its Mac from beside its signed-out note (`SignInSheet`).
@@ -431,6 +433,11 @@ struct SessionView: View {
                 Task { await editFrom(prompt, text) }
             }
         }
+        .sheet(item: $forkAsking) { ask in
+            EditFromSheet(title: title, mac: row?.device ?? "", prompt: ask.item, heading: "Fork from here", first: ask.first) { text in
+                Task { await openFork(at: ask.fork.at, prompt: text) }
+            }
+        }
         .sheet(item: $snoozing) { SnoozePicker(pick: $0) }
         .sheet(item: $aside) { sideSheet($0) }
         .sheet(item: $signingIn) { account in
@@ -568,7 +575,7 @@ struct SessionView: View {
                     // at the conversation's end.
                     ConversationRows(shown: laid.rows(items, status: row?.status ?? .idle, inCard: cardLine), open: $turnsOpen) { item in
                         if item.kind == .you {
-                            ItemView(item: item, putBack: canAct && !movedOn ? { putBack($0) } : nil, editFrom: canAct && item.editable && row?.edits == true ? { editing = item } : nil)
+                            ItemView(item: item, putBack: canAct && !movedOn ? { putBack($0) } : nil, editFrom: canAct && item.editable && row?.edits == true ? { editing = item } : nil, forkFrom: canAct ? { forking(item, $0) } : nil)
                                 .onGeometryChange(for: PromptPlace.self) { [viewTop] geo in
                                     PromptPlace(geo.frame(in: .global), top: viewTop)
                                 } action: { place in
@@ -577,7 +584,7 @@ struct SessionView: View {
                                 .id(item.id)
                         } else {
                             // A message the session took back can go back in the box, whoever sent it.
-                            ItemView(item: item, putBack: canAct && item.withdrawn && !movedOn ? { putBack($0) } : nil)
+                            ItemView(item: item, putBack: canAct && item.withdrawn && !movedOn ? { putBack($0) } : nil, forkFrom: canAct ? { forking(item, $0) } : nil)
                         }
                     }
                     // A reply being written, or what it works on while it only waits on a command,
@@ -766,8 +773,18 @@ struct SessionView: View {
             }
             .disabled(!online)
         }
-        Button("Fork", systemImage: "arrow.triangle.branch") { Task { await fork("") } }
-            .disabled(!canAct)
+        // A copy that waits for your next message, shown once it's listed, from a Mac of 0.58 or
+        // later; in the background on its Mac from one before.
+        switch row?.fork {
+        case .opens?:
+            Button("Fork", systemImage: "arrow.triangle.branch") { Task { await openFork(at: .latest) } }
+                .disabled(!canAct)
+        case .notOffered?:
+            EmptyView()
+        default:
+            Button("Fork", systemImage: "arrow.triangle.branch") { Task { await fork("") } }
+                .disabled(!canAct)
+        }
         // A running Claude Code session the Claude app reaches through its Remote Control: what
         // you type there goes to it where it runs, as the Mac's Open in Claude app does.
         if let url = row?.remoteControl.flatMap({ URL(string: $0) }) {
@@ -2252,6 +2269,35 @@ struct SessionView: View {
         }
     }
 
+    /// Fork from here on a message: at once, or once you've written the prompt it asks for.
+    private func forking(_ item: Item, _ fork: MessageFork) {
+        if fork.asks {
+            forkAsking = ForkAsk(item: item, fork: fork)
+        } else {
+            Task { await openFork(at: fork.at, draft: fork.drafts ? item.text : nil) }
+        }
+    }
+
+    /// Opens a copy of it at `at`, as the Mac's Fork and Fork from here do: it runs In Codealong
+    /// there and waits for your next message, with the prompt it went back before in its box
+    /// (`draft`), or goes on from `prompt`, your edit. The copy shows once it's listed, as the Mac's
+    /// window follows it, and this one stays as it was.
+    private func openFork(at: ForkAt, prompt: String = "", draft: String? = nil) async {
+        said = "Forking “\(title)”…"
+        do {
+            let started = try await store.forkAt(key, at: at, prompt: prompt)
+            guard let copy = started.key, copy != key else {
+                said = started.message ?? "Its Mac didn’t say which session the copy is."
+                return
+            }
+            if let draft { store.draftForCopy(copy, prompt: draft, mac: row?.device ?? "") }
+            said = started.message ?? (prompt.isEmpty ? "Forked: the copy waits for your next message." : "Forked: the copy goes on from your edit.")
+            store.openWhenListed = copy
+        } catch {
+            said = words(error)
+        }
+    }
+
     /// Forks it into a copy that goes on in the background on its Mac, on `prompt` when there's
     /// one; you stay here, as on the Mac.
     private func fork(_ prompt: String) async {
@@ -2367,6 +2413,27 @@ struct SessionView: View {
     /// `pin` Pin or Unpin; `doneafter` presses Done after this turn, or Cancel done after turn.
     private func pressed(_ what: String) async {
         let held = heldShown.first
+        // Fork in its menu (`fork`), or Fork from here on the newest reply (`fork:reply`) or prompt
+        // of yours (`fork:prompt`) that has it, or the first message (`fork:first`), as holding it
+        // offers.
+        if what == "fork" || what.hasPrefix("fork:") {
+            // What's kept shows before its Mac's feed says what forks there.
+            for _ in 0..<30 where !items.contains(where: { $0.fork != nil }) || row == nil { try? await Task.sleep(for: .milliseconds(500)) }
+            guard canAct else { return }
+            let forkable = items.filter { $0.fork != nil }
+            let item: Item? = switch what.dropFirst("fork:".count) {
+            case "reply": forkable.last { $0.kind == .agent }
+            case "prompt": forkable.last { $0.kind == .you }
+            case "first": forkable.first { $0.kind == .you }
+            default: nil
+            }
+            if what == "fork" {
+                if row?.fork == .opens { await openFork(at: .latest) } else if row?.fork == .inBackground { await fork("") }
+            } else if let item, let fork = item.fork {
+                forking(item, fork)
+            }
+            return
+        }
         if what.hasPrefix("mode:") {
             let id = String(what.dropFirst("mode:".count))
             if canAct && rules.switchesMode && row?.modes.contains(where: { $0.id == id }) == true { await switchMode(id) }
@@ -4324,8 +4391,11 @@ private struct TurnFold<Inner: View>: View {
 private struct ItemView: View {
     let item: Item
     var putBack: ((String) -> Void)?
-    /// Goes on from just before this prompt of yours with an edit of it, where it can.
+    /// Goes on from just before this prompt of yours with an edit of it, where it can (a Mac before
+    /// 0.58).
     var editFrom: (() -> Void)?
+    /// Fork from here on it, where the session can be acted on and the message has one.
+    var forkFrom: ((MessageFork) -> Void)?
 
     var body: some View {
         switch item.kind {
@@ -4343,7 +4413,7 @@ private struct ItemView: View {
                         .background(Color.accentColor.opacity(item.withdrawn ? 0.06 : 0.15), in: .rect(cornerRadius: 16))
                         .foregroundStyle(item.withdrawn ? .secondary : .primary)
                         .textSelection(.enabled)
-                        .modifier(EditFromMenu(text: item.text, edit: editFrom))
+                        .modifier(ForkMenu(item: item, fork: forkFrom, edit: editFrom))
                 }
                 if item.withdrawn {
                     Text("Taken back: the turn was stopped before a reply, so the agent never saw this.")
@@ -4358,6 +4428,7 @@ private struct ItemView: View {
             }
         case .agent:
             MarkdownText(text: item.text, files: item.files)
+                .modifier(ForkMenu(item: item, fork: forkFrom))
         case .answers:
             AnswersBubble(answers: item.answers)
         case .tool:

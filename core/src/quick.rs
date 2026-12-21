@@ -1513,6 +1513,7 @@ pub(crate) mod tests {
             mid_turn: false,
             remote_control: None,
             edits: false,
+            fork: crate::SessionFork::InBackground,
             renames: false,
             sides: false,
             name: None,

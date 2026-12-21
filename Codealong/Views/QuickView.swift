@@ -1104,8 +1104,10 @@ struct QuickView: View {
             if let worktree = store.worktrees(r.device).first(where: { $0.id == r.worktreeId }) {
                 Button("New session here…", systemImage: "square.and.pencil") { startIn(worktree) }
             }
-            Button("Fork", systemImage: "arrow.triangle.branch") { fork(r) }
-                .disabled(store.cannotReach(r) != nil || asking.contains("fork:" + r.key))
+            if r.fork != .notOffered {
+                Button("Fork", systemImage: "arrow.triangle.branch") { fork(r) }
+                    .disabled(store.cannotReach(r) != nil || asking.contains("fork:" + r.key))
+            }
         }
         Section {
             // Where its harness keeps a name Codealong can set, as the Mac's menu offers it.
@@ -1276,11 +1278,14 @@ struct QuickView: View {
     /// does. The copy waits for a prompt, so it opens once its Mac lists it, as a start here does.
     private func fork(_ r: SessionRow) {
         actOnce("fork:" + r.key) {
-            let started = try await store.fork(r.key, prompt: "")
+            // From a Mac of 0.58 or later a copy that waits for your next message, as its windows'
+            // Fork opens; in the background on one before.
+            let opens = r.fork == .opens
+            let started = opens ? try await store.forkAt(r.key, at: .latest) : try await store.fork(r.key, prompt: "")
             if let key = started.key {
                 store.openWhenListed = key
             } else {
-                store.notice = started.message ?? "Forked “\(r.title)”: the copy waits for a prompt in the background on its Mac."
+                store.notice = started.message ?? (opens ? "Forked “\(r.title)”: its Mac didn’t say which session the copy is." : "Forked “\(r.title)”: the copy waits for a prompt in the background on its Mac.")
             }
         }
     }

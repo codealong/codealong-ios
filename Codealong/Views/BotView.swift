@@ -41,6 +41,8 @@ struct BotView: View {
     @State private var landed = false
     /// A test asked for its closed asks' lines open (`PRESS=bot:past`).
     @State private var pastOpen = false
+    /// Its lines of updates along a turn open, for a test (`PRESS=bot:updates`).
+    @State private var updatesOpen = false
     /// Its session's conversation, by its key, for Run beside a shell block in what it said: the
     /// commands run as its session's do, in its folder, as the Mac's bot panel has them since
     /// 442e0d52.
@@ -174,6 +176,8 @@ struct BotView: View {
                 await readEarlier()
             } else if act == "past" {
                 pastOpen = true
+            } else if act == "updates" {
+                updatesOpen = true
             } else if act == "fresh", bot?.fresh != nil {
                 await self.act { try $0.fresh() }
             } else if act == "pause" || act == "resume" {
@@ -203,7 +207,7 @@ struct BotView: View {
             }
             let name = bot?.name ?? "It"
             ForEach(lines.lines, id: \.id) { line in
-                BotLineView(line: line, bot: key, name: name, whyNot: whyNot, pastOpen: pastOpen, answer: answer, dismiss: dismiss, show: follow)
+                BotLineView(line: line, bot: key, name: name, whyNot: whyNot, pastOpen: pastOpen, updatesOpen: updatesOpen, answer: answer, dismiss: dismiss, show: follow)
             }
             // Its open asks further back than what's read, each its own, so a newer one starts afresh.
             ForEach(lines.asks, id: \.key) { ask in
@@ -720,6 +724,8 @@ private struct BotLineView: View {
     let whyNot: String?
     /// Its closed asks' lines open, for a test (`PRESS=bot:past`).
     var pastOpen = false
+    /// Its lines of updates open, for a test (`PRESS=bot:updates`).
+    var updatesOpen = false
     let answer: (BotAskView, [BotPick]) async throws -> String
     let dismiss: (BotAskView) async throws -> Void
     let show: (String) -> Void
@@ -776,6 +782,8 @@ private struct BotLineView: View {
             }
         case .tookOver(let text, let at):
             TookOverLine(text: text, at: at)
+        case .updates(let count, let latest, let at, let updates):
+            UpdatesLine(count: count, latest: latest, at: at, updates: updates, show: show, pressed: updatesOpen)
         }
     }
 }
@@ -919,6 +927,62 @@ private struct PastAskLine: View {
                     }
                 }
                 .padding(.leading, 18)
+            }
+        }
+        .onChange(of: pressed, initial: true) {
+            if pressed { open = true }
+        }
+    }
+}
+
+/// What it said along a turn of yours, in a row, as one line with the latest, open to each in full
+/// (BotConversation.tsx `Updates`).
+private struct UpdatesLine: View {
+    let count: String
+    let latest: String
+    let at: Int64
+    let updates: [BotUpdate]
+    let show: (String) -> Void
+    /// Opened for a test (`PRESS=bot:updates`).
+    var pressed = false
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.snappy) { open.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right").imageScale(.small)
+                    Text(count).fontWeight(.semibold)
+                    if !open { Text(MarkdownText.inline(latest)).lineLimit(1) }
+                    Spacer(minLength: 0)
+                    Ago(at: at)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "Open" : "Folded")
+            if open {
+                ForEach(Array(updates.enumerated()), id: \.offset) { _, update in
+                    VStack(alignment: .leading, spacing: 6) {
+                        MarkdownText(text: update.text)
+                        HStack(spacing: 8) {
+                            Ago(at: update.at)
+                            Spacer(minLength: 0)
+                            if let session = update.session {
+                                Button { show(session) } label: { Image(systemName: "doc.text") }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityLabel("Show it in the session")
+                            }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.leading, 18)
+                }
             }
         }
         .onChange(of: pressed, initial: true) {

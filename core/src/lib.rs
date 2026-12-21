@@ -28,6 +28,7 @@ mod archive;
 mod bots;
 mod directives;
 mod done_after;
+mod forks;
 mod helpers;
 mod html;
 mod kept;
@@ -50,6 +51,7 @@ mod todos;
 mod turns;
 mod vocab;
 pub use limits::AccountLimitNote;
+pub use forks::{ForkAt, MessageFork, SessionFork};
 pub use helpers::HelperLine;
 pub use lists::*;
 pub use md::*;
@@ -390,6 +392,9 @@ pub struct SessionRow {
     /// Its harness can go on from before a prompt of yours, as a copy (Edit from here): Claude
     /// Code, Codex and OpenCode can, as the Mac's harness.ts `EDITS` has it.
     pub edits: bool,
+    /// What its Fork does: opens a copy that waits for your next message from a Mac of 0.58 or
+    /// later, forks it in the background from one before (`forks::session_fork`).
+    pub fork: SessionFork,
     /// It can be asked on the side, by a throwaway copy of its conversation on its Mac (`Conversation::ask_side`):
     /// Claude Code, Codex and Antigravity can, as the Mac's slash.ts `side` has it. A Mac before
     /// 0.28 refuses an Antigravity session's, saying it has none.
@@ -2687,7 +2692,8 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
                 carries_on: s.hosted && s.cut_off.is_some() && status != Status::Working && !s.live && s.moved_to.is_none() && builds_since(&d.app, CARRIES_ON_SINCE),
                 mid_turn: status == Status::Working || (s.stalled_since.is_some() && !s.left_running()),
                 remote_control: s.remote_control.as_deref().filter(|_| s.live).map(remote_control_url),
-                edits: matches!(s.harness, Harness::Claude | Harness::Codex | Harness::Opencode),
+                edits: forks::copies(s.harness),
+                fork: forks::session_fork(&d.app, s),
                 sides: matches!(s.harness, Harness::Claude | Harness::Codex | Harness::Antigravity),
                 renames: renames(s),
                 name: s.name.clone(),
@@ -3201,12 +3207,16 @@ pub struct Item {
     /// What the agent said with them.
     pub caption: Option<String>,
     /// A prompt of yours that Edit from here can go back to (`Conversation::edit`), as the Mac's
-    /// thread has them (SessionThread.tsx `editablePrompts`): one you wrote, not a command you
-    /// ran nor one the session took back, with something of the agent's before it, which there
-    /// may be above a page that doesn't begin at the session's start. Not one said in the session
-    /// this one was copied from, read on back past where the copy starts (`api::Item::earlier`):
-    /// its place is in that session's record, not this one's.
+    /// thread had them before 0.58 (SessionThread.tsx `editablePrompts`): one you wrote, not a
+    /// command you ran nor one the session took back, with something of the agent's before it,
+    /// which there may be above a page that doesn't begin at the session's start. Not one said in
+    /// the session this one was copied from, read on back past where the copy starts
+    /// (`api::Item::earlier`): its place is in that session's record, not this one's. None where
+    /// `fork` is offered, which does it on a Mac of 0.58 or later.
     pub editable: bool,
+    /// Fork from here on it, from a Mac of 0.58 or later and a harness that copies from a message
+    /// (`forks::message_fork`, `Core::fork_at`).
+    pub fork: Option<MessageFork>,
     /// The card a message that's neither yours nor the agent's shows as (`Card`): Codealong's own
     /// and another session's. One the session took back (`withdrawn`) shows whole, saying so.
     pub card: Option<Card>,
@@ -4821,6 +4831,7 @@ impl Thread {
                     files: SentFile::of_call(i),
                     caption: i.sent.as_ref().and_then(|s| s.caption.clone()),
                     editable,
+                    fork: None,
                     card: Card::of(i, last_at, named),
                     ran_note: result.filter(|_| kind == ItemKind::You && i.input.is_some()).map(|r| r.text.trim()).filter(|t| !t.is_empty()).map(String::from),
                     clipped: (printed.output.is_some() && printed.output_clipped).then_some(Clipped { cursor: printed.cursor, n: printed.n, record: None }),
@@ -4885,6 +4896,7 @@ impl Item {
             files: Vec::new(),
             caption: None,
             editable: false,
+            fork: None,
             card: None,
             ran_note: None,
             clipped: None,
@@ -5025,6 +5037,7 @@ fn prompt_in(page: &api::Page, opens: bool) -> Option<Item> {
         files: Vec::new(),
         caption: None,
         editable: false,
+        fork: None,
         card: None,
         ran_note: None,
         clipped: None,
@@ -5102,6 +5115,7 @@ fn fold_quiet_runs(items: Vec<Item>, from_start: bool) -> Vec<Item> {
                     files: Vec::new(),
                     caption: None,
                     editable: false,
+                    fork: None,
                     card: None,
                     ran_note: None,
                     clipped: None,
@@ -5119,6 +5133,16 @@ impl Conversation {
     fn orchestrating(&self) -> bool {
         self.client.with_feeds(|feeds| {
             feeds.iter().filter(|(d, _)| d.short == self.device || d.key == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).any(|s| s.key == self.key && s.orchestrator.is_some())
+        })
+    }
+
+    /// Where its Mac opens a copy from a message and its harness makes one (`forks::session_fork`),
+    /// where its turn stands, for a fork after it.
+    fn forks_here(&self) -> Option<forks::TurnNow> {
+        self.client.with_feeds(|feeds| {
+            let (d, replica) = feeds.iter().find(|(d, _)| d.short == self.device || d.key == self.device)?;
+            let s = replica.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| s.key == self.key)?;
+            (forks::session_fork(&d.app, s) == SessionFork::Opens).then(|| forks::TurnNow::of(s))
         })
     }
 
@@ -5170,6 +5194,17 @@ impl Conversation {
         // What it read is in the record it was opened on (`Clipped::record`).
         for clipped in items.iter_mut().filter_map(|i| i.clipped.as_mut()) {
             clipped.record = self.continues.clone();
+        }
+        // Fork from here, where its Mac opens copies and its harness makes them, in place of Edit
+        // from here, which is one of them.
+        if let Some(turn) = self.forks_here() {
+            let read: std::collections::HashMap<String, &api::Item> = st.items.iter().map(|i| (item_id(i), i)).collect();
+            // The conversation's first message, where it's read from its start.
+            let first = st.before.is_none().then(|| st.items.iter().find(|i| i.kind != "note")).flatten().map(item_id);
+            for item in items.iter_mut() {
+                item.editable = false;
+                item.fork = read.get(&item.id).and_then(|i| forks::message_fork(i, first.as_ref() == Some(&item.id), &turn));
+            }
         }
         if fold { fold_quiet_runs(items, st.before.is_none()) } else { items }
     }
@@ -7030,7 +7065,7 @@ mod tests {
 
     #[test]
     fn an_orchestrators_runs_that_found_nothing_fold_into_a_line() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, fork: None, card: None, ran_note: None, clipped: None };
         let first = "Look over the sessions.\n\nThis comes from the schedule \u{201c}Orchestrator\u{201d}: its 8:00 run.";
         let items = vec![
             // The run that started it, from the start of the conversation: nothing found.
@@ -7148,7 +7183,7 @@ mod tests {
 
     #[test]
     fn a_message_sent_shows_once_the_record_has_a_prompt_after_it() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, fork: None, card: None, ran_note: None, clipped: None };
         let items = vec![said(ItemKind::You, 1_000, "old"), said(ItemKind::Agent, 9_000, "reply"), said(ItemKind::You, 10_000, "first"), said(ItemKind::Note, 12_000, "From another session: second")];
         // A message from Codealong comes as another session's: whole from Macs since 2026-10-14,
         // as a note of its first line from those before.
@@ -7172,7 +7207,7 @@ mod tests {
     /// `inRecord`). Which it is goes by the text as its Mac's build records it, however it went.
     #[test]
     fn codealongs_own_message_sent_now_is_found_as_codealongs() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, fork: None, card: None, ran_note: None, clipped: None };
         let news = "On your PR #7: ken approved it.";
         let ours = |id: &str, at: i64, first: &str| SentAt { id: id.into(), at, text: format!("{first}\n{news}") };
         let items = vec![said(ItemKind::Agent, 5_000, "reply"), said(ItemKind::Codealong, 10_500, news)];
@@ -8650,6 +8685,7 @@ mod order_tests {
             mid_turn: false,
             remote_control: None,
             edits: false,
+            fork: SessionFork::InBackground,
             renames: false,
             sides: false,
             name: None,

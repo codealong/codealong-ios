@@ -30,7 +30,8 @@
 # menu; PRESS=useheld presses Use as answer, and PRESS=discardheld Discard, on the first message
 # Codealong holds for it while it waits on you; PRESS=allow and PRESS=deny press Allow (Deliver,
 # Resume & send, Move) or Deny on the card of what it waits on; PRESS=pin presses Pin or Unpin in its
-# menu, PRESS=doneafter Done after this turn or Cancel done after turn there, and PRESS=startedby its Started by, which opens the bot that started it; PRESS=botanswer:<words>|<words> answers the ask its bot shows over its box, each question
+# menu, PRESS=doneafter Done after this turn or Cancel done after turn there, PRESS=fork its Fork, PRESS=fork:reply|prompt|first Fork from
+# here on the newest reply or prompt of yours that has it, or the first message, and PRESS=startedby its Started by, which opens the bot that started it; PRESS=botanswer:<words>|<words> answers the ask its bot shows over its box, each question
 # with its words in turn, and PRESS=botdismiss dismisses it. PRESS=side:<acts> acts in the side conversations SIDE opens, once it has asked: acts split by
 # `;`, each ask:<words> (asked as Ask does), now:<words> (Send now), steer, edit or remove (Send now,
 # Edit or Remove beside the first queued question), stop, or wait:<seconds>. PRESS=bot:<acts> acts on the
@@ -38,7 +39,7 @@
 # (written to it as its box does), answer:<words>|<words> (its oldest open ask answered, each
 # question with its words in turn, as its buttons do), dismiss (that ask dismissed, as its Dismiss does),
 # earlier (the page before read), fresh, pause or resume (as its menu's Start
-# afresh or Wake now, and Pause or Resume its schedules), past (its closed asks' lines opened), or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
+# afresh or Wake now, and Pause or Resume its schedules), past (its closed asks' lines opened), updates (its lines of updates along a turn opened), or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
 # New worktree on, where the account and place picked (`start.account`, `start.place`) take one.
 set -euo pipefail
 cd "$(dirname "$0")/.."

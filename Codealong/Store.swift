@@ -1010,6 +1010,32 @@ final class Store {
         return try await Task.detached { try core.fork(key: key, prompt: prompt) }.value
     }
 
+    /// Opens a copy of a session at `at` on its Mac, as its windows' Fork and Fork from here do: it
+    /// waits for your next message there, or goes on from `prompt`, your edit, where one was asked
+    /// for.
+    func forkAt(_ key: String, at: ForkAt, prompt: String = "") async throws -> StartedSession {
+        let core = try running()
+        return try await Task.detached { try core.forkAt(key: key, at: at, prompt: prompt) }.value
+    }
+
+    /// Puts the prompt a fork went back before in the copy's box, as the Mac's window drafts it
+    /// there: its words, and the images it came with, kept on the copy's Mac, which is its own.
+    func draftForCopy(_ copy: String, prompt: String, mac: String) {
+        let edit = promptEdit(text: prompt)
+        if !edit.words.isEmpty { drafts[copy] = edit.words }
+        guard !edit.images.isEmpty else { return }
+        Task {
+            var images: [AttachedImage] = []
+            for image in edit.images {
+                let shown = await self.image(mac: mac, path: image.path)
+                let thumb = shown.map(ImagePrep.thumb) ?? UIImage(systemName: "photo") ?? UIImage()
+                images.append(AttachedImage(thumb: thumb, state: .kept(reference: image.reference)))
+            }
+            // Not over what's been attached there since.
+            if attached[copy] == nil { attached[copy] = images }
+        }
+    }
+
     /// Done with a session (Mark as done), with `stop` ending work under way too, and its helpers
     /// whose work isn't over as `helpers` says, where Mark as done asked (`doneHelpers`); without
     /// it its Mac makes them yours. With `cleanUp` it's Archive, as the Mac's own: it ends alike,

@@ -82,8 +82,10 @@ later shares its bots themselves: their faces lead *Bots*, each with where it st
 as the band of faces leads the Mac's Sessions, and of those bots only the sessions of the ones that
 need you, have something for you or are working are listed under them. A tap on a face opens the
 bot's page: its face, where it stands and its status line, then your conversation with it as its
-Mac's panel shows it (what you wrote, its replies and what it said by itself, the turns something
-else woke it for folded into a line you can open, where another of its sessions took over), its
+Mac's panel shows it, in the order it was said (what you wrote, its replies and what it said by
+itself, what it said along a turn of yours folded into a line with the latest that opens to each,
+from a Mac of 0.58 or later, the turns something else woke it for folded into a line you can open,
+where another of its sessions took over), its
 asks to you (several can be open at once, each with one question or more: its choices as
 buttons, the one it recommends marked, and a box for an answer of your own, one tap answering a
 single question, several answered together, or *Dismiss*, which closes it and tells the bot quietly
@@ -332,8 +334,13 @@ long.
 - resume one that isn't running, where and on what model you pick: in Codealong where its account
   offers that, as its Mac does (there on the model it was on unless you pick another), unless you pick another place, each saying what it is (a new tab
   in front, no window, on the app's own model) as the Mac's place chip lists them;
-- fork it, go on from before one of your prompts with an edit of it (hold the prompt, *Edit from
-  here*), or mark it done (closing it where its Mac can);
+- fork it: from a Mac of 0.58 or later, *Fork* in its menu opens a copy that waits for your next
+  message, and holding a reply or a prompt of yours offers *Fork from here*, a copy through that
+  reply, or one from just before that prompt with the prompt in its box (the first message, or one
+  that commented on a page, asks for your edit first; a Codex update offers *Fork after this turn*);
+  the copy runs in Codealong on its Mac and shows here once it's listed. From an older Mac, *Fork*
+  forks it in the background there and holding a prompt offers *Edit from here*. Or mark it done
+  (closing it where its Mac can);
 - have its Mac mark it done by itself once a turn finishes with nothing left for you (a Mac of 0.57
   or later): hold *Send* and pick *Send and mark done* (⌥⌘⏎ on a keyboard), or write `/done` and the
   prompt in its box; for the turn it's taking, *Done after this turn* in its menu or its row's, or

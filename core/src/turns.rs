@@ -493,7 +493,7 @@ mod tests {
     use crate::{Question, WebLink};
 
     fn item(kind: ItemKind, id: &str, at: i64, text: &str) -> Item {
-        Item { id: id.into(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, card: None, done: true, result_at: 0, ran_note: None, clipped: None }
+        Item { id: id.into(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, fork: None, card: None, done: true, result_at: 0, ran_note: None, clipped: None }
     }
     fn you(id: &str, at: i64) -> Item {
         item(ItemKind::You, id, at, "Do it")
