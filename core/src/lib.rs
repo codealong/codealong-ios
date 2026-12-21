@@ -5137,8 +5137,13 @@ impl Conversation {
     }
 
     /// Where its Mac opens a copy from a message and its harness makes one (`forks::session_fork`),
-    /// where its turn stands, for a fork after it.
+    /// where its turn stands, for a fork after it. Not for what was read from it before it could
+    /// (`mac`, its build as this was opened): a Codex update read then doesn't say it's copied
+    /// with the rest of its turn. Opened again on the build it's on, it's read anew.
     fn forks_here(&self) -> Option<forks::TurnNow> {
+        if !builds_since(&self.mac, forks::FORK_POINT_SINCE) {
+            return None;
+        }
         self.client.with_feeds(|feeds| {
             let (d, replica) = feeds.iter().find(|(d, _)| d.short == self.device || d.key == self.device)?;
             let s = replica.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| s.key == self.key)?;

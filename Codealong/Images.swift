@@ -9,7 +9,8 @@ import UIKit
 /// starts on can change until then.
 struct AttachedImage: Identifiable, Equatable {
     let id = UUID()
-    let thumb: UIImage
+    /// Drawn as it's read, for an image kept on its Mac already (`Store.draftForCopy`).
+    var thumb: UIImage
     var state: State
 
     enum State: Equatable {

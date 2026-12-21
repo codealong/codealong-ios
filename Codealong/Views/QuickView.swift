@@ -1281,11 +1281,15 @@ struct QuickView: View {
             // From a Mac of 0.58 or later a copy that waits for your next message, as its windows'
             // Fork opens; in the background on one before.
             let opens = r.fork == .opens
+            let from = path
             let started = opens ? try await store.forkAt(r.key, at: .latest) : try await store.fork(r.key, prompt: "")
+            // What its Mac says of it (a worktree it made again, another folder) is told either way.
+            if let message = started.message { store.notice = message }
             if let key = started.key {
-                store.openWhenListed = key
-            } else {
-                store.notice = started.message ?? (opens ? "Forked “\(r.title)”: its Mac didn’t say which session the copy is." : "Forked “\(r.title)”: the copy waits for a prompt in the background on its Mac.")
+                // Only from where you forked it: a page opened meanwhile isn't taken from you.
+                if path == from { store.openWhenListed = key }
+            } else if started.message == nil {
+                store.notice = opens ? "Forked “\(r.title)”: its Mac didn’t say which session the copy is." : "Forked “\(r.title)”: the copy waits for a prompt in the background on its Mac."
             }
         }
     }

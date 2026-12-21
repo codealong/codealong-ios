@@ -1020,19 +1020,21 @@ final class Store {
 
     /// Puts the prompt a fork went back before in the copy's box, as the Mac's window drafts it
     /// there: its words, and the images it came with, kept on the copy's Mac, which is its own.
+    /// The images go in with the words, so a send goes with both, and are drawn as they're read.
     func draftForCopy(_ copy: String, prompt: String, mac: String) {
+        guard boxEmpty(copy) else { return }
         let edit = promptEdit(text: prompt)
         if !edit.words.isEmpty { drafts[copy] = edit.words }
         guard !edit.images.isEmpty else { return }
+        let placeholder = UIImage(systemName: "photo") ?? UIImage()
+        let images = edit.images.map { AttachedImage(thumb: placeholder, state: .kept(reference: $0.reference)) }
+        attached[copy] = images
         Task {
-            var images: [AttachedImage] = []
-            for image in edit.images {
-                let shown = await self.image(mac: mac, path: image.path)
-                let thumb = shown.map(ImagePrep.thumb) ?? UIImage(systemName: "photo") ?? UIImage()
-                images.append(AttachedImage(thumb: thumb, state: .kept(reference: image.reference)))
+            for (image, held) in zip(edit.images, images) {
+                guard let shown = await self.image(mac: mac, path: image.path) else { continue }
+                // Where it's still attached: it may have been sent or taken out meanwhile.
+                if let i = attached[copy]?.firstIndex(where: { $0.id == held.id }) { attached[copy]?[i].thumb = ImagePrep.thumb(shown) }
             }
-            // Not over what's been attached there since.
-            if attached[copy] == nil { attached[copy] = images }
         }
     }
 

@@ -179,6 +179,8 @@ struct SessionView: View {
     @State private var editing: Item?
     /// A message Fork from here asks for your prompt for, before it forks.
     @State private var forkAsking: ForkAsk?
+    /// The copy a fork from here opens once it's listed, while this page is still shown.
+    @State private var forkCopy: String?
     /// Pick a time… in its Snooze menu, asking for the time.
     @State private var snoozing: SnoozePick?
     /// Its account being signed in on its Mac from beside its signed-out note (`SignInSheet`).
@@ -526,6 +528,7 @@ struct SessionView: View {
         .onDisappear {
             here = false
             moveFollow = nil
+            dropForkCopy()
             if store.showing == key { store.showing = nil }
             let gone = lease
             lease = UInt64.random(in: 1...UInt64.max)
@@ -2260,13 +2263,24 @@ struct SessionView: View {
     private func editFrom(_ prompt: Item, _ text: String) async {
         guard let conv = conversation else { return }
         said = "Forking “\(title)”…"
+        let shown = lease
         do {
             let started = try await Task.detached { try conv.edit(item: prompt.id, prompt: text) }.value
             said = started.message ?? "Forked: the copy goes on from before that message, with your edit, on its Mac."
-            if let copy = started.key { store.openWhenListed = copy }
+            // Only while this page is still the one shown (`openFork`).
+            if let copy = started.key, here && lease == shown {
+                forkCopy = copy
+                store.openWhenListed = copy
+            }
         } catch {
             said = words(error)
         }
+    }
+
+    /// A copy not listed yet doesn't take you from wherever you went meanwhile.
+    private func dropForkCopy() {
+        if let copy = forkCopy, store.openWhenListed == copy { store.openWhenListed = nil }
+        forkCopy = nil
     }
 
     /// Fork from here on a message: at once, or once you've written the prompt it asks for.
@@ -2282,8 +2296,12 @@ struct SessionView: View {
     /// there and waits for your next message, with the prompt it went back before in its box
     /// (`draft`), or goes on from `prompt`, your edit. The copy shows once it's listed, as the Mac's
     /// window follows it, and this one stays as it was.
+    /// Only while this page is still the one shown: gone meanwhile, the copy is listed but not
+    /// opened, as the Mac's window follows it only while what it showed stays put. What its Mac
+    /// says of it (a worktree it made again, another folder it went in) is told over the copy.
     private func openFork(at: ForkAt, prompt: String = "", draft: String? = nil) async {
         said = "Forking “\(title)”…"
+        let shown = lease
         do {
             let started = try await store.forkAt(key, at: at, prompt: prompt)
             guard let copy = started.key, copy != key else {
@@ -2291,7 +2309,10 @@ struct SessionView: View {
                 return
             }
             if let draft { store.draftForCopy(copy, prompt: draft, mac: row?.device ?? "") }
-            said = started.message ?? (prompt.isEmpty ? "Forked: the copy waits for your next message." : "Forked: the copy goes on from your edit.")
+            said = prompt.isEmpty ? "Forked: the copy waits for your next message." : "Forked: the copy goes on from your edit."
+            if let message = started.message { store.notice = message }
+            guard here && lease == shown else { return }
+            forkCopy = copy
             store.openWhenListed = copy
         } catch {
             said = words(error)
@@ -2424,12 +2445,12 @@ struct SessionView: View {
             let item: Item? = switch what.dropFirst("fork:".count) {
             case "reply": forkable.last { $0.kind == .agent }
             case "prompt": forkable.last { $0.kind == .you }
-            case "first": forkable.first { $0.kind == .you }
+            case "first": forkable.first { if case .first = $0.fork?.at { true } else { false } }
             default: nil
             }
             if what == "fork" {
                 if row?.fork == .opens { await openFork(at: .latest) } else if row?.fork == .inBackground { await fork("") }
-            } else if let item, let fork = item.fork {
+            } else if let item, let fork = item.fork, fork.enabled {
                 forking(item, fork)
             }
             return

@@ -683,9 +683,11 @@ pub enum BotAskState {
 /// dismissed by an entry that replies to it; else open, but for one from before asks had ids,
 /// which the first you wrote after it answers, or the next such ask supersedes. With it, the
 /// entry that answered it, whose picks its questions show, and the sentence its dismissal is.
-fn ask_state<'a>(e: &BotEntry, after: &'a [BotEntry]) -> (BotAskState, Option<&'a BotEntry>, Option<String>) {
+fn ask_state<'a>(e: &BotEntry, after: &'a [BotEntry], all: &'a [BotEntry]) -> (BotAskState, Option<&'a BotEntry>, Option<String>) {
     let key = BotAsk::from_entry(e).map(|a| a.target_key()).unwrap_or_default();
-    if let Some(t) = after.iter().find(|n| matches!(n.kind, BotEntryKind::You | BotEntryKind::Dismiss) && n.reply_to.as_deref() == Some(key.as_str())) {
+    // What names it answers or closes it wherever it sorts: a bot that moved between Macs has its
+    // entries on two clocks, so its answer can read as said before it.
+    if let Some(t) = all.iter().find(|n| matches!(n.kind, BotEntryKind::You | BotEntryKind::Dismiss) && n.reply_to.as_deref() == Some(key.as_str())) {
         if t.kind == BotEntryKind::You {
             return (BotAskState::Answered, Some(t), None);
         }
@@ -801,7 +803,7 @@ pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, 
         let kind = match e.kind {
             BotEntryKind::Ask => {
                 let ask = BotAsk::from_entry(e).unwrap_or_default();
-                let (state, by, dismissed) = ask_state(e, &entries[i + 1..]);
+                let (state, by, dismissed) = ask_state(e, &entries[i + 1..], entries);
                 let picked = by.map(|b| &b.answers).filter(|a| !a.is_empty());
                 let asked = if state == BotAskState::Open { Vec::new() } else { ask.questions.iter().map(|q| crate::question_with(q, picked, false)).collect() };
                 let merged = ask.merge.as_ref().filter(|m| state == BotAskState::Answered && picked.is_some_and(|p| p.values().flatten().any(|l| *l == m.option))).map(|m| if m.queue { "Queued" } else { "Merged" }.to_string());
@@ -1265,6 +1267,22 @@ mod tests {
                 BotLineKind::Updates { .. } => "updates",
             })
             .collect()
+    }
+
+    /// An ask whose answer or dismissal names it is closed by it, though that sorts before it, as
+    /// it can for a bot whose entries were written on two Macs' clocks.
+    #[test]
+    fn an_ask_is_closed_by_what_names_it_wherever_it_sorts() {
+        let ask = BotEntry { kind: BotEntryKind::Ask, at: 10, id: "ask-a".into(), text: "Ship it?".into(), choices: vec!["Yes".into(), "No".into()], ..BotEntry::default() };
+        let key = BotAsk::from_entry(&ask).unwrap().target_key();
+        let dismissed = BotEntry { kind: BotEntryKind::Dismiss, at: 8, reply_to: Some(key.clone()), ..BotEntry::default() };
+        let lines = bot_lines(&[ask.clone(), dismissed], "m1", None);
+        let BotLineKind::Ask { state, .. } = &lines.iter().find(|l| matches!(l.kind, BotLineKind::Ask { .. })).unwrap().kind else { panic!() };
+        assert_eq!(*state, BotAskState::Dismissed);
+        let answered = BotEntry { kind: BotEntryKind::You, at: 9, text: "Yes".into(), reply_to: Some(key), ..BotEntry::default() };
+        let lines = bot_lines(&[ask, answered], "m1", None);
+        let BotLineKind::Ask { state, .. } = &lines.iter().find(|l| matches!(l.kind, BotLineKind::Ask { .. })).unwrap().kind else { panic!() };
+        assert_eq!(*state, BotAskState::Answered);
     }
 
     /// As the Mac's botConversation.test.ts has it: what a bot said along a turn of yours shows in
