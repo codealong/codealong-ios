@@ -5829,13 +5829,31 @@ mod tests {
         assert!(license.contains("MIT + NO CLAUDE License (MITNC-1.0)"));
         assert!(license.contains("SPDX-License-Identifier: LicenseRef-MITNC-1.0"));
         let root_license = std::fs::canonicalize(root.join("LICENSE")).expect("LICENSE resolves");
-        for manifest in [core.join("Cargo.toml"), core.join("bindgen/Cargo.toml")] {
+        let root_manifest = std::fs::read_to_string(core.join("Cargo.toml")).expect("core/Cargo.toml exists");
+        let members_line = root_manifest.lines()
+            .find(|l| l.trim_start().starts_with("members"))
+            .expect("core/Cargo.toml lists workspace members");
+        let members: Vec<&str> = members_line.split('[').nth(1).and_then(|s| s.split(']').next())
+            .expect("workspace members array")
+            .split(',')
+            .filter_map(|m| m.trim().strip_prefix('"')?.strip_suffix('"'))
+            .collect();
+        assert!(!members.is_empty());
+        for member in members {
+            let manifest = if member == "." { core.join("Cargo.toml") } else { core.join(member).join("Cargo.toml") };
             let text = std::fs::read_to_string(&manifest).expect("manifest exists");
             let pkg = text.split("\n[package]\n").nth(1).or_else(|| text.strip_prefix("[package]\n")).unwrap_or("");
             let pkg = pkg.split("\n[").next().unwrap_or(pkg);
-            assert!(!pkg.lines().any(|l| l.trim_start().starts_with("license ") || l.trim_start().starts_with("license=")), "{manifest:?} should use license-file, not license");
+            for line in pkg.lines() {
+                if let Some((key, _)) = line.split_once('=') {
+                    assert!(!matches!(key.trim(), "license" | "license.workspace"), "{manifest:?} should use license-file, not {key}");
+                }
+            }
             let rel = pkg.lines()
-                .find_map(|l| l.trim().strip_prefix("license-file")?.trim().strip_prefix('=')?.trim().strip_prefix('"')?.strip_suffix('"'))
+                .find_map(|l| {
+                    let (k, v) = l.split_once('=')?;
+                    (k.trim() == "license-file").then(|| v.trim().strip_prefix('"')?.strip_suffix('"'))?
+                })
                 .unwrap_or_else(|| panic!("{manifest:?} is missing license-file"));
             let resolved = std::fs::canonicalize(manifest.parent().unwrap().join(rel)).expect("license-file resolves");
             assert_eq!(resolved, root_license, "{manifest:?} license-file should resolve to root LICENSE");

@@ -596,6 +596,8 @@ Mac app's repo, `design/plans/ios.md`.
 Copyright 2026 Gordon L. Hempton. The code is under the
 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`, source-available:
 MIT-style permissions for everyone except Anthropic, PBC), as the Mac app's is; copies carry the
-[NOTICE](NOTICE). The crates its Rust core is built with are under their own licenses
-([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). The Codealong name and logo are trademarks,
-and the license doesn't grant rights to them: a fork should go by its own name and icon.
+[NOTICE](NOTICE). By submitting a pull request or other contribution, you agree that your
+contribution is licensed under the same terms. The crates its Rust core is built with are under
+their own licenses ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). The Codealong name and logo
+are trademarks, and the license doesn't grant rights to them: a fork should go by its own name and
+icon.
