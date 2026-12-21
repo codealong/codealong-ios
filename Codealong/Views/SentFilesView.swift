@@ -1,4 +1,3 @@
-import QuickLook
 import SwiftUI
 
 extension EnvironmentValues {
@@ -12,7 +11,7 @@ extension EnvironmentValues {
 /// The files a call handed you (Claude Code's SendUserFile), under its line, with what the agent
 /// said of them, as the Mac's conversation shows them (SentFiles.tsx): a picture in place over its
 /// name, two to a row when there are several, and any other file by its name and folder. A tap on
-/// either opens it here, read from its Mac, in Quick Look: pictures, films, recordings, PDFs and
+/// either opens it here, read from its Mac: HTML pages, pictures, films, recordings, PDFs and
 /// text, to look at or share. A picture that can't be shown is a line too, which says why and
 /// tries again on a tap. A picture a reply shows (`MdBlock.picture`) is one of these alone, under
 /// it what the reply calls it (`label`) in place of its name.
@@ -26,11 +25,7 @@ struct SentFilesView: View {
     @Environment(\.imageMac) private var mac
     /// How each picture went, by its place among the files; none yet for one on its way.
     @State private var pictures: [UInt32: Picture] = [:]
-    /// The one open in Quick Look.
-    @State private var opened: URL?
-    /// What Quick Look goes between with a swipe: the pictures, or a file of another kind alone.
-    /// As it was when it opened, since it loses its place when another picture comes.
-    @State private var between: [URL] = []
+    @State private var preview = FilePreview()
     /// The picture tapped last, whose file can have to be read again before it opens.
     @State private var tapped: UInt32?
 
@@ -61,12 +56,11 @@ struct SentFilesView: View {
                 SentLine(file: file, said: why(file) == next ? nil : why(file)) { url in
                     if file.kind == .picture { await show(file, at: url) }
                     // Not over another you've opened while it came.
-                    if opened == nil { present(url) }
+                    present(url, file)
                 }
             }
         }
-        .quickLookPreview($opened, in: between)
-        .onChange(of: opened) { store.sentFiles.open = opened }
+        .filePreview($preview, store: store)
         // Again once its Mac connects: until then only what was read before shows.
         .task(id: "\(key ?? "") \(files.first.map { "\($0.cursor) \($0.n)" } ?? "") \(files.map { String($0.index) }.joined(separator: ",")) \(online)") { await load() }
     }
@@ -86,7 +80,7 @@ struct SentFilesView: View {
         do {
             let url = try await store.sentFile(key, file, on: mac, asked: true)
             await show(file, at: url)
-            if tapped == file.index { present(url) }
+            if tapped == file.index { present(url, file) }
         } catch {
             pictures[file.index] = .cant(words(error))
         }
@@ -97,12 +91,12 @@ struct SentFilesView: View {
         if case .cant(let why) = pictures[file.index] { why } else { nil }
     }
 
-    private func present(_ url: URL) {
+    private func present(_ url: URL, _ file: SentFile) {
+        guard let key else { return }
         let shown = files.compactMap { file -> URL? in
             if case .here(let url, _) = pictures[file.index], FileManager.default.fileExists(atPath: url.path) { url } else { nil }
         }
-        between = shown.contains(url) ? shown : [url]
-        opened = url
+        preview.open(url, file: file, key: key, store: store, pictures: shown)
     }
 
     private func load() async {
@@ -244,7 +238,7 @@ private struct SentLine: View {
         case .picture: "photo"
         case .film: "film"
         case .recording: "waveform"
-        case .other: "doc"
+        case .html, .other: "doc"
         }
     }
 

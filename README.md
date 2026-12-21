@@ -137,13 +137,22 @@ line that says what they did ("Edited 2 files and ran 3 commands"), and each fin
 folds into one "Worked for 2m · Ran 19 commands" line above the reply that ended it, as the Mac
 draws them by default: a tap opens either, and a turn still going, one where a call failed, and a
 call that made a page, handed you files (pictures up to 20 MB show in place, and a tap opens them
-or any other file—films, recordings, PDFs, text—in Quick Look, read from its Mac and cached here;
+or a film, recording, PDF or text file in Quick Look, read from its Mac and cached here;
 local file links written in an agent's reply open the same way, and a picture a reply shows from
 its Mac, `![chart](/tmp/chart.png)`, in a paragraph, a list or a slide, shows in its place with what it's
 called under it, read from a Mac of 0.53 or later; an older one leaves its words, unless the reply
 links the file too)
-or asked you questions stay in view. What Codealong sent a
-session by itself (a PR's news, a helper's, a schedule's run, a review handed back) is a card that
+or asked you questions stay in view.
+
+A local HTML file opens in its own preview so the page’s controls work. While the page is open,
+the phone asks its Mac for the pictures, movies, audio, scripts and stylesheets the page names
+in its folder and subfolders, and for images and fonts in those stylesheets. Movies load as
+you play or seek. The preview stays local, so files elsewhere and web requests don’t load.
+The Mac checks references in HTML up to 8 MB and in up to 16 stylesheets of 1 MB each.
+Files named only by JavaScript aren’t shared. An older Mac needs an update to send the assets.
+Share sends the HTML file itself.
+
+What Codealong sent a session by itself (a PR's news, a helper's, a schedule's run, a review handed back) is a card that
 says it in a line ("ana requested changes on #397", "Main CI · new output", "2 reviews: #7, #8",
 the PR and each helper it names a link), and a tap opens it to the whole message;
 another session's message is a card on one line: who sent it, as a link to that session (one its

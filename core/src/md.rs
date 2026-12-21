@@ -82,7 +82,7 @@ pub fn markdown(text: String) -> Vec<MdPart> {
 
 /// Markdown's blocks, settling local file links that match one of `files` (from an agent reply's
 /// `Item::sent`) into `codealong://sent/<cursor>/<n>/<index>` links the phone can download and
-/// open in Quick Look (`sent_link`).
+/// preview (`sent_link`).
 #[uniffi::export]
 pub fn markdown_with_files(text: String, files: Vec<crate::SentFile>) -> Vec<MdPart> {
     parts(&text)
@@ -941,7 +941,7 @@ pub struct SideLink {
 }
 
 /// How a link to a file an agent linked in its reply starts: the phone's own, for
-/// `markdown_with_files`, which opens the file from its Mac via `session-sent-file` in Quick Look.
+/// `markdown_with_files`, which opens the file from its Mac via `session-sent-file`.
 const SENT_LINK: &str = "codealong://sent/";
 
 /// Which file in the shown conversation a `codealong://sent/<cursor>/<n>/<index>` link names.

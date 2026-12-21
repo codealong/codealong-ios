@@ -29,6 +29,7 @@ mod bots;
 mod directives;
 mod done_after;
 mod helpers;
+mod html;
 mod kept;
 mod limits;
 mod md;
@@ -3834,6 +3835,7 @@ pub enum FileKind {
     Picture,
     Film,
     Recording,
+    Html,
     Other,
 }
 
@@ -3845,6 +3847,7 @@ impl FileKind {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "heic" => FileKind::Picture,
             "mp4" | "m4v" | "mov" | "webm" => FileKind::Film,
             "mp3" | "m4a" | "aac" | "wav" | "flac" => FileKind::Recording,
+            "html" | "htm" => FileKind::Html,
             _ => FileKind::Other,
         }
     }
@@ -5433,6 +5436,11 @@ impl Conversation {
         })
     }
 
+    /// A new origin and cache for each HTML page opened on the phone.
+    pub fn html_assets(&self, file: SentFile) -> Arc<html::HtmlAssets> {
+        Arc::new(html::HtmlAssets::new(self, file))
+    }
+
     /// A part of a file an agent handed you or linked in its reply (`file`, one of `Item::files`),
     /// from the byte `from`, as its Mac has it now. Any Mac answers it that knows it; Macs before
     /// 2026-12-11 refuse it.
@@ -5440,7 +5448,7 @@ impl Conversation {
         // A picture a reply shows is named by its path; a Mac from before that took it would go
         // by `file`, and there's none so far along.
         let (index, path) = if file.shown { (u32::MAX, file.path) } else { (file.index, String::new()) };
-        let asked = params::SentFile { key: self.key.clone(), cursor: file.cursor, n: file.n, file: index, from, path };
+        let asked = params::SentFile { key: self.key.clone(), cursor: file.cursor, n: file.n, file: index, from, path, ..Default::default() };
         let (bytes, part) = self.client.sent_file(&self.device, &asked).map_err(|e| older_mac(e, &self.client, &self.device, "show the files it sends you here"))?;
         Ok(SentPart { bytes, size: part.size, changed: part.changed })
     }
@@ -5882,7 +5890,7 @@ mod tests {
     }
 
     fn item(kind: &str, cursor: u64, id: Option<&str>, output: Option<&str>) -> api::Item {
-        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, output: output.map(String::from), output_clipped: false, failed: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, earlier: false, cursor, n: 0 }
+        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, output: output.map(String::from), output_clipped: false, failed: false, fork_after_turn: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, earlier: false, cursor, n: 0 }
     }
 
     #[test]
@@ -6305,6 +6313,7 @@ mod tests {
         let files = SentFile::of_call(&call);
         assert_eq!(files.iter().map(|f| (f.cursor, f.n, f.index)).collect::<Vec<_>>(), [(120, 1, 0), (120, 1, 1), (120, 1, 2)]);
         assert_eq!(files.iter().map(|f| f.kind).collect::<Vec<_>>(), [FileKind::Picture, FileKind::Film, FileKind::Other]);
+        assert_eq!(["review.HTML", "index.htm", "notes.html.txt"].map(FileKind::of), [FileKind::Html, FileKind::Html, FileKind::Other]);
         assert_eq!(["voice.m4a", ".png", "png", "logo.svg", ""].map(FileKind::of), [FileKind::Recording, FileKind::Other, FileKind::Other, FileKind::Other, FileKind::Other]);
         assert!(SentFile::of_call(&item("tool", 2, None, None)).is_empty());
         // An agent reply with local file links populates `files` with each path preserved.

@@ -1,5 +1,4 @@
 import PhotosUI
-import QuickLook
 import SwiftUI
 
 /// One session: its conversation, what it waits on you to allow, and a box to reply. It follows the
@@ -223,11 +222,10 @@ struct SessionView: View {
     /// Photos picked or pasted and still being read: the reply waits for them.
     @State private var loadingPhotos = 0
     /// A linked local file currently being fetched from its Mac (tagged by attempt id so a second
-    /// tap or cancellation never races with an earlier task's cleanup), its task, and the URL open
-    /// in Quick Look.
+    /// tap or cancellation never races with an earlier task's cleanup), its task, and the preview it opens.
     @State private var openingFile: (id: UUID, file: SentFile)?
     @State private var openingFileTask: Task<Void, Never>?
-    @State private var openedFile: URL?
+    @State private var preview = FilePreview()
     /// The send button's size, which a line of the reply box matches; it grows with the text size.
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
     /// Reads the page before once you're this close to the top, so it's usually in before you
@@ -275,7 +273,7 @@ struct SessionView: View {
     /// named as this session's Mac names its sessions (the core's `sessionNamed`, the Mac's
     /// codealongLinks.ts), and one to a bot (`codealong://bot/…`) the session it keeps going on
     /// that Mac, as a Mac opens one in another Mac's conversation; one to a local file linked in an
-    /// agent reply (`codealong://sent/…`) downloads it from its Mac and opens it in Quick Look; one
+    /// agent reply (`codealong://sent/…`) downloads it from its Mac and opens it here; one
     /// to a PR this phone lists (on its host) opens its page here, as the Mac shows one it lists
     /// (PrLink.tsx); one to its side conversation (a message one sent's head, the core's
     /// `side_link`) shows it, as the Mac shows it above the box; the web's open as they would
@@ -356,7 +354,7 @@ struct SessionView: View {
     }
 
     /// Downloads a file an agent linked in its reply (`codealong://sent/…`) from its Mac and opens
-    /// it in Quick Look, showing live progress while it transfers.
+    /// it here, showing live progress while it transfers.
     private func openLinkedFile(_ ref: SentLink) {
         guard let file = items.lazy.flatMap(\.files).first(where: { $0.cursor == ref.cursor && $0.n == ref.n && $0.index == ref.index }) else {
             store.notice = "That file is no longer in the conversation."
@@ -373,8 +371,7 @@ struct SessionView: View {
             do {
                 let url = try await store.sentFile(key, file, on: row?.device, asked: true)
                 guard !Task.isCancelled, openingFile?.id == attempt else { return }
-                // Not over another preview already open (here or in SentFilesView).
-                if openedFile == nil && store.sentFiles.open == nil { openedFile = url }
+                preview.open(url, file: file, key: key, store: store)
             } catch is CancellationError {
             } catch {
                 if !Task.isCancelled && openingFile?.id == attempt { store.notice = words(error) }
@@ -389,8 +386,7 @@ struct SessionView: View {
                 .environment(\.conversationKey, key)
                 .environment(\.pressedOutput, pressedOutput)
                 .environment(\.openURL, OpenURLAction { openLink($0) })
-                .quickLookPreview($openedFile)
-                .onChange(of: openedFile) { store.sentFiles.open = openedFile }
+                .filePreview($preview, store: store)
                 .onDisappear {
                     openingFileTask?.cancel()
                     openingFile = nil
