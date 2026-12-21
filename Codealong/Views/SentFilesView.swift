@@ -60,7 +60,7 @@ struct SentFilesView: View {
                 }
             }
         }
-        .filePreview($preview, store: store)
+        .filePreview(preview)
         // Again once its Mac connects: until then only what was read before shows.
         .task(id: "\(key ?? "") \(files.first.map { "\($0.cursor) \($0.n)" } ?? "") \(files.map { String($0.index) }.joined(separator: ",")) \(online)") { await load() }
     }

@@ -5,7 +5,9 @@ import WebKit
 
 /// File cards and links in a reply open the same preview. Quick Look plays a movie on
 /// its own, but doesn't run an HTML page's controls or ask the Mac for what it embeds.
-struct FilePreview {
+@MainActor
+@Observable
+final class FilePreview {
     fileprivate var quickLook: URL?
     fileprivate var page: Page?
     fileprivate var between: [URL] = []
@@ -17,9 +19,9 @@ struct FilePreview {
         let assets: HtmlAssets?
     }
 
-    @MainActor
-    mutating func open(_ url: URL, file: SentFile, key: String, store: Store, pictures: [URL] = []) {
+    func open(_ url: URL, file: SentFile, key: String, store: Store, pictures: [URL] = []) {
         guard self.url == nil, store.sentFiles.open == nil else { return }
+        store.sentFiles.preview = self
         if file.kind == .html {
             page = Page(url: url, assets: store.conversation(key)?.htmlAssets(file: file))
         } else {
@@ -30,12 +32,12 @@ struct FilePreview {
 }
 
 extension View {
-    func filePreview(_ preview: Binding<FilePreview>, store: Store) -> some View {
-        quickLookPreview(preview.quickLook, in: preview.wrappedValue.between)
-            .fullScreenCover(item: preview.page) { page in
+    func filePreview(_ preview: FilePreview) -> some View {
+        @Bindable var preview = preview
+        return quickLookPreview($preview.quickLook, in: preview.between)
+            .fullScreenCover(item: $preview.page) { page in
                 HtmlPreview(page: page)
             }
-            .onChange(of: preview.wrappedValue.url) { store.sentFiles.open = preview.wrappedValue.url }
     }
 }
 
@@ -165,7 +167,9 @@ private final class PageLoader: NSObject, WKURLSchemeHandler, WKNavigationDelega
             if !Task.isCancelled { task.didReceive(data) }
             return
         }
-        guard let assets = page.assets else { throw URLError(.notConnectedToInternet) }
+        guard let assets = page.assets else {
+            throw CoreError.Failed(message: "Can't reach the Mac that has this page's files. Reconnect and open the page again.")
+        }
         let name = String(url.path(percentEncoded: false).dropFirst())
         let range = task.request.value(forHTTPHeaderField: "Range")
         var sent: UInt64 = 0

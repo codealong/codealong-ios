@@ -144,17 +144,19 @@ called under it, read from a Mac of 0.53 or later; an older one leaves its words
 links the file too)
 or asked you questions stay in view.
 
-A local HTML file opens in its own preview so the page’s controls work. While the page is open,
+A local HTML file opens in its own preview so the page's controls work. While the page is open,
 the phone asks its Mac for the pictures, movies, audio, scripts and stylesheets the page names
 in its folder and subfolders, and for images and fonts in those stylesheets. Movies load as
-you play or seek. The preview stays local, so files elsewhere and web requests don’t load.
+you play or seek. The preview stays on that page. It blocks web requests, files elsewhere
+and JavaScript that uses `eval` or `new Function`.
 The Mac checks references in HTML up to 8 MB and in up to 16 stylesheets of 1 MB each.
-Files named only by JavaScript aren’t shared. An older Mac needs an update to send the assets.
+Files named only by JavaScript aren't shared. An older Mac needs an update to send the assets.
 Share sends the HTML file itself.
 
-What Codealong sent a session by itself (a PR's news, a helper's, a schedule's run, a review handed back) is a card that
-says it in a line ("ana requested changes on #397", "Main CI · new output", "2 reviews: #7, #8",
-the PR and each helper it names a link), and a tap opens it to the whole message;
+What Codealong sent a session by itself (a PR's news, a helper's, a schedule's run, a review
+handed back) is a card that says it in a line ("ana requested changes on #397", "Main CI · new
+output", "2 reviews: #7, #8", the PR and each helper it names a link), and a tap opens it to
+the whole message;
 another session's message is a card on one line: who sent it, as a link to that session (one its
 own side conversation sent links to that side conversation), *FYI* where it was sent as one, and as
 much of the message as fits, which a tap opens to the whole where there's more, or a link in it,

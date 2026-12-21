@@ -386,7 +386,7 @@ struct SessionView: View {
                 .environment(\.conversationKey, key)
                 .environment(\.pressedOutput, pressedOutput)
                 .environment(\.openURL, OpenURLAction { openLink($0) })
-                .filePreview($preview, store: store)
+                .filePreview(preview)
                 .onDisappear {
                     openingFileTask?.cancel()
                     openingFile = nil

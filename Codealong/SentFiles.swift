@@ -26,8 +26,9 @@ final class SentFiles {
     /// its own at once, and a Mac cuts off a device that asks too much of it at a time. What you
     /// tapped waits for none of them.
     @ObservationIgnored private var lines: [String: Task<Void, Never>] = [:]
-    /// The one being previewed, which stays until it's closed.
-    @ObservationIgnored var open: URL?
+    /// The presenting view can go away without dismissing the preview first.
+    @ObservationIgnored weak var preview: FilePreview?
+    var open: URL? { preview?.url }
     @ObservationIgnored private let pictures = NSCache<NSString, UIImage>()
     @ObservationIgnored private let folder = SentFiles.caches("sent")
     /// Where a file is until all of it has come.

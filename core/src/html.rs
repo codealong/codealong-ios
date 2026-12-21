@@ -8,21 +8,28 @@ use std::sync::Mutex;
 
 use super::{api, params, Client, Conversation, CoreError, SentFile, SentPart};
 
-const CHUNK: u64 = api::FILE_PART_BYTES as u64;
-
 #[derive(uniffi::Object)]
 pub struct HtmlAssets {
     client: Client,
     device: String,
-    page: params::SentFile,
+    key: String,
+    page: SentFile,
     cache: Mutex<Cache>,
 }
 
 impl HtmlAssets {
-    pub(super) fn new(conv: &Conversation, file: SentFile) -> Self {
-        let page = params::SentFile { key: conv.key.clone(), cursor: file.cursor, n: file.n, file: file.index, ..Default::default() };
-        Self { client: conv.client.clone(), device: conv.device.clone(), page, cache: Mutex::default() }
+    pub(super) fn new(conv: &Conversation, page: SentFile) -> Self {
+        Self { client: conv.client.clone(), device: conv.device.clone(), key: conv.key.clone(), page, cache: Mutex::default() }
     }
+}
+
+/// Always identify the page by its place in the conversation. An empty asset would
+/// ask the Mac for the page itself.
+fn asset_request(key: &str, page: &SentFile, name: &str, from: u64) -> Result<params::SentFile, String> {
+    if name.is_empty() || name.len() > 2048 {
+        return Err("That isn't a local file.".into());
+    }
+    Ok(params::SentFile { key: key.into(), cursor: page.cursor, n: page.n, file: page.index, asset: name.into(), from, ..Default::default() })
 }
 
 /// One piece of the requested range. Its response headers describe the whole range,
@@ -40,12 +47,9 @@ impl HtmlAssets {
     /// One request at a time to this page's Mac. The peer client checks for HTML_ASSETS
     /// on the connection it will send on, so an old Mac can't answer with the page itself.
     pub fn read(&self, name: String, range: Option<String>, sent: u64) -> Result<HtmlPart, CoreError> {
-        if name.is_empty() || name.len() > 2048 {
-            return Err("That isn't a local file.".to_string().into());
-        }
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         Ok(cache.read(&name, range.as_deref(), sent, |from| {
-            let asked = params::SentFile { asset: name.clone(), from, ..self.page.clone() };
+            let asked = asset_request(&self.key, &self.page, &name, from)?;
             let (bytes, part) = self.client.sent_file(&self.device, &asked)?;
             Ok(SentPart { bytes, size: part.size, changed: part.changed })
         })?)
@@ -72,22 +76,29 @@ impl Cache {
         if offset == end {
             return Ok(HtmlPart { start, end, size, bytes: Vec::new() });
         }
-        let from = offset / CHUNK * CHUNK;
-        if let Some(i) = self.parts.iter().position(|(path, at, _)| path == name && *at == from) {
+        // The Mac may send parts of a different size than this build knows.
+        if let Some(i) = self.parts.iter().position(|(path, at, data)| path == name && (*at..*at + data.len() as u64).contains(&offset)) {
             let recent = self.parts.remove(i).unwrap();
             self.parts.push_front(recent);
         } else {
-            self.load(name, from, fetch(from)?)?;
+            self.load(name, offset, fetch(offset)?)?;
         }
-        let data = &self.parts[0].2;
+        let (_, from, data) = &self.parts[0];
         let bytes = data[(offset - from) as usize..(end - from).min(data.len() as u64) as usize].to_vec();
         Ok(HtmlPart { start, end, size, bytes })
     }
 
-    fn load(&mut self, name: &str, from: u64, part: SentPart) -> Result<(), String> {
+    fn load(&mut self, name: &str, from: u64, mut part: SentPart) -> Result<(), String> {
         let stamp = (part.size, part.changed);
-        if part.bytes.len() as u64 != part.size.saturating_sub(from).min(CHUNK) || self.versions.get(name).is_some_and(|v| *v != stamp) {
+        if self.versions.get(name).is_some_and(|v| *v != stamp) {
             return Err("A file on this page changed. Open the page again.".into());
+        }
+        if from > part.size || part.bytes.len() as u64 > part.size - from || (from < part.size && part.bytes.is_empty()) {
+            return Err("The file didn't arrive whole.".into());
+        }
+        if part.bytes.len() > api::FILE_PART_BYTES {
+            part.bytes.truncate(api::FILE_PART_BYTES);
+            part.bytes.shrink_to_fit();
         }
         self.versions.insert(name.into(), stamp);
         self.parts.push_front((name.into(), from, part.bytes));
@@ -113,6 +124,38 @@ fn bounds(range: Option<&str>, size: u64) -> Option<Range<u64>> {
 mod tests {
     use super::*;
 
+    const CHUNK: u64 = api::FILE_PART_BYTES as u64;
+
+    #[test]
+    fn asset_requests_name_the_page_by_its_place_and_never_by_path() {
+        let page = SentFile { cursor: 51, n: 2, index: 3, ..SentFile::of("/tmp/atlas/index.html") };
+        let ask = |name| asset_request("atlas", &page, name, 74);
+        assert_eq!(ask("clips/a.mp4").unwrap(), params::SentFile {
+            key: "atlas".into(), cursor: 51, n: 2, file: 3, path: String::new(), asset: "clips/a.mp4".into(), from: 74,
+        });
+        assert!(ask("").is_err());
+        assert!(ask(&"a".repeat(2049)).is_err());
+    }
+
+    #[test]
+    fn parts_can_be_shorter_or_longer_than_this_build_expects() {
+        let mut cache = Cache::default();
+        let size = CHUNK + 5;
+        let mut read = |sent| cache.read("clip.mp4", None, sent, |from| {
+            let count = match from {
+                0 => 3,
+                3 => CHUNK + 2,
+                n if n == CHUNK + 3 => 2,
+                _ => panic!("unexpected read from {from}"),
+            };
+            Ok(SentPart { size, changed: 9, bytes: vec![1; count as usize] })
+        }).unwrap();
+        assert_eq!(read(0).bytes.len(), 3);
+        assert_eq!(read(1).bytes.len(), 2);
+        assert_eq!(read(3).bytes.len(), CHUNK as usize);
+        assert_eq!(read(CHUNK + 3).bytes.len(), 2);
+    }
+
     #[test]
     fn movie_probes_and_seeks_use_the_same_parts() {
         let mut cache = Cache::default();
@@ -125,11 +168,11 @@ mod tests {
         assert_eq!(read("bytes=0-1", 0).bytes, [0, 0]);
         assert_eq!(read("bytes=40-47", 0).bytes, [0; 8]);
         assert_eq!(read("bytes=-3", 0).bytes, [2; 3]);
-        let crossing = format!("bytes={}-", CHUNK * 2 - 1);
+        let crossing = format!("bytes={}-{}", CHUNK - 1, CHUNK + 9);
         let first = read(&crossing, 0);
-        assert_eq!((first.start, first.end, first.bytes), (CHUNK * 2 - 1, CHUNK * 2 + 10, vec![1]));
-        assert_eq!(read(&crossing, 1).bytes, [2; 10]);
-        assert_eq!(calls, [0, CHUNK * 2, CHUNK]);
+        assert_eq!((first.start, first.end, first.bytes), (CHUNK - 1, CHUNK + 10, vec![0]));
+        assert_eq!(read(&crossing, 1).bytes, [1; 10]);
+        assert_eq!(calls, [0, CHUNK * 2 + 7, CHUNK]);
     }
 
     #[test]
