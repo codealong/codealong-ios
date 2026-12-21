@@ -5821,6 +5821,27 @@ mod tests {
         assert_eq!(std::fs::canonicalize(built).ok(), std::fs::canonicalize(here).ok());
     }
 
+    #[test]
+    fn manifests_declare_mitnc_1_0_consistently() {
+        let core = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it for tests"));
+        let root = core.parent().expect("core/ is in a checkout");
+        let license = std::fs::read_to_string(root.join("LICENSE")).expect("LICENSE exists");
+        assert!(license.contains("MIT + NO CLAUDE License (MITNC-1.0)"));
+        assert!(license.contains("SPDX-License-Identifier: LicenseRef-MITNC-1.0"));
+        let root_license = std::fs::canonicalize(root.join("LICENSE")).expect("LICENSE resolves");
+        for manifest in [core.join("Cargo.toml"), core.join("bindgen/Cargo.toml")] {
+            let text = std::fs::read_to_string(&manifest).expect("manifest exists");
+            let pkg = text.split("\n[package]\n").nth(1).or_else(|| text.strip_prefix("[package]\n")).unwrap_or("");
+            let pkg = pkg.split("\n[").next().unwrap_or(pkg);
+            assert!(!pkg.lines().any(|l| l.trim_start().starts_with("license ") || l.trim_start().starts_with("license=")), "{manifest:?} should use license-file, not license");
+            let rel = pkg.lines()
+                .find_map(|l| l.trim().strip_prefix("license-file")?.trim().strip_prefix('=')?.trim().strip_prefix('"')?.strip_suffix('"'))
+                .unwrap_or_else(|| panic!("{manifest:?} is missing license-file"));
+            let resolved = std::fs::canonicalize(manifest.parent().unwrap().join(rel)).expect("license-file resolves");
+            assert_eq!(resolved, root_license, "{manifest:?} license-file should resolve to root LICENSE");
+        }
+    }
+
     /// Where to answer what can't be answered from here names its Mac, and the app or terminal
     /// it's in where there's one, as the Mac's composer does for another device's session.
     #[test]

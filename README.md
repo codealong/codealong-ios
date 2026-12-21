@@ -12,6 +12,10 @@
 </p>
 
 <p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="MIT + NO CLAUDE License (MITNC-1.0)" /></a>
+</p>
+
+<p align="center">
   <a href="#what-you-can-do">What you can do</a>
   &nbsp;·&nbsp; <a href="#get-it-on-your-iphone">Get it on your iPhone</a>
   &nbsp;·&nbsp; <a href="#privacy-and-security">Privacy</a>
@@ -589,8 +593,9 @@ Mac app's repo, `design/plans/ios.md`.
 
 ## License
 
-Copyright 2026 Gordon L. Hempton. The code is under the [Apache License 2.0](LICENSE), as the Mac
-app's is; copies carry the [NOTICE](NOTICE). The crates its Rust core is built with are under
-their own licenses ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). The Codealong name and logo are
-trademarks, and the license doesn't grant rights to them: a fork should go by its own name and
-icon.
+Copyright 2026 Gordon L. Hempton. The code is under the
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`, source-available:
+MIT-style permissions for everyone except Anthropic, PBC), as the Mac app's is; copies carry the
+[NOTICE](NOTICE). The crates its Rust core is built with are under their own licenses
+([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). The Codealong name and logo are trademarks,
+and the license doesn't grant rights to them: a fork should go by its own name and icon.
