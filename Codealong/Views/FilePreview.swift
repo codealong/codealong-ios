@@ -168,7 +168,7 @@ private final class PageLoader: NSObject, WKURLSchemeHandler, WKNavigationDelega
             return
         }
         guard let assets = page.assets else {
-            throw CoreError.Failed(message: "Can't reach the Mac that has this page's files. Reconnect and open the page again.")
+            throw CoreError.Failed(message: "Codealong couldn't open the conversation on the Mac to load this page's files.")
         }
         let name = String(url.path(percentEncoded: false).dropFirst())
         let range = task.request.value(forHTTPHeaderField: "Range")
