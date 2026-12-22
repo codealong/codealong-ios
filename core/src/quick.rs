@@ -1626,6 +1626,33 @@ pub(crate) mod tests {
         assert_eq!(l.working, 1);
     }
 
+    /// Each the longest wait first, a finished turn that's only yours to read after the rest of
+    /// Your turn, so a turn that just ended joins the end: as the queue goes through them.
+    #[test]
+    fn what_waits_on_you_is_listed_as_the_queue_goes_through_it() {
+        let hour = 3600 * 1000;
+        let rows = vec![
+            row("just-ended", "a", Status::Unread, NOW - hour),
+            SessionRow { waits_finished: true, ..row("finished", "b", Status::Unread, NOW - 9 * hour) },
+            row("ended", "c", Status::Unread, NOW - 5 * hour),
+            row("asks", "d", Status::Needs, NOW - 2 * hour),
+            row("asked", "e", Status::Needs, NOW - 3 * hour),
+        ];
+        let listed = keys(&quick_list(&rows, &[], "", "", &[], &[], false, NOW));
+        assert_eq!(listed, [(QuickGroup::NeedsYou, vec!["asked".to_string(), "asks".into()]), (QuickGroup::YourTurn, vec!["ended".into(), "just-ended".into(), "finished".into()])]);
+        let places = rows
+            .iter()
+            .map(|r| crate::queue::QueuePlace {
+                key: r.key.clone(),
+                waits: if r.status == Status::Needs { crate::queue::Waits::Needs } else { crate::queue::Waits::Unread },
+                since: crate::status_at(r),
+                raised: None,
+                finished: r.waits_finished,
+            })
+            .collect();
+        assert_eq!(listed.into_iter().flat_map(|(_, keys)| keys).collect::<Vec<_>>(), crate::queue::left_after(places, String::new(), HashMap::new(), None, None));
+    }
+
     #[test]
     fn whats_moved_to_the_top_is_listed_apart_in_the_order_the_queue_takes_it() {
         let hour = 3600 * 1000;

@@ -3135,11 +3135,12 @@ fn section(status: Status, snoozed_until: Option<i64>, held: bool) -> InboxSecti
 
 /// The inbox's order, the Mac's Sessions view's (SessionsView.tsx `timeSections`): section by
 /// section, the ones moved to the top first in theirs (`raised_order`), then the finished turns
-/// that are only yours to read after the rest (lanes.ts `finishedLast`), then Needs you the
-/// longest wait first, so a new one can't keep pushing an old one down, and Working the longest at
-/// work first, so one that starts joins its end; Your turn, which reads as a feed, the newest
-/// first; snoozed ones the soonest back first; the rest by the one you last sent a prompt. When a
-/// row under Working began can move while it stays there: the list holds its place (`Working`).
+/// that are only yours to read after the rest (lanes.ts `finishedLast`), then Needs you, Your turn
+/// and Working each the longest first (`byStatusTime`), so a new one joins the end and can't keep
+/// pushing an old one down, and what waits on you is listed as the queue goes through it
+/// (queue.rs `by_place`); snoozed ones the soonest back first; the rest by the one you last sent a
+/// prompt. When a row under Working began can move while it stays there: the list holds its place
+/// (`Working`).
 fn inbox_order(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
     let since = status_at;
     let rank = |s: &SessionRow| s.section as u8;
@@ -3148,8 +3149,7 @@ fn inbox_order(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
         .then_with(|| raised_order(a.raised.as_ref(), b.raised.as_ref()))
         .then_with(|| a.waits_finished.cmp(&b.waits_finished))
         .then_with(|| match a.section {
-            InboxSection::NeedsYou | InboxSection::Working => since(a).cmp(&since(b)),
-            InboxSection::YourTurn => since(b).cmp(&since(a)),
+            InboxSection::NeedsYou | InboxSection::YourTurn | InboxSection::Working => since(a).cmp(&since(b)),
             InboxSection::Snoozed => a.snoozed_until.cmp(&b.snoozed_until),
             InboxSection::Recent => b.last_prompt_at.cmp(&a.last_prompt_at).then(b.last_activity.cmp(&a.last_activity)),
         })
@@ -9538,9 +9538,9 @@ mod order_tests {
             row("newer", Status::Needs, 20, None, 0),
             raised(row("agents", Status::Needs, 30, None, 0), 900, true),
             raised(row("yours", Status::Needs, 40, None, 0), 100, false),
-            // Your turn reads newest first, and a move to the top leads it too; but it's still Your turn.
-            row("ended", Status::Unread, 50, None, 0),
-            raised(row("read", Status::Unread, 5, None, 0), 100, false),
+            // A move to the top leads Your turn too, ahead of a longer wait; but it's still Your turn.
+            row("ended", Status::Unread, 5, None, 0),
+            raised(row("read", Status::Unread, 50, None, 0), 100, false),
         ];
         rows.sort_by(inbox_order);
         assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["yours", "agents", "older", "newer", "read", "ended"]);
@@ -9556,7 +9556,7 @@ mod order_tests {
             row("older", Status::Unread, 20, None, 0),
         ];
         rows.sort_by(inbox_order);
-        assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["done-up", "ended", "older", "done-new"]);
+        assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["done-up", "older", "ended", "done-new"]);
     }
 
     #[test]
@@ -10356,9 +10356,9 @@ mod order_tests {
         ];
         rows.sort_by(inbox_order);
         let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
-        // Needs you the longest wait first, errors with them; Your turn the newest first; a
+        // Needs you the longest wait first, errors with them, and Your turn as well; a
         // running session stays in Working though snoozed; snoozed ones the soonest back first.
-        assert_eq!(keys, ["error-old", "needs-new", "turn-new", "turn-old", "working", "snoozed-sooner", "snoozed-later", "idle-new", "idle-old"]);
+        assert_eq!(keys, ["error-old", "needs-new", "turn-old", "turn-new", "working", "snoozed-sooner", "snoozed-later", "idle-new", "idle-old"]);
         assert_eq!(rows[4].section, InboxSection::Working);
     }
 }

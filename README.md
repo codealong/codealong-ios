@@ -46,7 +46,7 @@ other: directly, encrypted end to end, with no Codealong server in between.
 **See what needs you.** The home screen is the Mac's quick panel: a search box, and under it the
 sessions hearing a meeting first (*Listening*), then those pinned on your Macs, in each Mac's order
 (pin or unpin one from its long-press menu; a snoozed one is out of sight until *Show N snoozed*
-beside the heading lists it, and a search finds it as ever), then the ones that need you, then the ones whose turn just ended (the working ones when
+beside the heading lists it, and a search finds it as ever), then the ones that need you, then the ones whose turn ended, each the longest wait first (the working ones when
 nothing is waiting, the longest at it first, each keeping its place while it works), then the rest from the last day. Typing in the box finds sessions, by what
 was said in them too, and PRs; the Done ones (marked done, with what was made for them still kept
 so they can come back whole: a check where the others have the box, and a chip saying how long

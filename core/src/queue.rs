@@ -37,8 +37,8 @@ pub struct QueuePlace {
 /// with the finished turns that are only yours to read after the ones that want something, so
 /// one that comes to wait, or comes back after you answered it, joins the end of its kind and
 /// never goes ahead of the ones that have waited longer, unless it's moved to the top. Its wait
-/// isn't moved for that: what's been dealt with goes by it. The lists show it in their own orders
-/// (Your turn, the newest first), which this doesn't follow.
+/// isn't moved for that: what's been dealt with goes by it. The list by what needs you goes the
+/// same way (`inbox_order`); the others have orders of their own, which this doesn't follow.
 fn by_place(a: &QueuePlace, b: &QueuePlace) -> Ordering {
     raised_order(a.raised.as_ref(), b.raised.as_ref()).then_with(|| (a.waits, a.finished, a.since, &a.key).cmp(&(b.waits, b.finished, b.since, &b.key)))
 }
