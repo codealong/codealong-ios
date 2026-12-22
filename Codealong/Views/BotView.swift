@@ -63,10 +63,11 @@ struct BotView: View {
     /// box's words, as a session's box does.
     private var whyNot: String? {
         guard let bot else {
-            // Its page can be open as it's archived or deleted there, which its Mac doesn't tell apart
-            // here: either way it's in the bots it lists no more, and takes no words.
-            if let mac, !store.devices.contains(where: { $0.key == mac }) { return "Its Mac isn't linked any more" }
-            return "Archived or deleted on \(mac == nil ? "its Mac" : macName)"
+            // Its page can be open as it's archived, deleted or moved to another Mac, which its Mac
+            // doesn't tell apart here: whichever it was, it takes no words there now.
+            guard let mac else { return "Its Mac doesn't list it any more" }
+            if !store.devices.contains(where: { $0.key == mac }) { return "Its Mac isn't linked any more" }
+            return "Archived, deleted or moved from \(macName)"
         }
         return Self.whyNot(device: bot.device, store: store)
     }
@@ -214,11 +215,11 @@ struct BotView: View {
             }
             let name = called ?? "It"
             ForEach(lines.lines, id: \.id) { line in
-                BotLineView(line: line, bot: key, name: name, whyNot: whyNot, pastOpen: pastOpen, updatesOpen: updatesOpen, answer: answer, dismiss: dismiss, show: follow)
+                BotLineView(line: line, bot: key, name: name, whyNot: whyNot, gone: bot == nil, pastOpen: pastOpen, updatesOpen: updatesOpen, answer: answer, dismiss: dismiss, show: follow)
             }
             // Its open asks further back than what's read, each its own, so a newer one starts afresh.
             ForEach(lines.asks, id: \.key) { ask in
-                AskCard(name: name, draftKey: AskDraft.key(bot: key, ask: ask.key), ask: ask, whyNot: whyNot, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
+                AskCard(name: name, draftKey: AskDraft.key(bot: key, ask: ask.key), ask: ask, whyNot: whyNot, gone: bot == nil, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
             }
             if let working = lines.working {
                 WorkingLine(working: working, show: follow)
@@ -301,6 +302,13 @@ struct BotView: View {
                     .foregroundStyle(saidFailed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                     .padding(.horizontal, 6)
                     .transition(.opacity)
+            }
+            // What's written already is where the box would say it.
+            if let whyNot, !text.isEmpty || !attached.isEmpty {
+                Text(whyNot)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
             }
             // A photo picked or pasted goes with what you write, kept on its Mac as a session's box
             // keeps one, as the Mac's bot box takes one since 04b34b2a.
@@ -727,6 +735,8 @@ private struct BotLineView: View {
     let name: String
     /// Why it can't be answered from here now, if it can't.
     let whyNot: String?
+    /// Its bot is on its Mac's list no more, so nothing brings that back.
+    var gone = false
     /// Its closed asks' lines open, for a test (`PRESS=bot:past`).
     var pastOpen = false
     /// Its lines of updates open, for a test (`PRESS=bot:updates`).
@@ -781,7 +791,7 @@ private struct BotLineView: View {
             // Open, it's answered here; closed, it folds to a line, what you wrote after it a row
             // of its own, as the Mac's conversation has it since ab497393.
             if state == .open {
-                AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, whyNot: whyNot, inConversation: true, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
+                AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, whyNot: whyNot, gone: gone, inConversation: true, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
             } else {
                 PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, merged: merged, mergeSaid: mergeSaid, pressed: pastOpen)
             }
@@ -1081,6 +1091,8 @@ struct AskCard: View {
     /// Why it can't be answered from here now, if it can't: said in place of the note, its buttons
     /// off.
     let whyNot: String?
+    /// Its bot is on its Mac's list no more, so nothing brings that back.
+    var gone = false
     /// Over a box, out of the page's scroll: its questions scroll past a point, so a long ask
     /// leaves the page its room.
     var bounded = false
@@ -1149,7 +1161,7 @@ struct AskCard: View {
                 if let failed {
                     Text(failed).font(.footnote).foregroundStyle(.red)
                 }
-                Text(dismissing ? "Dismissing…" : whyNot.map { "\($0): it can be answered once it's on." } ?? "It goes on with its other work until you answer; your answer goes to it as a message from you.")
+                Text(dismissing ? "Dismissing…" : whyNot.map { gone ? "\($0): it can't be answered here." : "\($0): it can be answered once it's on." } ?? "It goes on with its other work until you answer; your answer goes to it as a message from you.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

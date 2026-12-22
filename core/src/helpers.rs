@@ -44,13 +44,29 @@ pub(crate) fn lead(row: &SessionRow) -> &SessionRow {
     })
 }
 
+/// The session a helper is listed under, unless it's listed on its own.
+fn parent_of(r: &SessionRow) -> Option<&str> {
+    r.helper_of.as_deref().filter(|_| !r.headless && !r.listening && r.pinned.is_none() && r.snoozed_until.is_none())
+}
+
+/// The helpers listed under the session `key`, theirs under them too.
+pub(crate) fn under<'a>(rows: &'a [SessionRow], key: &str) -> Vec<&'a SessionRow> {
+    let mut out: Vec<&SessionRow> = Vec::new();
+    let mut parents = vec![key.to_string()];
+    while let Some(parent) = parents.pop() {
+        for r in rows.iter().filter(|r| !r.archived && r.key != key && parent_of(r) == Some(parent.as_str())) {
+            if !out.iter().any(|o| o.key == r.key) {
+                parents.push(r.key.clone());
+                out.push(r);
+            }
+        }
+    }
+    out
+}
+
 /// Group within the selected project, before applying any age or status cutoff. A pin or a
 /// session hearing a meeting heads its own family. A search skips this altogether.
 pub(crate) fn families<'a>(rows: &[&'a SessionRow], recent: impl Fn(&SessionRow) -> bool) -> Vec<Cow<'a, SessionRow>> {
-    fn parent_of(r: &SessionRow) -> Option<&str> {
-        r.helper_of.as_deref().filter(|_| !r.headless && !r.listening && r.pinned.is_none() && r.snoozed_until.is_none())
-    }
-
     let mut under: HashMap<&str, Vec<&SessionRow>> = HashMap::new();
     for r in rows {
         if let Some(parent) = parent_of(r) {

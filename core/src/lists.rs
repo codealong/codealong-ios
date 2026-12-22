@@ -310,8 +310,9 @@ pub(crate) fn listening_of<'a>(rows: &[&'a SessionRow]) -> Vec<&'a SessionRow> {
     out
 }
 
-/// What needs you first, then what's working, then the turns that ended; in each, the ones moved to
-/// the top, then the one you last sent a prompt first (lanes.ts `bySession`).
+/// What needs you first, the longest wait first, then what's working, then the turns that ended,
+/// the finished ones that are only yours to read last; in each, the ones moved to the top, then the
+/// one you last sent a prompt first (lanes.ts `bySession`).
 fn by_session(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
     let urgency = |s: Status| match s {
         Status::Needs => 0,
@@ -320,7 +321,14 @@ fn by_session(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
         Status::Unread => 3,
         Status::Idle | Status::Stopped => 4,
     };
-    urgency(a.status).cmp(&urgency(b.status)).then_with(|| crate::raised_order(a.raised.as_ref(), b.raised.as_ref())).then_with(|| (b.last_prompt_at, b.last_activity).cmp(&(a.last_prompt_at, a.last_activity))).then_with(|| a.key.cmp(&b.key))
+    let waiting_since = |r: &SessionRow| if matches!(r.status, Status::Needs | Status::Error) { r.status_since.unwrap_or(r.last_activity) } else { 0 };
+    urgency(a.status)
+        .cmp(&urgency(b.status))
+        .then_with(|| crate::raised_order(a.raised.as_ref(), b.raised.as_ref()))
+        .then_with(|| a.waits_finished.cmp(&b.waits_finished))
+        .then_with(|| waiting_since(a).cmp(&waiting_since(b)))
+        .then_with(|| (b.last_prompt_at, b.last_activity).cmp(&(a.last_prompt_at, a.last_activity)))
+        .then_with(|| a.key.cmp(&b.key))
 }
 
 /// It leads the list apart from the rest: an orchestrator's or a bot's now
@@ -779,6 +787,12 @@ mod tests {
         let rows = [plain, pinned, pinned_hearing, hearing];
         let keys = |rows: Vec<SessionRow>| rows.into_iter().map(|r| r.key).collect::<Vec<_>>();
         assert_eq!(keys(listening_sessions(&rows, "", NOW)), vec!["l", "p"]);
+        // Those that wait on you lead, the longest wait first, whichever you prompted last, and a
+        // finished turn that's only yours to read goes after the others.
+        let hears = |key: &str, status: Status, since: i64, prompted: i64| SessionRow { listening: true, status_since: Some(NOW - since), last_prompt_at: NOW - prompted, ..in_worktree(key, "App", "app-1", status, NOW - prompted) };
+        let finished = SessionRow { waits_finished: true, ..hears("f", Status::Unread, HOUR, HOUR) };
+        let waiting = [finished, hears("u", Status::Unread, HOUR, 5 * HOUR), hears("w", Status::Working, HOUR, HOUR), hears("late", Status::Needs, HOUR, HOUR), hears("early", Status::Needs, 3 * HOUR, 4 * HOUR)];
+        assert_eq!(keys(listening_sessions(&waiting, "", NOW)), vec!["early", "late", "w", "u", "f"]);
         assert_eq!(keys(pinned_sessions(&rows, "", NOW)), vec!["q"]);
         assert_eq!(keys(recent_sessions(&rows, "", NOW)), vec!["d"]);
         let by = project_groups(&rows, &HashMap::new(), &HashMap::new(), "", NOW);

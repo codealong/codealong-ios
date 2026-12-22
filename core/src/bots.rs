@@ -14,7 +14,7 @@ use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
 use crate::session_prs::{OpenPrs, SessionPr, SessionPrs};
-use crate::{answer_lines, here_key, md, older_mac, AnswerLine, ChoicePreview, Core, CoreError, Emblem, Feeds, Mark, Question, SessionRow, Status};
+use crate::{answer_lines, here_key, md, older_mac, AnswerLine, ChoicePreview, Core, CoreError, Emblem, Feeds, InboxSection, Mark, Question, SessionRow, Status};
 
 /// A bot on one of your Macs, as the list's faces and its page show it.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -363,7 +363,8 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
             // says so whether or not its own turn is over (bots.ts `botBadge`).
             let own = b.session.as_deref().unwrap_or_default();
             let helpers = replica.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| !own.is_empty() && s.key == own).and_then(|s| s.waiting_helpers.as_ref()).is_some_and(|w| w.waiting > 0);
-            let standing = standing(b, row, helpers);
+            let family = row.map(|r| crate::helpers::under(rows, &r.key)).unwrap_or_default();
+            let standing = standing(b, row, helpers, &family);
             let fresh = (!b.starting).then(|| if session.is_some() { "Start afresh" } else { "Wake now" }.to_string());
             BotRow {
                 key: remote_key(&d.short, &b.id),
@@ -434,11 +435,12 @@ fn face(b: &BotCard) -> Option<Emblem> {
 }
 
 /// What its face says at its corner, the most urgent first (bots.ts `botBadge`): its question to
-/// you, its session or a reporting helper of its waiting on you, then its session's turn to show
-/// you something, then its session at work, waiting on what it left running or on its helpers, or
-/// set aside on its side conversation, as its row's mark draws it, or hearing a meeting; else idle,
-/// or no session. A snoozed session waits on nobody.
-fn standing(b: &BotCard, row: Option<&SessionRow>, helpers_wait: bool) -> Status {
+/// you, its session or a helper of its waiting on you, then its session's turn or a helper's to
+/// show you something, then either at work, or its session waiting on what it left running or on
+/// its helpers, or set aside on its side conversation, as its row's mark draws it, or hearing a
+/// meeting; else idle, or no session. A snoozed session waits on nobody. `family`: the helpers
+/// listed under its session, by where they stand as the list has them.
+fn standing(b: &BotCard, row: Option<&SessionRow>, helpers_wait: bool, family: &[&SessionRow]) -> Status {
     if b.ask.is_some() || !b.asks.is_empty() {
         return Status::Needs;
     }
@@ -446,15 +448,18 @@ fn standing(b: &BotCard, row: Option<&SessionRow>, helpers_wait: bool) -> Status
         return if b.starting { Status::Working } else { Status::Stopped };
     };
     // `snoozed`, which a snoozed session at work keeps where it drops `snoozed_until`.
-    if helpers_wait && !r.snoozed {
+    let one = |section: InboxSection| family.iter().any(|h| h.section == section && crate::helpers::active(h));
+    if (helpers_wait && !r.snoozed) || one(InboxSection::NeedsYou) {
         return Status::Needs;
     }
     match r.mark {
         Mark::Needs | Mark::Error => Status::Needs,
         Mark::Unread => Status::Unread,
+        _ if one(InboxSection::YourTurn) => Status::Unread,
         // One you marked unread while it hears, which its row's mark leaves to the recording light.
         Mark::Hearing if r.status == Status::Unread && !r.snoozed => Status::Unread,
         Mark::Working | Mark::Waiting | Mark::Stuck | Mark::Hearing => Status::Working,
+        _ if one(InboxSection::Working) => Status::Working,
         Mark::Quiet | Mark::Archived | Mark::Done if r.status == Status::Stopped => Status::Stopped,
         Mark::Quiet | Mark::Archived | Mark::Done => Status::Idle,
     }
@@ -1727,6 +1732,21 @@ mod tests {
         assert_eq!(face(hearing(Status::Unread)).badge, Some(Mark::Unread));
         assert_eq!(face(SessionRow { mark: Mark::Needs, ..hearing(Status::Needs) }).badge, Some(Mark::Needs));
         assert_eq!((watch.badge, asks.badge, still[4].badge, bots[1].badge), (Some(Mark::Working), Some(Mark::Needs), None, None));
+        // A helper of its that asks you something, or whose reply is yours to read, goes ahead of
+        // the light, and one at work of an idle bot's keeps it in a row, as the Mac's faces go by
+        // the helpers under them; a finished one says nothing.
+        let helped = |of: SessionRow, status: Status, unattended: bool| {
+            let h = SessionRow { unattended, helper_of: Some(of.key.clone()), bot: None, ..crate::quick::tests::row("h", "h", status, of.last_activity) };
+            let under = SessionRow { helper_of: Some("h".into()), ..crate::quick::tests::row("i", "i", Status::Idle, of.last_activity) };
+            let b = bot_rows(&feeds, &[of, h, under])[4].clone();
+            (b.standing, b.badge)
+        };
+        assert_eq!(helped(hearing(Status::Idle), Status::Needs, true), (Status::Needs, Some(Mark::Needs)));
+        assert_eq!(helped(hearing(Status::Idle), Status::Unread, false), (Status::Unread, Some(Mark::Unread)));
+        assert_eq!(helped(hearing(Status::Idle), Status::Unread, true), (Status::Working, Some(Mark::Hearing)));
+        assert_eq!(helped(hearing(Status::Idle), Status::Working, true), (Status::Working, Some(Mark::Hearing)));
+        assert_eq!(helped(idle.clone(), Status::Working, true), (Status::Working, Some(Mark::Working)));
+        assert_eq!(helped(idle.clone(), Status::Idle, true), (Status::Idle, None));
         // One on a Mac that shares no bots isn't the band's.
         idle.device = "key-m3".into();
         assert!(!band_has(&still, &idle));
@@ -1921,7 +1941,7 @@ mod tests {
         use crate::Mark;
         let b = BotCard { id: "b".into(), session: Some("k".into()), n: 2, ..BotCard::default() };
         let mut r = crate::quick::tests::row("@m1:k", "k", Status::Needs, 0);
-        let marked = |r: &SessionRow, mark: Mark, helpers: bool| standing(&b, Some(&SessionRow { mark, ..r.clone() }), helpers);
+        let marked = |r: &SessionRow, mark: Mark, helpers: bool| standing(&b, Some(&SessionRow { mark, ..r.clone() }), helpers, &[]);
         assert_eq!(marked(&r, Mark::Needs, false), Status::Needs);
         assert_eq!(marked(&r, Mark::Unread, false), Status::Unread);
         // Set aside on its side conversation, or waiting on what it left running: listed working.
@@ -1930,7 +1950,7 @@ mod tests {
         // A reporting helper of its waits on you, though its own turn is over.
         assert_eq!(marked(&r, Mark::Quiet, true), Status::Needs);
         r.mark = Mark::Error;
-        assert_eq!(stands(&b, standing(&b, Some(&r), false), Some(&r)), "Stopped with an error · session 2");
+        assert_eq!(stands(&b, standing(&b, Some(&r), false, &[]), Some(&r)), "Stopped with an error · session 2");
         // Snoozed, it waits on nobody, its helpers neither, at work or not.
         r.snoozed = true;
         r.snoozed_until = Some(1);
@@ -1939,8 +1959,8 @@ mod tests {
         assert_eq!(marked(&working, Mark::Working, true), Status::Working);
         r.status = Status::Stopped;
         assert_eq!(marked(&r, Mark::Quiet, false), Status::Stopped);
-        assert_eq!(standing(&BotCard { starting: true, ..BotCard::default() }, None, false), Status::Working);
-        assert_eq!(standing(&BotCard { ask: Some(BotAsk::default()), ..b.clone() }, Some(&r), false), Status::Needs);
+        assert_eq!(standing(&BotCard { starting: true, ..BotCard::default() }, None, false, &[]), Status::Working);
+        assert_eq!(standing(&BotCard { ask: Some(BotAsk::default()), ..b.clone() }, Some(&r), false, &[]), Status::Needs);
     }
 
     #[test]

@@ -33,12 +33,34 @@ pub struct LeftReply {
 /// How many that left are kept at most, while the conversation doesn't have them.
 const LEFT_KEPT: usize = 8;
 
+/// The newest items a message from before the turn's prompt is looked for in (liveReply.ts
+/// `RECORD_PAGE`).
+const RECORD_PAGE: usize = 40;
+
+/// A turn, by where the prompt that began it is in what's read: none before any.
+type Turn = Option<(u64, u32)>;
+
+/// When a message was first shown: in which turn, and whether that's yet to be read, a message of
+/// yours that starts it being on its way.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Began {
+    turn: Turn,
+    coming: bool,
+}
+
+/// A message that left, when it began, and the turn it left in, whose end lets it go.
+struct Kept {
+    reply: LeftReply,
+    began: Began,
+    turn: Turn,
+}
+
 /// What a page showed last of the reply, and what left it.
 #[derive(Default)]
 pub(crate) struct LiveReply {
     was: String,
-    /// Each with the turn it was in, by where the prompt that began it is.
-    left: Vec<(LeftReply, Option<(u64, u32)>)>,
+    began: Began,
+    left: Vec<Kept>,
     ids: u64,
 }
 
@@ -47,25 +69,42 @@ impl LiveReply {
     /// conversation read as far as `items`. `yours_on_the_way`: a message sent from here is on its
     /// way into it and not yet in what's read, so a reply like one read already may be anew.
     pub(crate) fn live(&mut self, stream: Option<api::Stream>, items: &[api::Item], yours_on_the_way: bool) -> Option<Live> {
-        let (turn, said) = turn_now(items);
+        let read = Read::of(items);
+        self.began.read(read.turn, yours_on_the_way);
+        for k in &mut self.left {
+            if k.began.read(read.turn, yours_on_the_way) {
+                k.turn = read.turn;
+            }
+        }
         let (streams, now) = (stream.is_some(), stream.as_ref().map_or("", |s| s.text.as_str()));
-        let read = self.leaving(now, turn, &said);
+        // The last that left, taken up again where it broke off: the connection went and came back.
+        if !now.trim().is_empty() && self.left.last().is_some_and(|k| now.starts_with(k.reply.text.trim_end())) {
+            self.began = self.left.pop().map(|k| k.began).unwrap_or_default();
+            self.was = now.to_string();
+        }
+        let mut left_now = false;
+        // Growing, or going back over what it said, it's the same message.
+        let was = self.was.as_str();
+        if was.trim().is_empty() || !(now.starts_with(was.trim_end()) || (!now.trim().is_empty() && was.starts_with(now))) {
+            left_now = self.leaves(&read);
+            self.began = Began { turn: read.turn, coming: yours_on_the_way };
+        }
         self.was = now.to_string();
-        self.left.retain(|(l, of)| *of == turn && !begun_in(&l.text, &said));
-        let left: Vec<LeftReply> = self.left.iter().map(|(l, _)| l.clone()).collect();
+        self.left.retain(|k| k.turn == read.turn && !read.has(&k.reply.text, k.began));
+        let left: Vec<LeftReply> = self.left.iter().map(|k| k.reply.clone()).collect();
         // Its agent's stream holds a reply until its next call or the turn's end, though its record
         // may have it by then: read here, it isn't written out a second time. Still being written,
         // it's that one only word for word, as another can begin alike; with a call running, it's
         // whole but for an end the stream may lack.
         let calling = stream.as_ref().is_some_and(|s| s.tool.is_some());
-        let written = !yours_on_the_way && !now.trim().is_empty() && if calling { begun_in(now, &said) } else { said.contains(&words_of(now)) };
+        let written = !now.trim().is_empty() && if calling { read.has(now, self.began) } else { read.has_whole(now, self.began) };
         let (text, tool) = match stream {
             Some(s) if written => (String::new(), s.tool),
             Some(s) => (s.text, s.tool),
             None => (String::new(), None),
         };
         let writing = tool.is_some() || (streams && !written);
-        (writing || !left.is_empty()).then_some(Live { left, text, tool, writing, read })
+        (writing || !left.is_empty()).then_some(Live { left, text, tool, writing, read: left_now })
     }
 
     /// Lets go of all of it: the turn is over, or no page follows it.
@@ -74,19 +113,13 @@ impl LiveReply {
         self.left.clear();
     }
 
-    /// Keeps what was shown when `now` doesn't go on from it and the turn's words read (`said`)
-    /// don't have it: whether it did.
-    fn leaving(&mut self, now: &str, turn: Option<(u64, u32)>, said: &[String]) -> bool {
-        let was = self.was.as_str();
-        // Growing, or going back over what it said, it's the same message.
-        if was.trim().is_empty() || now.starts_with(was.trim_end()) || (!now.trim().is_empty() && was.starts_with(now)) {
-            return false;
-        }
-        if begun_in(was, said) || self.left.iter().any(|(l, _)| l.text == was) {
+    /// Keeps what was shown, which nothing goes on from, unless what's read has it: whether it did.
+    fn leaves(&mut self, read: &Read) -> bool {
+        if self.was.trim().is_empty() || read.has(&self.was, self.began) || self.left.iter().any(|k| k.reply.text == self.was) {
             return false;
         }
         self.ids += 1;
-        self.left.push((LeftReply { id: self.ids, text: was.to_string() }, turn));
+        self.left.push(Kept { reply: LeftReply { id: self.ids, text: self.was.clone() }, began: self.began, turn: read.turn });
         if self.left.len() > LEFT_KEPT {
             self.left.remove(0);
         }
@@ -94,31 +127,66 @@ impl LiveReply {
     }
 }
 
-/// The turn going on, by where the prompt that began it is in what's read (none before any), and
-/// what its agent has said in it since, as `words_of` has each.
-fn turn_now(items: &[api::Item]) -> (Option<(u64, u32)>, Vec<String>) {
-    let mut said = Vec::new();
-    for i in items.iter().rev() {
-        match i.kind.as_str() {
-            "you" | "peer" | "codealong" => return (Some((i.cursor, i.n)), said),
-            "agent" => said.push(words_of(&i.text)),
-            _ => {}
+impl Began {
+    /// Takes up the turn a message of yours on its way was to start, once its prompt is read:
+    /// whether it did.
+    fn read(&mut self, turn: Turn, yours_on_the_way: bool) -> bool {
+        let starts = self.coming && self.turn != turn;
+        if starts {
+            self.turn = turn;
+        }
+        self.coming = self.coming && !starts && yours_on_the_way;
+        starts
+    }
+}
+
+/// What the conversation read has of its agent's words, each as `words_of` has it.
+struct Read {
+    turn: Turn,
+    /// Those of the turn going on.
+    said: Vec<String>,
+    /// Those of the newest items, whichever turn's.
+    newest: Vec<String>,
+}
+
+impl Read {
+    fn of(items: &[api::Item]) -> Read {
+        let begins = |i: &api::Item| matches!(i.kind.as_str(), "you" | "peer" | "codealong");
+        let words = |items: &[api::Item]| items.iter().filter(|i| i.kind == "agent").map(|i| words_of(&i.text)).collect();
+        let prompt = items.iter().rposition(begins);
+        Read {
+            turn: prompt.map(|p| (items[p].cursor, items[p].n)),
+            said: words(&items[prompt.map_or(0, |p| p + 1)..]),
+            newest: words(&items[items.len().saturating_sub(RECORD_PAGE)..]),
         }
     }
-    (None, said)
+
+    /// Where a message that began then would be: among its turn's words, since an earlier turn can
+    /// have said the same; before a prompt read since it began, among the newest; and nowhere yet
+    /// while the prompt it answers is on its way.
+    fn words(&self, began: Began) -> &[String] {
+        match began {
+            Began { coming: true, .. } => &[],
+            Began { turn, .. } if turn == self.turn => &self.said,
+            _ => &self.newest,
+        }
+    }
+
+    /// `text`, or a reply that goes on from it: the stream can have stopped short of its end.
+    fn has(&self, text: &str, began: Began) -> bool {
+        let words = words_of(text);
+        self.words(began).iter().any(|s| s.starts_with(&words))
+    }
+
+    fn has_whole(&self, text: &str, began: Began) -> bool {
+        self.words(began).contains(&words_of(text))
+    }
 }
 
 /// `text` with its runs of white space as single spaces: a record trims a reply, and what's
 /// streamed ends with the line breaks after it.
 fn words_of(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// One of the replies `said` is `text`, or goes on from it: the stream can have stopped short of
-/// its end.
-fn begun_in(text: &str, said: &[String]) -> bool {
-    let words = words_of(text);
-    said.iter().any(|s| s.starts_with(&words))
 }
 
 #[cfg(test)]
@@ -188,6 +256,55 @@ mod tests {
         // And as the turn is over or its page is left, with nothing to keep of what was shown.
         r.live(writes("Right"), &items, false);
         r.clear();
+        assert_eq!(r.live(None, &items, false), None);
+    }
+
+    /// A reply and the prompt after it read at once, as the stream still had it: it isn't put under
+    /// that prompt, as it's written or as it leaves.
+    #[test]
+    fn a_reply_read_with_the_next_prompt_isnt_put_under_it() {
+        let mut r = LiveReply::default();
+        let mut items = vec![item("you", 1, "Fix it")];
+        r.live(writes("Done."), &items, false);
+        items.extend([item("agent", 2, "Done."), item("you", 3, "Next")]);
+        assert_eq!(r.live(writes("Done."), &items, false), None);
+        assert_eq!(r.live(None, &items, false), None);
+        // One of yours sent into the turn, ahead of the message's own copy: it stays until that's
+        // read, before yours.
+        r.live(writes("Next up."), &items, false);
+        items.push(item("you", 5, "Also this"));
+        assert_eq!(shown(r.live(None, &items, false)), just(&["Next up."], "", false, true));
+        items.insert(3, item("agent", 4, "Next up."));
+        assert_eq!(r.live(None, &items, false), None);
+    }
+
+    /// The connection went mid-reply and came back: the same reply goes on, once.
+    #[test]
+    fn a_reply_taken_up_again_is_the_same_one() {
+        let mut r = LiveReply::default();
+        let items = [item("you", 1, "Fix it")];
+        r.live(writes("Looking at"), &items, false);
+        assert_eq!(shown(r.live(None, &items, false)), just(&["Looking at"], "", false, true));
+        assert_eq!(shown(r.live(writes("Looking at it"), &items, false)), just(&[], "Looking at it", true, false));
+        assert_eq!(shown(r.live(writes("Found"), &items, false)), just(&["Looking at it"], "Found", true, true));
+    }
+
+    /// The same words as the last reply's, in answer to a prompt still on its way into what's
+    /// read, are kept as they leave, through the read of that prompt.
+    #[test]
+    fn the_same_words_again_are_kept_while_your_prompt_is_on_its_way() {
+        let mut r = LiveReply::default();
+        let mut items = vec![item("you", 1, "Fix it"), item("agent", 2, "Done.")];
+        r.live(writes("Done."), &items, true);
+        assert_eq!(shown(r.live(None, &items, true)), just(&["Done."], "", false, true));
+        items.push(item("you", 3, "And that"));
+        assert_eq!(shown(r.live(None, &items, false)), just(&["Done."], "", false, false));
+        items.push(item("agent", 4, "Done."));
+        assert_eq!(r.live(None, &items, false), None);
+        // One that never got there leaves the reply to the turn that was going on.
+        r.live(writes("Right."), &items, true);
+        r.live(None, &items, true);
+        items.push(item("agent", 5, "Right."));
         assert_eq!(r.live(None, &items, false), None);
     }
 

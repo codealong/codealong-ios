@@ -844,7 +844,12 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
             }
         }
         let mut recent: Vec<&SessionRow> = rows.iter().copied().filter(|r| !shown.contains(&r.key) && crate::helpers::visible(r).any(recent_enough)).collect();
-        recent.sort_by(|a, b| status_time(b).cmp(&status_time(a)).then_with(|| a.key.cmp(&b.key)));
+        // What's working is here while something waits on you, and keeps its place here too.
+        let at = |r: &SessionRow| match crate::helpers::lead(r) {
+            lead if lead.section == InboxSection::Working => held.at(r, lead),
+            _ => status_time(r),
+        };
+        recent.sort_by(|a, b| at(b).cmp(&at(a)).then_with(|| a.key.cmp(&b.key)));
         if !recent.is_empty() {
             sections.push(QuickSection { group: QuickGroup::Recent, count: recent.len() as u32, rows: recent.into_iter().take(RECENT_SESSIONS).map(session).collect() });
         }
@@ -1410,7 +1415,7 @@ impl Core {
             let mut held = self.working.lock().unwrap_or_else(|e| e.into_inner());
             // A search lists none under Working: what's kept stands till the list is back.
             if !searching {
-                held.listed(&rows, now);
+                held.listed(&rows, &project, now);
             }
             quick_list_served(&rows, &all_prs(feeds, &self.you(feeds)), &project, &query, &said, &ranked, archived, now, served, &held)
         })

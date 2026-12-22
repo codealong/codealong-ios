@@ -14,22 +14,32 @@ use crate::{helpers, inbox_order, raised_order, status_at, InboxSection, Session
 pub(crate) struct Working(HashMap<String, i64>);
 
 impl Working {
-    /// Takes `rows` as the list has them now, every project's: which project it's narrowed to
-    /// moves nothing. A row still under Working keeps the time it had, and one that came there goes
-    /// by when its status began: a new turn's at the end, and one its helper's question took to
-    /// Needs you where it was, since it never stopped working. The rest are let go.
-    pub(crate) fn listed(&mut self, rows: &[SessionRow], now: i64) {
-        let rows: Vec<&SessionRow> = rows.iter().filter(|r| !r.archived).collect();
-        let heads = helpers::families(&rows, |r| crate::quick::within_a_day(r, now));
-        self.0 = heads
-            .iter()
-            .map(|r| (r, helpers::lead(r)))
-            .filter(|(_, lead)| lead.section == InboxSection::Working)
-            .map(|(r, lead)| (r.key.clone(), self.at(r, lead)))
-            .collect();
+    /// Takes `rows` as the list has them now in `project` (empty for all), and every project's
+    /// with them: which one it's narrowed to moves nothing. A row still under Working keeps the
+    /// time it had, and one that came there goes by when its status began: a new turn's at the end,
+    /// and one its helper's question took to Needs you where it was, since it never stopped
+    /// working. The rest are let go, those listed apart as pinned or hearing a meeting too.
+    pub(crate) fn listed(&mut self, rows: &[SessionRow], project: &str, now: i64) {
+        let mut next = HashMap::new();
+        // The project's first: a helper elsewhere that waits on you takes its family out of Working
+        // under all of them, while here, where that helper isn't listed, its row stays.
+        for scope in [project, ""] {
+            let rows: Vec<&SessionRow> = rows.iter().filter(|r| !r.archived && (scope.is_empty() || r.project == scope)).collect();
+            for r in helpers::families(&rows, |r| crate::quick::within_a_day(r, now)) {
+                let lead = helpers::lead(&r);
+                if lead.section == InboxSection::Working && !r.listening && r.pinned.is_none() {
+                    next.entry(r.key.clone()).or_insert_with(|| self.at(&r, lead));
+                }
+            }
+            if project.is_empty() {
+                break;
+            }
+        }
+        self.0 = next;
     }
 
-    fn at(&self, row: &SessionRow, lead: &SessionRow) -> i64 {
+    /// When `row`, whose family goes by `lead`, came under Working.
+    pub(crate) fn at(&self, row: &SessionRow, lead: &SessionRow) -> i64 {
         self.0.get(&row.key).copied().unwrap_or_else(|| status_at(lead))
     }
 
@@ -65,7 +75,7 @@ mod tests {
 
     /// What the list has under Working as it takes `rows`, in `project` (empty for all).
     fn list_in(held: &mut Working, rows: &[SessionRow], project: &str) -> Vec<String> {
-        held.listed(rows, NOW);
+        held.listed(rows, project, NOW);
         let list = quick_list_served(rows, &[], project, "", &[], &[], false, NOW, None, held);
         let keys = |rows: &[QuickRow]| rows.iter().map(|r| match r { QuickRow::Session { row, .. } => row.key.clone(), QuickRow::Pr { pr } => pr.key.clone() }).collect();
         list.sections.iter().find(|s| s.group == QuickGroup::Working).map(|s| keys(&s.rows)).unwrap_or_default()
@@ -115,6 +125,42 @@ mod tests {
         // b's turn ends and another starts while the list shows only App.
         list_in(&mut held, &[working("a", 1), SessionRow { project: "Kestrel".into(), ..row("b", "b", Status::Idle, NOW - 4 * HOUR) }, working("c", 3)], "App");
         assert_eq!(list(&mut held, &[working("a", 1), elsewhere(7), working("c", 3)]), ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn a_helper_elsewhere_that_needs_you_leaves_its_family_where_it_was_here() {
+        let helper = |status: Status| SessionRow { project: "Kestrel".into(), helper_of: Some("a".into()), unattended: true, ..row("h", "h", status, NOW - 6 * HOUR) };
+        let mut held = Working::default();
+        list_in(&mut held, &[working("a", 1), working("b", 2), helper(Status::Working)], "App");
+        for (status, hours) in [(Status::Needs, 4), (Status::Working, 5)] {
+            assert_eq!(list_in(&mut held, &[working("a", hours), working("b", 2), helper(status)], "App"), ["a", "b"]);
+        }
+    }
+
+    #[test]
+    fn one_pinned_and_back_goes_by_the_turn_its_on() {
+        let pinned = |r: SessionRow| SessionRow { pinned: Some(0), ..r };
+        let mut held = Working::default();
+        list(&mut held, &[working("a", 1), working("b", 2)]);
+        assert_eq!(list(&mut held, &[pinned(working("a", 1)), working("b", 2)]), ["b"]);
+        assert_eq!(list(&mut held, &[working("a", 4), working("b", 2)]), ["b", "a"]);
+    }
+
+    /// With something waiting on you, what's working is listed with the rest of the day's, the
+    /// newest first, where it keeps its place as well.
+    #[test]
+    fn among_the_days_rest_they_keep_their_place_too() {
+        let asks = row("n", "n", Status::Needs, NOW - HOUR);
+        let mut held = Working::default();
+        let mut recent = |rows: &[SessionRow]| {
+            held.listed(rows, "", NOW);
+            let list = quick_list_served(rows, &[], "", "", &[], &[], false, NOW, None, &held);
+            let rows = &list.sections.iter().find(|s| s.group == QuickGroup::Recent).unwrap().rows;
+            rows.iter().map(|r| match r { QuickRow::Session { row, .. } => row.key.clone(), QuickRow::Pr { pr } => pr.key.clone() }).collect::<Vec<_>>()
+        };
+        let idle = row("i", "i", Status::Idle, NOW - 8 * HOUR);
+        assert_eq!(recent(&[asks.clone(), on_helpers("a", 1), idle.clone(), working("b", 3)]), ["b", "i", "a"]);
+        assert_eq!(recent(&[asks, on_helpers("a", 6), idle, working("b", 3)]), ["b", "i", "a"]);
     }
 
     #[test]
