@@ -59,7 +59,7 @@ struct Kept {
 #[derive(Default)]
 pub(crate) struct LiveReply {
     was: String,
-    /// It had no stream then: not between two messages, but broken off, or let go.
+    /// Its Mac went away since the stream last had anything (`broke_off`).
     broke: bool,
     began: Began,
     left: Vec<Kept>,
@@ -92,7 +92,7 @@ impl LiveReply {
             self.began = Began { turn: read.turn, coming: yours_on_the_way };
         }
         self.was = now.to_string();
-        self.broke = !streams;
+        self.broke = self.broke && !streams;
         self.left.retain(|k| k.turn == read.turn && !read.has(&k.reply.text, k.began));
         let left: Vec<LeftReply> = self.left.iter().map(|k| k.reply.clone()).collect();
         // Its agent's stream holds a reply until its next call or the turn's end, though its record
@@ -108,6 +108,12 @@ impl LiveReply {
         };
         let writing = tool.is_some() || (streams && !written);
         (writing || !left.is_empty()).then_some(Live { left, text, tool, writing, read: left_now })
+    }
+
+    /// Its Mac isn't connected: what it was writing isn't over, and is sent whole once it's back.
+    /// With no stream while it's connected, it's between two messages.
+    pub(crate) fn broke_off(&mut self) {
+        self.broke = true;
     }
 
     /// Lets go of all of it: the turn is over, or no page follows it.
@@ -287,13 +293,19 @@ mod tests {
         let mut r = LiveReply::default();
         let items = [item("you", 1, "Fix it")];
         r.live(writes("Looking at"), &items, false);
+        r.broke_off();
         assert_eq!(shown(r.live(None, &items, false)), just(&["Looking at"], "", false, true));
+        // Back, and nothing sent yet.
+        assert_eq!(shown(r.live(None, &items, false)), just(&["Looking at"], "", false, false));
         assert_eq!(shown(r.live(writes("Looking at it"), &items, false)), just(&[], "Looking at it", true, false));
         assert_eq!(shown(r.live(writes("Found"), &items, false)), just(&["Looking at it"], "Found", true, true));
         // Another that begins as one before it did is no more of that one, and the one between
         // them stays.
         assert_eq!(shown(r.live(writes("Found it"), &items, false)), just(&["Looking at it"], "Found it", true, false));
         assert_eq!(shown(r.live(writes("Looking at it again"), &items, false)), just(&["Looking at it", "Found it"], "Looking at it again", true, true));
+        // Nor with nothing between them but a call that ended, its Mac connected throughout.
+        assert_eq!(shown(r.live(None, &items, false)), just(&["Looking at it", "Found it", "Looking at it again"], "", false, true));
+        assert_eq!(shown(r.live(writes("Looking at it again, twice"), &items, false)), just(&["Looking at it", "Found it", "Looking at it again"], "Looking at it again, twice", true, false));
     }
 
     /// The same words as the last reply's, in answer to a prompt still on its way into what's

@@ -1600,7 +1600,13 @@ impl Parents {
 
     /// The session whose helper `s` of the Mac `short` is, on whichever Mac.
     fn parent(&self, short: &str, s: &Session) -> Option<String> {
-        self.across(short, s).or_else(|| s.helper.as_ref().and_then(|h| h.parent.as_deref()).map(|key| remote_key(short, key)))
+        // One attached to a bot of its own Mac names the bot while that has no session.
+        self.across(short, s).or_else(|| {
+            s.helper.as_ref().and_then(|h| h.parent.as_deref()).map(|key| match key.strip_prefix("bot:") {
+                Some(id) => self.of_bot(&remote_key(short, id)),
+                None => remote_key(short, key),
+            })
+        })
     }
 }
 
@@ -5376,6 +5382,9 @@ impl Conversation {
             return None;
         }
         let stream = self.client.stream(&self.device, &self.key);
+        if stream.is_none() && !self.client.devices().iter().any(|d| d.key == self.device && d.online) {
+            writing.broke_off();
+        }
         writing.live(stream, &self.st.lock().unwrap_or_else(|e| e.into_inner()).items, yours_on_the_way)
     }
 
@@ -10224,7 +10233,7 @@ mod order_tests {
             ..titled(id, id)
         };
         let atlas = |session: Option<&str>| BotCard { id: "b-1".into(), slug: "atlas".into(), name: "Atlas".into(), session: session.map(String::from), carried: vec!["@mini:claude:claude:left".into(), "@mini:claude:claude:taken".into(), "claude:claude:near".into()], ..BotCard::default() };
-        let book = |session: Option<&str>| Replica { lanes: vec![lane(vec![titled("lead", "Lead the docs"), titled("now", "Atlas"), Session { delegation: None, ..helper("near", "claude:claude:before") }])], bots: vec![atlas(session)], ..Replica::default() };
+        let book = |session: Option<&str>| Replica { lanes: vec![lane(vec![titled("lead", "Lead the docs"), titled("now", "Atlas"), Session { delegation: None, ..helper("near", "claude:claude:before") }, helper("attached", "bot:b-1")])], bots: vec![atlas(session)], ..Replica::default() };
         let mini = Replica {
             lanes: vec![lane(vec![
                 helper("docs", "@book:claude:claude:lead"),
@@ -10257,6 +10266,7 @@ mod order_tests {
         // Between sessions, a bot's helpers wait under no row rather than under the wrong one.
         let row = of(&book(None));
         assert_eq!(row("@mini:claude:claude:build"), says("@book:b-1", "Helper of another session", false));
+        assert_eq!(row("@book:claude:claude:attached").0.as_deref(), Some("@book:b-1"));
         // Listed under the session it works for across Macs, as one family.
         let book = book(Some("claude:claude:now"));
         let mut rows = session_rows(&[(device("book"), &book), (device("mini"), &mini)], true);

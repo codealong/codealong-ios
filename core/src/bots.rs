@@ -504,7 +504,13 @@ fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>) -> String {
         return with_n("Asks you something".into(), if row.is_some() { b.n } else { 0 });
     }
     if row.is_none() {
-        return no_session_words(b);
+        // What its helpers light its face for goes before what wakes it.
+        return match standing {
+            Status::Needs => "No session · a helper needs you".into(),
+            Status::Unread => "No session · a helper has something for you".into(),
+            Status::Working if !b.starting => "No session · a helper is working".into(),
+            _ => no_session_words(b),
+        };
     }
     let word = match standing {
         Status::Needs if row.is_some_and(|r| r.mark == crate::Mark::Error) => "Stopped with an error",
@@ -1760,8 +1766,9 @@ mod tests {
         assert_eq!(bot_rows(&feeds, &[hearing(Status::Idle), run])[4].badge, Some(Mark::Needs));
         // Between sessions, its helpers are under the bot itself.
         let carried = |status: Status| SessionRow { unattended: true, helper_of: Some(bots[1].key.clone()), ..crate::quick::tests::row("c", "c", status, 1) };
-        for (status, says) in [(Status::Working, Status::Working), (Status::Needs, Status::Needs), (Status::Idle, Status::Stopped)] {
-            assert_eq!(bot_rows(&feeds, &[carried(status)])[1].standing, says);
+        for (status, stands, says) in [(Status::Working, Status::Working, "No session · a helper is working"), (Status::Needs, Status::Needs, "No session · a helper needs you"), (Status::Idle, Status::Stopped, "No session · 2 messages wait")] {
+            let b = bot_rows(&feeds, &[carried(status)])[1].clone();
+            assert_eq!((b.standing, b.stands.as_str()), (stands, says));
         }
         // One on a Mac that shares no bots isn't the band's.
         idle.device = "key-m3".into();
