@@ -509,6 +509,8 @@ fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>) -> String {
     match standing {
         Status::Needs if row.is_none() => return "No session · a helper needs you".into(),
         Status::Unread if row.is_none() => return "No session · a helper has something for you".into(),
+        // Nor does one starting go before what the session it takes over from says to you.
+        Status::Needs | Status::Unread | Status::Error => {}
         _ if b.starting => return "Its session is starting".into(),
         Status::Working if row.is_none() => return "No session · a helper is working".into(),
         _ if row.is_none() => return no_session_words(b),
@@ -1791,6 +1793,11 @@ mod tests {
         (between.bots[2].paused, between.bots[2].starting) = (false, true);
         assert_eq!(of(&between, &[carried(Status::Working)]).0, "Its session is starting");
         assert_eq!(of(&between, &[carried(Status::Needs)]).0, "No session · a helper needs you");
+        // One taking over from a session that's still there, too.
+        between.bots[2].session = Some("claude:atlas:s3".into());
+        let still_there = |status: Status| crate::quick::tests::row("@m1:claude:atlas:s3", "Kestrel", status, 1);
+        assert_eq!(of(&between, &[SessionRow { mark: Mark::Unread, ..still_there(Status::Unread) }]).0, "Your turn");
+        assert_eq!(of(&between, &[SessionRow { mark: Mark::Quiet, ..still_there(Status::Idle) }]).0, "Its session is starting");
         // One on a Mac that shares no bots isn't the band's.
         idle.device = "key-m3".into();
         assert!(!band_has(&still, &idle));

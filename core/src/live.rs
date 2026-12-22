@@ -89,7 +89,10 @@ impl LiveReply {
         // Growing, or going back over what it said, it's the same message.
         let was = self.was.as_str();
         if was.trim().is_empty() || !(now.starts_with(was.trim_end()) || (!now.trim().is_empty() && was.starts_with(now))) {
+            let cut = !self.was.trim().is_empty();
             left_now = self.leaves(&read);
+            // Not kept, as one with its words is already: that one isn't what was cut off.
+            self.broke = self.broke && (left_now || !cut);
             self.began = Began { turn: read.turn, coming: yours_on_the_way };
         }
         self.was = now.to_string();
@@ -340,6 +343,14 @@ mod tests {
         let items = [item("you", 1, "Fix it")];
         r.live(writes("Checking"), &items, false);
         r.live(stream("", Some("Bash")), &items, false);
+        r.broke_off();
+        r.live(None, &items, false);
+        assert_eq!(shown(r.live(writes("Checking again"), &items, false)), just(&["Checking"], "Checking again", true, false));
+        // Nor is the one before it taken for one cut off as far as the same words.
+        let mut r = LiveReply::default();
+        r.live(writes("Checking"), &items, false);
+        r.live(stream("", Some("Bash")), &items, false);
+        r.live(writes("Checking"), &items, false);
         r.broke_off();
         r.live(None, &items, false);
         assert_eq!(shown(r.live(writes("Checking again"), &items, false)), just(&["Checking"], "Checking again", true, false));
