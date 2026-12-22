@@ -9,38 +9,48 @@ use std::collections::HashMap;
 
 use crate::{helpers, inbox_order, raised_order, status_at, InboxSection, SessionRow};
 
-/// When each row under Working came there, by its key, as the list last had it.
+/// When each row under Working came there, by its key, as the list last had it: under each
+/// project, and under all of them (empty). A family can be under Working in one and not in
+/// another, whose helper's question, or work, isn't listed there.
 #[derive(Default)]
-pub(crate) struct Working(HashMap<String, i64>);
+pub(crate) struct Working {
+    held: HashMap<String, HashMap<String, i64>>,
+    /// The project the list is narrowed to, whose places `order` and `at` go by.
+    project: String,
+}
 
 impl Working {
-    /// Takes `rows` as the list has them now in `project` (empty for all), and every project's
-    /// with them: which one it's narrowed to moves nothing. A row still under Working keeps the
+    /// Takes `rows`, every project's, as the list has them now, narrowed to `project` (empty for
+    /// all): every project's places are kept up with, so narrowing it moves nothing. A row still under Working keeps the
     /// time it had, and one that came there goes by when its status began: a new turn's at the end,
     /// and one its helper's question took to Needs you where it was, since it never stopped
     /// working. The rest are let go, those listed apart as pinned or hearing a meeting too.
     pub(crate) fn listed(&mut self, rows: &[SessionRow], project: &str, now: i64) {
+        let mut under: HashMap<&str, Vec<&SessionRow>> = HashMap::new();
+        for r in rows.iter().filter(|r| !r.archived) {
+            under.entry("").or_default().push(r);
+            if !r.project.is_empty() {
+                under.entry(&r.project).or_default().push(r);
+            }
+        }
         let mut next = HashMap::new();
-        // The project's first: a helper elsewhere that waits on you takes its family out of Working
-        // under all of them, while here, where that helper isn't listed, its row stays.
-        for scope in [project, ""] {
-            let rows: Vec<&SessionRow> = rows.iter().filter(|r| !r.archived && (scope.is_empty() || r.project == scope)).collect();
+        for (scope, rows) in under {
+            self.project = scope.to_string();
+            let mut held = HashMap::new();
             for r in helpers::families(&rows, |r| crate::quick::within_a_day(r, now)) {
                 let lead = helpers::lead(&r);
                 if lead.section == InboxSection::Working && !r.listening && r.pinned.is_none() {
-                    next.entry(r.key.clone()).or_insert_with(|| self.at(&r, lead));
+                    held.insert(r.key.clone(), self.at(&r, lead));
                 }
             }
-            if project.is_empty() {
-                break;
-            }
+            next.insert(scope.to_string(), held);
         }
-        self.0 = next;
+        (self.held, self.project) = (next, project.to_string());
     }
 
     /// When `row`, whose family goes by `lead`, came under Working.
     pub(crate) fn at(&self, row: &SessionRow, lead: &SessionRow) -> i64 {
-        self.0.get(&row.key).copied().unwrap_or_else(|| status_at(lead))
+        self.held.get(&self.project).and_then(|h| h.get(&row.key)).copied().unwrap_or_else(|| status_at(lead))
     }
 
     /// The inbox's order (`inbox_order`) of two rows, each with the session of its family it goes
@@ -135,6 +145,18 @@ mod tests {
         for (status, hours) in [(Status::Needs, 4), (Status::Working, 5)] {
             assert_eq!(list_in(&mut held, &[working("a", hours), working("b", 2), helper(status)], "App"), ["a", "b"]);
         }
+    }
+
+    #[test]
+    fn one_whose_helper_elsewhere_works_on_joins_the_end_here_as_its_next_turn_starts() {
+        let helper = SessionRow { project: "Kestrel".into(), helper_of: Some("a".into()), unattended: true, ..row("h", "h", Status::Working, NOW - 9 * HOUR) };
+        let mut held = Working::default();
+        list_in(&mut held, &[working("a", 1), working("b", 2), helper.clone()], "App");
+        list_in(&mut held, &[row("a", "a", Status::Idle, NOW - 7 * HOUR), working("b", 2), helper.clone()], "App");
+        let again = [working("a", 4), working("b", 2), helper];
+        assert_eq!(list_in(&mut held, &again, "App"), ["b", "a"]);
+        // Under all of them it never stopped.
+        assert_eq!(list(&mut held, &again), ["a", "b"]);
     }
 
     #[test]

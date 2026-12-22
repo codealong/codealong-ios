@@ -304,7 +304,7 @@ struct BotView: View {
                     .transition(.opacity)
             }
             // What's written already is where the box would say it.
-            if let whyNot, !text.isEmpty || !attached.isEmpty {
+            if let whyNot, !text.isEmpty {
                 Text(whyNot)
                     .font(.footnote)
                     .foregroundStyle(.secondary)

@@ -363,11 +363,12 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
             // says so whether or not its own turn is over (bots.ts `botBadge`).
             let own = b.session.as_deref().unwrap_or_default();
             let helpers = replica.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| !own.is_empty() && s.key == own).and_then(|s| s.waiting_helpers.as_ref()).is_some_and(|w| w.waiting > 0);
-            let family = row.map(|r| crate::helpers::under(rows, &r.key)).unwrap_or_default();
+            let key = remote_key(&d.short, &b.id);
+            let family = crate::helpers::under(rows, session.as_deref().unwrap_or(&key));
             let standing = standing(b, row, helpers, &family);
             let fresh = (!b.starting).then(|| if session.is_some() { "Start afresh" } else { "Wake now" }.to_string());
             BotRow {
-                key: remote_key(&d.short, &b.id),
+                key,
                 device: d.key.clone(),
                 device_name: d.name.clone(),
                 named_twice: false,
@@ -444,11 +445,17 @@ fn standing(b: &BotCard, row: Option<&SessionRow>, helpers_wait: bool, family: &
     if b.ask.is_some() || !b.asks.is_empty() {
         return Status::Needs;
     }
+    let one = |section: InboxSection| family.iter().any(|h| h.section == section && crate::helpers::active(h));
     let Some(r) = row else {
-        return if b.starting { Status::Working } else { Status::Stopped };
+        // Between sessions, its helpers go on working for it.
+        return match () {
+            _ if one(InboxSection::NeedsYou) => Status::Needs,
+            _ if one(InboxSection::YourTurn) => Status::Unread,
+            _ if b.starting || one(InboxSection::Working) => Status::Working,
+            _ => Status::Stopped,
+        };
     };
     // `snoozed`, which a snoozed session at work keeps where it drops `snoozed_until`.
-    let one = |section: InboxSection| family.iter().any(|h| h.section == section && crate::helpers::active(h));
     if (helpers_wait && !r.snoozed) || one(InboxSection::NeedsYou) {
         return Status::Needs;
     }
@@ -1747,6 +1754,15 @@ mod tests {
         assert_eq!(helped(hearing(Status::Idle), Status::Working, true), (Status::Working, Some(Mark::Hearing)));
         assert_eq!(helped(idle.clone(), Status::Working, true), (Status::Working, Some(Mark::Working)));
         assert_eq!(helped(idle.clone(), Status::Idle, true), (Status::Idle, None));
+        // So does a run it started that asks for an approval, though it's listed on its own.
+        let origin = crate::SessionOrigin { key: idle.key.clone(), title: None, words: String::new() };
+        let run = SessionRow { headless: true, origin: Some(origin), ..crate::quick::tests::row("r", "r", Status::Needs, 1) };
+        assert_eq!(bot_rows(&feeds, &[hearing(Status::Idle), run])[4].badge, Some(Mark::Needs));
+        // Between sessions, its helpers are under the bot itself.
+        let carried = |status: Status| SessionRow { unattended: true, helper_of: Some(bots[1].key.clone()), ..crate::quick::tests::row("c", "c", status, 1) };
+        for (status, says) in [(Status::Working, Status::Working), (Status::Needs, Status::Needs), (Status::Idle, Status::Stopped)] {
+            assert_eq!(bot_rows(&feeds, &[carried(status)])[1].standing, says);
+        }
         // One on a Mac that shares no bots isn't the band's.
         idle.device = "key-m3".into();
         assert!(!band_has(&still, &idle));

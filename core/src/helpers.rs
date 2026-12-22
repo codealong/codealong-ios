@@ -49,12 +49,15 @@ fn parent_of(r: &SessionRow) -> Option<&str> {
     r.helper_of.as_deref().filter(|_| !r.headless && !r.listening && r.pinned.is_none() && r.snoozed_until.is_none())
 }
 
-/// The helpers listed under the session `key`, theirs under them too.
+/// The helpers listed under the session `key`, or under a bot's own key while it's between
+/// sessions, theirs under them too, and the runs one of them started that need you: the Mac lists
+/// those under it, though here a run is listed on its own (boardLists.ts `placeHelpers`).
 pub(crate) fn under<'a>(rows: &'a [SessionRow], key: &str) -> Vec<&'a SessionRow> {
     let mut out: Vec<&SessionRow> = Vec::new();
     let mut parents = vec![key.to_string()];
     while let Some(parent) = parents.pop() {
-        for r in rows.iter().filter(|r| !r.archived && r.key != key && parent_of(r) == Some(parent.as_str())) {
+        let run = |r: &SessionRow| r.headless && r.section == InboxSection::NeedsYou && r.origin.as_ref().is_some_and(|o| o.key == parent);
+        for r in rows.iter().filter(|r| !r.archived && r.key != key && (parent_of(r) == Some(parent.as_str()) || run(r))) {
             if !out.iter().any(|o| o.key == r.key) {
                 parents.push(r.key.clone());
                 out.push(r);

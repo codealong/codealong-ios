@@ -59,6 +59,8 @@ struct Kept {
 #[derive(Default)]
 pub(crate) struct LiveReply {
     was: String,
+    /// It had no stream then: not between two messages, but broken off, or let go.
+    broke: bool,
     began: Began,
     left: Vec<Kept>,
     ids: u64,
@@ -78,7 +80,7 @@ impl LiveReply {
         }
         let (streams, now) = (stream.is_some(), stream.as_ref().map_or("", |s| s.text.as_str()));
         // The last that left, taken up again where it broke off: the connection went and came back.
-        if !now.trim().is_empty() && self.left.last().is_some_and(|k| now.starts_with(k.reply.text.trim_end())) {
+        if self.broke && !now.trim().is_empty() && self.left.last().is_some_and(|k| now.starts_with(k.reply.text.trim_end())) {
             self.began = self.left.pop().map(|k| k.began).unwrap_or_default();
             self.was = now.to_string();
         }
@@ -90,6 +92,7 @@ impl LiveReply {
             self.began = Began { turn: read.turn, coming: yours_on_the_way };
         }
         self.was = now.to_string();
+        self.broke = !streams;
         self.left.retain(|k| k.turn == read.turn && !read.has(&k.reply.text, k.began));
         let left: Vec<LeftReply> = self.left.iter().map(|k| k.reply.clone()).collect();
         // Its agent's stream holds a reply until its next call or the turn's end, though its record
@@ -287,6 +290,10 @@ mod tests {
         assert_eq!(shown(r.live(None, &items, false)), just(&["Looking at"], "", false, true));
         assert_eq!(shown(r.live(writes("Looking at it"), &items, false)), just(&[], "Looking at it", true, false));
         assert_eq!(shown(r.live(writes("Found"), &items, false)), just(&["Looking at it"], "Found", true, true));
+        // Another that begins as one before it did is no more of that one, and the one between
+        // them stays.
+        assert_eq!(shown(r.live(writes("Found it"), &items, false)), just(&["Looking at it"], "Found it", true, false));
+        assert_eq!(shown(r.live(writes("Looking at it again"), &items, false)), just(&["Looking at it", "Found it"], "Looking at it again", true, true));
     }
 
     /// The same words as the last reply's, in answer to a prompt still on its way into what's
