@@ -47,7 +47,7 @@ other: directly, encrypted end to end, with no Codealong server in between.
 sessions hearing a meeting first (*Listening*), then those pinned on your Macs, in each Mac's order
 (pin or unpin one from its long-press menu; a snoozed one is out of sight until *Show N snoozed*
 beside the heading lists it, and a search finds it as ever), then the ones that need you, then the ones whose turn just ended (the working ones when
-nothing is waiting), then the rest from the last day. Typing in the box finds sessions, by what
+nothing is waiting, the longest at it first, each keeping its place while it works), then the rest from the last day. Typing in the box finds sessions, by what
 was said in them too, and PRs; the Done ones (marked done, with what was made for them still kept
 so they can come back whole: a check where the others have the box, and a chip saying how long
 that's kept, or *Kept* while something keeps their worktree; on a Mac before 0.54, the ones
@@ -84,7 +84,8 @@ sessions are archived, and waking, pausing or starting a bot afresh is its Mac's
 or later, its page here does them too). A Mac of 0.48 or
 later shares its bots themselves: their faces lead *Bots*, each with where it stands at its corner,
 as the band of faces leads the Mac's Sessions, and of those bots only the sessions of the ones that
-need you, have something for you or are working are listed under them. A tap on a face opens the
+need you, have something for you, are working or hear a meeting (a recording light at the face's
+corner) are listed under them. A tap on a face opens the
 bot's page: its face, where it stands and its status line, then your conversation with it as its
 Mac's panel shows it, in the order it was said (what you wrote, its replies and what it said by
 itself, what it said along a turn of yours folded into a line with the latest that opens to each,
@@ -181,7 +182,7 @@ sessions it has been messaging and the others that own its PRs (each once, with 
 and #13’s owner"), each a tap away. Scroll up to read
 further back, with the prompt you're reading the answer to pinned at the top and a button at the
 foot that goes back down to the newest. A session running
-inside Codealong on your Mac streams its reply as it's written, and one that only waits on a command
+inside Codealong on your Mac streams its reply as it's written, each message staying in sight until the conversation has it, and one that only waits on a command
 says which at the end of its conversation: one you allowed in your terminal (*Running in Ghostty*)
 or one its turn left running in the background. A line above its box counts the commands its agent
 left running in the background (a Claude Code session's shells and Monitors, a Codex thread's

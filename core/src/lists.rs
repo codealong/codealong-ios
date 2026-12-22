@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use codealong_peer::feed::remote_key;
 
 use crate::session_prs::SessionPr;
-use crate::{all_rows, all_worktrees, helpers, in_inbox, inbox_order, now_ms, project_list, Core, Feeds, PrRow, SessionRow, Status, Worktree};
+use crate::{all_rows, all_worktrees, helpers, in_inbox, now_ms, project_list, Core, Feeds, PrRow, SessionRow, Status, Worktree};
 
 /// Merged and closed PRs stay on the page this long after their last change.
 const DONE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -300,14 +300,27 @@ fn listed<'a>(rows: &'a [SessionRow], project: &str, now: i64) -> impl Iterator<
     helpers::families(&these, recent).into_iter().filter(move |r| helpers::visible(r).any(recent))
 }
 
-/// The ones among `rows` hearing a meeting now, which lead every order, above the pinned ones,
-/// in the list's order, as the Mac's Sessions view leads with them under Listening while they hear
-/// (boardLists.ts `sessionTops`): a pinned one is there rather than among the pinned, and back in
-/// its place once it stops.
+/// The ones among `rows` hearing a meeting now, which lead every order, above the pinned ones, as
+/// the Mac's Sessions view leads with them under Listening while they hear (boardLists.ts
+/// `sessionTops`): a pinned one is there rather than among the pinned, and back in its place once
+/// it stops. In its order for them (`by_session`).
 pub(crate) fn listening_of<'a>(rows: &[&'a SessionRow]) -> Vec<&'a SessionRow> {
     let mut out: Vec<&SessionRow> = rows.iter().copied().filter(|r| r.listening).collect();
-    out.sort_by(|a, b| inbox_order(a, b));
+    out.sort_by(|a, b| by_session(a, b));
     out
+}
+
+/// What needs you first, then what's working, then the turns that ended; in each, the ones moved to
+/// the top, then the one you last sent a prompt first (lanes.ts `bySession`).
+fn by_session(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
+    let urgency = |s: Status| match s {
+        Status::Needs => 0,
+        Status::Error => 1,
+        Status::Working => 2,
+        Status::Unread => 3,
+        Status::Idle | Status::Stopped => 4,
+    };
+    urgency(a.status).cmp(&urgency(b.status)).then_with(|| crate::raised_order(a.raised.as_ref(), b.raised.as_ref())).then_with(|| (b.last_prompt_at, b.last_activity).cmp(&(a.last_prompt_at, a.last_activity))).then_with(|| a.key.cmp(&b.key))
 }
 
 /// It leads the list apart from the rest: an orchestrator's or a bot's now
@@ -373,7 +386,7 @@ pub(crate) fn listening_sessions(rows: &[SessionRow], project: &str, now: i64) -
         return Vec::new();
     }
     let mut out: Vec<_> = listed(rows, project, now).filter(|r| r.listening).map(|r| r.into_owned()).collect();
-    out.sort_by(inbox_order);
+    out.sort_by(by_session);
     out
 }
 

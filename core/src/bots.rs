@@ -14,7 +14,7 @@ use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
 use crate::session_prs::{OpenPrs, SessionPr, SessionPrs};
-use crate::{answer_lines, here_key, md, older_mac, AnswerLine, ChoicePreview, Core, CoreError, Emblem, Feeds, Question, SessionRow, Status};
+use crate::{answer_lines, here_key, md, older_mac, AnswerLine, ChoicePreview, Core, CoreError, Emblem, Feeds, Mark, Question, SessionRow, Status};
 
 /// A bot on one of your Macs, as the list's faces and its page show it.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -45,6 +45,9 @@ pub struct BotRow {
     /// something or its session waits on you or stopped with an error, `Unread` when its session
     /// said something for you, `Working`, `Idle`, or `Stopped` for no session.
     pub standing: Status,
+    /// The mark at its face's corner: `standing`'s, or a recording light while its session hears a
+    /// meeting, working or between turns (`hears`); none where it's idle or has no session.
+    pub badge: Option<Mark>,
     /// Where it stands, in a few words (BotsBand.tsx `BADGE_WORD`, bots.ts `noSessionWords`).
     pub stands: String,
     /// Nothing wakes it: its schedules are skipped. What you write still reaches it.
@@ -375,6 +378,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 status_at: b.status.as_ref().filter(|s| !s.line.trim().is_empty()).map(|s| s.at),
                 asks: open_asks(b),
                 stands: stands(b, standing, row),
+                badge: badge(standing, row),
                 standing,
                 paused: b.paused,
                 starting: b.starting,
@@ -432,10 +436,9 @@ fn face(b: &BotCard) -> Option<Emblem> {
 /// What its face says at its corner, the most urgent first (bots.ts `botBadge`): its question to
 /// you, its session or a reporting helper of its waiting on you, then its session's turn to show
 /// you something, then its session at work, waiting on what it left running or on its helpers, or
-/// set aside on its side conversation, as its row's mark draws it; else idle, or no session. A
-/// snoozed session waits on nobody.
+/// set aside on its side conversation, as its row's mark draws it, or hearing a meeting; else idle,
+/// or no session. A snoozed session waits on nobody.
 fn standing(b: &BotCard, row: Option<&SessionRow>, helpers_wait: bool) -> Status {
-    use crate::Mark;
     if b.ask.is_some() || !b.asks.is_empty() {
         return Status::Needs;
     }
@@ -449,9 +452,29 @@ fn standing(b: &BotCard, row: Option<&SessionRow>, helpers_wait: bool) -> Status
     match r.mark {
         Mark::Needs | Mark::Error => Status::Needs,
         Mark::Unread => Status::Unread,
+        // One you marked unread while it hears, which its row's mark leaves to the recording light.
+        Mark::Hearing if r.status == Status::Unread && !r.snoozed => Status::Unread,
         Mark::Working | Mark::Waiting | Mark::Stuck | Mark::Hearing => Status::Working,
         Mark::Quiet | Mark::Archived | Mark::Done if r.status == Status::Stopped => Status::Stopped,
         Mark::Quiet | Mark::Archived | Mark::Done => Status::Idle,
+    }
+}
+
+/// Its session hears a meeting and nothing more urgent leads its face (bots.ts `botBadge`, since
+/// 0.59): it's listed as an active one meanwhile, its turns over or not.
+fn hears(standing: Status, row: Option<&SessionRow>) -> bool {
+    standing == Status::Working && row.is_some_and(|r| r.mark == Mark::Hearing)
+}
+
+/// The mark its face shows at its corner (`BotRow::badge`).
+fn badge(standing: Status, row: Option<&SessionRow>) -> Option<Mark> {
+    match standing {
+        _ if hears(standing, row) => Some(Mark::Hearing),
+        Status::Needs => Some(Mark::Needs),
+        Status::Error => Some(Mark::Error),
+        Status::Unread => Some(Mark::Unread),
+        Status::Working => Some(Mark::Working),
+        Status::Idle | Status::Stopped => None,
     }
 }
 
@@ -475,6 +498,7 @@ fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>) -> String {
         Status::Needs if row.is_some_and(|r| r.mark == crate::Mark::Error) => "Stopped with an error",
         Status::Needs | Status::Error => "Needs you",
         Status::Unread => "Your turn",
+        Status::Working if hears(standing, row) => "Listening",
         Status::Working => "Working",
         Status::Idle => "Idle",
         Status::Stopped => "Its session stopped",
@@ -1691,6 +1715,18 @@ mod tests {
         idle.mark = crate::Mark::Quiet;
         let still = bot_rows(&feeds, &[idle.clone()]);
         assert!(band_has(&still, &idle));
+        // One hearing a meeting stays in a row between its turns, with a recording light on its
+        // face, which its question to you and a turn you marked unread go ahead of.
+        let hearing = |status: Status| SessionRow { status, mark: Mark::Hearing, listening: true, ..idle.clone() };
+        let face = |r: SessionRow| bot_rows(&feeds, &[r])[4].clone();
+        for status in [Status::Idle, Status::Working] {
+            let b = face(hearing(status));
+            assert_eq!((b.badge, b.stands.as_str()), (Some(Mark::Hearing), "Listening \u{b7} session 2"));
+            assert!(!band_has(&[b], &hearing(status)));
+        }
+        assert_eq!(face(hearing(Status::Unread)).badge, Some(Mark::Unread));
+        assert_eq!(face(SessionRow { mark: Mark::Needs, ..hearing(Status::Needs) }).badge, Some(Mark::Needs));
+        assert_eq!((watch.badge, asks.badge, still[4].badge, bots[1].badge), (Some(Mark::Working), Some(Mark::Needs), None, None));
         // One on a Mac that shares no bots isn't the band's.
         idle.device = "key-m3".into();
         assert!(!band_has(&still, &idle));

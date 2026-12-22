@@ -22,6 +22,8 @@ struct BotView: View {
     @State private var bot: BotRow?
     /// Its Mac, as last listed: links in what's read go by it after the bot is gone from there.
     @State private var mac: String?
+    /// Its name, kept once its Mac no longer lists it.
+    @State private var called: String?
     @State private var talk: BotTalk?
     @State private var lines: BotLines?
     /// Why its conversation couldn't be read, the last time.
@@ -60,7 +62,12 @@ struct BotView: View {
     /// Why nothing can be written to it from here now, if it can't: what it says in place of the
     /// box's words, as a session's box does.
     private var whyNot: String? {
-        guard let bot else { return "Its Mac doesn't list it any more" }
+        guard let bot else {
+            // Its page can be open as it's archived or deleted there, which its Mac doesn't tell apart
+            // here: either way it's in the bots it lists no more, and takes no words.
+            if let mac, !store.devices.contains(where: { $0.key == mac }) { return "Its Mac isn't linked any more" }
+            return "Archived or deleted on \(mac == nil ? "its Mac" : macName)"
+        }
         return Self.whyNot(device: bot.device, store: store)
     }
 
@@ -118,7 +125,7 @@ struct BotView: View {
         .environment(\.runPlace, runPlace)
         // A queued message's images are read from its Mac, as a session's are.
         .environment(\.imageMac, bot?.device)
-        .navigationTitle(bot?.name ?? "Bot")
+        .navigationTitle(called ?? "Bot")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -134,7 +141,7 @@ struct BotView: View {
         // It and its session's turn, as the feed tells of them, without reading again.
         .onChange(of: store.tick, initial: true) { _, _ in
             bot = store.bot(key)
-            if let device = bot?.device { mac = device }
+            if let bot { (mac, called) = (bot.device, bot.name) }
             lines = talk?.lines() ?? lines
         }
         .task(id: lines?.loaded == true) { await pressForTest() }
@@ -205,7 +212,7 @@ struct BotView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            let name = bot?.name ?? "It"
+            let name = called ?? "It"
             ForEach(lines.lines, id: \.id) { line in
                 BotLineView(line: line, bot: key, name: name, whyNot: whyNot, pastOpen: pastOpen, updatesOpen: updatesOpen, answer: answer, dismiss: dismiss, show: follow)
             }
@@ -603,9 +610,7 @@ struct BotHeader: View {
                         }
                         HStack(spacing: 6) {
                             // Idle or with no session, its words say it: no dot's room before them.
-                            if bot.standing != .idle && bot.standing != .stopped {
-                                StatusMark(status: bot.standing, stalled: false)
-                            }
+                            if let mark = bot.badge { StatusMark(mark: mark) }
                             Text(stands(now: context.date))
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -656,8 +661,8 @@ struct BotFaces: View {
                         VStack(spacing: 4) {
                             BotFace(bot: bot, size: 44)
                                 .overlay(alignment: .bottomTrailing) {
-                                    if bot.standing != .idle && bot.standing != .stopped {
-                                        StatusMark(status: bot.standing, stalled: false)
+                                    if let mark = bot.badge {
+                                        StatusMark(mark: mark)
                                             .padding(3)
                                             .background(.background, in: .circle)
                                             .offset(x: 2, y: 2)

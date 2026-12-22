@@ -11,6 +11,7 @@ use codealong_peer::api;
 use codealong_peer::feed::{remote_key, split_remote};
 use codealong_peer::model::{Merge, PrState};
 
+use crate::working::Working;
 use crate::{all_rows, all_worktrees, inbox_order, new_work_in, now_ms, Core, CoreError, Feeds, InboxSection, SessionRow, SnoozeWake, Status, Worktree};
 
 /// How far back the empty list's recent sessions go, and how many it lists at most.
@@ -769,22 +770,28 @@ fn session(row: &SessionRow) -> QuickRow {
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn quick_list(rows: &[SessionRow], prs: &[PrRow], project: &str, query: &str, said: &[SaidHit], ranked: &[String], archived: bool, now: i64) -> QuickList {
-    quick_list_served(rows, prs, project, query, said, ranked, archived, now, None)
+    quick_list_served(rows, prs, project, query, said, ranked, archived, now, None, &Working::default())
+}
+
+/// Started in the last day, or active in it when its start isn't known.
+pub(crate) fn within_a_day(r: &SessionRow, now: i64) -> bool {
+    now - r.started_at.unwrap_or(r.last_activity) <= RECENT_MS
 }
 
 /// `quick_list`, the archived sessions found counted with what the Macs that serve them answered
 /// (`served`), as the Mac's quick panel counts its own and theirs (Quick.tsx `archivedFound`), and
 /// those they found found here too: a Mac's search reads what an archived session is about
-/// (`Session::excerpt`), which the rows don't carry.
+/// (`Session::excerpt`), which the rows don't carry. The rows under Working go by when each came
+/// there (`held`), so one keeps its place while it stays.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &str, query: &str, said: &[SaidHit], ranked: &[String], archived: bool, now: i64, served: Option<crate::archive::Served>) -> QuickList {
+pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &str, query: &str, said: &[SaidHit], ranked: &[String], archived: bool, now: i64, served: Option<crate::archive::Served>, held: &Working) -> QuickList {
     let inp = |p: &str| project.is_empty() || p == project;
     let words = words_of(query);
     let rows: Vec<&SessionRow> = rows.iter().filter(|r| inp(&r.project) && (!r.archived || !words.is_empty())).collect();
     let mut sections = Vec::new();
 
     if words.is_empty() {
-        let recent_enough = |r: &SessionRow| now - r.started_at.unwrap_or(r.last_activity) <= RECENT_MS;
+        let recent_enough = |r: &SessionRow| within_a_day(r, now);
         let families = crate::helpers::families(&rows, recent_enough);
         let rows: Vec<&SessionRow> = families.iter().map(|r| r.as_ref()).collect();
         // What's hearing a meeting leads, then what's pinned, whatever its state, helpers too: a
@@ -795,7 +802,7 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
         // be several levels down, even under an old session or a snoozed pin.
         let mut attention: Vec<_> = rows.iter().copied().map(|r| (r, crate::helpers::lead(r)))
             .filter(|(_, lead)| crate::helpers::active(lead)).collect();
-        attention.sort_by(|a, b| inbox_order(a.1, b.1));
+        attention.sort_by(|a, b| held.order(*a, *b));
         let working = attention.iter().filter(|(_, lead)| lead.section == InboxSection::Working).count() as u32;
         let waiting = attention.iter().any(|(_, lead)| lead.section != InboxSection::Working);
         // PRs that wait on your review, the longest wait first, as the Mac's queue takes them.
@@ -1399,7 +1406,13 @@ impl Core {
         self.client.with_feeds(|feeds| {
             let kept = self.kept_archive();
             let served = search.as_ref().and_then(|s| kept.served(s));
-            quick_list_served(&crate::session_rows_for(feeds, searching, &kept, search.as_ref()), &all_prs(feeds, &self.you(feeds)), &project, &query, &said, &ranked, archived, now_ms(), served)
+            let (rows, now) = (crate::session_rows_for(feeds, searching, &kept, search.as_ref()), now_ms());
+            let mut held = self.working.lock().unwrap_or_else(|e| e.into_inner());
+            // A search lists none under Working: what's kept stands till the list is back.
+            if !searching {
+                held.listed(&rows, now);
+            }
+            quick_list_served(&rows, &all_prs(feeds, &self.you(feeds)), &project, &query, &said, &ranked, archived, now, served, &held)
         })
     }
 
@@ -2472,14 +2485,14 @@ pub(crate) mod tests {
         // the words find three there.
         let rows = vec![archived("inline", "old"), archived("read", "new")];
         let served = || crate::archive::Served { devices: ["new".to_string()].into(), total: 3, keys: ["read".to_string()].into() };
-        let l = quick_list_served(&rows, &[], "", "webhook", &[], &[], false, NOW, Some(served()));
+        let l = quick_list_served(&rows, &[], "", "webhook", &[], &[], false, NOW, Some(served()), &Working::default());
         assert_eq!(l.archived_found, 4, "the older Mac's one and the three the other says");
         // Before it answers, what's read is counted.
         assert_eq!(quick_list(&rows, &[], "", "webhook", &[], &[], false, NOW).archived_found, 2);
         // What its search found is found here though the words are in what it's about, which
         // the row doesn't carry; the older Mac's isn't.
         let about = vec![SessionRow { title: "Payments".into(), ..archived("read", "new") }, SessionRow { title: "Payments".into(), ..archived("inline", "old") }];
-        let l = quick_list_served(&about, &[], "", "webhook", &[], &[], true, NOW, Some(served()));
+        let l = quick_list_served(&about, &[], "", "webhook", &[], &[], true, NOW, Some(served()), &Working::default());
         assert_eq!((keys(&l), l.archived_found), (vec![(QuickGroup::Sessions, vec!["read".to_string()])], 3));
     }
 

@@ -33,6 +33,7 @@ mod helpers;
 mod html;
 mod kept;
 mod limits;
+mod live;
 mod md;
 mod merge;
 mod prs;
@@ -50,6 +51,7 @@ mod terminals;
 mod todos;
 mod turns;
 mod vocab;
+mod working;
 pub use limits::AccountLimitNote;
 pub use forks::{ForkAt, MessageFork, SessionFork};
 pub use helpers::HelperLine;
@@ -1837,6 +1839,8 @@ pub struct Core {
     conversations: PathBuf,
     kept: kept::Kept<Conversation>,
     chimer: Mutex<sounds::Chimer>,
+    /// When each row under Working came there, as the list last had it, so it keeps its place.
+    working: Mutex<working::Working>,
     /// The Macs' GitHub accounts and the ones you picked as yours (`github`).
     github: Mutex<github::Github>,
     watched: Watched,
@@ -1924,7 +1928,7 @@ impl Core {
                 std::thread::sleep(COALESCE);
             })
             .map_err(|e| CoreError::Failed(e.to_string()))?;
-        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge, put_back, yours, bot_talks: Mutex::default(), wholes: Arc::default() }))
+        Ok(Arc::new(Core { client, conversations, kept: kept::Kept::default(), chimer: Mutex::default(), working: Mutex::default(), github, watched: Watched::default(), commands: run::Commands::default(), archive, nudge, put_back, yours, bot_talks: Mutex::default(), wholes: Arc::default() }))
     }
 
     /// This phone's device key, as hex.
@@ -1963,7 +1967,7 @@ impl Core {
             if let Some(s) = kept::load(&saved, &key, continues.as_deref(), &mac) {
                 thread = Thread { loaded: true, items: s.items, before: s.before, after: s.after, ..Thread::default() };
             }
-            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone(), put_back: self.put_back.clone(), sides_read: Mutex::new(Vec::new()), wholes: self.wholes.clone() })
+            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone(), put_back: self.put_back.clone(), sides_read: Mutex::new(Vec::new()), wholes: self.wholes.clone(), writing: Mutex::default() })
         }))
     }
 
@@ -3126,26 +3130,30 @@ fn section(status: Status, snoozed_until: Option<i64>, held: bool) -> InboxSecti
 /// The inbox's order, the Mac's Sessions view's (SessionsView.tsx `timeSections`): section by
 /// section, the ones moved to the top first in theirs (`raised_order`), then the finished turns
 /// that are only yours to read after the rest (lanes.ts `finishedLast`), then Needs you the
-/// longest wait first, so a new one can't keep pushing an old one down; Your turn and Working,
-/// which read as a feed, the newest status first; snoozed ones the soonest back first; the rest by
-/// the one you last sent a prompt. A status's time doesn't move while it lasts, so rows hold their places,
-/// and send and next goes down the list as it reads.
+/// longest wait first, so a new one can't keep pushing an old one down, and Working the longest at
+/// work first, so one that starts joins its end; Your turn, which reads as a feed, the newest
+/// first; snoozed ones the soonest back first; the rest by the one you last sent a prompt. When a
+/// row under Working began can move while it stays there: the list holds its place (`Working`).
 fn inbox_order(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
-    // Waiting on its reporting helpers, since the earliest began, as its time says (lanes.ts
-    // `statusAt`).
-    let since = |s: &SessionRow| if s.waits_on_helpers { s.since } else { s.status_since.unwrap_or(s.last_activity) };
+    let since = status_at;
     let rank = |s: &SessionRow| s.section as u8;
     rank(a)
         .cmp(&rank(b))
         .then_with(|| raised_order(a.raised.as_ref(), b.raised.as_ref()))
         .then_with(|| a.waits_finished.cmp(&b.waits_finished))
         .then_with(|| match a.section {
-            InboxSection::NeedsYou => since(a).cmp(&since(b)),
-            InboxSection::YourTurn | InboxSection::Working => since(b).cmp(&since(a)),
+            InboxSection::NeedsYou | InboxSection::Working => since(a).cmp(&since(b)),
+            InboxSection::YourTurn => since(b).cmp(&since(a)),
             InboxSection::Snoozed => a.snoozed_until.cmp(&b.snoozed_until),
             InboxSection::Recent => b.last_prompt_at.cmp(&a.last_prompt_at).then(b.last_activity.cmp(&a.last_activity)),
         })
         .then_with(|| a.key.cmp(&b.key))
+}
+
+/// When a session's status began, or while it waits on its reporting helpers, when the earliest of
+/// them did, as its time says (lanes.ts `statusAt`).
+pub(crate) fn status_at(s: &SessionRow) -> i64 {
+    if s.waits_on_helpers { s.since } else { s.status_since.unwrap_or(s.last_activity) }
 }
 
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -4490,23 +4498,6 @@ pub enum Choice {
     Deny,
 }
 
-/// The reply a session Codealong runs is writing: what it said since its last tool call, and the
-/// tool it's running.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
-pub struct Live {
-    pub text: String,
-    pub tool: Option<String>,
-}
-
-/// Whether `text`, the reply its agent is writing, is the one the conversation read ends on
-/// already (SessionThread.tsx `recorded`): the agent's last word only, so the same words written
-/// after a message of yours still show, and not while one of yours is on its way and not yet in
-/// what's read (`yours_on_the_way`), after which the same words would be a new reply.
-fn repeats_reply(items: &[api::Item], text: &str, yours_on_the_way: bool) -> bool {
-    let text = text.trim();
-    !yours_on_the_way && !text.is_empty() && items.last().is_some_and(|i| i.kind == "agent" && i.text.trim() == text)
-}
-
 /// A session's side conversation: a throwaway copy of its conversation on its Mac, answering
 /// what's asked on the side while the session carries on and never hears of it (the Mac's
 /// side.rs). A session has one open at a time; closed, it's kept on its Mac to read.
@@ -4715,6 +4706,8 @@ pub struct Conversation {
     sides_read: Mutex<Vec<String>>,
     /// The wholes of cut outputs read, the core's (`Wholes`).
     wholes: Arc<Wholes>,
+    /// The reply it's writing as last shown, and what left it (`live`).
+    writing: Mutex<live::LiveReply>,
 }
 
 #[derive(Default)]
@@ -4968,18 +4961,24 @@ const CODEALONG_HEADER_ENDS: &str = "not from your user; reply here]";
 /// records a prompt that starts with it as yours.
 const CODEALONG_HEADER_SINCE: (u32, u32, u32) = (0, 43, 0);
 
+/// The line over what you said out loud to a session that talks with you (marks.rs `OUT_LOUD`):
+/// Codealong's message too, as its Mac's record has it.
+const CODEALONG_OUT_LOUD: &str = "[Codealong \u{b7} your user, out loud; reply here]";
+
 /// How that line was worded before 2026-12-05 (glance.rs `FROM_CODEALONG_ITSELF_BEFORE`, which
 /// both its wordings start with), which a message held from before may still start with.
 const BY_CODEALONG: &str = "Codealong sent this by itself, as your user set it up to; it isn't something your user wrote.";
 
 /// Whether a Mac records `text` as Codealong's message: it starts with the line Codealong's own
-/// messages start with, as worded before, or now where that Mac reads it (`header`), as its
-/// transcript.rs and the Mac's aheadModel.ts `fromCodealong` tell. A prompt that only starts as
-/// the line does is yours.
+/// messages start with, as worded before, or now where that Mac reads it (`header`), or the one
+/// over what you said out loud, as its transcript.rs and the Mac's aheadModel.ts `fromCodealong`
+/// tell. A prompt that only starts as the line does is yours.
 fn from_codealong(text: &str, header: bool) -> bool {
     let t = text.trim_start();
     let line = t.split('\n').next().unwrap_or("").trim_end();
-    (header && line.starts_with(CODEALONG_HEADER_OPENS) && line.ends_with(CODEALONG_HEADER_ENDS)) || t.starts_with(BY_CODEALONG)
+    // The line over your words went in with talks themselves, so a message held under it is held by
+    // a Mac that reads it.
+    line == CODEALONG_OUT_LOUD || (header && line.starts_with(CODEALONG_HEADER_OPENS) && line.ends_with(CODEALONG_HEADER_ENDS)) || t.starts_with(BY_CODEALONG)
 }
 
 /// An item's id, the same whichever page it was read in.
@@ -5354,28 +5353,30 @@ impl Conversation {
         let mut watched = self.watched.lock().unwrap_or_else(|e| e.into_inner());
         let keys = leased(watched.entry(self.device.clone()).or_default(), &self.key, lease, false);
         self.client.watch(&self.device, &keys);
+        // What it writes until it's followed again isn't seen, so nothing shown now is gone on from.
+        if !keys.contains(&self.key) {
+            self.writing.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
     }
 
-    /// The reply it's writing now, if it's taking a turn and the Mac sends it. None once its turn
+    /// The reply it's writing now, if it's taking a turn and the Mac sends it, with the messages
+    /// before it that the conversation doesn't have yet (`Live::left`). None once its turn
     /// is over, as its Mac's feed says: a reply kept from while this page followed it ends with
     /// its turn only on the devices following it then, so one followed again after its turn
     /// ended would show it still being written. `yours_on_the_way`: a message sent from here is
     /// on its way into it and not yet in what's read, so a reply like the last one may be anew.
-    pub fn live(&self, yours_on_the_way: bool) -> Option<Live> {
-        let s = self.client.stream(&self.device, &self.key)?;
+    pub fn live(&self, yours_on_the_way: bool) -> Option<live::Live> {
         let busy = self.client.with_feeds(|feeds| {
             feeds.iter().filter(|(d, _)| d.key == self.device || d.short == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).find(|x| x.key == self.key).map(turn_running)
         });
+        let mut writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        // The page reads the conversation as its turn ends, and shows what it had until then.
         if busy == Some(false) {
+            writing.clear();
             return None;
         }
-        // Its agent's stream holds a reply until its next call or the turn's end, though its
-        // record may have it by then: once the conversation read here ends on that reply, it isn't
-        // written out a second time under it.
-        if repeats_reply(&self.st.lock().unwrap_or_else(|e| e.into_inner()).items, &s.text, yours_on_the_way) {
-            return s.tool.map(|tool| Live { text: String::new(), tool: Some(tool) });
-        }
-        Some(Live { text: s.text, tool: s.tool })
+        let stream = self.client.stream(&self.device, &self.key);
+        writing.live(stream, &self.st.lock().unwrap_or_else(|e| e.into_inner()).items, yours_on_the_way)
     }
 
     /// What its Mac gave back of the messages Codealong held for it, `listed` (its row's
@@ -5970,20 +5971,6 @@ mod tests {
 
     fn item(kind: &str, cursor: u64, id: Option<&str>, output: Option<&str>) -> api::Item {
         api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, output: output.map(String::from), output_clipped: false, failed: false, fork_after_turn: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, earlier: false, cursor, n: 0 }
-    }
-
-    #[test]
-    /// A reply still coming in the stream that the conversation already ends on isn't written out
-    /// again under it; the same words after a message of yours are.
-    fn a_reply_its_record_has_isnt_written_twice() {
-        let said = |kind: &str, text: &str| api::Item { text: text.into(), ..item(kind, 1, None, None) };
-        assert!(repeats_reply(&[said("you", "Fix it"), said("agent", "Done.\n")], " Done.", false));
-        assert!(!repeats_reply(&[said("agent", "Done."), said("you", "Again")], "Done.", false));
-        assert!(!repeats_reply(&[said("agent", "Done.")], "Done. And", false));
-        assert!(!repeats_reply(&[], "Done.", false));
-        assert!(!repeats_reply(&[said("agent", "")], " ", false));
-        // Sent from here and not read yet, the same words again may be its reply to that.
-        assert!(!repeats_reply(&[said("you", "Fix it"), said("agent", "Done.")], "Done.", true));
     }
 
     /// A PR's card says `#<number>` in its first happening, each happening short, as the Mac's
@@ -7272,6 +7259,9 @@ mod tests {
         assert_eq!(sends_in_record(vec![before], items.clone(), false), ["before"]);
         // A prompt of yours that only starts as the line does is yours.
         assert!(!from_codealong("[Codealong \u{b7} draft] notes for the PR", true));
+        // What you said out loud to a session that talks with you is Codealong's to its record too.
+        assert!(from_codealong("[Codealong \u{b7} your user, out loud; reply here]\nHeard, line 3", true));
+        assert!(!from_codealong("[Codealong \u{b7} your user, out loud; reply here] and more", true));
         assert!(!from_codealong("[Codealong \u{b7} draft] notes\nnot from your user; reply here]", true));
     }
 
@@ -9215,11 +9205,11 @@ mod order_tests {
         // Listed however long ago you last prompted it, as what's working is.
         assert!(in_inbox(&SessionRow { last_prompt_at: 0, ..by("boss").clone() }, now));
         assert!(!in_inbox(&SessionRow { last_prompt_at: 0, ..by("plain").clone() }, now));
-        // Among what's working by when its earliest helper began, which its time says, though its
-        // own turn ended just now.
+        // Among what's working, the longest at it first, by when its earliest helper began, which its
+        // time says, though its own turn ended just now.
         let just_ended = SessionRow { status_since: Some(now - 10_000), ..by("boss").clone() };
         let working = SessionRow { key: "w".into(), status: Status::Working, status_since: Some(now - 200_000), since: now - 200_000, section: InboxSection::Working, waits_on_helpers: false, ..by("boss").clone() };
-        assert_eq!(inbox_order(&working, &just_ended), std::cmp::Ordering::Less);
+        assert_eq!(inbox_order(&just_ended, &working), std::cmp::Ordering::Less);
     }
 
     #[test]

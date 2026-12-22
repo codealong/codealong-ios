@@ -671,7 +671,7 @@ struct SessionView: View {
             .onChange(of: items.count) { _, _ in
                 if atBottom { proxy.scrollTo("end", anchor: .bottom) }
             }
-            .onChange(of: live?.text) { _, _ in
+            .onChange(of: [live?.left.last?.text, live?.text]) { _, _ in
                 if atBottom { proxy.scrollTo("end", anchor: .bottom) }
             }
             .onChange(of: promptPlaces) { _, _ in repin() }
@@ -1501,9 +1501,12 @@ struct SessionView: View {
     }
 
     /// The reply being written now, as the core has it, given whether a message from here that
-    /// starts a turn is on its way into it (`Conversation::live`).
+    /// starts a turn is on its way into it (`Conversation::live`). A message that left it just now
+    /// is read for at once, and stays where it was until the conversation has it.
     private func liveNow(_ conv: Conversation) -> Live? {
-        conv.live(yoursOnTheWay: outgoingShown.contains(where: \.starts))
+        let now = conv.live(yoursOnTheWay: outgoingShown.contains(where: \.starts))
+        if now?.read == true { Task { await refresh() } }
+        return now
     }
 
     /// Carries on one Codealong runs whose turn was cut off, as Carry on on its Mac does: its Mac
@@ -5169,7 +5172,8 @@ private func inline(_ s: String) -> AttributedString {
     return (try? AttributedString(markdown: settled, options: options)) ?? AttributedString(s)
 }
 
-/// The reply a session Codealong runs is writing, as it comes, and the tool it's running.
+/// The reply a session is writing, as it comes, under the messages before it that the conversation
+/// doesn't have yet, and the tool it's running.
 private struct LiveReply: View {
     let live: Live
     /// What it waits on, said in place of the tool it runs: a command in your terminal says more
@@ -5178,12 +5182,13 @@ private struct LiveReply: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            ForEach(live.left, id: \.id) { MarkdownText(text: $0.text) }
             if !live.text.isEmpty {
                 MarkdownText(text: live.text)
             }
             if let waits {
                 WaitsOnLine(waits: waits)
-            } else {
+            } else if live.writing {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
                     Text(live.tool.map { Clock.text($0, now: .now) } ?? AttributedString("Writing…"))
