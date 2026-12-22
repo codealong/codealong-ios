@@ -6,6 +6,7 @@
 //! longer goes and comes back, and the record is read for it at once.
 
 use codealong_peer::api;
+use codealong_peer::client::Device;
 
 /// The reply a session Codealong runs is writing: what it said since its last tool call, and the
 /// tool it's running.
@@ -59,7 +60,7 @@ struct Kept {
 #[derive(Default)]
 pub(crate) struct LiveReply {
     was: String,
-    /// Its Mac went away since the stream last had anything (`broke_off`).
+    /// Its Mac went away as it wrote, and it hasn't gone on since (`broke_off`).
     broke: bool,
     began: Began,
     left: Vec<Kept>,
@@ -110,10 +111,11 @@ impl LiveReply {
         (writing || !left.is_empty()).then_some(Live { left, text, tool, writing, read: left_now })
     }
 
-    /// Its Mac isn't connected: what it was writing isn't over, and is sent whole once it's back.
-    /// With no stream while it's connected, it's between two messages.
+    /// Its Mac isn't connected (`away`): what it was writing isn't over, and is sent whole once
+    /// it's back. With no stream while it's connected, it's between two messages, as it is where it
+    /// had said nothing since its last call.
     pub(crate) fn broke_off(&mut self) {
-        self.broke = true;
+        self.broke = self.broke || !self.was.trim().is_empty();
     }
 
     /// Lets go of all of it: the turn is over, or no page follows it.
@@ -134,6 +136,11 @@ impl LiveReply {
         }
         true
     }
+}
+
+/// Whether the Mac `device` names, by its short ID or its key, isn't connected.
+pub(crate) fn away(devices: &[Device], device: &str) -> bool {
+    !devices.iter().any(|d| (d.short == device || d.key == device) && d.online)
 }
 
 impl Began {
@@ -325,6 +332,28 @@ mod tests {
         r.live(None, &items, true);
         items.push(item("agent", 5, "Right."));
         assert_eq!(r.live(None, &items, false), None);
+    }
+
+    #[test]
+    fn a_mac_gone_during_a_call_leaves_the_message_before_it() {
+        let mut r = LiveReply::default();
+        let items = [item("you", 1, "Fix it")];
+        r.live(writes("Checking"), &items, false);
+        r.live(stream("", Some("Bash")), &items, false);
+        r.broke_off();
+        r.live(None, &items, false);
+        assert_eq!(shown(r.live(writes("Checking again"), &items, false)), just(&["Checking"], "Checking again", true, false));
+    }
+
+    #[test]
+    fn a_mac_is_away_by_its_short_id_or_its_key() {
+        let mac = |online: bool| [Device { key: "key-m1".into(), short: "m1".into(), name: "Studio".into(), online, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true }];
+        let key = mac(true)[0].key.clone();
+        for name in ["m1", key.as_str()] {
+            assert!(!away(&mac(true), name));
+            assert!(away(&mac(false), name));
+        }
+        assert!(away(&mac(true), "m2"));
     }
 
     #[test]

@@ -5382,7 +5382,7 @@ impl Conversation {
             return None;
         }
         let stream = self.client.stream(&self.device, &self.key);
-        if stream.is_none() && !self.client.devices().iter().any(|d| d.key == self.device && d.online) {
+        if stream.is_none() && live::away(&self.client.devices(), &self.device) {
             writing.broke_off();
         }
         writing.live(stream, &self.st.lock().unwrap_or_else(|e| e.into_inner()).items, yours_on_the_way)

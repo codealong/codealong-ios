@@ -52,6 +52,8 @@ pub struct BotRow {
     pub stands: String,
     /// Nothing wakes it: its schedules are skipped. What you write still reaches it.
     pub paused: bool,
+    /// It's paused and `stands` says something else, so its page says that apart.
+    pub paused_apart: bool,
     /// A session starting for it hasn't shown yet.
     pub starting: bool,
     /// Messages waiting for its session's turn to end, or to go.
@@ -61,8 +63,9 @@ pub struct BotRow {
     /// does: only from a Mac that keeps those out of the conversation meanwhile (0.50), where they
     /// would otherwise show twice.
     pub queued: Vec<crate::HeldMessage>,
-    /// When the first of the schedules that wake it runs next.
-    pub next_at: Option<i64>,
+    /// When the first of the schedules that wake it runs next, where that's what it stands at: its
+    /// page says when by the clock in place of `stands`.
+    pub wakes_at: Option<i64>,
     /// Its session, by its key here, as the next message would find it: none before its first,
     /// once it's archived, or while one that takes over is starting.
     pub session: Option<String>,
@@ -367,8 +370,11 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
             let family = crate::helpers::under(rows, session.as_deref().unwrap_or(&key));
             let standing = standing(b, row, helpers, &family);
             let fresh = (!b.starting).then(|| if session.is_some() { "Start afresh" } else { "Wake now" }.to_string());
+            let stands = stands(b, standing, row);
             BotRow {
                 key,
+                wakes_at: b.next_at.filter(|_| stands == WAKES),
+                paused_apart: b.paused && stands != PAUSED,
                 device: d.key.clone(),
                 device_name: d.name.clone(),
                 named_twice: false,
@@ -379,14 +385,13 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 status: b.status.as_ref().map(|s| s.line.clone()).filter(|l| !l.trim().is_empty()),
                 status_at: b.status.as_ref().filter(|s| !s.line.trim().is_empty()).map(|s| s.at),
                 asks: open_asks(b),
-                stands: stands(b, standing, row),
+                stands,
                 badge: badge(standing, row),
                 standing,
                 paused: b.paused,
                 starting: b.starting,
                 waiting: b.waiting,
                 queued: row.filter(|_| crate::builds_since(&d.app, crate::BOT_QUEUE_SINCE)).map(|r| crate::yours_queued(r.queued.clone())).unwrap_or_default(),
-                next_at: b.next_at,
                 kept: here(&b.kept),
                 n: b.n,
                 fresh,
@@ -493,9 +498,6 @@ fn badge(standing: Status, row: Option<&SessionRow>) -> Option<Mark> {
 /// Where it stands, in a few words: what its face says, and which of its sessions it's on; with no
 /// session, what comes of what you write and what wakes it.
 fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>) -> String {
-    if b.starting {
-        return "Its session is starting".into();
-    }
     // What it asks you leads, with a session or without.
     if b.asks.len() > 1 {
         return with_n(format!("Asks you {} things", b.asks.len()), if row.is_some() { b.n } else { 0 });
@@ -503,14 +505,14 @@ fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>) -> String {
     if b.ask.is_some() || !b.asks.is_empty() {
         return with_n("Asks you something".into(), if row.is_some() { b.n } else { 0 });
     }
-    if row.is_none() {
-        // What its helpers light its face for goes before what wakes it.
-        return match standing {
-            Status::Needs => "No session · a helper needs you".into(),
-            Status::Unread => "No session · a helper has something for you".into(),
-            Status::Working if !b.starting => "No session · a helper is working".into(),
-            _ => no_session_words(b),
-        };
+    // With no session, what its helpers light its face for goes before what wakes it.
+    match standing {
+        Status::Needs if row.is_none() => return "No session · a helper needs you".into(),
+        Status::Unread if row.is_none() => return "No session · a helper has something for you".into(),
+        _ if b.starting => return "Its session is starting".into(),
+        Status::Working if row.is_none() => return "No session · a helper is working".into(),
+        _ if row.is_none() => return no_session_words(b),
+        _ => {}
     }
     let word = match standing {
         Status::Needs if row.is_some_and(|r| r.mark == crate::Mark::Error) => "Stopped with an error",
@@ -529,17 +531,20 @@ fn with_n(word: String, n: u32) -> String {
     if n > 0 { format!("{word} · session {n}") } else { word }
 }
 
+const WAKES: &str = "No session · its schedules wake it";
+const PAUSED: &str = "Its schedules paused: what you write still starts a session";
+
 /// What it stands at with no session (bots.ts `noSessionWords`), but for when its schedules wake
 /// it, which its page says by the clock.
 fn no_session_words(b: &BotCard) -> String {
     if b.paused {
-        return "Its schedules paused: what you write still starts a session".into();
+        return PAUSED.into();
     }
     if b.waiting > 0 {
         return format!("No session · {} {}", b.waiting, if b.waiting == 1 { "message waits" } else { "messages wait" });
     }
     if b.next_at.is_some() {
-        return "No session · its schedules wake it".into();
+        return WAKES.into();
     }
     if b.schedules > 0 {
         return "No session · wakes when its schedules say".into();
@@ -1770,6 +1775,22 @@ mod tests {
             let b = bot_rows(&feeds, &[carried(status)])[1].clone();
             assert_eq!((b.standing, b.stands.as_str()), (stands, says));
         }
+        // That goes before a schedule's time and a pause, which is said apart then, and before a
+        // session starting where it waits on you.
+        let mut between = one.clone();
+        (between.bots[2].waiting, between.bots[2].next_at) = (0, Some(9));
+        let of = |between: &Replica, rows: &[SessionRow]| {
+            let b = bot_rows(&[(device("m1", "Studio"), between)], rows)[1].clone();
+            (b.stands, b.wakes_at, b.paused_apart)
+        };
+        assert_eq!(of(&between, &[]), ("No session · its schedules wake it".into(), Some(9), false));
+        assert_eq!(of(&between, &[carried(Status::Needs)]), ("No session · a helper needs you".into(), None, false));
+        between.bots[2].paused = true;
+        assert_eq!(of(&between, &[]), ("Its schedules paused: what you write still starts a session".into(), None, false));
+        assert_eq!(of(&between, &[carried(Status::Working)]), ("No session · a helper is working".into(), None, true));
+        (between.bots[2].paused, between.bots[2].starting) = (false, true);
+        assert_eq!(of(&between, &[carried(Status::Working)]).0, "Its session is starting");
+        assert_eq!(of(&between, &[carried(Status::Needs)]).0, "No session · a helper needs you");
         // One on a Mac that shares no bots isn't the band's.
         idle.device = "key-m3".into();
         assert!(!band_has(&still, &idle));

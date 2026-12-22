@@ -631,8 +631,7 @@ struct BotHeader: View {
                         .lineLimit(compact ? 2 : nil)
                         .accessibilityLabel("Its status: \(status)")
                 }
-                // With no session, where it stands says so already.
-                if bot.paused && bot.session != nil {
+                if bot.pausedApart {
                     Label("Its schedules are paused: each run is skipped.", systemImage: "pause.circle")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -650,7 +649,7 @@ struct BotHeader: View {
 
     /// Where it stands, with when its schedules wake it next while it has no session.
     private func stands(now: Date) -> String {
-        guard bot.session == nil, bot.asks.isEmpty, !bot.starting, !bot.paused, bot.waiting == 0, let next = bot.nextAt, Double(next) / 1000 > now.timeIntervalSince1970 else { return bot.stands }
+        guard let next = bot.wakesAt, Double(next) / 1000 > now.timeIntervalSince1970 else { return bot.stands }
         return "No session · wakes in \(Clock.until(next, now: now))"
     }
 }
