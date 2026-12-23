@@ -98,6 +98,8 @@ struct SessionView: View {
     @State private var pending: Pending?
     /// The questions card is open, not folded to its line.
     @State private var questionsOpen = false
+    /// Why an agent moved it to the top shows whole (`RaisedCard`).
+    @State private var raisedOpen = false
     /// You're writing your own answer in the questions card, so the keyboard is up for it.
     @State private var writingAnswer = false
     /// An answer on its way to the Mac: the card takes no other until it's there, so a second tap
@@ -694,6 +696,12 @@ struct SessionView: View {
             // Another call's questions start folded, as the card did when it had its own state:
             // the card isn't there between the two to see it change.
             .onChange(of: pending?.id) { _, _ in questionsOpen = false }
+            // So does another move to the top: it's another comment.
+            .onChange(of: row?.raised?.at) { _, _ in raisedOpen = false }
+            // The room is the keyboard's while you write.
+            .onChange(of: typing) { _, on in
+                if on { raisedOpen = false }
+            }
             // Opening the questions puts the reply box's keyboard away, and what's written there
             // stays: it would decline them, and with the keyboard up the card had only the room
             // between it and the top, a line or two of the question and none of its choices.
@@ -1083,7 +1091,11 @@ struct SessionView: View {
                 SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)
             }
             if let raised = row?.raised {
-                SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: .orange)
+                if let by = raised.by {
+                    RaisedCard(raised: raised, by: by, mac: row?.device ?? "", whole: $raisedOpen, open: follow)
+                } else {
+                    SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: .orange)
+                }
             }
             if row?.aside == true {
                 SessionNote(words: SessionNote.aside, symbol: "bubble.left.and.bubble.right", tint: .blue)
@@ -2618,6 +2630,10 @@ struct SessionView: View {
         case "questions":
             try? await Task.sleep(for: .seconds(2))
             if let pending, !pending.questions.isEmpty, pending.cannot == nil { withAnimation(.snappy) { questionsOpen = true } }
+        // A tap on the comment of the agent that moved it to the top, once the screen has settled.
+        case "raised":
+            try? await Task.sleep(for: .seconds(2))
+            if row?.raised?.by != nil { withAnimation(.snappy) { raisedOpen = true } }
         // The background line, and the first command's Output on its list.
         case "tasks":
             if row?.background != nil { background = BackgroundShown(showFirst: true) }
@@ -3699,6 +3715,122 @@ struct SessionNote: View {
         }
         .font(.footnote)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Why an agent (an orchestrator, say) moved a session to the top, as a comment of its over the
+/// box: its face, its name, Top as the session's row has it, when, and what it wrote. Long, it's cut
+/// to a few lines, so the conversation keeps its room; a tap shows it whole, with how long it stays
+/// at the top and its agent's session to open.
+private struct RaisedCard: View {
+    let raised: Raised
+    let by: RaisedBy
+    /// The Mac the session is on, which keeps its agent's picture.
+    let mac: String
+    @Binding var whole: Bool
+    let open: (String) -> Void
+    @ScaledMetric(relativeTo: .subheadline) private var side: CGFloat = 30
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            face
+            VStack(alignment: .leading, spacing: 3) {
+                head
+                if whole {
+                    // Long, it scrolls past a point, so the page keeps some room.
+                    UpTo(most: 220) {
+                        ScrollView {
+                            said.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                    }
+                    Text(by.until)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
+                    if let session = by.session {
+                        Button("Open \(by.name)", systemImage: "arrow.up.right") { open(session) }
+                            .font(.footnote.weight(.medium))
+                            .lineLimit(1)
+                            .padding(.top, 4)
+                    }
+                } else {
+                    said.lineLimit(4)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+        .onTapGesture { toggle() }
+        .modifier(WaitingCard(tint: nil, padding: 12))
+        .contextMenu {
+            if let note = by.note {
+                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = note }
+            }
+            if let session = by.session {
+                Button("Open \(by.name)", systemImage: "arrow.up.right") { open(session) }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(raised.says)
+        .accessibilityAction(named: whole ? "Show less" : "Show the whole comment") { toggle() }
+    }
+
+    private var head: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(by.name)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.primary)
+                // At the larger text sizes a line beside Top has room for only a few letters of it.
+                .lineLimit(whole || typeSize.isAccessibilitySize ? 2 : 1)
+            HStack(spacing: 2) {
+                Image(systemName: "arrow.up")
+                Text("Top")
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.orange)
+            .fixedSize()
+            Spacer(minLength: 4)
+            TimelineView(.everyMinute) { context in
+                Text(Clock.ago(raised.at, now: context.date))
+                    .monospacedDigit()
+            }
+            .fixedSize()
+            Image(systemName: whole ? "chevron.down" : "chevron.up")
+                .fontWeight(.semibold)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    /// What it wrote, as written: an agent's `*` and `_` aren't emphasis here.
+    private var said: some View {
+        Text(verbatim: by.note ?? "Moved this to the top.")
+            .font(.subheadline)
+            .foregroundStyle(by.note == nil ? .secondary : .primary)
+            .multilineTextAlignment(.leading)
+    }
+
+    private var face: some View {
+        Group {
+            if let face = by.face {
+                EmblemView(emblem: face, mac: mac, size: 20)
+            } else {
+                Image(systemName: "safari")
+                    .font(.system(size: side * 0.55, weight: .medium))
+                    .foregroundStyle(.orange)
+            }
+        }
+        .frame(width: side, height: side)
+        .background(by.face == nil ? AnyShapeStyle(.orange.opacity(0.14)) : AnyShapeStyle(.fill.tertiary), in: .circle)
+        .clipShape(.circle)
+        .accessibilityHidden(true)
+    }
+
+    private func toggle() {
+        withAnimation(.snappy) { whole.toggle() }
     }
 }
 
@@ -5672,7 +5804,11 @@ struct SessionGlance: View {
                 SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)
             }
             if let raised = row?.raised {
-                SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: .orange)
+                if let by = raised.by {
+                    RaisedCard(raised: raised, by: by, mac: row?.device ?? "", whole: .constant(false), open: { _ in })
+                } else {
+                    SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: .orange)
+                }
             }
             if row?.aside == true {
                 SessionNote(words: SessionNote.aside, symbol: "bubble.left.and.bubble.right", tint: .blue)

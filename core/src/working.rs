@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn one_moved_to_the_top_leads_and_goes_back_to_its_place() {
-        let up = |r: SessionRow| SessionRow { raised: Some(crate::Raised { at: 9, agent: false, says: String::new() }), ..r };
+        let up = |r: SessionRow| SessionRow { raised: Some(crate::Raised { at: 9, agent: false, says: String::new(), by: None }), ..r };
         let mut held = Working::default();
         assert_eq!(list(&mut held, &[working("a", 1), up(working("b", 2)), working("c", 3)]), ["b", "a", "c"]);
         assert_eq!(list(&mut held, &[working("a", 1), working("b", 6), working("c", 3)]), ["a", "b", "c"]);

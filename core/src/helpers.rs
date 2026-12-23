@@ -215,7 +215,7 @@ mod tests {
             helper("d", "a", Status::Needs),
         ];
         rows[1].pinned = Some(1);
-        rows[3].raised = Some(crate::Raised { at: NOW, agent: false, says: String::new() });
+        rows[3].raised = Some(crate::Raised { at: NOW, agent: false, says: String::new(), by: None });
         let list = quick(&rows);
         assert_eq!(list.sections.iter().map(|s| (s.group, s.count)).collect::<Vec<_>>(), [(QuickGroup::Pinned, 1), (QuickGroup::Top, 1)]);
         assert_eq!(first(&list).key, "b");

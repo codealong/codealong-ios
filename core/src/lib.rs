@@ -1206,13 +1206,46 @@ pub struct Raised {
     /// Who moved it there, why and until when, as the Mac's Top chip says it (LaneRow.tsx
     /// `RaisedChip`).
     pub says: String,
+    /// The agent that moved it, as its page's comment over the box has it. None for one you moved.
+    pub by: Option<RaisedBy>,
 }
 
-impl From<&codealong_peer::model::Raised> for Raised {
-    fn from(r: &codealong_peer::model::Raised) -> Raised {
-        let by = if r.agent { format!(" by {}", r.by_title.as_deref().filter(|t| !t.is_empty()).unwrap_or("an agent")) } else { String::new() };
-        let says = format!("Moved to the top{by}{}. It\u{2019}s first in every queue until you send it something or see its finished turn.", because(r.note.as_deref()));
-        Raised { at: r.at, agent: r.agent, says }
+/// An agent's word on a session it moved to the top, drawn as a comment of its: who it is and why.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct RaisedBy {
+    /// Its session's title when it moved it, else "An agent".
+    pub name: String,
+    /// Its bot's face, else its session's emblem, where its Mac lists that session still.
+    pub face: Option<Emblem>,
+    /// Its session's key here, where its Mac lists it still, which the comment opens.
+    pub session: Option<String>,
+    /// Why, as it wrote it, when it said.
+    pub note: Option<String>,
+    /// How long it stays at the top.
+    pub until: String,
+}
+
+/// How long a session moved to the top stays there, as the Mac's Top chip says it.
+const RAISED_UNTIL: &str = "It\u{2019}s first in every queue until you send it something or see its finished turn.";
+
+impl Raised {
+    /// `by_key` is what its Mac lists and `cards` the bots it shares, where the agent's session and
+    /// face are found; `short` names that Mac here.
+    fn of(r: &codealong_peer::model::Raised, by_key: &std::collections::HashMap<&str, &Session>, cards: &[codealong_peer::api::BotCard], short: &str) -> Raised {
+        let title = r.by_title.as_deref().filter(|t| !t.is_empty());
+        let by = if r.agent { format!(" by {}", title.unwrap_or("an agent")) } else { String::new() };
+        let says = format!("Moved to the top{by}{}. {RAISED_UNTIL}", because(r.note.as_deref()));
+        let by = r.agent.then(|| {
+            let session = r.by.as_deref().and_then(|k| by_key.get(k));
+            RaisedBy {
+                name: title.unwrap_or("An agent").to_string(),
+                face: session.and_then(|s| bots::face_of(s, cards).or_else(|| s.emblem.as_ref().map(Emblem::from))),
+                session: session.map(|s| remote_key(short, &s.key)),
+                note: r.note.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string),
+                until: RAISED_UNTIL.to_string(),
+            }
+        });
+        Raised { at: r.at, agent: r.agent, says, by }
     }
 }
 
@@ -1338,7 +1371,7 @@ pub struct WorktreePr {
 /// `SessionEmblem`): something you can name that stands for what it works on, an emoji Jev picked
 /// or a small picture an account drew, so sessions side by side read apart and one is remembered
 /// as "the dinosaur".
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct Emblem {
     /// The emoji, when it's one, or when it has one beside its picture: shown while the picture
     /// is on its way and when its Mac can't send it.
@@ -2781,7 +2814,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 done_after: done_after::note(s),
                 arms_done: done_after::offered(s, &d.app),
                 sends_done: done_after::sends_done(s, &d.app),
-                raised: s.raised.as_ref().map(Raised::from),
+                raised: s.raised.as_ref().map(|r| Raised::of(r, &by_key, &replica.bots, &d.short)),
                 labels: s.labels.iter().map(SessionLabel::from).collect(),
                 agent_seen: s.agent_seen.as_ref().map(agent_seen_words),
                 side_answer: s.side_answer.as_ref().map(|a| SideAnswer { id: a.id.clone(), open: a.open, at: a.at }),
@@ -9067,10 +9100,14 @@ mod order_tests {
         let mac = Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
         let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
         let mine = Session { raised: Some(Sent { at: 5, ..Sent::default() }), ..Session::new(Harness::Claude, "claude", "mine") };
-        let agents = Session { raised: Some(Sent { at: 6, agent: true, by_title: Some("Orchestrator".into()), note: Some("The deploy waits on it.".into()), ..Sent::default() }), ..Session::new(Harness::Claude, "claude", "agents") };
+        let agents = Session { raised: Some(Sent { at: 6, agent: true, by: Some("claude:claude:boss".into()), by_title: Some("Orchestrator".into()), note: Some(" The deploy waits on it. ".into()) }), ..Session::new(Harness::Claude, "claude", "agents") };
+        // One whose agent Codealong found no session for, or none its Mac lists still.
+        let unnamed = Session { raised: Some(Sent { at: 6, agent: true, by: Some("claude:claude:gone".into()), note: Some(" ".into()), ..Sent::default() }), ..Session::new(Harness::Claude, "claude", "unnamed") };
+        let compass = codealong_peer::model::Emblem { emoji: Some("\u{1f9ed}".into()), name: "compass".into(), ..Default::default() };
+        let boss = Session { emblem: Some(compass), ..Session::new(Harness::Claude, "claude", "boss") };
         let seen = Session { agent_seen: Some(AgentSeen { at: 7, note: Some("Nothing new".into()) }), ..Session::new(Harness::Claude, "claude", "seen") };
         let side = Session { side_answer: Some(Answer { id: "1793-4".into(), open: true, at: 8 }), ..Session::new(Harness::Claude, "claude", "side") };
-        lane.sessions = vec![mine, agents, seen, side];
+        lane.sessions = vec![mine, agents, unnamed, boss, seen, side];
         let replica = Replica { lanes: vec![lane], ..Replica::default() };
         let rows = all_rows(&[(mac, &replica)]);
         let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
@@ -9078,6 +9115,13 @@ mod order_tests {
         let up = row("agents").raised.clone().unwrap();
         assert_eq!((up.at, up.agent), (6, true));
         assert!(up.says.starts_with("Moved to the top by Orchestrator: The deploy waits on it. It\u{2019}s"), "{}", up.says);
+        // An agent's is a comment of its: who, why, and its session to open. Yours is none.
+        assert_eq!(row("mine").raised.as_ref().and_then(|r| r.by.clone()), None);
+        let by = up.by.unwrap();
+        assert_eq!((by.name.as_str(), by.note.as_deref(), by.session.as_deref()), ("Orchestrator", Some("The deploy waits on it."), Some(row("boss").key.as_str())));
+        assert_eq!(by.face.and_then(|f| f.emoji).as_deref(), Some("\u{1f9ed}"));
+        let by = row("unnamed").raised.clone().unwrap().by.unwrap();
+        assert_eq!((by.name.as_str(), by.note, by.session, by.face), ("An agent", None, None, None));
         assert_eq!(row("seen").agent_seen.as_deref(), Some("Seen by its agent, which said this turn needs nothing from you: Nothing new. Mark as unread makes it Your turn again."));
         assert_eq!(row("side").side_answer, Some(SideAnswer { id: "1793-4".into(), open: true, at: 8 }));
         // From a Mac before these, a row says none of it.
@@ -9714,7 +9758,7 @@ mod order_tests {
 
     #[test]
     fn moved_to_the_top_goes_first_in_its_section_and_stays_in_it() {
-        let raised = |row: SessionRow, at: i64, agent: bool| SessionRow { raised: Some(Raised { at, agent, says: String::new() }), ..row };
+        let raised = |row: SessionRow, at: i64, agent: bool| SessionRow { raised: Some(Raised { at, agent, says: String::new(), by: None }), ..row };
         let mut rows = [
             row("older", Status::Needs, 10, None, 0),
             row("newer", Status::Needs, 20, None, 0),
@@ -9734,7 +9778,7 @@ mod order_tests {
         let mut rows = [
             finished(row("done-new", Status::Unread, 90, None, 0)),
             row("ended", Status::Unread, 50, None, 0),
-            finished(SessionRow { raised: Some(Raised { at: 1, agent: false, says: String::new() }), ..row("done-up", Status::Unread, 10, None, 0) }),
+            finished(SessionRow { raised: Some(Raised { at: 1, agent: false, says: String::new(), by: None }), ..row("done-up", Status::Unread, 10, None, 0) }),
             row("older", Status::Unread, 20, None, 0),
         ];
         rows.sort_by(inbox_order);

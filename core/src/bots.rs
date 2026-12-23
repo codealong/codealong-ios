@@ -440,6 +440,11 @@ fn face(b: &BotCard) -> Option<Emblem> {
     b.emoji.as_ref().filter(|e| !e.trim().is_empty()).map(|e| Emblem { emoji: Some(e.clone()), picture: None, name: b.name.clone() })
 }
 
+/// The face of the bot whose session `s` is, among the bots its Mac shares (`cards`).
+pub(crate) fn face_of(s: &codealong_peer::model::Session, cards: &[BotCard]) -> Option<Emblem> {
+    s.bot.as_ref().and_then(|b| cards.iter().find(|c| c.id == b.id)).and_then(face)
+}
+
 /// What its face says at its corner, the most urgent first (bots.ts `botBadge`): its question to
 /// you, its session or a helper of its waiting on you, then its session's turn or a helper's to
 /// show you something, then either at work, or its session waiting on what it left running or on
