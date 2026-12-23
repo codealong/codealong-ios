@@ -39,8 +39,7 @@ struct BotView: View {
     @State private var saidFailed = false
     @State private var typing = false
     /// Rename… in its menu, asking for the name.
-    @State private var renaming = false
-    @State private var newName = ""
+    @State private var renaming: Renaming?
     @State private var atBottom = true
     /// It has opened at the end of what was read.
     @State private var landed = false
@@ -137,7 +136,7 @@ struct BotView: View {
                     .accessibilityLabel("More")
             }
         }
-        .asksName(naming, isPresented: $renaming, name: $newName) { Task { await rename() } }
+        .asksName($renaming) { name in Task { await rename(name) } }
         // Read again as it's added to (`said`), and once its Mac connects.
         .task(id: "\(key) \(bot?.said ?? 0) \(macOnline)") { await read() }
         // Run needs its session, which another can take over, and its Mac's remote control, which
@@ -160,7 +159,7 @@ struct BotView: View {
     /// scripts/run.sh`, with `OPEN=bot:<slug>`): acts split by `;`, `send:<words>` writes those to
     /// it as the box does, `answer:<words>` answers its open question with them as a choice's
     /// button does, `dismiss` dismisses it as its Dismiss does, `earlier` reads the page before,
-    /// `fresh`, `pause` and `resume` do what its menu does, `past` opens its closed asks' lines,
+    /// `rename`, `fresh`, `pause` and `resume` do what its menu does, `past` opens its closed asks' lines,
     /// and `wait:<seconds>` waits.
     private func pressForTest() async {
         guard lines?.loaded == true, let press = store.pressWhenOpen, press.hasPrefix(Self.prefix) else { return }
@@ -184,6 +183,8 @@ struct BotView: View {
                     said = words(error)
                     saidFailed = true
                 }
+            } else if act == "rename", let ask = naming {
+                renaming = Renaming(ask)
             } else if act == "earlier" {
                 await readEarlier()
             } else if act == "past" {
@@ -251,8 +252,7 @@ struct BotView: View {
         // Its session is named with it, on a Mac that names both from a phone.
         if let ask = naming {
             Button("Rename…", systemImage: "pencil") {
-                newName = ask.called
-                renaming = true
+                renaming = Renaming(ask)
             }
             .disabled(!macOnline)
         }
@@ -286,14 +286,14 @@ struct BotView: View {
         }
     }
 
-    /// What Rename… asks, where the session it keeps going names it too.
+    /// What Rename… asks, where the session it keeps going names it too: one idle for days, which the
+    /// list leaves out, as well.
     private var naming: RenameAsk? {
-        bot?.session.flatMap { store.row($0)?.rename }.flatMap { $0.bot ? $0 : nil }
+        bot?.session.flatMap { store.rows([$0]).first?.rename }.flatMap { $0.bot ? $0 : nil }
     }
 
-    private func rename() async {
-        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let session = bot?.session, !name.isEmpty, name != naming?.called else { return }
+    private func rename(_ name: String) async {
+        guard let session = bot?.session else { return }
         do {
             try await store.rename(session, to: name)
         } catch {

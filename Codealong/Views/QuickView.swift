@@ -67,9 +67,9 @@ struct QuickView: View {
     @State private var acting = false
     /// Starts that went, for the haptic.
     @State private var started = 0
-    /// The session a row's Rename… names, and the name as it's typed.
-    @State private var renaming: SessionRow?
-    @State private var newName = ""
+    /// A row's Rename… being asked, and the session it names.
+    @State private var renaming: Renaming?
+    @State private var renamed: String?
     /// When a row's Mark as done or Archive was held by work under way, by which and the session
     /// (`heldKey`): the same again soon after ends that too, and each is held for itself, as the
     /// Mac's are (menus/done.ts `hold`).
@@ -238,9 +238,8 @@ struct QuickView: View {
             .sensoryFeedback(.impact(weight: .light), trigger: foldedLines)
             .sensoryFeedback(.success, trigger: started)
             .modifier(DoneHelpersDialog(asked: $helpersAsk, ask: { $0.ask }) { asked, answer in markDone(asked.row, helpers: answer, stop: asked.stop, cleanUp: asked.cleanUp) })
-            .asksName(renaming?.rename, isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), name: $newName) {
-                if let r = renaming { rename(r) }
-                renaming = nil
+            .asksName($renaming) { name in
+                if let r = renamed { act { try await store.rename(r, to: name) } }
             }
         }
         // What the app tells you and asks you, over whatever page or sheet is showing.
@@ -1138,8 +1137,8 @@ struct QuickView: View {
             // Where its harness keeps a name Codealong can set, as the Mac's menu offers it.
             if let ask = r.rename {
                 Button("Rename…", systemImage: "pencil") {
-                    newName = ask.called
-                    renaming = r
+                    renamed = r.key
+                    renaming = Renaming(ask)
                 }
                 .disabled(!online)
             }
@@ -1385,12 +1384,6 @@ struct QuickView: View {
             store.dealtWith(PrView.prefix + pr.key)
             store.notice = reviewedWords(verdict: .approve, number: pr.number, draft: went)
         }
-    }
-
-    private func rename(_ r: SessionRow) {
-        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name != r.rename?.called else { return }
-        act { try await store.rename(r.key, to: name) }
     }
 
     @ViewBuilder

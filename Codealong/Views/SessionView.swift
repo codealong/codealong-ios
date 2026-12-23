@@ -214,8 +214,7 @@ struct SessionView: View {
     @State private var helpersAsk: HelpersAsked?
     /// You marked it unread here: it's left Your turn, and the screen goes back to the list.
     @State private var markedUnread = false
-    @State private var renaming = false
-    @State private var newName = ""
+    @State private var renaming: Renaming?
     /// New label… is asking for its name.
     @State private var naming = false
     @State private var newLabel = ""
@@ -473,7 +472,7 @@ struct SessionView: View {
         .sheet(item: $terminalShown) { shown in
             TerminalSheet(feed: terminals, mac: Names.short(row?.deviceName ?? ""), canAct: canAct, why: whyNot, picked: shown.first)
         }
-        .asksName(row?.rename, isPresented: $renaming, name: $newName) { Task { await rename() } }
+        .asksName($renaming) { name in Task { await rename(name) } }
         .alert("New label", isPresented: $naming) {
             TextField("Name", text: $newLabel)
             Button("Add") { Task { await relabel(newLabel, on: true) } }
@@ -795,8 +794,7 @@ struct SessionView: View {
         // offers it.
         if let ask = row?.rename {
             Button("Rename…", systemImage: "pencil") {
-                newName = ask.called
-                renaming = true
+                renaming = Renaming(ask)
             }
             .disabled(!online)
         }
@@ -1613,7 +1611,7 @@ struct SessionView: View {
     /// what you're writing or another sheet, and it's left waiting on you for that: reading it
     /// doesn't mark the session seen, going on from it does.
     private func bringUpAnswer() {
-        guard let answer = row?.sideAnswer, online, store.showing == key, aside == nil, editing == nil, snoozing == nil, !renaming, draft.isEmpty, store.bringUp(key, answer) else { return }
+        guard let answer = row?.sideAnswer, online, store.showing == key, aside == nil, editing == nil, snoozing == nil, renaming == nil, draft.isEmpty, store.bringUp(key, answer) else { return }
         aside = SideAsk(reading: answer.id)
     }
 
@@ -2541,6 +2539,13 @@ struct SessionView: View {
             if let n = Int(what.dropFirst("jump:".count)), after.indices.contains(n - 1) { jump(to: after[n - 1]) }
             return
         }
+        // Rename… in its menu, asking for the name (`rename`), or with one written there and saved.
+        if what == "rename" || what.hasPrefix("rename:") {
+            for _ in 0..<30 where !online || row?.rename == nil { try? await Task.sleep(for: .milliseconds(500)) }
+            guard let ask = row?.rename else { return }
+            if what == "rename" { renaming = Renaming(ask) } else { await rename(String(what.dropFirst("rename:".count))) }
+            return
+        }
         // A file or folder of its files sheet, by its name there, or `<folder>/<name>` for one in a
         // folder, as a tap opens it.
         if what.hasPrefix("files:") {
@@ -2757,9 +2762,7 @@ struct SessionView: View {
         }
     }
 
-    private func rename() async {
-        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name != row?.rename?.called else { return }
+    private func rename(_ name: String) async {
         do {
             try await store.rename(key, to: name)
         } catch {

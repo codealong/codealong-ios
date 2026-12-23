@@ -12,9 +12,10 @@ final class ShownFiles {
     var open: FilesOpen?
     @ObservationIgnored private var looks: [String: FileLook] = [:]
 
-    /// Asks its Mac for them again.
+    /// Asks its Mac for them again. An answer that comes once another read has begun is that one's
+    /// to give: it could be from before what the session has shown since.
     func read(_ conversation: Conversation) async {
-        guard let said = try? await Task.detached(operation: { try conversation.sessionFiles() }).value, said != all else { return }
+        guard let said = try? await Task.detached(operation: { try conversation.sessionFiles() }).value, !Task.isCancelled, said != all else { return }
         looks = Dictionary(said.bundles.flatMap(\.files).map { (Self.place($0.file), $0) }, uniquingKeysWith: { _, last in last })
         all = said
     }
@@ -136,7 +137,7 @@ struct FilesSheet: View {
             .navigationTitle("Files")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button(role: .close) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .navigationDestination(for: SentFile.self) { folder in
                 FolderPage(folder: folder, pressed: pressed) { path.append($0) }

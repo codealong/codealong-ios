@@ -1264,7 +1264,8 @@ fn here(short: &str, id: &str) -> String {
 /// The rows for a Mac's answer, as the Mac's panel makes them (route.ts `suggestions`). The
 /// likeliest action on its likeliest target leads; runners-up follow, so a wrong guess is one
 /// row away from the right one. A session that waits on you for a prompt is opened, never sent
-/// to: what's typed would answer the prompt. One whose reply asks you something is sent to.
+/// to: what's typed would answer the prompt; so is one another app runs, which its Mac sends
+/// nothing. One whose reply asks you something is sent to.
 /// New work goes where the Mac's panel would start it (`new_work_in`), and work that belongs in
 /// none of the worktrees, a question about nothing in them, to a chat in no project.
 /// `short` is the answering Mac's short id; `worktrees` are this phone's, keyed `@<short>:<id>`.
@@ -1282,7 +1283,7 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, rows: &HashMap<String
     };
     let to_session = |pick: Option<&api::Pick>, p: f64, find: bool| -> Option<Suggestion> {
         let row = rows.get(&here(short, &pick?.id))?;
-        let open = find || (row.status == Status::Needs && !row.asks);
+        let open = find || row.host_app.is_some() || (row.status == Status::Needs && !row.asks);
         let kind = if open { SuggestKind::Open } else { SuggestKind::Send };
         Some(Suggestion { kind, key: format!("{}:{}", if open { "open" } else { "send" }, row.key), p, sureness: sureness(p), session: Some(row.clone()), worktree: None, new_worktree: false })
     };
@@ -2453,6 +2454,12 @@ pub(crate) mod tests {
         assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(), [SuggestKind::Open, SuggestKind::Start]);
         assert_eq!(s[0].sureness, Sureness::Likely);
         assert!(s[1].new_worktree);
+        // One that's idle is sent to; one another app runs is opened, as its Mac sends it nothing.
+        let kinds = |host_app: Option<String>| {
+            let idle = SessionRow { host_app, ..row(&remote_key(short, "s1"), "Idle", Status::Idle, NOW) };
+            suggestions(&route, short, &[(idle.key.clone(), idle)].into_iter().collect(), &worktrees)[0].kind
+        };
+        assert_eq!((kinds(None), kinds(Some("Atlas Desktop".into()))), (SuggestKind::Send, SuggestKind::Open));
     }
 
     #[test]

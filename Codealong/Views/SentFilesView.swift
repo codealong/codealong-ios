@@ -71,7 +71,7 @@ struct SentFilesView: View {
             ForEach(Array(lines.enumerated()), id: \.element.index) { i, file in
                 // Said once for several that can't be for one reason: a Mac that's away, say.
                 let next = lines.indices.contains(i + 1) ? why(lines[i + 1]) : nil
-                SentLine(file: file, said: why(file) == next ? nil : why(file)) { url in
+                SentLine(file: file, said: why(file) == next ? nil : why(file)) { url, file in
                     if file.kind == .picture { await show(file, at: url) }
                     // Not over another you've opened while it came.
                     present(url, file)
@@ -205,8 +205,9 @@ private struct SentLine: View {
     let file: SentFile
     /// What's said under it until it's tapped: why a picture is a line.
     var said: String?
-    /// Shows it, once it's on the phone.
-    let open: (URL) async -> Void
+    /// Shows it, once it's on the phone: the file as it was asked for, which a page's own files are
+    /// asked for by too (`SentFile.asked`).
+    let open: (URL, SentFile) async -> Void
     @Environment(Store.self) private var store
     @Environment(\.conversationKey) private var key
     @Environment(\.imageMac) private var mac
@@ -266,8 +267,9 @@ private struct SentLine: View {
             .disabled(opening || key == nil)
             .accessibilityLabel(kind == .folder ? "\(file.name), folder\(look.map { ", " + $0.what } ?? "")" : "\(file.name), in \(file.folder)")
             .accessibilityHint(kind == .folder ? "Shows what’s in it" : "Opens it")
-            // Its Mac's own word for one macOS protects is that it opens only there.
-            if let words = why ?? (look?.protected == nil ? said : "macOS protects it: tap to show it."), !opening {
+            // Its Mac's own word for one macOS protects is that it opens only there; a folder's line
+            // says it already.
+            if let words = why ?? (look?.protected == nil ? said : kind == .folder ? nil : "macOS protects it: tap to show it."), !opening {
                 Text(words).font(.caption2).foregroundStyle(.secondary)
             }
         }
@@ -298,7 +300,7 @@ private struct SentLine: View {
         do {
             let url = try await store.sentFile(key, file, on: mac, asked: true)
             why = nil
-            await open(url)
+            await open(url, file)
         } catch {
             why = words(error)
         }
