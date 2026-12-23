@@ -1259,13 +1259,15 @@ struct Raiser<'a> {
 }
 
 /// The session `key` names, on the raised one's own Mac (`here`, whose sessions `by_key` has) or
-/// else another: an agent that moves another Mac's session names its own as its Mac knows it, with
-/// nothing to say which Mac that is. A key holds its session's id, so no two Macs' are the same.
+/// another: an agent that moves another Mac's session names its own as its Mac knows it, with
+/// nothing to say which Mac that is. None where two Macs list one by that key, as they do once
+/// one's history was copied to the other: either could be the agent's.
 fn raiser<'a>(feeds: &'a Feeds<'a>, here: &'a Feed<'a>, by_key: &std::collections::HashMap<&str, &'a Session>, key: &str) -> Option<Raiser<'a>> {
     let of = |(device, replica): &'a Feed<'a>, session: &'a Session| Raiser { device, bots: &replica.bots, session };
-    by_key.get(key).map(|s| of(here, s)).or_else(|| {
-        feeds.iter().filter(|(d, _)| d.key != here.0.key).find_map(|feed| feed.1.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| s.key == key).map(|s| of(feed, s)))
-    })
+    let elsewhere = feeds.iter().filter(|(d, _)| d.key != here.0.key).filter_map(|feed| feed.1.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| s.key == key).map(|s| of(feed, s)));
+    let mut found = by_key.get(key).map(|s| of(here, s)).into_iter().chain(elsewhere);
+    let one = found.next()?;
+    found.next().is_none().then_some(one)
 }
 
 /// A label you put on a session, from the ones todos wear on its Mac (todos.json there).
@@ -9167,8 +9169,8 @@ mod order_tests {
         };
         let kestrel = codealong_peer::api::BotCard { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), emoji: Some("\u{1fab6}".into()), ..Default::default() };
         let bot = Session { emblem: emblem("\u{1f9ed}"), bot: Some(SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), current: true, n: 1, emoji: None, paused: false, asks_first: false }), ..session("bot") };
-        let here = replica(vec![Session { raised: by("bot"), ..session("by-bot") }, Session { raised: by("far"), ..session("by-far") }, Session { raised: by("itself"), emblem: emblem("\u{1f9ed}"), ..session("itself") }, bot], vec![kestrel]);
-        let there = replica(vec![Session { emblem: emblem("\u{26f5}"), ..session("far") }], Vec::new());
+        let here = replica(vec![Session { raised: by("bot"), ..session("by-bot") }, Session { raised: by("far"), ..session("by-far") }, Session { raised: by("itself"), emblem: emblem("\u{1f9ed}"), ..session("itself") }, Session { raised: by("copied"), ..session("by-copied") }, Session { emblem: emblem("\u{1f9ed}"), ..session("copied") }, bot], vec![kestrel]);
+        let there = replica(vec![Session { emblem: emblem("\u{26f5}"), ..session("far") }, session("copied")], Vec::new());
         let rows = all_rows(&[(mac("a"), &here), (mac("b"), &there)]);
         let found = |id: &str| {
             let by = rows.iter().find(|r| r.id == id).unwrap().raised.clone().unwrap().by.unwrap();
@@ -9177,6 +9179,9 @@ mod order_tests {
         assert_eq!(found("by-bot"), ("\u{1fab6}".into(), "a-key".into(), Some("@a:claude:claude:bot".into())));
         assert_eq!(found("by-far"), ("\u{26f5}".into(), "b-key".into(), Some("@b:claude:claude:far".into())));
         assert_eq!(found("itself"), ("\u{1f9ed}".into(), "a-key".into(), None));
+        // On both Macs, its history copied from one to the other: neither is taken for it.
+        let copied = rows.iter().find(|r| r.id == "by-copied").unwrap().raised.clone().unwrap().by.unwrap();
+        assert_eq!((copied.name.as_str(), copied.face, copied.mac.as_str(), copied.session), ("copied", None, "", None));
     }
 
     #[test]

@@ -699,9 +699,10 @@ struct SessionView: View {
             // So does another move to the top: it's another comment.
             .onChange(of: row?.raised?.at) { _, _ in raisedOpen = false }
             // It and the keyboard don't fit over a small screen's conversation together: opening
-            // it puts the keyboard away, and writing folds it.
+            // it puts the keyboard away, and writing folds it. Nor do it and the questions, whose
+            // own answers bring up the keyboard too: opening either folds the other.
             .onChange(of: raisedOpen) { _, open in
-                if open { typing = false }
+                if open { (typing, questionsOpen) = (false, false) }
             }
             .onChange(of: typing) { _, on in
                 if on { raisedOpen = false }
@@ -710,7 +711,7 @@ struct SessionView: View {
             // stays: it would decline them, and with the keyboard up the card had only the room
             // between it and the top, a line or two of the question and none of its choices.
             .onChange(of: questionsOpen) { _, open in
-                if open { typing = false }
+                if open { (typing, raisedOpen) = (false, false) }
             }
             // Takes no room: it floats over the top of the conversation while it has a prompt.
             .overlay(alignment: .top) {
