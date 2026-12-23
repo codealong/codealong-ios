@@ -58,6 +58,22 @@ pub fn bang_command(text: String) -> bool {
     t.starts_with('!') && !t.starts_with("![") && !t[1..].trim().is_empty()
 }
 
+/// What's sent to a session from outside its box, as words and never a command: what you `said`
+/// (typed in the share sheet, or by voice), then what's `shared` from another app, after the
+/// `images` kept for it on its Mac, each on a line of its own. In its box a message led by `!` runs
+/// in a shell and one led by `/` is its harness's command, which text copied from a page mustn't
+/// become, so one that would be says where it's from first.
+#[uniffi::export]
+pub fn plain_message(said: String, shared: String, images: Vec<String>) -> String {
+    let words: Vec<&str> = [said.trim(), shared.trim()].into_iter().filter(|w| !w.is_empty()).collect();
+    let words = words.join("\n\n");
+    let images: Vec<&str> = images.iter().map(|i| i.trim()).filter(|i| !i.is_empty()).collect();
+    if images.is_empty() && words.starts_with(['!', '/']) {
+        return format!("From my phone:\n\n{words}");
+    }
+    images.into_iter().chain(Some(words.as_str()).filter(|w| !w.is_empty())).collect::<Vec<_>>().join("\n")
+}
+
 /// Why the box keeps `/login` rather than sending it, as the Mac's box keeps it for a session on
 /// another Mac (slash.ts `login`, SessionReply.tsx `signInHere`): typed into a background job,
 /// Claude Code's own `/login` opens its sign-in in a terminal nobody can see and holds the job
@@ -218,6 +234,19 @@ pub(crate) fn keep(commands: &Commands, device: &str, names: Option<Vec<String>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_shared_is_never_a_command() {
+        let msg = |said: &str, shared: &str, images: &[&str]| plain_message(said.into(), shared.into(), images.iter().map(|i| i.to_string()).collect());
+        for shared in ["!rm -rf build", "  ! ls", "/login", "/clear", "![x](y)"] {
+            let sent = msg("", shared, &[]);
+            assert!(!bang_command(sent.clone()) && !sent.starts_with(['/', '!']) && sent.ends_with(shared.trim()), "{sent}");
+        }
+        assert!(!bang_command(msg("!ls", "", &[])));
+        assert_eq!(msg("Fix this", "https://example.com/a", &[]), "Fix this\n\nhttps://example.com/a");
+        assert_eq!(msg("", "!ls", &["![image](images/0123456789abcdef.jpg)"]), "![image](images/0123456789abcdef.jpg)\n!ls");
+        assert_eq!(msg(" ", "", &[]), "");
+    }
 
     #[test]
     fn a_fence_says_how_its_block_runs() {

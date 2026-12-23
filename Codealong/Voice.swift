@@ -15,7 +15,8 @@ final class Voice {
     private let microphone = Microphone()
     private let recognizer = SFSpeechRecognizer(locale: .current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let voice = Voice.best()
-    private var speaking: CheckedContinuation<Bool, Never>?
+    /// What it's saying, and who waits for it to end.
+    private var speaking: (utterance: ObjectIdentifier, done: CheckedContinuation<Bool, Never>)?
     /// Ends what's being heard now, as a pause does.
     private var enough = false
     private var hearing = false
@@ -30,8 +31,8 @@ final class Voice {
 
     init() {
         synthesizer.delegate = ends
-        ends.ended = { [weak self] finished in
-            Task { @MainActor in self?.spoke(finished) }
+        ends.ended = { [weak self] utterance, finished in
+            Task { @MainActor in self?.spoke(utterance, finished) }
         }
     }
 
@@ -68,7 +69,7 @@ final class Voice {
         utterance.postUtteranceDelay = 0.12
         return await withTaskCancellationHandler {
             await withCheckedContinuation { done in
-                speaking = done
+                speaking = (ObjectIdentifier(utterance), done)
                 synthesizer.speak(utterance)
             }
         } onCancel: {
@@ -79,17 +80,24 @@ final class Voice {
     /// Stops what it's saying, or takes what it has heard so far as all of it.
     func cut() {
         enough = hearing
-        if speaking != nil { synthesizer.stopSpeaking(at: .immediate) }
+        guard let speaking else { return }
+        synthesizer.stopSpeaking(at: .immediate)
+        // One stopped before it began may never be said to have ended.
+        Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            spoke(speaking.utterance, false)
+        }
     }
 
-    private func spoke(_ finished: Bool) {
-        speaking?.resume(returning: finished)
-        speaking = nil
+    private func spoke(_ utterance: ObjectIdentifier, _ finished: Bool) {
+        guard let speaking, speaking.utterance == utterance else { return }
+        self.speaking = nil
+        speaking.done.resume(returning: finished)
     }
 
     /// What you say next, until you pause; nil when you say nothing. `names` are words to listen
     /// out for, and `partly` is told what it has so far.
-    func listen(for names: [String], partly: (String) -> Void) async -> String? {
+    func listen(for names: [String], partly: (String) -> Void) async -> Said? {
         guard let recognizer, !Task.isCancelled else { return nil }
         (hearing, enough) = (true, false)
         defer { hearing = false }
@@ -109,9 +117,11 @@ final class Voice {
         }
         var words = ""
         var changed = Date.now
+        var over = false
         while !Task.isCancelled, !enough {
             try? await Task.sleep(for: .milliseconds(120))
-            let (now, over) = heard.now
+            let now: String
+            (now, over) = heard.now
             if now != words {
                 words = now
                 changed = .now
@@ -124,7 +134,16 @@ final class Voice {
                 break
             }
         }
-        return words.isEmpty || Task.isCancelled ? nil : words
+        guard !words.isEmpty, !Task.isCancelled else { return nil }
+        // What it has so far is a guess until it says it's done, which it does once told there's
+        // no more to come.
+        request.endAudio()
+        for _ in 0..<25 where !over {
+            try? await Task.sleep(for: .milliseconds(120))
+            (words, over) = heard.now
+        }
+        partly(words)
+        return words.isEmpty ? nil : Said(words: words, sure: heard.sure)
     }
 
     /// A tink as it begins to listen, so you know when to speak without looking.
@@ -153,10 +172,17 @@ final class Voice {
 
     nonisolated private static func recognize(_ request: SFSpeechAudioBufferRecognitionRequest, with recognizer: SFSpeechRecognizer, into heard: Heard) -> SFSpeechRecognitionTask {
         recognizer.recognitionTask(with: request) { result, error in
-            if let result { heard.take(result.bestTranscription.formattedString, over: result.isFinal) }
-            if error != nil { heard.end() }
+            if let result { heard.take(result.bestTranscription.formattedString, final: result.isFinal) }
+            if error != nil { heard.fail() }
         }
     }
+}
+
+/// What you said, and whether that's what iOS settled on: a guess cut short can be read back to you,
+/// but never taken for a yes.
+struct Said: Equatable {
+    let words: String
+    let sure: Bool
 }
 
 /// What's been recognized so far, written as iOS has it and read by `Voice.listen`.
@@ -166,29 +192,34 @@ private final class Heard: @unchecked Sendable {
     private var before = ""
     private var latest = ""
     private var over = false
+    private var final = false
 
     var now: (String, Bool) { lock.withLock { (Self.join(before, latest), over) } }
+    /// It's all of it as iOS settled on it, not what it had when it gave up.
+    var sure: Bool { lock.withLock { final } }
 
-    func take(_ words: String, over: Bool) {
+    func take(_ words: String, final: Bool) {
         lock.withLock {
+            // One that ends on nothing settles nothing: what it had stands, unsure.
+            if final, words.isEmpty { return over = true }
             // It changes its mind about the last word or two; far shorter, it began again.
             if words.count < latest.count / 2, !latest.lowercased().hasPrefix(words.lowercased()) { before = Self.join(before, latest) }
             latest = words
-            if over { self.over = true }
+            if final { (over, self.final) = (true, true) }
         }
     }
 
-    func end() { lock.withLock { over = true } }
+    func fail() { lock.withLock { over = true } }
 
     private static func join(_ a: String, _ b: String) -> String { a.isEmpty ? b : b.isEmpty ? a : a + " " + b }
 }
 
 /// Says when the synthesizer has said something, or was stopped.
 private final class SpeechEnds: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
-    var ended: @Sendable (Bool) -> Void = { _ in }
+    var ended: @Sendable (ObjectIdentifier, Bool) -> Void = { _, _ in }
 
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { ended(true) }
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { ended(false) }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { ended(ObjectIdentifier(utterance), true) }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { ended(ObjectIdentifier(utterance), false) }
 }
 
 /// The microphone, on for as long as it goes on, and handed to what's listening now. What it hears

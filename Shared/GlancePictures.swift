@@ -8,7 +8,7 @@ enum GlancePictures {
     /// Their longest side in pixels, as Macs keep a session's emblem. A bot's face comes bigger.
     private static let side: CGFloat = 64
 
-    private static let folder = AppGroup.folder?.appending(path: "emblems", directoryHint: .isDirectory)
+    private static let folder = AppGroup.shown.folder?.appending(path: "emblems", directoryHint: .isDirectory)
 
     static func has(_ name: String) -> Bool {
         file(name).map { FileManager.default.fileExists(atPath: $0.path) } ?? false

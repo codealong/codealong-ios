@@ -777,12 +777,13 @@ pub(crate) fn quick_list(rows: &[SessionRow], prs: &[PrRow], project: &str, quer
 
 /// Queue needs only the count when clear. Count families just as Sessions does without
 /// sending the entire list across to Swift.
-pub(crate) fn working_in(feeds: &Feeds, project: &str) -> u32 {
-    working_count(&crate::unarchived_rows(feeds), project, now_ms())
+pub(crate) fn working_in(feeds: &Feeds, projects: &[String]) -> u32 {
+    working_count(&crate::unarchived_rows(feeds), projects, now_ms())
 }
 
-fn working_count(rows: &[SessionRow], project: &str, now: i64) -> u32 {
-    let rows: Vec<_> = rows.iter().filter(|r| !r.archived && (project.is_empty() || r.project == project)).collect();
+/// In `projects`, or every one with none: a family across two of them counts once.
+fn working_count(rows: &[SessionRow], projects: &[String], now: i64) -> u32 {
+    let rows: Vec<_> = rows.iter().filter(|r| !r.archived && (projects.is_empty() || projects.contains(&r.project))).collect();
     crate::helpers::families(&rows, |r| crate::in_inbox(r, now)).iter()
         .filter(|r| crate::helpers::lead(r).section == InboxSection::Working).count() as u32
 }
@@ -1387,9 +1388,9 @@ impl Core {
         owners
     }
 
-    /// How many sessions are working in Queue's project, counting each family once.
-    pub fn working_count(&self, project: String) -> u32 {
-        self.client.with_feeds(|feeds| working_in(feeds, &project))
+    /// How many sessions are working in Queue's projects (none for all), counting each family once.
+    pub fn working_count(&self, projects: Vec<String>) -> u32 {
+        self.client.with_feeds(|feeds| working_in(feeds, &projects))
     }
 
     /// What the quick search lists for `query` in `project` (empty for all), with the Macs' text
@@ -2414,9 +2415,14 @@ pub(crate) mod tests {
         let prs = [pr_row("o/app#4", "Review", true)];
         let list = quick_list(&rows, &prs, "App", "", &[], &[], false, NOW);
         assert_eq!(list.sections.iter().map(|s| (s.group, s.rows.len())).collect::<Vec<_>>(), [(QuickGroup::Working, 1), (QuickGroup::Recent, 30)]);
-        assert_eq!(working_count(&rows, "App", NOW), list.working);
-        assert_eq!(working_count(&rows, "", NOW), 2);
-        assert_eq!(working_count(&rows, "Atlas", NOW), 0);
+        assert_eq!(working_count(&rows, &["App".into()], NOW), list.working);
+        assert_eq!(working_count(&rows, &[], NOW), 2);
+        assert_eq!(working_count(&rows, &["Atlas".into()], NOW), 0);
+        // A session and its helper in two of the projects are one at work, as the lock screen has it.
+        let helper = SessionRow { helper_of: Some("working".into()), project: "Kestrel".into(), ..row("helper", "Tiles", Status::Working, NOW) };
+        rows.retain(|r| r.key != "other");
+        rows.push(helper);
+        assert_eq!(working_count(&rows, &["App".into(), "Kestrel".into()], NOW), 1);
     }
 
     #[test]

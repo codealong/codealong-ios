@@ -23,11 +23,18 @@ final class LiveStatus {
     struct Source {
         /// It's in front, where iOS lets it start a Live Activity.
         var inFront: @MainActor () -> Bool
-        /// Your sessions now; nothing while no Mac is connected, since what the app saved last
-        /// time isn't how they are now.
-        var read: @MainActor () -> SessionsGlance?
+        var read: @MainActor () -> Read?
         /// A picture from the Mac that keeps it, by its path there.
         var picture: @MainActor (_ mac: String, _ path: String) async -> UIImage?
+    }
+
+    enum Read {
+        /// As they are now: a Mac is connected.
+        case live(SessionsGlance)
+        /// As the Macs last sent them.
+        case saved(SessionsGlance)
+        /// No Mac is linked: there's nothing of yours to show.
+        case unlinked
     }
 
     private let source: Source
@@ -53,33 +60,40 @@ final class LiveStatus {
             try? await Task.sleep(for: Self.gather)
             guard let self, !Task.isCancelled else { return }
             gathering = nil
-            guard let read = source.read() else {
-                // Turned off with no Mac connected, it still goes.
-                if !Self.on { end() }
-                return
-            }
+            await now()
+        }
+    }
+
+    /// Shows how things are, at once; done once iOS has it. With no Mac connected, that's as they
+    /// were when one last was, and it says when: as the app opens, or as a Focus narrows Queue,
+    /// which can be with the app closed.
+    func now() async {
+        guard let read = source.read() else { return }
+        switch read {
+        case .unlinked: return clear()
+        case .live(let read):
             let glance = glance(read)
             keep(glance)
             if Self.on { show(glance) } else { end() }
             bring(read)
+        case .saved(let read):
+            var glance = glance(read)
+            (glance.at, glance.letGo) = (kept?.at ?? KeptGlance.read()?.at ?? .now, true)
+            keep(glance)
+            if Self.on { show(glance) } else { end() }
         }
+        await sending?.value
     }
 
-    /// A Focus narrowed what's shown, or let it out again: `saved` is that of what the Macs last
-    /// sent. With one connected, it's as any change; with none, it's still as of when they were.
-    func focused(_ saved: SessionsGlance) async {
-        guard source.read() == nil else { return changed() }
-        var glance = glance(saved)
-        glance.at = kept?.at ?? KeptGlance.read()?.at ?? .now
-        glance.letGo = true
-        KeptGlance.write(glance)
-        (kept, widgetsBehind) = (glance, true)
+    /// The last Mac was unlinked: nothing of what it had stays outside the app.
+    private func clear() {
+        (shown, kept, widgetsBehind) = (nil, nil, true)
+        KeptGlance.clear()
         drawWidgets()
-        guard Self.on else { return }
-        glance.rows = Array(glance.rows.prefix(GlanceAttributes.rows))
-        let content = ActivityContent(state: glance, staleDate: nil)
-        send { await Self.update(content) }
-        await sending?.value
+        send {
+            await Self.endAll()
+            GlancePictures.keepOnly([])
+        }
     }
 
     /// The app went to the background, still connected for a while: from now on you can see the

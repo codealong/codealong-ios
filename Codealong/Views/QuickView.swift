@@ -1702,11 +1702,11 @@ struct QuickView: View {
     }
 
     /// Queue, asked for from the lock screen or a widget: the list, on every project it shows,
-    /// with nothing over it.
+    /// with nothing over it. A prompt you'd begun stays, and where it was to go.
     private func showQueue() {
         store.queueAsked = false
-        (path, showingMacs, text, typing) = ([], false, "", false)
-        (page, project) = (.queue, "")
+        (path, showingMacs, typing, page) = ([], false, false, .queue)
+        if query.isEmpty, photos.isEmpty { project = "" }
         if store.handsFreeAsked { (store.handsFreeAsked, handsFree) = (false, true) }
     }
 

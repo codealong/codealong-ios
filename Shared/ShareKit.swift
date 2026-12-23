@@ -4,7 +4,7 @@ import Foundation
 /// last feeds the app had (its core reads them as its own), and where you last started a session.
 /// The share sheet's core works in a copy of its own, so neither writes over the other's.
 enum ShareKit {
-    private static let folder = AppGroup.folder?.appending(path: "share", directoryHint: .isDirectory)
+    private static let folder = AppGroup.share.folder?.appending(path: "share", directoryHint: .isDirectory)
     /// The core's files it copies: the Macs this phone is linked with, and what each last sent.
     private static let files = ["devices.json", "device-feeds.json"]
 
@@ -29,7 +29,7 @@ enum ShareKit {
                 try? manager.removeItem(at: to)
             }
         }
-        if let data = try? JSONEncoder().encode(last) { try? data.write(to: folder.appending(path: "last.json"), options: AppGroup.writing) }
+        if let data = try? PropertyListEncoder().encode(last) { try? data.write(to: folder.appending(path: "last.plist"), options: AppGroup.writing) }
     }
 
     /// The share sheet's: a folder of its own with copies of them, for its core.
@@ -40,25 +40,35 @@ enum ShareKit {
         for name in files {
             if let from = folder?.appending(path: name), manager.fileExists(atPath: from.path) { try manager.copyItem(at: from, to: core.appending(path: name)) }
         }
-        let last = folder.flatMap { try? Data(contentsOf: $0.appending(path: "last.json")) }.flatMap { try? JSONDecoder().decode(Last.self, from: $0) }
+        let last = folder.flatMap { try? Data(contentsOf: $0.appending(path: "last.plist")) }.flatMap { try? PropertyListDecoder().decode(Last.self, from: $0) }
         return (core, last ?? Last())
     }
 
-    // A Mac keeps one connection from this phone, the newest, and the app dials again when it loses
-    // its own. Behind the share sheet it has nothing to show, so it lets go when told to.
-
-    private static let connecting = "dev.codealong.share.connecting"
-
-    static func sayConnecting() {
-        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(connecting as CFString), nil, nil, true)
+    /// What the app and the share sheet tell each other. A Mac keeps one connection from this
+    /// phone, the newest, and each dials again when it loses its own, so the app lets go of its
+    /// connection while the share sheet has one, says once it has, and connects again after.
+    enum Word: String {
+        case connecting = "dev.codealong.share.connecting"
+        case letGo = "dev.codealong.share.letgo"
+        case done = "dev.codealong.share.done"
     }
 
-    @MainActor private static var onConnecting: (() -> Void)?
+    static func say(_ word: Word) {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(word.rawValue as CFString), nil, nil, true)
+    }
 
-    @MainActor static func whenConnecting(_ act: @escaping () -> Void) {
-        onConnecting = act
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
-            Task { @MainActor in ShareKit.onConnecting?() }
-        }, connecting as CFString, nil, .deliverImmediately)
+    @MainActor private static var hears: [Word: () -> Void] = [:]
+
+    @MainActor static func when(_ word: Word, _ act: @escaping () -> Void) {
+        if hears[word] == nil { hook(word) }
+        hears[word] = act
+    }
+
+    // Called on whatever thread, so its closure belongs to no actor.
+    nonisolated private static func hook(_ word: Word) {
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, name, _, _ in
+            guard let name, let word = Word(rawValue: name.rawValue as String) else { return }
+            Task { @MainActor in ShareKit.hears[word]?() }
+        }, word.rawValue as CFString, nil, .deliverImmediately)
     }
 }

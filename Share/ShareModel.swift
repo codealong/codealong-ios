@@ -31,7 +31,14 @@ final class ShareModel {
     private(set) var devices: [DeviceRow] = []
     private(set) var projects: [String] = []
     /// Where a new session starts.
-    var device = "" { didSet { if device != oldValue { Task { await readChoices() } } } }
+    var device = "" {
+        didSet {
+            guard device != oldValue else { return }
+            // Another Mac's accounts and places aren't its.
+            (choices, choicesProblem) = (nil, nil)
+            Task { await readChoices() }
+        }
+    }
     var project = ""
     private(set) var choices: StartChoices?
     private(set) var choicesProblem: String?
@@ -42,15 +49,16 @@ final class ShareModel {
 
     /// Reads what's shared, and begins connecting, so it's ready by the time you've written.
     func open(_ items: [NSExtensionItem]) async {
-        connect()
+        let connecting = Task { await connect() }
         await read(items)
+        await connecting.value
         if case .reading = stage { stage = .ready }
     }
 
-    private func connect() {
+    private func connect() async {
         guard let key = DeviceKey.shared() else { return stage = .failed("Open Codealong once and link a Mac, then share again.") }
         do {
-            ShareKit.sayConnecting()
+            await appLetsGo()
             let (folder, last) = try ShareKit.take()
             (self.folder, self.last) = (folder, last)
             let core = try Core(dir: folder.path(percentEncoded: false), key: key, name: UIDevice.current.name, tablet: UIDevice.current.userInterfaceIdiom == .pad, listener: Told { [weak self] in
@@ -67,12 +75,22 @@ final class ShareModel {
         }
     }
 
+    /// Has the app, where it's running, let go of its connection first, and waits for it to say
+    /// it has. One that isn't running says nothing.
+    private func appLetsGo() async {
+        var gone = false
+        ShareKit.when(.letGo) { gone = true }
+        ShareKit.say(.connecting)
+        for _ in 0..<10 where !gone { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+
     func close() {
-        guard let core else { return }
+        guard let core else { return ShareKit.say(.done) }
         self.core = nil
         let folder = folder
         Task.detached {
             core.stop()
+            ShareKit.say(.done)
             if let folder { try? FileManager.default.removeItem(at: folder) }
         }
     }
@@ -148,13 +166,15 @@ final class ShareModel {
     }
 
     private func start(_ core: Core) async throws {
+        // Where the page says it goes, though its Mac may list another first by the time it answers.
+        let shown = worktree
+        let device = device
         try await reach(device)
         if choices == nil { await readChoices() }
         guard let account, let place else { throw CoreError.Failed(message: choicesProblem ?? "That Mac has no account to start a session on.") }
-        guard let worktree else { throw CoreError.Failed(message: "That Mac has nowhere to start this. Pick another project.") }
+        guard let worktree = shown ?? worktree else { throw CoreError.Failed(message: "That Mac has nowhere to start this. Pick another project.") }
         let prompt = try await prompt(core, on: device)
         stage = .sending("Starting a session…")
-        let device = device
         let started = try await Task.detached { try core.startSession(device: device, worktree: worktree.id, account: account.name, place: place.id, prompt: prompt, model: nil, effort: nil, newWorktree: false) }.value
         stage = .sent(started.message ?? "Started on \(macName(device)).")
     }
@@ -197,8 +217,7 @@ final class ShareModel {
             let jpeg = image.jpeg
             kept.append(try await Task.detached { try core.keepImage(device: mac, name: "image.jpg", bytes: jpeg) }.value)
         }
-        let text = [said.trimmingCharacters(in: .whitespacesAndNewlines), words].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        return ImagePrep.prompt(images: kept, text: text)
+        return plainMessage(said: said, shared: words, images: kept)
     }
 
     func macName(_ key: String) -> String { devices.first { $0.key == key }?.name ?? "your Mac" }

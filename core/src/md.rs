@@ -291,7 +291,7 @@ const CARDS_DEEP: u8 = 3;
 
 /// The blocks of the version a card shows first, the card being `cards` deep in others; past
 /// `CARDS_DEEP`, its words as they're written.
-fn card_blocks(versions: &[CardVersion], cards: u8) -> Vec<MdBlock> {
+pub(crate) fn card_blocks(versions: &[CardVersion], cards: u8) -> Vec<MdBlock> {
     match versions.first() {
         Some(v) if cards < CARDS_DEEP => parts(&v.text).into_iter().map(|(_, b)| b).collect(),
         Some(v) => vec![MdBlock::Code { text: v.text.clone(), run: CodeRun::No }],

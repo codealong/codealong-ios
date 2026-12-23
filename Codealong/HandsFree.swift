@@ -40,8 +40,8 @@ final class HandsFree {
     }()
     /// The sessions gone past, by when each began to wait: one that waits anew comes round again.
     @ObservationIgnored private var passed: [String: Int64] = [:]
-    /// The sessions a reply went to and hasn't been said to have failed.
-    @ObservationIgnored private var replied: Set<String> = []
+    /// The sessions, by title, whose Mac hadn't said yet that it took a reply.
+    @ObservationIgnored private var going: [String: String] = [:]
     /// A button pressed, taken in place of what's being said or heard.
     @ObservationIgnored private var pressed: SpokenCommand?
     @ObservationIgnored private var interruptions: (any NSObjectProtocol)?
@@ -60,13 +60,12 @@ final class HandsFree {
 
     /// Goes on from pausing; cuts short what's said, to speak; or takes what it has heard as all.
     func press() {
-        if phase == .paused { return go() }
-        voice.cut()
+        if phase == .paused { go() } else { voice.cut() }
     }
 
     func press(_ command: SpokenCommand) {
         pressed = command
-        if phase == .paused { go() } else { voice.cut() }
+        press()
     }
 
     func pause() {
@@ -75,11 +74,13 @@ final class HandsFree {
         voice.cut()
     }
 
-    @ObservationIgnored private var going: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private var waitingToGo: CheckedContinuation<Void, Never>?
 
     private func go() {
-        going?.resume()
-        going = nil
+        // Pressed before it has got to waiting, it doesn't wait.
+        if phase == .paused { phase = .starting }
+        waitingToGo?.resume()
+        waitingToGo = nil
     }
 
     // MARK: Going through them
@@ -108,9 +109,10 @@ final class HandsFree {
             guard await take(next) else { break }
             passed[next.key] = Waiting.session(next).since
             (heard, confirming) = ("", false)
-            await sayFailures()
+            await sayWhatWent()
         }
         guard !over, phase != .finished else { return }
+        await sayWhatWent(all: true)
         row = nil
         left = waiting().count
         if left == 0 {
@@ -171,13 +173,18 @@ final class HandsFree {
             case .command(let command): return follow(command, row)
             case .nothing: return false
             case .words(let words):
-                switch await confirm(words, as: { "Your reply: \($0)" }) {
+                switch await confirm(words.words, as: { "Your reply: \($0)" }) {
                 case .send(let words):
                     phase = .sending
-                    await store.reply(row, words)
-                    replied.insert(row.key)
-                    sent += 1
-                    _ = await say("Sent.")
+                    switch await store.reply(row, words) {
+                    case .sent:
+                        sent += 1
+                        _ = await say("Sent.")
+                    case .going:
+                        going[row.key] = row.title
+                        _ = await say("It's on its way.")
+                    case .not(let why): _ = await say(why)
+                    }
                     return true
                 case .dropped: _ = await say("Not sent.")
                 case .command(let command): return follow(command, row)
@@ -205,7 +212,7 @@ final class HandsFree {
                     case .command(let command): return follow(command, row)
                     case .nothing: return false
                     case .words(let words):
-                        switch spokenAnswer(said: words, question: question) {
+                        switch spokenAnswer(said: words.words, question: question) {
                         case .picked(let labels):
                             answers.append(QuestionAnswer(question: question.question, multiSelect: question.multiSelect, picks: labels))
                             said.append(labels.formatted(.list(type: .and)))
@@ -255,7 +262,7 @@ final class HandsFree {
     // MARK: Asking and hearing
 
     private enum Heard {
-        case words(String)
+        case words(Said)
         case command(SpokenCommand)
         /// You said nothing, twice over, and stopped it from there.
         case nothing
@@ -304,8 +311,8 @@ final class HandsFree {
                 }
                 continue
             }
-            heard = said
-            return spokenCommand(said: said).map(Heard.command) ?? .words(said)
+            heard = said.words
+            return spokenCommand(said: said.words).map(Heard.command) ?? .words(said)
         }
         return .nothing
     }
@@ -318,18 +325,22 @@ final class HandsFree {
         defer { confirming = false }
         while !over {
             heard = words
-            _ = await say("\(phrase(Self.inShort(words))). Send it?")
+            // All of it, however long: what isn't read back can't be agreed to.
+            _ = await say("\(phrase(words)). Send it?")
             let shown = words
             switch await hear(orSay: "Say send, or no.") {
             case .nothing: return .nothing
             case .command(.repeat), .command(.more): continue
             case .command(let command): return .command(command)
             case .words(let said):
-                switch spokenYes(said: said) {
-                case .send: return .send(shown)
+                switch spokenYes(said: said.words) {
+                case .send:
+                    // Only a yes heard for sure sends anything.
+                    if said.sure { return .send(shown) }
+                    _ = await say("I'm not sure I heard you.")
                 case .again: return .dropped
                 case .instead:
-                    if changed { words = said } else { _ = await say("Say send, or no.") }
+                    if changed { words = said.words } else { _ = await say("Say send, or no.") }
                 }
             }
         }
@@ -355,10 +366,10 @@ final class HandsFree {
     }
 
     private func paused() async {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, phase == .paused else { return }
         voice.stop()
         await withTaskCancellationHandler {
-            await withCheckedContinuation { going = $0 }
+            await withCheckedContinuation { waitingToGo = $0 }
         } onCancel: {
             Task { @MainActor in self.go() }
         }
@@ -372,12 +383,20 @@ final class HandsFree {
         }
     }
 
-    /// A reply goes without waiting for its Mac: one that didn't is said between sessions.
-    private func sayFailures() async {
-        for key in replied {
-            guard let away = store.sendNotes[key]?.away, away.mark == .problem else { continue }
-            replied.remove(key)
-            _ = await say(away.words)
+    /// Says what came of the replies that were on their way: between sessions, and at the end, when
+    /// it waits for the rest a while (`all`).
+    private func sayWhatWent(all: Bool = false) async {
+        for (key, title) in going {
+            switch await store.went(key, within: all ? .seconds(15) : .zero) {
+            case .sent:
+                going[key] = nil
+                sent += 1
+            case .not(let why):
+                going[key] = nil
+                _ = await say(why)
+            case .going:
+                if all { _ = await say("Its Mac hasn't said yet that it took your reply to \(title).") }
+            }
         }
     }
 
@@ -397,12 +416,6 @@ final class HandsFree {
             count += words
         }
         return out
-    }
-
-    /// A long reply is read back by its start: you've just said it.
-    private static func inShort(_ words: String) -> String {
-        let all = words.split(separator: " ")
-        return all.count <= 40 ? words : all.prefix(30).joined(separator: " ") + "… and \(all.count - 30) more words"
     }
 
     // MARK: Headphones and the lock screen
@@ -458,7 +471,7 @@ protocol Talks {
     func stop()
     func cut()
     func say(_ text: String) async -> Bool
-    func listen(for names: [String], partly: (String) -> Void) async -> String?
+    func listen(for names: [String], partly: (String) -> Void) async -> Said?
 }
 
 extension Voice: Talks {}
@@ -481,13 +494,14 @@ private final class Rehearsed: Talks {
         return !Task.isCancelled
     }
 
-    func listen(for names: [String], partly: (String) -> Void) async -> String? {
+    func listen(for names: [String], partly: (String) -> Void) async -> Said? {
         try? await Task.sleep(for: .seconds(1))
         guard !lines.isEmpty else { return nil }
         let line = lines.removeFirst()
         print("hears: \(line)")
         partly(line)
         try? await Task.sleep(for: .seconds(1.5))
-        return line
+        // One led by `?` is heard unsurely, as when recognizing it fails partway.
+        return line.hasPrefix("?") ? Said(words: String(line.dropFirst()), sure: false) : Said(words: line, sure: true)
     }
 }

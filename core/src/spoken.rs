@@ -44,7 +44,9 @@ pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, 
         let said = last_reply(&items).map(spoken).filter(|p| !p.is_empty()).unwrap_or_else(|| spoken(&times_out(&row.headline)));
         return SpokenTurn { lead, pieces: said, wants: SpokenWants::Reply };
     };
-    if !pending.questions.is_empty() && pending.cannot.is_none() && !pending.questions.iter().any(|q| q.secret) {
+    // What its harness itself asks (whether to delete the worktree it leaves, whether to stop asking
+    // before it runs things) is a decision to look at, and not in its agent's words.
+    if !pending.questions.is_empty() && pending.cannot.is_none() && !pending.exiting && !pending.dialog && !pending.questions.iter().any(|q| q.secret) {
         // What it said as it asked is what the questions are about, where it's a form's own words.
         return SpokenTurn { lead, pieces: pending.says.as_deref().map(spoken).unwrap_or_default(), wants: SpokenWants::Answers };
     }
@@ -61,13 +63,14 @@ fn last_reply(items: &[Item]) -> Option<&str> {
 fn spoken(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (_, block) in md::parts(text) {
-        say(block, &mut out);
+        say(block, &mut out, 0);
     }
     out.retain(|p| p.chars().any(char::is_alphanumeric));
     out
 }
 
-fn say(block: MdBlock, out: &mut Vec<String>) {
+/// A block, `cards` deep in cards: each one never closed holds the rest of the reply.
+fn say(block: MdBlock, out: &mut Vec<String>, cards: u8) {
     match block {
         MdBlock::Heading { text, .. } | MdBlock::Paragraph { text } | MdBlock::Quote { text } => out.push(sentence(&words(&text))),
         MdBlock::List { ordered, start, items } => {
@@ -86,8 +89,8 @@ fn say(block: MdBlock, out: &mut Vec<String>) {
         MdBlock::Carousel { slides } => out.push(format!("There are {} slides here.", slides.len())),
         MdBlock::Card { label, versions, .. } => {
             out.push(sentence(&label));
-            if let Some(first) = versions.first() {
-                out.extend(spoken(&first.text));
+            for block in md::card_blocks(&versions, cards) {
+                say(block, out, cards + 1);
             }
         }
         MdBlock::Comment { title, text, .. } => {
@@ -298,7 +301,10 @@ pub fn spoken_answer(said: String, question: Question) -> SpokenAnswer {
     }
     if question.only_choices {
         // Its choices are all it takes, so one named among other words is what's meant, if it's
-        // the only one.
+        // the only one, and those don't turn it down ("don't remove it").
+        if said.split([' ', ',']).any(|w| matches!(w, "not" | "dont" | "no" | "never" | "without" | "except" | "neither" | "nor" | "isnt" | "wont" | "cant" | "but")) {
+            return SpokenAnswer::Unclear;
+        }
         let padded = format!(" {said} ");
         let named: Vec<usize> = labels.iter().enumerate().filter(|(_, l)| !l.is_empty() && padded.contains(&format!(" {l} "))).map(|(i, _)| i).collect();
         return if named.len() == 1 { pick(named) } else { SpokenAnswer::Unclear };
@@ -392,6 +398,17 @@ mod tests {
         assert_eq!(ask(Pending { cannot: Some("It's in a terminal".into()), ..asks }).wants, SpokenWants::Look);
         let secret = Pending { questions: vec![Question { secret: true, ..question(&[]) }], ..crate::tests::blank_pending() };
         assert_eq!(ask(secret).wants, SpokenWants::Look);
+        // Nor is what its harness asks: to delete a worktree as it exits, or to stop asking.
+        for harness in [Pending { exiting: true, ..crate::tests::blank_pending() }, Pending { dialog: true, ..crate::tests::blank_pending() }] {
+            let asks = Pending { questions: vec![question(&["Remove worktree", "Keep it"])], label: "Exiting".into(), ..harness };
+            assert_eq!((ask(asks.clone()).wants, ask(asks).pieces), (SpokenWants::Look, vec!["Exiting.".to_string()]));
+        }
+    }
+
+    #[test]
+    fn cards_never_closed_dont_nest_without_end() {
+        let said = spoken(&(":::note\n".repeat(50_000) + "Hi"));
+        assert!(said.len() < 10, "{}", said.len());
     }
 
     #[test]
@@ -437,7 +454,9 @@ mod tests {
         assert_eq!(say("four"), SpokenAnswer::Own { text: "four".into() });
         let only = Question { only_choices: true, ..q.clone() };
         assert_eq!(spoken_answer("I think postgres is best".into(), only.clone()), picked(&["Postgres"]));
-        assert_eq!(spoken_answer("postgres or sqlite".into(), only.clone()), SpokenAnswer::Unclear);
+        for unclear in ["postgres or sqlite", "Don't use Postgres", "not postgres", "anything but Postgres"] {
+            assert_eq!(spoken_answer(unclear.into(), only.clone()), SpokenAnswer::Unclear, "{unclear}");
+        }
         assert_eq!(spoken_answer("four".into(), only), SpokenAnswer::Unclear);
         let many = Question { multi_select: true, ..q };
         assert_eq!(spoken_answer("One and three".into(), many.clone()), picked(&["SQLite", "Neither one"]));

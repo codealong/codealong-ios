@@ -10257,7 +10257,7 @@ mod order_tests {
         // Sessions includes the unfiled worktree and its pill, but not the archive.
         assert_eq!(keys(&unarchived_rows(&feeds)), [("new".to_string(), false), ("run".into(), false), ("aside".into(), false)]);
         assert_eq!(session_projects(&feeds, &[]), ["App", "Elsewhere"]);
-        assert_eq!(quick::working_in(&feeds, "Elsewhere"), 1);
+        assert_eq!(quick::working_in(&feeds, &["Elsewhere".into()]), 1);
         let every = session_rows(&feeds, true);
         assert_eq!(keys(&every), [("new".to_string(), false), ("run".into(), false), ("old".into(), true), ("aside".into(), false)]);
         // The run is listed as a session of its own either way, and the archived one counts none.

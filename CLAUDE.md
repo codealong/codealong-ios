@@ -87,24 +87,25 @@ the core whenever `core/` isn't what it was last built from).
   (within the 4 KB iOS takes for the Live Activity), and the emblems' pictures, which the app leaves
   in the folder of the App Group (`Shared/GlancePictures.swift`).
 - The share sheet (`Share/`) connects to the Macs by itself, as this phone: a core of its own over
-  copies of the app's links and feeds (`Shared/ShareKit.swift`) and the device key, handed through
-  the App Group's Keychain group. A Mac keeps one connection from a phone, the newest, so the app
-  lets go of its own as the share sheet connects.
+  copies of the app's links and feeds (`Shared/ShareKit.swift`) and the device key, in an App Group
+  the widgets aren't in (`Shared/AppGroup.swift`). A Mac keeps one connection from a phone, the
+  newest, so the app lets go of its own while the share sheet has one (`Store.lend`). What it sends
+  is words, never a command (`plain_message`).
 - Going through Queue hands-free (`HandsFree`, `Voice`) goes by the core's `spoken.rs`: what's said
   of a turn, and what your words come to. It keeps the app connected behind a locked screen
   (`Store.goingHandsFree`), on the audio it plays and hears.
 - iOS can start the app in the background (a Focus with its filter, `QueueFocus`), before the phone
   is first unlocked too: nothing made then may take what it can't read for what isn't there
   (`DeviceKey.loadOrCreate`).
-- Each extension has an ID under the app's and the App Group is `group.` and it, all from
-  `CODEALONG_ID` (project.yml).
+- Each extension's ID is the app's with a word after it, and the App Groups are `group.` and the
+  app's, all from `CODEALONG_ID` (project.yml).
 
 ## Checking changes
 
 - `scripts/build.sh && scripts/run.sh`, then look at it in the simulator: the iOS Simulator
   tool's `screenshot` does it without the panel. Check light and dark.
 - `HEARD="more|next|Add tests|send" scripts/run.sh` with OPEN=hands-free goes through Queue
-  hands-free on those words, in silence. It sends what it's told to send.
+  hands-free on those words, in silence. It sends what it's told to unless LOOK_ONLY=1.
 - Real sessions are fine to test with, actions included: sending prompts, answering approvals,
   archiving. Linking the simulator with this Mac is fine too (unlink it after with `codealong
   devices unlink`).

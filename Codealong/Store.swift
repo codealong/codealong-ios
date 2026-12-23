@@ -190,8 +190,10 @@ final class Store {
     @ObservationIgnored private var connected = false
     /// Your sessions on the lock screen, in the Dynamic Island and in the widgets.
     @ObservationIgnored private lazy var liveStatus = LiveStatus(.init(inFront: { [weak self] in self?.inFront == true }, read: { [weak self] in
-        guard let self, connected, devices.contains(where: \.online) else { return nil }
-        return core?.glance(projects: focus, handled: handled)
+        guard let self, let core else { return nil }
+        if devices.isEmpty { return .unlinked }
+        let glance = core.glance(projects: focus, handled: handled)
+        return connected && devices.contains(where: \.online) ? .live(glance) : .saved(glance)
     }, picture: { [weak self] in await self?.image(mac: $0, path: $1) }))
     /// Your sessions in the phone's own search.
     @ObservationIgnored private let sessionSearch = SessionSearch()
@@ -201,14 +203,16 @@ final class Store {
     var queueAsked = false
     /// And asked to go through it hands-free (`HandsFreeView`).
     var handsFreeAsked = false
+    /// The share sheet has the connection to the Macs for now (`lend`).
+    @ObservationIgnored private var lent = false
     /// Going through Queue hands-free, which goes on behind a locked screen: the app stays
     /// connected for as long as it does.
     @ObservationIgnored var goingHandsFree = false {
         didSet { if !goingHandsFree, oldValue, !inFront, connected { leave() } }
     }
     /// Launched for a check that goes through your real sessions (`LOOK_ONLY=1 scripts/run.sh`):
-    /// nothing gone on from here is marked seen or done on its Mac, so the check leaves them as
-    /// they were.
+    /// nothing gone on from here is marked seen or done on its Mac, and going hands-free sends
+    /// nothing, so the check leaves them as they were.
     private let lookOnly = ProcessInfo.processInfo.environment["CODEALONG_LOOK_ONLY"] == "1"
     /// The sessions a check goes through, in order, in place of what waits on you
     /// (`QUEUE=<key>,<key> scripts/run.sh`): any sessions, waiting or not.
@@ -240,11 +244,8 @@ final class Store {
     init() {
         makeCore()
         Asked.take = { [weak self] in self?.take($0) }
-        // The share sheet connects as this phone: behind it, this lets go.
-        ShareKit.whenConnecting { [weak self] in
-            guard let self, connected, !inFront, !goingHandsFree else { return }
-            stop(timeIsUp: false)
-        }
+        ShareKit.when(.connecting) { [weak self] in self?.lend() }
+        ShareKit.when(.done) { [weak self] in self?.takeBack() }
         Self.sayWeekStart()
         // Past midnight, this week starts a day later: a Mac before 0.54's rows say Done by it.
         NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
@@ -393,7 +394,7 @@ final class Store {
     /// screen and the widgets go by it at once, from what the Macs last sent.
     func focusChanged() async {
         focus = QueueFocus.on
-        if let core { await liveStatus.focused(core.glance(projects: focus, handled: handled)) }
+        await liveStatus.now()
     }
 
     /// Queue shows every project again, till a Focus next comes on or goes.
@@ -422,6 +423,7 @@ final class Store {
         guard let core else { return }
         inFront = true
         connected = true
+        lent = false
         Self.sayWeekStart()
         // Back before the stop it was waiting to make: it's still connected.
         leaving?.cancel()
@@ -500,6 +502,38 @@ final class Store {
                 UIApplication.shared.endBackgroundTask(time)
             }
         }
+    }
+
+    /// The share sheet is about to connect, as this phone: this lets go of the Macs first, and says
+    /// so. Behind it for good it has stopped; still in front, or going hands-free, it's back once
+    /// the share sheet is done, or has gone without saying.
+    private func lend() {
+        guard connected, !lent else { return ShareKit.say(.letGo) }
+        if !inFront, !goingHandsFree {
+            stop(timeIsUp: false)
+            let stopped = lifecycle
+            Task {
+                await stopped?.value
+                ShareKit.say(.letGo)
+            }
+            return
+        }
+        guard let core else { return }
+        lent = true
+        let stopped = inTurn { core.stop() }
+        Task {
+            await stopped.value
+            ShareKit.say(.letGo)
+            try? await Task.sleep(for: .seconds(120))
+            takeBack()
+        }
+    }
+
+    private func takeBack() {
+        guard lent, let core else { return }
+        lent = false
+        guard connected else { return }
+        _ = inTurn { try? core.start() }
     }
 
     /// Gives the share sheet what it needs to send by itself: the links and last feeds as the core
@@ -637,8 +671,7 @@ final class Store {
     /// Queue and its end page both say how many sessions are working when nothing waits.
     func workingCount(project: String) -> UInt32 {
         _ = tick
-        guard project.isEmpty, !focus.isEmpty else { return core?.workingCount(project: project) ?? 0 }
-        return focus.reduce(0) { $0 + (core?.workingCount(project: $1) ?? 0) }
+        return core?.workingCount(projects: project.isEmpty ? focus : [project]) ?? 0
     }
 
     /// The PRs waiting on your review, pinned or not, the longest wait first, as the Mac's queue
@@ -740,24 +773,67 @@ final class Store {
         return (spokenTurn(row: row, pending: kept.pending, items: kept.items, now: Date.now.ms), kept.pending)
     }
 
-    /// Sends `row` what you said, as its box sends a message: into it while it runs, and where its
-    /// Mac would go on with it while it doesn't.
-    func reply(_ row: SessionRow, _ text: String) async {
-        guard let conv = conversation(row.key) else { return }
+    /// What came of a reply sent by voice, which has no conversation open to show it.
+    enum Went: Equatable {
+        case sent
+        /// Its Mac hasn't said yet.
+        case going
+        /// It didn't go, and why, in a sentence.
+        case not(String)
+    }
+
+    /// Sends `row`, as it was read out, what you said, as its box sends a message: into it while it
+    /// runs, and where its Mac would go on with it while it doesn't. One that has come to ask you
+    /// to allow something since isn't answered with words meant for what it said before, and with
+    /// its Mac not saying, that isn't known.
+    func reply(_ row: SessionRow, _ text: String) async -> Went {
+        let kept = "So I haven't sent that, and it's still in your queue."
+        if let why = cannotReach(self.row(row.key)) { return .not("\(why). \(kept)") }
+        guard let conv = conversation(row.key) else { return .not("That session isn't on a linked Mac any more.") }
+        if self.row(row.key)?.status == .needs {
+            do {
+                if try await Task.detached(operation: { try conv.pending() }).value != nil { return .not("It's asking you for something else now. \(kept)") }
+            } catch {
+                return .not("Its Mac didn't say what it's waiting on. \(kept)")
+            }
+        }
+        guard !lookOnly else { return .sent }
         let way = await Task.detached { conv.way() }.value
         let offered = if let known = choices[row.device] { known } else { try? await startChoices(row.device) }
         let rules = ReplyRules(row: self.row(row.key) ?? row, way: way, choices: offered, resumePlace: nil)
         let how: Outgoing.How = if rules.resuming, let place = rules.resumeAt { .resume(place: place.id, model: nil, effort: nil) } else { .send(now: false) }
-        post(row.key, title: row.title, text: text, how: how)
-        dealtWith(row.key)
+        post(row.key, title: row.title, text: plainMessage(said: text, shared: "", images: []), how: how)
+        // As it waited when it was read out: a turn that ended since is still to be heard.
+        dealtWith(row.key, since: Waiting.session(row).since)
+        return await went(row.key, within: .seconds(8))
     }
 
-    /// Answers the questions `row` waits on.
+    /// Whether the last message to `key` went, waiting for its Mac to say as long as `time`.
+    func went(_ key: String, within time: Duration) async -> Went {
+        let until = ContinuousClock.now + time
+        while true {
+            // One that didn't go is out of what's going, with why; one its bot took says so there.
+            guard let last = outgoing[key]?.last else {
+                guard let away = sendNotes[key]?.away, away.mark == .problem else { return .sent }
+                return .not(away.words)
+            }
+            if case .sent = last.state { return .sent }
+            guard ContinuousClock.now < until, !Task.isCancelled else { return .going }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+    }
+
+    /// Answers the questions `row` waits on, where they're still the ones read out (`pending`): a
+    /// Mac started again can ask others under the same id.
     func answer(_ row: SessionRow, _ pending: Pending, _ answers: [QuestionAnswer]) async throws {
         guard let conv = conversation(row.key) else { throw CoreError.Failed(message: "That session isn't on a linked Mac any more.") }
-        let waited = waiting(row.key)?.since
+        let now = try await Task.detached { try conv.pending() }.value
+        guard let now, now.id == pending.id, now.instance == pending.instance, now.questions == pending.questions else {
+            throw CoreError.Failed(message: "It's asking something else now.")
+        }
+        guard !lookOnly else { return }
         _ = try await Task.detached { try conv.answerQuestions(id: pending.id, answers: answers) }.value
-        dealtWith(row.key, since: waited)
+        dealtWith(row.key, since: Waiting.session(row).since)
     }
 
     func markSeen(_ key: String) {

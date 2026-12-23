@@ -10,39 +10,40 @@ enum DeviceKey {
     /// Keychain won't keep it (a build without the keychain entitlement, say) it goes in a file in
     /// `dir` instead, and into the Keychain once it takes it.
     ///
-    /// iOS can start the app in the background (a Focus coming on) before the phone is first
-    /// unlocked, when the Keychain keeps everything to itself: that's no reason to make another,
-    /// which would unlink the phone from every Mac.
+    /// It's made only where there surely is none. iOS can start the app in the background (a Focus
+    /// coming on) before the phone is first unlocked, when the Keychain keeps everything to
+    /// itself: another key made then would unlink the phone from every Mac.
     static func loadOrCreate(fallback dir: URL) throws -> Data {
-        if let key = read() {
-            return key
+        switch find(service, in: nil) {
+        case .key(let key): return key
+        case .unknown: throw CoreError.Failed(message: "This phone isn't giving Codealong its device key. Unlock it, then open Codealong again.")
+        case .none: break
         }
-        guard !lockedAway else { throw CoreError.Failed(message: "This phone has to be unlocked once before Codealong can connect.") }
         let file = dir.appending(path: "device-key")
-        if let kept = try? Data(contentsOf: file), kept.count == 32 {
+        if FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) {
+            let kept = try Data(contentsOf: file)
+            guard kept.count == 32 else { throw CoreError.Failed(message: "This phone's device key can't be read.") }
             save(kept)
-            if read() == kept {
-                try? FileManager.default.removeItem(at: file)
-            }
+            if case .key(kept) = find(service, in: nil) { try? FileManager.default.removeItem(at: file) }
             return kept
         }
         var bytes = Data(count: 32)
         let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         precondition(status == errSecSuccess, "The system gave no random bytes for the device key.")
         save(bytes)
-        if read() != bytes {
-            try? bytes.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        }
+        if case .key(bytes) = find(service, in: nil) { return bytes }
+        // One kept nowhere would link the phone until the app next starts.
+        try bytes.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         return bytes
     }
 
-    // The share sheet connects as this phone too, so it's handed the key, through the App Group,
-    // which only this app and its extensions can read. It's never made there.
+    // The share sheet connects as this phone too, so it's handed the key, through the group only
+    // it shares with the app (`AppGroup.share`). It's never made there.
 
     private static let sharedService = "Codealong device key, for the share sheet"
 
     static func share(_ key: Data) {
-        guard let group = AppGroup.id, shared() != key else { return }
+        guard let group = AppGroup.share.id, shared() != key else { return }
         let item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: sharedService,
@@ -56,18 +57,19 @@ enum DeviceKey {
     }
 
     static func shared() -> Data? {
-        AppGroup.id.flatMap { find(sharedService, in: $0) }
+        guard let group = AppGroup.share.id, case .key(let key) = find(sharedService, in: group) else { return nil }
+        return key
     }
 
-    private static func read() -> Data? { find(service, in: nil) }
-
-    /// The Keychain has it and won't say, or won't say whether it does.
-    private static var lockedAway: Bool {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecReturnData as String: true]
-        return SecItemCopyMatching(query as CFDictionary, nil) == errSecInteractionNotAllowed
+    private enum Found {
+        case key(Data)
+        /// There's none, or no Keychain here to have one.
+        case none
+        /// The Keychain didn't say: it's locked, or something went wrong.
+        case unknown
     }
 
-    private static func find(_ service: String, in group: String?) -> Data? {
+    private static func find(_ service: String, in group: String?) -> Found {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -76,10 +78,13 @@ enum DeviceKey {
         ]
         if let group { query[kSecAttrAccessGroup as String] = group }
         var out: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data, data.count == 32 else {
-            return nil
+        switch SecItemCopyMatching(query as CFDictionary, &out) {
+        case errSecSuccess:
+            guard let data = out as? Data, data.count == 32 else { return .unknown }
+            return .key(data)
+        case errSecItemNotFound, errSecMissingEntitlement: return .none
+        default: return .unknown
         }
-        return data
     }
 
     private static func save(_ key: Data) {
@@ -89,7 +94,6 @@ enum DeviceKey {
             kSecValueData as String: key,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        SecItemDelete(item as CFDictionary)
         SecItemAdd(item as CFDictionary, nil)
     }
 }

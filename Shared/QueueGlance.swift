@@ -61,14 +61,18 @@ enum Links {
 
 /// What the widgets show: the last glance the app had, kept where they read it.
 enum KeptGlance {
-    private static let file = AppGroup.folder?.appending(path: "glance.json", directoryHint: .notDirectory)
+    private static let file = AppGroup.shown.folder?.appending(path: "glance.plist", directoryHint: .notDirectory)
 
     static func read() -> QueueGlance? {
-        file.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(QueueGlance.self, from: $0) }
+        file.flatMap { try? Data(contentsOf: $0) }.flatMap { try? PropertyListDecoder().decode(QueueGlance.self, from: $0) }
     }
 
     static func write(_ glance: QueueGlance) {
-        guard let file, let data = try? JSONEncoder().encode(glance) else { return }
+        guard let file, let data = try? PropertyListEncoder().encode(glance) else { return }
         try? data.write(to: file, options: AppGroup.writing)
+    }
+
+    static func clear() {
+        if let file { try? FileManager.default.removeItem(at: file) }
     }
 }

@@ -48,6 +48,7 @@ targets:
         # Your sessions at a glance on the lock screen and in the Dynamic Island (Widgets/).
         NSSupportsLiveActivities: true
         CodealongAppGroup: group.$(CODEALONG_ID)
+        CodealongShareGroup: group.$(CODEALONG_ID).share
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations:
@@ -69,11 +70,12 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: dev.codealong.link
             CFBundleURLSchemes: [codealong]
-    # The folder both share, for the emblems the widgets show (Shared/GlancePictures.swift).
+    # What it shares with the widgets, and with the share sheet alone, which is given the device
+    # key (Shared/AppGroup.swift).
     entitlements:
       path: Codealong/Codealong.entitlements
-      properties: &entitlements
-        com.apple.security.application-groups: [group.$(CODEALONG_ID)]
+      properties: &sharing
+        com.apple.security.application-groups: [group.$(CODEALONG_ID), group.$(CODEALONG_ID).share]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(CODEALONG_ID)
@@ -104,7 +106,8 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
       path: Widgets/CodealongWidgets.entitlements
-      properties: *entitlements
+      properties:
+        com.apple.security.application-groups: [group.$(CODEALONG_ID)]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(CODEALONG_ID).widgets
@@ -140,6 +143,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CodealongAppGroup: group.$(CODEALONG_ID)
+        CodealongShareGroup: group.$(CODEALONG_ID).share
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: ShareController
@@ -151,7 +155,7 @@ targets:
               NSExtensionActivationSupportsWebPageWithMaxCount: 1
     entitlements:
       path: Share/CodealongShare.entitlements
-      properties: *entitlements
+      properties: *sharing
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(CODEALONG_ID).share
