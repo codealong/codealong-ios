@@ -702,7 +702,10 @@ struct SessionView: View {
             // it puts the keyboard away, and writing folds it. Nor do it and the questions, whose
             // own answers bring up the keyboard too: opening either folds the other.
             .onChange(of: raisedOpen) { _, open in
-                if open { (typing, questionsOpen) = (false, false) }
+                guard open else { return }
+                (typing, questionsOpen) = (false, false)
+                // Its bot's question has a field of its own (`AskCard`), whose focus isn't kept here.
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }
             .onChange(of: typing) { _, on in
                 if on { raisedOpen = false }
@@ -910,7 +913,7 @@ struct SessionView: View {
             Button(row?.raised == nil ? "Move to top" : "Back in line", systemImage: row?.raised == nil ? "arrow.up.to.line" : "arrow.uturn.down") { Task { await raise() } }
                 .disabled(!online)
             if let raised = row?.raised, let by = raised.by, store.commentHidden(key, raised) {
-                Button("Show \(by.name)’s comment", systemImage: "text.bubble") { hideComment(false) }
+                Button("Show \(by.name)’s comment", systemImage: "text.bubble") { hideComment(raised, false) }
             }
         }
         if row?.archived != true, !orchestrating {
@@ -1101,7 +1104,7 @@ struct SessionView: View {
             if let raised = row?.raised {
                 if let by = raised.by {
                     if !store.commentHidden(key, raised) {
-                        RaisedCard(raised: raised, by: by, whole: $raisedOpen, open: follow) { hideComment(true) }
+                        RaisedCard(raised: raised, by: by, whole: $raisedOpen, open: follow) { hideComment(raised, true) }
                     }
                 } else {
                     SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: .orange)
@@ -2645,8 +2648,8 @@ struct SessionView: View {
             try? await Task.sleep(for: .seconds(2))
             if row?.raised?.by != nil { withAnimation(.snappy) { raisedOpen = true } }
         // × on it, and Show … comment in the menu.
-        case "hidecomment": hideComment(true)
-        case "showcomment": hideComment(false)
+        case "hidecomment": if let raised = row?.raised { hideComment(raised, true) }
+        case "showcomment": if let raised = row?.raised { hideComment(raised, false) }
         // The background line, and the first command's Output on its list.
         case "tasks":
             if row?.background != nil { background = BackgroundShown(showFirst: true) }
@@ -2708,9 +2711,9 @@ struct SessionView: View {
         }
     }
 
-    /// Hides why an agent moved it to the top, or shows it again, folded.
-    private func hideComment(_ hidden: Bool) {
-        guard let raised = row?.raised else { return }
+    /// Hides why an agent moved it to the top, or shows it again, folded. It's the comment that was
+    /// on screen when you chose: one that came since, from another move, still shows.
+    private func hideComment(_ raised: Raised, _ hidden: Bool) {
         withAnimation(.snappy) {
             raisedOpen = false
             store.hideComment(key, raised, hidden)

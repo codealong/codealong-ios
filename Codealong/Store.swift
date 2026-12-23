@@ -166,8 +166,8 @@ final class Store {
 
     /// Hides the comment of the agent that moved `key` to the top, or shows it again.
     func hideComment(_ key: String, _ raised: Raised, _ hidden: Bool) {
-        let comment = "\(key) \(raised.at)"
-        commentsHidden = Array((commentsHidden.filter { $0 != comment } + (hidden ? [comment] : [])).suffix(Self.commentsHiddenKept))
+        // One a session: an earlier move's comment is gone for good, and needn't take a place.
+        commentsHidden = Array((commentsHidden.filter { !$0.hasPrefix("\(key) ") } + (hidden ? ["\(key) \(raised.at)"] : [])).suffix(Self.commentsHiddenKept))
         UserDefaults.standard.set(commentsHidden, forKey: "commentsHidden")
     }
 
