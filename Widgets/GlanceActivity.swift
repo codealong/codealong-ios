@@ -115,8 +115,18 @@ private struct SessionLine: View {
     var body: some View {
         HStack(spacing: 7) {
             Lamp(color: row.state.color, size: 7)
-            if let emoji = row.emoji {
-                Text(emoji).font(.footnote)
+            if let picture = row.picture.flatMap(GlancePictures.image) {
+                Image(uiImage: picture)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 20, height: 20)
+                    .accessibilityHidden(true)
+            } else if let emoji = row.emoji {
+                Text(emoji)
+                    .font(.system(size: 16))
+                    .frame(width: 20, height: 20)
+                    .accessibilityHidden(true)
             }
             Text(row.title)
                 .font(.subheadline)

@@ -22,6 +22,9 @@ struct GlanceAttributes: ActivityAttributes {
 
         var key: String
         var title: String
+        /// Its emblem: a picture the app has put where the extension can read it
+        /// (`GlancePictures`), by its file name, or an emoji, shown while there's no picture.
+        var picture: String?
         var emoji: String?
         var state: State
         /// When it began to wait, or to work.

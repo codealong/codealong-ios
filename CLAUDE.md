@@ -83,7 +83,8 @@ the core whenever `core/` isn't what it was last built from).
   answer.
 - The lock screen's Live Activity (`Widgets/`, kept up by `LiveStatus`) shows what the core's
   `glance` sums up. The extension has no core and no network, so `Shared/GlanceAttributes.swift` is
-  all it's handed, within the 4 KB iOS takes.
+  all it's handed, within the 4 KB iOS takes, but for the emblems' pictures: the app leaves those
+  in the folder of the App Group the two share (`Shared/GlancePictures.swift`).
 
 ## Checking changes
 

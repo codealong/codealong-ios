@@ -3,6 +3,8 @@
 /Codealong.xcodeproj/
 /Codealong/Info.plist
 /Widgets/Info.plist
+/Codealong/Codealong.entitlements
+/Widgets/CodealongWidgets.entitlements
 /Codealong/Generated/
 /build/
 /DerivedData/

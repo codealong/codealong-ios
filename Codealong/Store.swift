@@ -349,7 +349,7 @@ final class Store {
         liveStatus.changed(canStart: { [weak self] in self?.inFront == true }, read: { [weak self] in
             guard let self, connected, devices.contains(where: \.online) else { return nil }
             return core?.glance()
-        })
+        }, picture: { [weak self] in await self?.image(mac: $0, path: $1) })
     }
 
     func start() {

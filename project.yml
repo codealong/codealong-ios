@@ -46,6 +46,7 @@ targets:
         UILaunchScreen: {}
         # Your sessions at a glance on the lock screen and in the Dynamic Island (Widgets/).
         NSSupportsLiveActivities: true
+        CodealongAppGroup: group.$(CODEALONG_ID)
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations:
@@ -62,6 +63,11 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: dev.codealong.link
             CFBundleURLSchemes: [codealong]
+    # The folder both share, for the emblems the widgets show (Shared/GlancePictures.swift).
+    entitlements:
+      path: Codealong/Codealong.entitlements
+      properties: &entitlements
+        com.apple.security.application-groups: [group.$(CODEALONG_ID)]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(CODEALONG_ID)
@@ -76,7 +82,7 @@ targets:
     platform: iOS
     sources:
       - path: Widgets
-        excludes: [Info.plist]
+        excludes: [Info.plist, "*.entitlements"]
       - path: Shared
     dependencies:
       - sdk: SwiftUI.framework
@@ -87,8 +93,12 @@ targets:
         CFBundleDisplayName: Codealong
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CodealongAppGroup: group.$(CODEALONG_ID)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widgets/CodealongWidgets.entitlements
+      properties: *entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(CODEALONG_ID).widgets

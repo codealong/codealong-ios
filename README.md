@@ -486,10 +486,10 @@ app's, which a Codealong from October 12 or later marks. Moved to a Mac that has
 waits for you to pick another Mac or a repo rather than start in one of that Mac's own.
 
 **On the lock screen.** Your sessions at a glance on the lock screen and in the Dynamic Island: how
-many need you, whose turn is yours and how many are working, over the first three by name and how
-long each has waited. A tap on one opens it. It starts when you open the app and never sounds. It
-changes while the app is connected, and after that says when it was last so. *Show on the lock
-screen* in the Macs sheet turns it off.
+many need you, whose turn is yours and how many are working, over the first three by emblem and name
+and how long each has waited. A tap on one opens it. It starts when you open the app and never
+sounds. It changes while the app is connected, and after that says when it was last so. *Show on the
+lock screen* in the Macs sheet turns it off.
 
 **Write ahead.** A message shows in the conversation the moment you send it, marked sending, then
 sent, so you can write the next one or move on. One that doesn't go comes back to its box.

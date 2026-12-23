@@ -4,7 +4,7 @@
 //! It's small on purpose: iOS takes 4 KB at most, and draws it in a corner of a glance.
 
 use crate::working::Working;
-use crate::{helpers, status_at, Core, InboxSection, SessionRow, Status};
+use crate::{helpers, status_at, Core, Emblem, InboxSection, SessionRow, Status};
 
 /// How many sessions are named: what fits under the counts on the lock screen.
 const ROWS: usize = 3;
@@ -24,9 +24,10 @@ pub struct SessionsGlance {
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct GlanceRow {
     pub key: String,
+    /// The Mac it's on, which keeps its emblem's picture.
+    pub device: String,
     pub title: String,
-    /// Its emblem where that's an emoji: a picture is kept on its Mac.
-    pub emoji: Option<String>,
+    pub emblem: Option<Emblem>,
     pub state: GlanceState,
     /// When it began to wait, or to work.
     pub since: i64,
@@ -43,7 +44,7 @@ pub enum GlanceState {
 /// `rows` at a glance, those under Working by when each came there (`held`).
 fn glance_of(rows: &[SessionRow], held: &Working, now: i64) -> SessionsGlance {
     let rows: Vec<&SessionRow> = rows.iter().filter(|r| !r.archived).collect();
-    let families = helpers::families(&rows, |r| crate::quick::within_a_day(r, now));
+    let families = helpers::families(&rows, |r| crate::in_inbox(r, now));
     let mut active: Vec<(&SessionRow, &SessionRow)> = families.iter().map(|r| (r.as_ref(), helpers::lead(r))).filter(|(_, lead)| helpers::active(lead)).collect();
     active.sort_by(|a, b| held.order(*a, *b));
     let mut out = SessionsGlance::default();
@@ -59,8 +60,9 @@ fn glance_of(rows: &[SessionRow], held: &Working, now: i64) -> SessionsGlance {
             let since = if state == GlanceState::Working { held.at(row, lead) } else { status_at(lead) };
             out.rows.push(GlanceRow {
                 key: row.key.clone(),
+                device: row.device.clone(),
                 title: row.title.chars().take(TITLE_CHARS).collect(),
-                emoji: row.emblem.as_ref().and_then(|e| e.emoji.clone()),
+                emblem: row.emblem.clone(),
                 state,
                 since,
             });
@@ -74,7 +76,7 @@ impl Core {
     /// Every project's sessions at a glance (`SessionsGlance`), for the lock screen.
     pub fn glance(&self) -> SessionsGlance {
         self.client.with_feeds(|feeds| {
-            let (rows, now) = (crate::session_rows_for(feeds, false, &self.kept_archive(), None), crate::now_ms());
+            let (rows, now) = (crate::unarchived_rows(feeds), crate::now_ms());
             glance_of(&rows, &self.working.lock().unwrap_or_else(|e| e.into_inner()), now)
         })
     }
@@ -84,7 +86,6 @@ impl Core {
 mod tests {
     use super::*;
     use crate::quick::tests::row;
-    use crate::Emblem;
 
     const NOW: i64 = 100 * 24 * 60 * 60 * 1000;
 
@@ -123,12 +124,12 @@ mod tests {
     }
 
     #[test]
-    fn archived_ones_are_left_out_and_long_titles_cut_with_only_an_emoji_kept() {
+    fn archived_ones_are_left_out_and_long_titles_cut_beside_their_emblem() {
         let archived = SessionRow { archived: true, ..row("x", "X", Status::Needs, NOW) };
-        let emblem = Emblem { emoji: Some("🗺️".into()), picture: Some("maps.png".into()), name: "map".into() };
-        let long = SessionRow { emblem: Some(emblem), ..row("l", &"é".repeat(200), Status::Needs, NOW) };
+        let emblem = Emblem { emoji: Some("🗺️".into()), picture: Some("images/0123456789abcdef.png".into()), name: "map".into() };
+        let long = SessionRow { emblem: Some(emblem.clone()), device: "mini".into(), ..row("l", &"é".repeat(200), Status::Needs, NOW) };
         let got = glance(&[archived, long]);
         assert_eq!(got.needs, 1);
-        assert_eq!((got.rows[0].title.chars().count(), got.rows[0].emoji.as_deref()), (TITLE_CHARS, Some("🗺️")));
+        assert_eq!((got.rows[0].title.chars().count(), got.rows[0].device.as_str(), &got.rows[0].emblem), (TITLE_CHARS, "mini", &Some(emblem)));
     }
 }
