@@ -424,14 +424,16 @@ final class Store {
         guard let core else { return }
         inFront = true
         connected = true
-        lent = nil
         Self.sayWeekStart()
         // Back before the stop it was waiting to make: it's still connected.
         leaving?.cancel()
         leaving = nil
         endBackgroundTime()
         Task { await QueueFocus.catchUp() }
+        // With the connection lent, it's back once that ends (`takeBack`).
+        let lent = lent != nil
         let started = inTurn { () -> String? in
+            if lent { return nil }
             do {
                 try core.start()
                 return nil
@@ -788,10 +790,11 @@ final class Store {
     /// What came of the replies sent by voice, by their ids in `outgoing`, until that's told.
     @ObservationIgnored private var fates: [String: Went] = [:]
 
-    /// `row`, as it was read out, still waits as it did: nobody has prompted it since, it hasn't
-    /// gone on by itself, and it wants of you what it wanted then. Marked seen elsewhere, it does.
+    /// `row`, as it was read out, still waits as it did: nobody has prompted it since, nothing has
+    /// happened in it (a helper's report can start a turn by itself), and it wants of you what it
+    /// wanted then. Marked seen elsewhere, it does.
     private func waitsAsRead(_ row: SessionRow) -> Bool {
-        guard let now = self.row(row.key), now.lastPromptAt == row.lastPromptAt, now.status != .working else { return false }
+        guard let now = self.row(row.key), now.lastPromptAt == row.lastPromptAt, now.lastActivity == row.lastActivity, now.status != .working else { return false }
         return now.status == .idle || (now.status == row.status && now.statusSince == row.statusSince)
     }
 
@@ -816,6 +819,8 @@ final class Store {
         // Last, with nothing waited for after it.
         guard waitsAsRead(row) else { return (.not("It has moved on since I read it out, so I haven't sent that."), nil) }
         guard !Task.isCancelled else { return not("I stopped.") }
+        // Behind another it would go whenever that did, to whatever the session says by then.
+        guard (outgoing[row.key] ?? []).allSatisfy({ if case .sent = $0.state { true } else { false } }) else { return not("Another message to it is still on its way.") }
         guard !lookOnly else { return (.sent, nil) }
         let rules = ReplyRules(row: self.row(row.key) ?? row, way: way, choices: offered, resumePlace: nil)
         let how: Outgoing.How = if rules.resuming, let place = rules.resumeAt { .resume(place: place.id, model: nil, effort: nil) } else { .send(now: false) }
@@ -834,6 +839,9 @@ final class Store {
         fates[id] = nil
         return fate
     }
+
+    /// Nobody waits to hear what came of the reply `id` any more.
+    func forget(_ id: String) { fates[id] = nil }
 
     /// Answers the questions `row` waits on, where they're still the ones read out (`pending`): a
     /// Mac started again can ask others under the same id.

@@ -15,7 +15,7 @@ enum DeviceKey {
     /// itself: another key made then would unlink the phone from every Mac.
     static func loadOrCreate(fallback dir: URL) throws -> Data {
         let unread = CoreError.Failed(message: "This phone isn't giving Codealong its device key. Unlock it, then open Codealong again.")
-        var file = dir.appending(path: "device-key")
+        let file = dir.appending(path: "device-key")
         switch find(service, in: nil) {
         case .key(let key):
             // One kept in the file before is in the Keychain now, and nowhere else.
@@ -28,7 +28,7 @@ enum DeviceKey {
             let kept = try Data(contentsOf: file)
             guard kept.count == 32 else { throw unread }
             save(kept)
-            if case .key(kept) = find(service, in: nil) { try? FileManager.default.removeItem(at: file) }
+            if case .key(kept) = find(service, in: nil) { try? FileManager.default.removeItem(at: file) } else { try? keepOutOfBackups(file) }
             return kept
         } catch CocoaError.fileReadNoSuchFile {
             // There's none there either. Any other error doesn't say so.
@@ -45,10 +45,20 @@ enum DeviceKey {
         // No Keychain here. One kept nowhere would link the phone only until the app next starts,
         // and one in a backup could end up on another phone.
         try bytes.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        do {
+            try keepOutOfBackups(file)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
+        return bytes
+    }
+
+    private static func keepOutOfBackups(_ file: URL) throws {
+        var file = file
         var here = URLResourceValues()
         here.isExcludedFromBackup = true
-        try? file.setResourceValues(here)
-        return bytes
+        try file.setResourceValues(here)
     }
 
     // The share sheet connects as this phone too, so it's handed the key, through the group only

@@ -91,6 +91,7 @@ final class HandsFree {
         remote(on: true)
         defer {
             voice.stop()
+            for id in going.keys { store.forget(id) }
             remote(on: false)
             store.goingHandsFree = false
         }
@@ -396,7 +397,11 @@ final class HandsFree {
             case .sent:
                 going[id] = nil
                 sent += 1
-            case .unsure(let why), .not(let why):
+            case .unsure(let what):
+                going[id] = nil
+                sent += 1
+                _ = await say(what)
+            case .not(let why):
                 going[id] = nil
                 _ = await say(why)
             case .going:

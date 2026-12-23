@@ -23,9 +23,10 @@ enum ShareKit {
         try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
         for name in files {
             let to = folder.appending(path: name)
-            if let data = try? Data(contentsOf: core.appending(path: name), options: .mappedIfSafe) {
-                try? data.write(to: to, options: AppGroup.writing)
-            } else {
+            do {
+                try Data(contentsOf: core.appending(path: name), options: .mappedIfSafe).write(to: to, options: AppGroup.writing)
+            } catch {
+                // None, rather than what they were before.
                 try? manager.removeItem(at: to)
             }
         }

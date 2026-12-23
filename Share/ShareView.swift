@@ -7,6 +7,7 @@ struct ShareView: View {
     let done: (Bool) -> Void
     @State private var model = ShareModel()
     @FocusState private var writing: Bool
+    @State private var ending = false
 
     var body: some View {
         NavigationStack {
@@ -61,6 +62,8 @@ struct ShareView: View {
     }
 
     private func end(sent: Bool) {
+        guard !ending else { return }
+        ending = true
         Task {
             await model.close()
             done(sent)

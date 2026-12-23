@@ -9,11 +9,10 @@ struct QuickView: View {
     @Environment(Store.self) private var store
     @Environment(\.openURL) private var openURL
     @State private var showingMacs = false
-    /// Going through Queue hands-free, over everything, in a project or all of them.
+    /// Going through Queue hands-free, over everything.
     @State private var handsFree = false
-    @State private var handsFreeIn = ""
-    /// Queue, in every project, was asked for from outside while a prompt was begun (`showQueue`).
-    @State private var queueOverDraft = false
+    /// A prompt begun as Queue was asked for from outside the app (`showQueue`).
+    @State private var setAside: Begun?
     /// The Mac whose accounts the Macs sheet opens to (`OPEN=macs:<short>`), for a check of them.
     @State private var macsOpening: String?
     /// Pick a time… in a row's Snooze menu, asking for the time.
@@ -92,6 +91,13 @@ struct QuickView: View {
 
     @Namespace private var pills
 
+    /// A prompt begun and not started.
+    private struct Begun {
+        let text: String
+        let photos: [AttachedImage]
+        let project: String
+    }
+
     enum Page: String, CaseIterable {
         case queue, sessions, prs, bots, todos
 
@@ -151,7 +157,7 @@ struct QuickView: View {
     private var startProject: String { store.improving?.target.project ?? project }
 
     var body: some View {
-        let waiting = store.queue(after: "", project: queueOverDraft ? "" : project)
+        let waiting = store.queue(after: "", project: project)
         let firstWaiting = Array(waiting.lazy.compactMap { item -> String? in
             if case .session(let row) = item { return row.key }
             return nil
@@ -222,7 +228,7 @@ struct QuickView: View {
                 if id != nil, let target = store.improving?.target { takeUpImprove(target) } else { composer.pick(worktree: nil) }
             }
             .task(id: query) { await searchSaid() }
-            .onChange(of: "\(query) \(typing) \(page)") { _, _ in if typing || page != .queue || query.isEmpty { queueOverDraft = false } }
+            .onChange(of: typing) { _, now in if now { takeUpBegun() } }
             .task(id: "\(query)\u{1}\(startProject)\u{1}\(routeDevice ?? "")") { await suggest() }
             .onAppear {
                 // Text typed for a test at launch (`QUERY=<text> scripts/run.sh`), the cursor in
@@ -237,7 +243,6 @@ struct QuickView: View {
             // A worktree picked in one project isn't where the next project's work goes. Improving
             // Codealong, it starts in Codealong's whichever the list shows.
             .onChange(of: project) { _, _ in
-                queueOverDraft = false
                 if store.improving == nil { composer.pick(worktree: nil) }
             }
             .sensoryFeedback(.selection, trigger: project)
@@ -250,7 +255,7 @@ struct QuickView: View {
                 if let r = renamed { act { try await store.rename(r, to: name, asked: ask) } }
             }
         }
-        .fullScreenCover(isPresented: $handsFree) { HandsFreeView(store: store, project: handsFreeIn) }
+        .fullScreenCover(isPresented: $handsFree) { HandsFreeView(store: store, project: project) }
         // What the app tells you and asks you, over whatever page or sheet is showing.
         .background { StoreAlerts() }
         // The Mac to start on and what it can start, read on the stack rather than the list,
@@ -308,8 +313,8 @@ struct QuickView: View {
                 pageMenu
                 Spacer(minLength: 0)
                 // Offered where there's something to go through: a review wants your eyes.
-                if page == .queue, store.queue(after: "", project: queueOverDraft ? "" : project).contains(where: { if case .session = $0 { true } else { false } }) {
-                    Button { (handsFreeIn, handsFree) = (queueOverDraft ? "" : project, true) } label: {
+                if page == .queue, store.queue(after: "", project: project).contains(where: { if case .session = $0 { true } else { false } }) {
+                    Button { handsFree = true } label: {
                         Image(systemName: "headphones")
                             .font(.body.weight(.medium))
                             .frame(width: 36, height: 32)
@@ -343,7 +348,7 @@ struct QuickView: View {
                     .accessibilityHint("They go with the session you start")
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    let placeholder = store.improving == nil ? "Search or prompt…" : "Describe how to improve Codealong…"
+                    let placeholder = store.improving == nil ? (setAside == nil ? "Search or prompt…" : "Go on with your prompt…") : "Describe how to improve Codealong…"
                     ZStack(alignment: .topLeading) {
                         if text.isEmpty {
                             Text(placeholder)
@@ -507,7 +512,7 @@ struct QuickView: View {
             pillsRow(names)
         }
         // Queue is short of what a Focus leaves out, so it says so.
-        if page == .queue, queueOverDraft || (query.isEmpty && project.isEmpty), !store.focus.isEmpty {
+        if page == .queue, query.isEmpty, project.isEmpty, !store.focus.isEmpty {
             HStack(spacing: 6) {
                 Label("Your Focus shows only \(store.focus.map(projectTitle).formatted())", systemImage: "moon.fill")
                     .foregroundStyle(.secondary)
@@ -615,7 +620,7 @@ struct QuickView: View {
 
     /// Typed words search, whatever the page; with none, the page in its order.
     private func listed(_ waiting: [Waiting]) -> Listed {
-        if !query.isEmpty, !queueOverDraft {
+        if !query.isEmpty {
             return .quick(store.quick(project: project, query: query, said: said, ranked: routedFor == query ? route?.ranked ?? [] : [], archived: withArchived))
         }
         switch page {
@@ -644,7 +649,7 @@ struct QuickView: View {
             }
             return QuickSection(group: section.group, count: UInt32(rows.count), rows: rows)
         }
-        let working = waiting.isEmpty ? store.workingCount(project: queueOverDraft ? "" : project) : 0
+        let working = waiting.isEmpty ? store.workingCount(project: project) : 0
         return QuickList(sections: sections, nothingWaits: waiting.isEmpty, working: working, archivedFound: 0)
     }
 
@@ -669,9 +674,9 @@ struct QuickView: View {
     }
 
     private func pill(_ title: String, value: String) -> some View {
-        let on = queueOverDraft ? value.isEmpty : project == value
+        let on = project == value
         return Button {
-            withAnimation(.snappy) { (project, queueOverDraft) = (value, false) }
+            withAnimation(.snappy) { project = value }
         } label: {
             Text(title)
                 .font(.subheadline.weight(on ? .semibold : .regular))
@@ -1707,16 +1712,24 @@ struct QuickView: View {
     }
 
     /// Queue, asked for from the lock screen or a widget: the list, on every project it shows,
-    /// with nothing over it. A prompt you'd begun stays in the box, with where it was to go, and
-    /// Queue shows in place of what it finds until you go on writing it or pick a project.
+    /// with nothing over it. A prompt you'd begun is set aside, and back as you go to the box
+    /// (`takeUpBegun`).
     private func showQueue() {
         store.queueAsked = false
         (path, showingMacs, typing, page) = ([], false, false, .queue)
-        if query.isEmpty, photos.isEmpty { project = "" } else { queueOverDraft = true }
-        if store.handsFreeAsked {
-            store.handsFreeAsked = false
-            (handsFreeIn, handsFree) = ("", true)
+        if !query.isEmpty || !photos.isEmpty {
+            setAside = Begun(text: text, photos: photos, project: project)
+            (text, photos) = ("", [])
         }
+        project = ""
+        if store.handsFreeAsked { (store.handsFreeAsked, handsFree) = (false, true) }
+    }
+
+    /// The prompt set aside for Queue, with its photos and its project, once the box is yours again.
+    private func takeUpBegun() {
+        guard let begun = setAside, text.isEmpty, photos.isEmpty, store.improving == nil else { return }
+        setAside = nil
+        (text, photos, project) = (begun.text, begun.photos, begun.project)
     }
 
     private func openListed() {
