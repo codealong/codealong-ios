@@ -34,7 +34,7 @@ struct ShareView: View {
             .navigationTitle("Codealong")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { done(false) } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { end(sent: false) } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(model.goes == .new ? "Start" : "Send") {
                         writing = false
@@ -53,11 +53,18 @@ struct ShareView: View {
             guard case .sent = stage else { return }
             Task {
                 try? await Task.sleep(for: .seconds(1.1))
-                done(true)
+                end(sent: true)
             }
         }
-        .onDisappear { model.close() }
+        .onDisappear { Task { await model.close() } }
         .sensoryFeedback(.success, trigger: sent) { _, now in now }
+    }
+
+    private func end(sent: Bool) {
+        Task {
+            await model.close()
+            done(sent)
+        }
     }
 
     private var busy: Bool {

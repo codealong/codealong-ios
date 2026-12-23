@@ -30,7 +30,7 @@ pub enum SpokenWants {
 
 #[uniffi::export]
 pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, now: i64) -> SpokenTurn {
-    let place = if row.project.is_empty() || row.project == "Elsewhere" { String::new() } else { format!(", in {}", row.project) };
+    let place = if row.project.is_empty() || row.project == "Elsewhere" || row.project == row.title { String::new() } else { format!(", in {}", row.project) };
     let waited = waited(now - crate::status_at(&row));
     let how = match (&pending, row.status) {
         (Some(p), _) if !p.questions.is_empty() => "It has a question for you",
@@ -108,7 +108,7 @@ fn words(text: &str) -> String {
     let plain = md::plain_words(text);
     let mut out: Vec<String> = Vec::new();
     for word in plain.split_whitespace() {
-        let core = word.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '/' | '~' | '.' | '#' | '_' | '-'));
+        let core = word.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '/' | '~' | '.' | '#' | '_' | '-')).trim_end_matches('.');
         let tail = &word[word.rfind(core).map_or(word.len(), |at| at + core.len())..];
         let said = if core.starts_with("http://") || core.starts_with("https://") {
             "a link".to_string()
@@ -116,6 +116,22 @@ fn words(text: &str) -> String {
             format!("number {n}")
         } else if is_path(core) {
             core.trim_end_matches('/').rsplit('/').next().unwrap_or(core).to_string()
+        } else if core.split('-').any(is_id) {
+            // A letter at a time, it says nothing: what it's an ID of does, where the words say.
+            let named: Vec<&str> = core.split('-').filter(|p| !p.is_empty() && p.chars().all(char::is_alphabetic)).collect();
+            let commit = named.is_empty() && core.chars().all(|c| c.is_ascii_hexdigit());
+            let before = out.last().map(|w| heard(w)).unwrap_or_default();
+            match (named.is_empty(), commit) {
+                (false, _) => named.join("-"),
+                (_, true) if matches!(before.as_str(), "commit" | "commits") => {
+                    if let Some(last) = out.last_mut() {
+                        last.push_str(tail);
+                    }
+                    continue;
+                }
+                (_, true) => "a commit".into(),
+                _ => "an ID".into(),
+            }
         } else {
             let kept: String = word.chars().filter(|c| !is_emoji(*c)).collect();
             match kept.as_str() {
@@ -136,6 +152,13 @@ fn words(text: &str) -> String {
 fn is_path(word: &str) -> bool {
     let parts: Vec<&str> = word.trim_end_matches('/').split('/').collect();
     parts.len() > 1 && (word.starts_with(['/', '~', '.']) || parts.len() > 2 || parts.last().is_some_and(|f| f.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && ext.chars().all(char::is_alphanumeric) && ext.chars().any(char::is_alphabetic))))
+}
+
+/// An ID or a hash rather than a word with a number in it (`port3000`, `x86`): it goes back and
+/// forth between letters and digits.
+fn is_id(word: &str) -> bool {
+    let turns = word.as_bytes().windows(2).filter(|w| w[0].is_ascii_digit() != w[1].is_ascii_digit()).count();
+    word.len() >= 7 && turns >= 3 && word.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 fn is_emoji(c: char) -> bool {
@@ -265,18 +288,24 @@ pub fn spoken_answer(said: String, question: Question) -> SpokenAnswer {
     let labels: Vec<String> = question.options.iter().map(|o| heard(&words(&o.label))).collect();
     let pick = |indices: Vec<usize>| SpokenAnswer::Picked { labels: indices.into_iter().map(|i| question.options[i].label.clone()).collect() };
     let said = heard(&said);
+    // By its name, where that's only one's: two IDs can sound alike (`words`), and a number tells
+    // those apart.
+    let called = |name: &str| -> Option<usize> {
+        let mut found = labels.iter().enumerate().filter(|(_, l)| l.as_str() == name).map(|(i, _)| i);
+        found.next().filter(|_| found.next().is_none())
+    };
     let one = |part: &str| -> Option<usize> {
         let part = part.trim();
         if part.is_empty() {
             return None;
         }
-        if let Some(i) = labels.iter().position(|l| l == part) {
+        if let Some(i) = called(part) {
             return Some(i);
         }
         let bare: Vec<&str> = part.split(' ').filter(|w| !matches!(*w, "the" | "option" | "number" | "choice" | "please" | "go" | "with" | "pick" | "answer")).collect();
         let bare = if bare.len() == 2 && bare[1] == "one" { &bare[..1] } else { &bare[..] };
         let bare = bare.join(" ");
-        labels.iter().position(|l| *l == bare).or_else(|| number(&bare).filter(|n| (1..=labels.len()).contains(n)).map(|n| n - 1))
+        called(&bare).or_else(|| number(&bare).filter(|n| (1..=labels.len()).contains(n)).map(|n| n - 1))
     };
     if let Some(i) = one(&said) {
         return pick(vec![i]);
@@ -300,17 +329,24 @@ pub fn spoken_answer(said: String, question: Question) -> SpokenAnswer {
         }
     }
     if question.only_choices {
-        // Its choices are all it takes, so one named among other words is what's meant, if it's
-        // the only one, and those don't turn it down ("don't remove it").
-        if said.split([' ', ',']).any(|w| matches!(w, "not" | "dont" | "no" | "never" | "without" | "except" | "neither" | "nor" | "isnt" | "wont" | "cant" | "but")) {
-            return SpokenAnswer::Unclear;
-        }
-        let padded = format!(" {said} ");
+        // Its choices are all it takes, so one named among words that only lead up to it is what's
+        // meant. Any others could turn it down ("I wouldn't pick Postgres").
+        let padded = format!(" {} ", said.replace(',', ""));
         let named: Vec<usize> = labels.iter().enumerate().filter(|(_, l)| !l.is_empty() && padded.contains(&format!(" {l} "))).map(|(i, _)| i).collect();
-        return if named.len() == 1 { pick(named) } else { SpokenAnswer::Unclear };
+        let leads = |rest: &str| rest.split_whitespace().all(|w| LEADING.contains(&w));
+        return match named.as_slice() {
+            [i] if leads(&padded.replacen(&format!(" {} ", labels[*i]), " ", 1)) => pick(named),
+            _ => SpokenAnswer::Unclear,
+        };
     }
     if text.is_empty() { SpokenAnswer::Unclear } else { SpokenAnswer::Own { text } }
 }
+
+/// The words that say a choice's name is your pick and nothing against it.
+const LEADING: [&str; 32] = [
+    "i", "id", "ill", "we", "lets", "let", "us", "think", "say", "guess", "want", "like", "would", "prefer", "take", "go", "pick", "choose", "use", "with", "for", "the", "option", "choice", "is", "its", "best", "please",
+    "yes", "um", "uh", "definitely",
+];
 
 fn number(word: &str) -> Option<usize> {
     Some(match word {
@@ -365,6 +401,17 @@ mod tests {
         assert_eq!(words("in ~/projects/atlas/README.md, then ./run.sh"), "in README.md, then run.sh");
         assert_eq!(words("3/4 of the and/or cases"), "3/4 of the and/or cases");
         assert_eq!(words("a — b · c"), "a, b, c");
+    }
+
+    #[test]
+    fn an_id_is_said_by_what_its_of() {
+        assert_eq!(words("At commit 1a2b3c4d5, it passes"), "At commit, it passes");
+        assert_eq!(words("Fixed in `1a2b3c4d5`."), "Fixed in a commit.");
+        assert_eq!(words("waits on job-1a2b3c4d and build-20200102T030405Z"), "waits on job and build");
+        assert_eq!(words("session 1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"), "session an ID");
+        for word in ["port3000", "x86_64", "GPT-6", "2026-12-23", "sha256sum", "aarch64-apple-darwin", "iPhone17Pro"] {
+            assert_eq!(words(word), word);
+        }
     }
 
     fn item(kind: ItemKind, text: &str) -> Item {
@@ -454,9 +501,13 @@ mod tests {
         assert_eq!(say("four"), SpokenAnswer::Own { text: "four".into() });
         let only = Question { only_choices: true, ..q.clone() };
         assert_eq!(spoken_answer("I think postgres is best".into(), only.clone()), picked(&["Postgres"]));
-        for unclear in ["postgres or sqlite", "Don't use Postgres", "not postgres", "anything but Postgres"] {
+        for unclear in ["postgres or sqlite", "Don't use Postgres", "not postgres", "anything but Postgres", "I wouldn't pick Postgres", "Postgres is wrong"] {
             assert_eq!(spoken_answer(unclear.into(), only.clone()), SpokenAnswer::Unclear, "{unclear}");
         }
+        // Two that sound alike are told apart by number alone.
+        let alike = question(&["deploy-1a2b3c4d", "deploy-5e6f7a8b"]);
+        assert_eq!(spoken_answer("deploy".into(), Question { only_choices: true, ..alike.clone() }), SpokenAnswer::Unclear);
+        assert_eq!(spoken_answer("two".into(), alike), picked(&["deploy-5e6f7a8b"]));
         assert_eq!(spoken_answer("four".into(), only), SpokenAnswer::Unclear);
         let many = Question { multi_select: true, ..q };
         assert_eq!(spoken_answer("One and three".into(), many.clone()), picked(&["SQLite", "Neither one"]));

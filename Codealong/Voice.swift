@@ -16,7 +16,7 @@ final class Voice {
     private let recognizer = SFSpeechRecognizer(locale: .current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let voice = Voice.best()
     /// What it's saying, and who waits for it to end.
-    private var speaking: (utterance: ObjectIdentifier, done: CheckedContinuation<Bool, Never>)?
+    private var speaking: (utterance: AVSpeechUtterance, done: CheckedContinuation<Bool, Never>)?
     /// Ends what's being heard now, as a pause does.
     private var enough = false
     private var hearing = false
@@ -69,7 +69,7 @@ final class Voice {
         utterance.postUtteranceDelay = 0.12
         return await withTaskCancellationHandler {
             await withCheckedContinuation { done in
-                speaking = (ObjectIdentifier(utterance), done)
+                speaking = (utterance, done)
                 synthesizer.speak(utterance)
             }
         } onCancel: {
@@ -82,15 +82,16 @@ final class Voice {
         enough = hearing
         guard let speaking else { return }
         synthesizer.stopSpeaking(at: .immediate)
-        // One stopped before it began may never be said to have ended.
+        // One stopped before it began may never be said to have ended. Held till then, so no other
+        // can come to have its identity.
         Task {
             try? await Task.sleep(for: .milliseconds(400))
-            spoke(speaking.utterance, false)
+            spoke(ObjectIdentifier(speaking.utterance), false)
         }
     }
 
     private func spoke(_ utterance: ObjectIdentifier, _ finished: Bool) {
-        guard let speaking, speaking.utterance == utterance else { return }
+        guard let speaking, ObjectIdentifier(speaking.utterance) == utterance else { return }
         self.speaking = nil
         speaking.done.resume(returning: finished)
     }
@@ -110,9 +111,15 @@ final class Voice {
         let heard = Heard()
         let task = Self.recognize(request, with: recognizer, into: heard)
         microphone.feed(request)
-        defer {
-            microphone.feed(nil)
+        var ended = false
+        let end = {
+            guard !ended else { return }
+            ended = true
+            self.microphone.feed(nil)
             request.endAudio()
+        }
+        defer {
+            end()
             task.cancel()
         }
         var words = ""
@@ -137,11 +144,12 @@ final class Voice {
         guard !words.isEmpty, !Task.isCancelled else { return nil }
         // What it has so far is a guess until it says it's done, which it does once told there's
         // no more to come.
-        request.endAudio()
-        for _ in 0..<25 where !over {
+        end()
+        for _ in 0..<25 where !over && !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(120))
             (words, over) = heard.now
         }
+        guard !Task.isCancelled else { return nil }
         partly(words)
         return words.isEmpty ? nil : Said(words: words, sure: heard.sure)
     }
@@ -205,7 +213,8 @@ private final class Heard: @unchecked Sendable {
             // It changes its mind about the last word or two; far shorter, it began again.
             if words.count < latest.count / 2, !latest.lowercased().hasPrefix(words.lowercased()) { before = Self.join(before, latest) }
             latest = words
-            if final { (over, self.final) = (true, true) }
+            // What came before it began again was never settled, so all of it isn't.
+            if final { (over, self.final) = (true, before.isEmpty) }
         }
     }
 

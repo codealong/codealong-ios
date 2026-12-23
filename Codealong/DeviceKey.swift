@@ -14,26 +14,40 @@ enum DeviceKey {
     /// coming on) before the phone is first unlocked, when the Keychain keeps everything to
     /// itself: another key made then would unlink the phone from every Mac.
     static func loadOrCreate(fallback dir: URL) throws -> Data {
+        let unread = CoreError.Failed(message: "This phone isn't giving Codealong its device key. Unlock it, then open Codealong again.")
+        var file = dir.appending(path: "device-key")
         switch find(service, in: nil) {
-        case .key(let key): return key
-        case .unknown: throw CoreError.Failed(message: "This phone isn't giving Codealong its device key. Unlock it, then open Codealong again.")
+        case .key(let key):
+            // One kept in the file before is in the Keychain now, and nowhere else.
+            try? FileManager.default.removeItem(at: file)
+            return key
+        case .unknown: throw unread
         case .none: break
         }
-        let file = dir.appending(path: "device-key")
-        if FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) {
+        do {
             let kept = try Data(contentsOf: file)
-            guard kept.count == 32 else { throw CoreError.Failed(message: "This phone's device key can't be read.") }
+            guard kept.count == 32 else { throw unread }
             save(kept)
             if case .key(kept) = find(service, in: nil) { try? FileManager.default.removeItem(at: file) }
             return kept
+        } catch CocoaError.fileReadNoSuchFile {
+            // There's none there either. Any other error doesn't say so.
         }
         var bytes = Data(count: 32)
         let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         precondition(status == errSecSuccess, "The system gave no random bytes for the device key.")
         save(bytes)
-        if case .key(bytes) = find(service, in: nil) { return bytes }
-        // One kept nowhere would link the phone until the app next starts.
+        switch find(service, in: nil) {
+        case .key(let kept): return kept
+        case .unknown: throw unread
+        case .none: break
+        }
+        // No Keychain here. One kept nowhere would link the phone only until the app next starts,
+        // and one in a backup could end up on another phone.
         try bytes.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var here = URLResourceValues()
+        here.isExcludedFromBackup = true
+        try? file.setResourceValues(here)
         return bytes
     }
 

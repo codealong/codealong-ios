@@ -40,7 +40,7 @@ final class HandsFree {
     }()
     /// The sessions gone past, by when each began to wait: one that waits anew comes round again.
     @ObservationIgnored private var passed: [String: Int64] = [:]
-    /// The sessions, by title, whose Mac hadn't said yet that it took a reply.
+    /// The replies whose Mac hadn't said yet that it took them, by their session's title.
     @ObservationIgnored private var going: [String: String] = [:]
     /// A button pressed, taken in place of what's being said or heard.
     @ObservationIgnored private var pressed: SpokenCommand?
@@ -176,13 +176,17 @@ final class HandsFree {
                 switch await confirm(words.words, as: { "Your reply: \($0)" }) {
                 case .send(let words):
                     phase = .sending
-                    switch await store.reply(row, words) {
+                    let (went, id) = await store.reply(row, words)
+                    switch went {
                     case .sent:
                         sent += 1
                         _ = await say("Sent.")
                     case .going:
-                        going[row.key] = row.title
+                        if let id { going[id] = row.title }
                         _ = await say("It's on its way.")
+                    case .unsure(let what):
+                        sent += 1
+                        _ = await say(what)
                     case .not(let why): _ = await say(why)
                     }
                     return true
@@ -291,6 +295,7 @@ final class HandsFree {
             phase = .listening
             heard = ""
             let said = await voice.listen(for: names) { [weak self] in self?.heard = $0 }
+            guard !over else { break }
             if let pressed = pressedNow() { return .command(pressed) }
             if phase == .paused {
                 await paused()
@@ -336,7 +341,7 @@ final class HandsFree {
                 switch spokenYes(said: said.words) {
                 case .send:
                     // Only a yes heard for sure sends anything.
-                    if said.sure { return .send(shown) }
+                    if said.sure, !over { return .send(shown) }
                     _ = await say("I'm not sure I heard you.")
                 case .again: return .dropped
                 case .instead:
@@ -386,13 +391,13 @@ final class HandsFree {
     /// Says what came of the replies that were on their way: between sessions, and at the end, when
     /// it waits for the rest a while (`all`).
     private func sayWhatWent(all: Bool = false) async {
-        for (key, title) in going {
-            switch await store.went(key, within: all ? .seconds(15) : .zero) {
+        for (id, title) in going {
+            switch await store.went(id, within: all ? .seconds(15) : .zero) {
             case .sent:
-                going[key] = nil
+                going[id] = nil
                 sent += 1
-            case .not(let why):
-                going[key] = nil
+            case .unsure(let why), .not(let why):
+                going[id] = nil
                 _ = await say(why)
             case .going:
                 if all { _ = await say("Its Mac hasn't said yet that it took your reply to \(title).") }

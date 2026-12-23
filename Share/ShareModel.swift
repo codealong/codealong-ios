@@ -45,6 +45,11 @@ final class ShareModel {
 
     private var core: Core?
     private var folder: URL?
+    /// Its core connecting, which has to be done before it's stopped.
+    private var starting: Task<Void, Never>?
+    /// Has the app stay off the Macs while this is open.
+    private var staying: Task<Void, Never>?
+    private var closed = false
     private var last = ShareKit.Last()
 
     /// Reads what's shared, and begins connecting, so it's ready by the time you've written.
@@ -59,6 +64,8 @@ final class ShareModel {
         guard let key = DeviceKey.shared() else { return stage = .failed("Open Codealong once and link a Mac, then share again.") }
         do {
             await appLetsGo()
+            // Cancelled meanwhile: nothing of it starts.
+            guard !closed else { return }
             let (folder, last) = try ShareKit.take()
             (self.folder, self.last) = (folder, last)
             let core = try Core(dir: folder.path(percentEncoded: false), key: key, name: UIDevice.current.name, tablet: UIDevice.current.userInterfaceIdiom == .pad, listener: Told { [weak self] in
@@ -69,30 +76,44 @@ final class ShareModel {
             guard !devices.isEmpty else { return stage = .failed("Open Codealong and link a Mac, then share again.") }
             project = projects.contains(last.project) ? last.project : ""
             device = (devices.first { $0.key == last.device } ?? devices[0]).key
-            Task.detached { try? core.start() }
+            starting = Task.detached { try? core.start() }
         } catch {
             stage = .failed(codealongWords(error))
         }
     }
 
     /// Has the app, where it's running, let go of its connection first, and waits for it to say
-    /// it has. One that isn't running says nothing.
+    /// it has: a while once it says it's letting go, and a moment for it to say even that. Said
+    /// again for as long as this is open, so the app stays off.
     private func appLetsGo() async {
-        var gone = false
+        var (hears, gone) = (false, false)
+        ShareKit.when(.hearing) { hears = true }
         ShareKit.when(.letGo) { gone = true }
         ShareKit.say(.connecting)
-        for _ in 0..<10 where !gone { try? await Task.sleep(for: .milliseconds(100)) }
+        for i in 0..<100 where !gone && !closed && (hears || i < 10) { try? await Task.sleep(for: .milliseconds(100)) }
+        guard !closed else { return }
+        staying = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: ShareKit.lease / 3)
+                if !Task.isCancelled { ShareKit.say(.connecting) }
+            }
+        }
     }
 
-    func close() {
-        guard let core else { return ShareKit.say(.done) }
+    /// Disconnects, and has the app connect again. iOS can end this as soon as it's told the share
+    /// is over, so that waits for it.
+    func close() async {
+        guard !closed else { return }
+        closed = true
+        staying?.cancel()
+        let (core, starting, folder) = (core, starting, folder)
         self.core = nil
-        let folder = folder
-        Task.detached {
-            core.stop()
-            ShareKit.say(.done)
+        await Task.detached {
+            await starting?.value
+            core?.stop()
             if let folder { try? FileManager.default.removeItem(at: folder) }
-        }
+        }.value
+        ShareKit.say(.done)
     }
 
     private func refresh() {

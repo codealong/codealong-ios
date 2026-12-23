@@ -70,7 +70,7 @@ final class LiveStatus {
     func now() async {
         guard let read = source.read() else { return }
         switch read {
-        case .unlinked: return clear()
+        case .unlinked: clear()
         case .live(let read):
             let glance = glance(read)
             keep(glance)

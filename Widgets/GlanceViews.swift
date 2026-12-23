@@ -103,7 +103,7 @@ struct GlanceLine: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .multilineTextAlignment(.trailing)
-                .frame(width: 40, alignment: .trailing)
+                .frame(width: 34, alignment: .trailing)
         }
     }
 }

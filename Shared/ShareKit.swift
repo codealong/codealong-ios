@@ -46,15 +46,28 @@ enum ShareKit {
 
     /// What the app and the share sheet tell each other. A Mac keeps one connection from this
     /// phone, the newest, and each dials again when it loses its own, so the app lets go of its
-    /// connection while the share sheet has one, says once it has, and connects again after.
+    /// connection while the share sheet has one, and connects again after.
     enum Word: String {
-        case connecting = "dev.codealong.share.connecting"
-        case letGo = "dev.codealong.share.letgo"
-        case done = "dev.codealong.share.done"
+        /// The share sheet's: it's about to connect, or is still at it, said again well within
+        /// each `lease`.
+        case connecting
+        /// The app's: it's running, and letting go.
+        case hearing
+        /// The app's: it has, and what the share sheet needs is there (`hand`).
+        case letGo
+        /// The share sheet's: it has disconnected.
+        case done
+
+        /// Its name on this phone, where every app hears every one: this build's own.
+        fileprivate var name: String { "\(AppGroup.share.id ?? "codealong").\(rawValue)" }
     }
 
+    /// How long the app stays off the Macs after last hearing from the share sheet, which can be
+    /// ended without a word.
+    static let lease: Duration = .seconds(60)
+
     static func say(_ word: Word) {
-        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(word.rawValue as CFString), nil, nil, true)
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(word.name as CFString), nil, nil, true)
     }
 
     @MainActor private static var hears: [Word: () -> Void] = [:]
@@ -67,8 +80,8 @@ enum ShareKit {
     // Called on whatever thread, so its closure belongs to no actor.
     nonisolated private static func hook(_ word: Word) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, name, _, _ in
-            guard let name, let word = Word(rawValue: name.rawValue as String) else { return }
+            guard let said = name?.rawValue as String?, let word = said.split(separator: ".").last.flatMap({ Word(rawValue: String($0)) }) else { return }
             Task { @MainActor in ShareKit.hears[word]?() }
-        }, word.rawValue as CFString, nil, .deliverImmediately)
+        }, word.name as CFString, nil, .deliverImmediately)
     }
 }
