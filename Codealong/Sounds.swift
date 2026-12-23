@@ -23,11 +23,16 @@ enum Sounds {
         if let id { AudioServicesPlaySystemSound(id) }
     }
 
-    private static let needsYou = load("needs-you")
-    private static let yourTurn = load("your-turn")
+    /// Its file, for going hands-free to play over the phone's voice.
+    static func url(_ sound: Sound) -> URL? {
+        Bundle.main.url(forResource: sound == .needsYou ? "needs-you" : "your-turn", withExtension: "caf")
+    }
 
-    private static func load(_ name: String) -> SystemSoundID? {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "caf") else { return nil }
+    private static let needsYou = load(.needsYou)
+    private static let yourTurn = load(.yourTurn)
+
+    private static func load(_ sound: Sound) -> SystemSoundID? {
+        guard let url = url(sound) else { return nil }
         var id: SystemSoundID = 0
         return AudioServicesCreateSystemSoundID(url as CFURL, &id) == kAudioServicesNoError ? id : nil
     }

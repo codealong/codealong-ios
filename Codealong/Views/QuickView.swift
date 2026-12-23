@@ -9,6 +9,8 @@ struct QuickView: View {
     @Environment(Store.self) private var store
     @Environment(\.openURL) private var openURL
     @State private var showingMacs = false
+    /// Going through Queue hands-free, over everything.
+    @State private var handsFree = false
     /// The Mac whose accounts the Macs sheet opens to (`OPEN=macs:<short>`), for a check of them.
     @State private var macsOpening: String?
     /// Pick a time… in a row's Snooze menu, asking for the time.
@@ -192,6 +194,7 @@ struct QuickView: View {
             // changes neither its sessions nor its PRs as it comes.
             .onChange(of: store.tick) { _, _ in openListed() }
             .onChange(of: store.openWhenListed) { _, _ in openListed() }
+            .onChange(of: store.queueAsked, initial: true) { _, asked in if asked { showQueue() } }
             .onChange(of: path) { _, _ in dropRowFork() }
             // The first that wait on you are the likeliest to be opened: read them ahead, so they
             // show at once. Again as they change, and once a Mac connects.
@@ -242,6 +245,7 @@ struct QuickView: View {
                 if let r = renamed { act { try await store.rename(r, to: name, asked: ask) } }
             }
         }
+        .fullScreenCover(isPresented: $handsFree) { HandsFreeView(store: store, project: project) }
         // What the app tells you and asks you, over whatever page or sheet is showing.
         .background { StoreAlerts() }
         // The Mac to start on and what it can start, read on the stack rather than the list,
@@ -298,6 +302,16 @@ struct QuickView: View {
             HStack(spacing: 8) {
                 pageMenu
                 Spacer(minLength: 0)
+                // Offered where there's something to go through: a review wants your eyes.
+                if page == .queue, store.queue(after: "", project: project).contains(where: { if case .session = $0 { true } else { false } }) {
+                    Button { handsFree = true } label: {
+                        Image(systemName: "headphones")
+                            .font(.body.weight(.medium))
+                            .frame(width: 36, height: 32)
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityLabel("Go through your queue hands-free")
+                }
                 ImproveButton(glass: true)
                 Button { showingMacs = true } label: {
                     Image(systemName: "laptopcomputer")
@@ -312,14 +326,13 @@ struct QuickView: View {
             HStack(alignment: .top, spacing: 8) {
                 // Photos go with what starts from here, as the reply box's + adds them to a reply.
                 if !store.devices.isEmpty {
-                    Button { picking = true } label: {
+                    AttachMenu(library: { picking = true }, took: { hold($0) }) {
                         // A line of the field's font, so it sits on the field's first line.
                         Text(Image(systemName: "plus"))
                             .font(.title3.weight(.medium))
                             .foregroundStyle(.secondary)
                             .contentShape(.rect.inset(by: -8))
                     }
-                    .buttonStyle(.plain)
                     .disabled(acting)
                     .accessibilityLabel("Attach photos")
                     .accessibilityHint("They go with the session you start")
@@ -488,6 +501,18 @@ struct QuickView: View {
         if !store.devices.isEmpty {
             pillsRow(names)
         }
+        // Queue is short of what a Focus leaves out, so it says so.
+        if page == .queue, query.isEmpty, project.isEmpty, !store.focus.isEmpty {
+            HStack(spacing: 6) {
+                Label("Your Focus shows only \(store.focus.map(projectTitle).formatted())", systemImage: "moon.fill")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button("Show all") { withAnimation(.snappy) { store.showAllProjects() } }
+                    .buttonStyle(.borderless)
+            }
+            .font(.footnote)
+            .listRowSeparator(.hidden)
+        }
         // A Mac that dropped this phone still shows what it last sent, so say why it's old.
         if !forgotten.isEmpty {
             Button { showingMacs = true } label: {
@@ -626,7 +651,7 @@ struct QuickView: View {
             HStack(spacing: 4) {
                 pill("All", value: "")
                 ForEach(projects, id: \.self) { name in
-                    pill(name == "Elsewhere" ? "No project" : name, value: name)
+                    pill(projectTitle(name), value: name)
                 }
             }
             .padding(.horizontal, 16)
@@ -1676,12 +1701,28 @@ struct QuickView: View {
         rowFork = nil
     }
 
+    /// Queue, asked for from the lock screen or a widget: the list, on every project it shows,
+    /// with nothing over it.
+    private func showQueue() {
+        store.queueAsked = false
+        (path, showingMacs, text, typing) = ([], false, "", false)
+        (page, project) = (.queue, "")
+        if store.handsFreeAsked { (store.handsFreeAsked, handsFree) = (false, true) }
+    }
+
     private func openListed() {
         guard let wanted = store.openWhenListed else { return }
         // Check the full list in the simulator with OPEN=sessions scripts/run.sh.
         if wanted == "sessions" {
             store.openWhenListed = nil
             page = .sessions
+            return
+        }
+        // Going through Queue hands-free, for a check of it, once a Mac is connected.
+        if wanted == "hands-free" {
+            guard store.devices.contains(where: \.online) else { return }
+            store.openWhenListed = nil
+            handsFree = true
             return
         }
         // A bot's page, for a check of it (`OPEN=bot:<slug> scripts/run.sh`), once its Mac lists it.
@@ -1730,6 +1771,9 @@ struct QuickView: View {
         }
     }
 }
+
+/// A project as the app names it: the Macs call what's in none of yours Elsewhere.
+func projectTitle(_ name: String) -> String { name == "Elsewhere" ? "No project" : name }
 
 extension QuickGroup {
     var title: String {

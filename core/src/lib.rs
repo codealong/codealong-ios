@@ -52,6 +52,7 @@ mod session_prs;
 mod signin;
 mod snooze;
 mod sounds;
+mod spoken;
 mod steps;
 mod terminals;
 mod todos;
@@ -6048,6 +6049,38 @@ impl From<api::Way> for Way {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An item, and a call to allow, with nothing in them, for tests to fill in.
+    pub(crate) fn blank_item() -> Item {
+        Item::answers(&item("answers", 1, None, None), vec![])
+    }
+
+    pub(crate) fn blank_pending() -> Pending {
+        Pending {
+            id: "call-1".into(),
+            label: String::new(),
+            input: None,
+            cannot: None,
+            always: false,
+            always_rule: None,
+            no_once: false,
+            plan: false,
+            message: false,
+            questions: vec![],
+            exiting: false,
+            dialog: false,
+            form: false,
+            says: None,
+            move_to: None,
+            wake: None,
+            crossing: None,
+            code: None,
+            link: None,
+            held: vec![],
+            held_answers: false,
+            instance: None,
+        }
+    }
 
     /// Cargo says which checkout it runs the tests in, and the core which it was built from: they
     /// differ when cargo took another worktree's build for this one's.

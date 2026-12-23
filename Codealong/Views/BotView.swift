@@ -340,7 +340,7 @@ struct BotView: View {
             }
             // A photo picked or pasted goes with what you write, kept on its Mac as a session's box
             // keeps one, as the Mac's bot box takes one since 04b34b2a.
-            ReplyBox(open: typing || !text.isEmpty || !attached.isEmpty, size: sendSize, attach: whyNot == nil ? { picking = true } : nil, attachDisabled: sending) {
+            ReplyBox(open: typing || !text.isEmpty || !attached.isEmpty, size: sendSize, attach: whyNot == nil ? { picking = true } : nil, took: { attach($0) }, attachDisabled: sending) {
                 if !attached.isEmpty {
                     AttachedRow(images: attached) { id in store.detach(id, from: page) }
                 }

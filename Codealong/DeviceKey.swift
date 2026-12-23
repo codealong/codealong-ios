@@ -9,10 +9,15 @@ enum DeviceKey {
     /// The key, made the first time. Every link depends on it staying the same, so when the
     /// Keychain won't keep it (a build without the keychain entitlement, say) it goes in a file in
     /// `dir` instead, and into the Keychain once it takes it.
-    static func loadOrCreate(fallback dir: URL) -> Data {
+    ///
+    /// iOS can start the app in the background (a Focus coming on) before the phone is first
+    /// unlocked, when the Keychain keeps everything to itself: that's no reason to make another,
+    /// which would unlink the phone from every Mac.
+    static func loadOrCreate(fallback dir: URL) throws -> Data {
         if let key = read() {
             return key
         }
+        guard !lockedAway else { throw CoreError.Failed(message: "This phone has to be unlocked once before Codealong can connect.") }
         let file = dir.appending(path: "device-key")
         if let kept = try? Data(contentsOf: file), kept.count == 32 {
             save(kept)
@@ -31,13 +36,45 @@ enum DeviceKey {
         return bytes
     }
 
-    private static func read() -> Data? {
-        let query: [String: Any] = [
+    // The share sheet connects as this phone too, so it's handed the key, through the App Group,
+    // which only this app and its extensions can read. It's never made there.
+
+    private static let sharedService = "Codealong device key, for the share sheet"
+
+    static func share(_ key: Data) {
+        guard let group = AppGroup.id, shared() != key else { return }
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: sharedService,
+            kSecAttrAccessGroup as String: group,
+        ]
+        SecItemDelete(item as CFDictionary)
+        SecItemAdd(item.merging([
+            kSecValueData as String: key,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]) { $1 } as CFDictionary, nil)
+    }
+
+    static func shared() -> Data? {
+        AppGroup.id.flatMap { find(sharedService, in: $0) }
+    }
+
+    private static func read() -> Data? { find(service, in: nil) }
+
+    /// The Keychain has it and won't say, or won't say whether it does.
+    private static var lockedAway: Bool {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecReturnData as String: true]
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecInteractionNotAllowed
+    }
+
+    private static func find(_ service: String, in group: String?) -> Data? {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+        if let group { query[kSecAttrAccessGroup as String] = group }
         var out: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data, data.count == 32 else {
             return nil

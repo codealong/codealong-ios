@@ -471,7 +471,7 @@ terminal or the background, and for any session Codealong runs itself (from Macs
 which follows the place picked: where the account's place moves a session out of the main checkout
 into a worktree of its own before it changes anything (a Claude Code background job, from Macs
 since 0.24), it starts in the main checkout whatever work is under way there. The + beside the box attaches
-photos, and an image pasted into it attaches too; they go with the prompt as they go with a reply. As you type, it finds sessions by what was said in them, and the Mac you pick suggests
+photos, from your library or the camera, and an image pasted into it attaches too; they go with the prompt as they go with a reply. As you type, it finds sessions by what was said in them, and the Mac you pick suggests
 where the prompt belongs when it has Jev's suggestions on, over the capsule so the keyboard never
 covers them (send it to a session, open one, or start it in another worktree), and says when a
 session may already be doing it.
@@ -485,11 +485,32 @@ Codealong button sends its windows. With no Mac holding this app's source it goe
 app's, which a Codealong from October 12 or later marks. Moved to a Mac that hasn't got that source, it
 waits for you to pick another Mac or a repo rather than start in one of that Mac's own.
 
-**On the lock screen.** Your sessions at a glance on the lock screen and in the Dynamic Island: how
-many need you, whose turn is yours and how many are working, over the first three by emblem and name
-and how long each has waited. A tap on one opens it. It starts when you open the app and never
-sounds. It changes while the app is connected, and after that says when it was last so. *Show on the
-lock screen* in the Macs sheet turns it off.
+**Hands-free.** The headphones over *Queue* go through it by voice: it says which session waits and
+what it said, you say your reply or your answer to its question, it reads that back, and sends it
+once you say *send*. Say *next*, *more*, *repeat*, *open it* or *stop*, or press next and back on
+your headphones; it goes on with the phone locked. A turn that ended is marked seen as you go on
+from it, as a swipe marks it. What needs your eyes (a call to allow, a plan, a link to open) it
+names and leaves in Queue. Your voice becomes words on this phone and is sent nowhere. The voice is
+the best your phone has: *Settings › Accessibility › Read & Speak › Voices* downloads better ones.
+
+**On the lock screen.** What waits in *Queue* at a glance on the lock screen, in the Dynamic Island,
+and wherever iOS shows the phone's Live Activities besides (an Apple Watch, CarPlay): how many need
+you, how many reviews wait, whose turn is yours and how many are working, over the first three by
+emblem and name and how long each has waited. A tap opens *Queue*. It starts when you open the app
+and never sounds. It changes while the app is connected, and after that says when it was last so.
+*Show on the lock screen* in the Macs sheet turns it off.
+
+**Widgets and controls.** The same on the Home Screen, in StandBy and among the lock screen's
+widgets, and a button for Control Center, the lock screen's corners or the Action button that opens
+*Queue* or goes through it hands-free. Siri opens it too ("What's waiting in Codealong"), and your
+sessions are in the phone's own search by title.
+
+**Share to it.** Codealong in any app's share sheet sends images, a link or words to a session, or
+starts one with them, without opening the app.
+
+**With a Focus.** Add Codealong's filter to a Focus (*Settings › Focus*) and pick projects: while
+it's on, *Queue*, the lock screen and the widgets show only theirs. *Show all* in *Queue* lets the
+rest back in.
 
 **Write ahead.** A message shows in the conversation the moment you send it, marked sending, then
 sent, so you can write the next one or move on. One that doesn't go comes back to its box.
@@ -615,8 +636,9 @@ so the two can't drift apart.
 
 ```
 Codealong/          SwiftUI: the quick search, a session, the Macs sheet, the store
-Widgets/            The Live Activity on the lock screen and in the Dynamic Island, an extension of its own
-Shared/             What the app hands it
+Widgets/            The Live Activity, the widgets and the controls, an extension of its own
+Share/              Codealong in the share sheet, another, with a core of its own
+Shared/             What the app hands them
 core/               Rust: a thin layer over codealong-peer's client, exported with UniFFI
 scripts/            build-core.sh (core → XCFramework + Swift bindings), build.sh, run.sh, install-device.sh, make-sounds.swift
 project.yml         XcodeGen's spec; Codealong.xcodeproj is generated from it

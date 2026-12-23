@@ -1,12 +1,14 @@
 import ActivityKit
 import UIKit
+import WidgetKit
 
-/// Keeps your sessions at a glance on the lock screen and in the Dynamic Island (the Live Activity
-/// `GlanceAttributes`, drawn by the widget extension). The app starts it when it's opened, as iOS
-/// has it, and changes it for as long as it's connected; after that it says when it was last so.
+/// Keeps your sessions at a glance outside the app: on the lock screen and in the Dynamic Island
+/// (the Live Activity `GlanceAttributes`), and in the widgets (`KeptGlance`), all drawn by the
+/// widget extension. The app starts the Live Activity when it's opened, as iOS has it, and changes
+/// them for as long as it's connected; after that they say when they were last so.
 @MainActor
 final class LiveStatus {
-    /// Where the Macs sheet keeps whether it's on.
+    /// Where the Macs sheet keeps whether the lock screen shows it.
     static let key = "liveStatus"
     static var on: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 
@@ -17,62 +19,104 @@ final class LiveStatus {
     /// A picture its Mac didn't send is asked for again no sooner than this.
     private static let askAgainAfter: TimeInterval = 30
 
-    private var shown: SessionsGlance?
-    /// The pictures of its emblems that were there to show with it.
-    private var shownPictures: Set<String> = []
+    /// What the app says of itself and its sessions as a change is shown.
+    struct Source {
+        /// It's in front, where iOS lets it start a Live Activity.
+        var inFront: @MainActor () -> Bool
+        /// Your sessions now; nothing while no Mac is connected, since what the app saved last
+        /// time isn't how they are now.
+        var read: @MainActor () -> SessionsGlance?
+        /// A picture from the Mac that keeps it, by its path there.
+        var picture: @MainActor (_ mac: String, _ path: String) async -> UIImage?
+    }
+
+    private let source: Source
+    /// What the lock screen shows, and what the widgets were last given, but for their time.
+    private var shown: QueueGlance?
+    private var kept: QueueGlance?
+    /// The widgets haven't been asked to draw what they were last given.
+    private var widgetsBehind = false
     /// When each picture not there yet was asked for.
     private var askedAt: [String: Date] = [:]
-    /// When a Mac was last known to stand by what's shown.
-    private var saidAt = Date.now
     private var gathering: Task<Void, Never>?
     /// The last change on its way to iOS: each waits for the one before it.
     private var sending: Task<Void, Never>?
 
-    /// Something may have changed: shows what `read` says in a moment, starting it if there's none
-    /// up and the app is in front (`canStart`), as iOS asks. `read` says nothing while no Mac is
-    /// connected: what the app saved last time isn't how your sessions are now. `picture` reads one
-    /// from the Mac that keeps it.
-    func changed(canStart: @escaping @MainActor () -> Bool, read: @escaping @MainActor () -> SessionsGlance?, picture: @escaping @MainActor (_ mac: String, _ path: String) async -> UIImage?) {
+    init(_ source: Source) {
+        self.source = source
+    }
+
+    /// Something may have changed: shows how things are in a moment.
+    func changed() {
         guard gathering == nil else { return }
         gathering = Task { [weak self] in
             try? await Task.sleep(for: Self.gather)
             guard let self, !Task.isCancelled else { return }
             gathering = nil
-            guard Self.on else { return end() }
-            guard let glance = read() else { return }
-            show(glance, canStart: canStart())
-            // It shows without the pictures it hasn't got, and again with each that comes.
-            for row in glance.rows {
-                guard let path = row.emblem?.picture, let name = Self.picture(row), !GlancePictures.has(name) else { continue }
-                if let asked = askedAt[name], Date.now.timeIntervalSince(asked) < Self.askAgainAfter { continue }
-                askedAt[name] = .now
-                Task { [weak self] in
-                    guard let image = await picture(row.device, path), GlancePictures.put(image, as: name) else { return }
-                    self?.changed(canStart: canStart, read: read, picture: picture)
-                }
+            guard let read = source.read() else {
+                // Turned off with no Mac connected, it still goes.
+                if !Self.on { end() }
+                return
             }
+            let glance = glance(read)
+            keep(glance)
+            if Self.on { show(glance) } else { end() }
+            bring(read)
         }
     }
 
-    /// The file name of a session's picture, which its Mac keeps under `images/`.
-    private static func picture(_ row: GlanceRow) -> String? {
-        row.emblem?.picture.map { ($0 as NSString).lastPathComponent }
+    /// A Focus narrowed what's shown, or let it out again: `saved` is that of what the Macs last
+    /// sent. With one connected, it's as any change; with none, it's still as of when they were.
+    func focused(_ saved: SessionsGlance) async {
+        guard source.read() == nil else { return changed() }
+        var glance = glance(saved)
+        glance.at = kept?.at ?? KeptGlance.read()?.at ?? .now
+        glance.letGo = true
+        KeptGlance.write(glance)
+        (kept, widgetsBehind) = (glance, true)
+        drawWidgets()
+        guard Self.on else { return }
+        glance.rows = Array(glance.rows.prefix(GlanceAttributes.rows))
+        let content = ActivityContent(state: glance, staleDate: nil)
+        send { await Self.update(content) }
+        await sending?.value
     }
 
-    private func show(_ glance: SessionsGlance, canStart: Bool) {
-        saidAt = .now
+    /// The app went to the background, still connected for a while: from now on you can see the
+    /// widgets, so they're asked to draw what changed.
+    func wentBehind() {
+        drawWidgets()
+    }
+
+    private func keep(_ glance: QueueGlance) {
+        // Its time is the last a Mac stood by it, so it's written even when nothing else changed;
+        // iOS is asked to draw it only when something did, and not while the app covers it.
+        KeptGlance.write(glance)
+        if !same(glance, kept) { widgetsBehind = true }
+        kept = glance
+        if !source.inFront() { drawWidgets() }
+    }
+
+    private func drawWidgets() {
+        guard widgetsBehind else { return }
+        widgetsBehind = false
+        WidgetCenter.shared.reloadTimelines(ofKind: "queue")
+    }
+
+    private func show(_ glance: QueueGlance) {
         let up = Activity<GlanceAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
-        let content = ActivityContent(state: state(glance), staleDate: nil)
-        let pictures = Set(glance.rows.compactMap(Self.picture))
-        let there = pictures.filter(GlancePictures.has)
-        if let one = up.first, !canStart || Date.now.timeIntervalSince(one.attributes.started) < Self.replaceAfter {
-            guard glance != shown || there != shownPictures else { return }
-            (shown, shownPictures) = (glance, there)
+        var state = glance
+        state.rows = Array(glance.rows.prefix(GlanceAttributes.rows))
+        let content = ActivityContent(state: state, staleDate: nil)
+        if let one = up.first, !source.inFront() || Date.now.timeIntervalSince(one.attributes.started) < Self.replaceAfter {
+            guard !same(state, shown) else { return }
+            shown = state
             send { await Self.update(content) }
             return
         }
-        guard canStart, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        (shown, shownPictures) = (glance, there)
+        guard source.inFront(), ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        shown = state
+        let pictures = Set(glance.rows.compactMap(\.picture))
         send {
             await Self.endAll()
             // Nothing up shows the ones from before any more.
@@ -86,31 +130,45 @@ final class LiveStatus {
     func leave(online: Bool) async {
         gathering?.cancel()
         gathering = nil
-        guard let shown else { return }
-        // Back, it's told anew even if nothing changed, so it no longer says from when it was.
-        self.shown = nil
         askedAt = [:]
-        if online { saidAt = .now }
-        var state = state(shown)
+        if online, var kept {
+            kept.at = .now
+            KeptGlance.write(kept)
+            widgetsBehind = true
+        }
+        drawWidgets()
+        guard var state = shown else { return }
+        // Back, it's told anew even if nothing changed, so it no longer says from when it was.
+        shown = nil
         state.letGo = true
+        if online { state.at = .now } else if let kept { state.at = kept.at }
         let content = ActivityContent(state: state, staleDate: nil)
         send { await Self.update(content) }
         await sending?.value
     }
 
-    /// Takes it down: it was turned off.
-    func end() {
+    /// Takes the Live Activity down: it was turned off. The widgets stay.
+    private func end() {
         shown = nil
-        askedAt = [:]
-        send {
-            await Self.endAll()
-            GlancePictures.keepOnly([])
+        send { await Self.endAll() }
+    }
+
+    /// Reads the pictures it shows without, and shows it again with each that comes.
+    private func bring(_ read: SessionsGlance) {
+        for row in read.rows {
+            guard let path = row.emblem?.picture, let name = Self.picture(row), !GlancePictures.has(name) else { continue }
+            if let asked = askedAt[name], Date.now.timeIntervalSince(asked) < Self.askAgainAfter { continue }
+            askedAt[name] = .now
+            Task { [weak self, source] in
+                guard let image = await source.picture(row.device, path), GlancePictures.put(image, as: name) else { return }
+                self?.changed()
+            }
         }
     }
 
     // There's only ever one up, bar one left from a launch before: each does for them all.
 
-    nonisolated private static func update(_ content: ActivityContent<GlanceAttributes.ContentState>) async {
+    nonisolated private static func update(_ content: ActivityContent<QueueGlance>) async {
         for one in Activity<GlanceAttributes>.activities { await one.update(content) }
     }
 
@@ -126,16 +184,29 @@ final class LiveStatus {
         }
     }
 
-    private func state(_ glance: SessionsGlance) -> GlanceAttributes.ContentState {
-        .init(needs: Int(glance.needs), turns: Int(glance.turns), working: Int(glance.working), rows: glance.rows.map { row in
-            .init(key: row.key, title: row.title, picture: Self.picture(row).flatMap { GlancePictures.has($0) ? $0 : nil }, emoji: row.emblem?.emoji, state: Self.state(row.state), since: Date(timeIntervalSince1970: Double(row.since) / 1000))
-        }, at: saidAt)
+    /// The same but for when a Mac last said so.
+    private func same(_ a: QueueGlance, _ b: QueueGlance?) -> Bool {
+        guard var b else { return false }
+        b.at = a.at
+        return a == b
     }
 
-    private static func state(_ state: GlanceState) -> GlanceAttributes.Row.State {
+    private func glance(_ read: SessionsGlance) -> QueueGlance {
+        QueueGlance(needs: Int(read.needs), reviews: Int(read.reviews), turns: Int(read.turns), working: Int(read.working), rows: read.rows.map { row in
+            .init(key: row.key, title: row.title, picture: Self.picture(row).flatMap { GlancePictures.has($0) ? $0 : nil }, emoji: row.emblem?.emoji, state: Self.state(row.state), since: Date(ms: row.since))
+        }, at: .now)
+    }
+
+    /// The file name of a session's picture, which its Mac keeps under `images/`.
+    private static func picture(_ row: GlanceRow) -> String? {
+        row.emblem?.picture.map { ($0 as NSString).lastPathComponent }
+    }
+
+    private static func state(_ state: GlanceState) -> QueueGlance.Row.State {
         switch state {
         case .needs: .needs
         case .error: .error
+        case .review: .review
         case .turn: .turn
         case .working: .working
         }

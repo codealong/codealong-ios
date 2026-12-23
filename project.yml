@@ -29,6 +29,7 @@ targets:
       - path: Shared
     dependencies:
       - target: CodealongWidgets
+      - target: CodealongShare
       # The Rust core, built by scripts/build-core.sh: a static library, so nothing is embedded.
       - framework: build/CodealongCore.xcframework
         embed: false
@@ -58,6 +59,11 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        # Going through Queue hands-free goes on behind a locked screen.
+        UIBackgroundModes: [audio]
+        NSMicrophoneUsageDescription: Codealong hears your replies as you go through your queue hands-free. Your voice stays on this phone.
+        NSSpeechRecognitionUsageDescription: Codealong turns your replies into words on this phone, to send to your sessions.
+        NSCameraUsageDescription: Codealong takes the photos you send a session.
         NSLocalNetworkUsageDescription: Codealong connects straight to your Macs when they're on the same network as this phone.
         # codealong://link/<code>: a Mac's link code as its QR code holds it, so the camera opens it here.
         CFBundleURLTypes:
@@ -102,5 +108,52 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(CODEALONG_ID).widgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+  # Codealong in the share sheet: sends what's shared to a session, or starts one with it. It has
+  # a core of its own, and what the app hands it (Shared/ShareKit.swift), so nothing opens the app.
+  CodealongShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Share
+        excludes: [Info.plist, "*.entitlements"]
+      - path: Shared/AppGroup.swift
+      - path: Shared/GlancePictures.swift
+      - path: Shared/ShareKit.swift
+      - path: Codealong/Generated/codealong_mobile.swift
+      - path: Codealong/DeviceKey.swift
+      - path: Codealong/ImagePrep.swift
+      - path: Codealong/ReplyRules.swift
+      - path: Codealong/Words.swift
+    dependencies:
+      - framework: build/CodealongCore.xcframework
+        embed: false
+      - sdk: Network.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: Security.framework
+      - sdk: libresolv.tbd
+    info:
+      path: Share/Info.plist
+      properties:
+        CFBundleDisplayName: Codealong
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CodealongAppGroup: group.$(CODEALONG_ID)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ShareController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsImageWithMaxCount: 6
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+    entitlements:
+      path: Share/CodealongShare.entitlements
+      properties: *entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(CODEALONG_ID).share
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic

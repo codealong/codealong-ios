@@ -1,0 +1,55 @@
+import CoreSpotlight
+import Foundation
+
+/// Your sessions in the phone's own search, by title: one tapped there opens here. The index is on
+/// this phone and iOS sends it nowhere.
+@MainActor
+final class SessionSearch {
+    /// Changes closer together than this go as one: titles and headlines change all the time.
+    private static let gather: Duration = .seconds(5)
+    private static let domain = "sessions"
+
+    /// What each session was last indexed as.
+    private var indexed: [String: Entry] = [:]
+    /// The index was made afresh since the app started: what's in it from before may be gone.
+    private var fresh = false
+    private var gathering: Task<Void, Never>?
+
+    private struct Entry: Equatable {
+        var title: String
+        var project: String
+        var mac: String
+    }
+
+    func changed(_ read: @escaping @MainActor () -> [SessionRow]?) {
+        guard gathering == nil, CSSearchableIndex.isIndexingAvailable() else { return }
+        gathering = Task { [weak self] in
+            try? await Task.sleep(for: Self.gather)
+            guard let self, !Task.isCancelled else { return }
+            gathering = nil
+            if let rows = read() { await index(rows) }
+        }
+    }
+
+    private func index(_ rows: [SessionRow]) async {
+        let now = Dictionary(rows.filter { !$0.archived && !$0.unattended }.map { ($0.key, Entry(title: $0.title, project: $0.project, mac: $0.deviceName)) }, uniquingKeysWith: { first, _ in first })
+        guard now != indexed || !fresh else { return }
+        let gone = indexed.keys.filter { now[$0] == nil }
+        let changed = now.filter { indexed[$0.key] != $0.value }
+        let index = CSSearchableIndex.default()
+        do {
+            if !fresh { try await index.deleteSearchableItems(withDomainIdentifiers: [Self.domain]) }
+            if !gone.isEmpty { try await index.deleteSearchableItems(withIdentifiers: Array(gone)) }
+            try await index.indexSearchableItems(changed.map { key, entry in
+                let says = CSSearchableItemAttributeSet(contentType: .content)
+                says.title = entry.title
+                says.contentDescription = [entry.project, entry.mac].filter { !$0.isEmpty }.joined(separator: " · ")
+                says.keywords = [entry.project, "session"]
+                return CSSearchableItem(uniqueIdentifier: key, domainIdentifier: Self.domain, attributeSet: says)
+            })
+            (indexed, fresh) = (now, true)
+        } catch {
+            // Tried again with the next change.
+        }
+    }
+}

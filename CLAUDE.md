@@ -81,15 +81,30 @@ the core whenever `core/` isn't what it was last built from).
 - It's connected while the app is open and for 20 seconds after it goes to the background
   (`Store.leave`, on time iOS gives for it), and shows the last feeds it saved until the Macs
   answer.
-- The lock screen's Live Activity (`Widgets/`, kept up by `LiveStatus`) shows what the core's
-  `glance` sums up. The extension has no core and no network, so `Shared/GlanceAttributes.swift` is
-  all it's handed, within the 4 KB iOS takes, but for the emblems' pictures: the app leaves those
-  in the folder of the App Group the two share (`Shared/GlancePictures.swift`).
+- The lock screen's Live Activity and the widgets (`Widgets/`, kept up by `LiveStatus`) show what
+  the core's `glance` sums up: Queue's own count and order, so a change to what Queue lists goes
+  there too. The extension has no core and no network: `Shared/QueueGlance.swift` is all it's handed
+  (within the 4 KB iOS takes for the Live Activity), and the emblems' pictures, which the app leaves
+  in the folder of the App Group (`Shared/GlancePictures.swift`).
+- The share sheet (`Share/`) connects to the Macs by itself, as this phone: a core of its own over
+  copies of the app's links and feeds (`Shared/ShareKit.swift`) and the device key, handed through
+  the App Group's Keychain group. A Mac keeps one connection from a phone, the newest, so the app
+  lets go of its own as the share sheet connects.
+- Going through Queue hands-free (`HandsFree`, `Voice`) goes by the core's `spoken.rs`: what's said
+  of a turn, and what your words come to. It keeps the app connected behind a locked screen
+  (`Store.goingHandsFree`), on the audio it plays and hears.
+- iOS can start the app in the background (a Focus with its filter, `QueueFocus`), before the phone
+  is first unlocked too: nothing made then may take what it can't read for what isn't there
+  (`DeviceKey.loadOrCreate`).
+- Each extension has an ID under the app's and the App Group is `group.` and it, all from
+  `CODEALONG_ID` (project.yml).
 
 ## Checking changes
 
 - `scripts/build.sh && scripts/run.sh`, then look at it in the simulator: the iOS Simulator
   tool's `screenshot` does it without the panel. Check light and dark.
+- `HEARD="more|next|Add tests|send" scripts/run.sh` with OPEN=hands-free goes through Queue
+  hands-free on those words, in silence. It sends what it's told to send.
 - Real sessions are fine to test with, actions included: sending prompts, answering approvals,
   archiving. Linking the simulator with this Mac is fine too (unlink it after with `codealong
   devices unlink`).

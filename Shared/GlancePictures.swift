@@ -1,18 +1,14 @@
 import UIKit
 
-/// The pictures drawn for sessions' emblems that the lock screen shows, in the folder the app's
-/// App Group shares with the widget extension: the extension can't ask a Mac for one, so the app
+/// The pictures drawn for sessions' emblems that the lock screen and the widgets show, in the
+/// folder the app shares with their extension (`AppGroup`): it can't ask a Mac for one, so the app
 /// leaves them there. Each goes by the file name its Mac gave it, which is the hash of its bytes,
 /// so one never changes.
 enum GlancePictures {
     /// Their longest side in pixels, as Macs keep a session's emblem. A bot's face comes bigger.
     private static let side: CGFloat = 64
 
-    /// None in a build signed without the group: its emblems show as emoji only.
-    private static let folder: URL? = {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "CodealongAppGroup") as? String else { return nil }
-        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.appending(path: "emblems", directoryHint: .isDirectory)
-    }()
+    private static let folder = AppGroup.folder?.appending(path: "emblems", directoryHint: .isDirectory)
 
     static func has(_ name: String) -> Bool {
         file(name).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
@@ -29,8 +25,7 @@ enum GlancePictures {
         let small = longest > side ? image.preparingThumbnail(of: CGSize(width: side * image.size.width * image.scale / longest, height: side * image.size.height * image.scale / longest)) : image
         guard let png = small?.pngData() else { return false }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        // Read behind a locked screen, once the phone has been unlocked since it started.
-        return (try? png.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
+        return (try? png.write(to: file, options: AppGroup.writing)) != nil
     }
 
     /// Lets go of all but these.

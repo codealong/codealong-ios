@@ -188,8 +188,24 @@ final class Store {
     @ObservationIgnored private var inFront = false
     /// The app is connected to its Macs, or connecting: from `start` until `stop`.
     @ObservationIgnored private var connected = false
-    /// Your sessions on the lock screen and in the Dynamic Island.
-    @ObservationIgnored private let liveStatus = LiveStatus()
+    /// Your sessions on the lock screen, in the Dynamic Island and in the widgets.
+    @ObservationIgnored private lazy var liveStatus = LiveStatus(.init(inFront: { [weak self] in self?.inFront == true }, read: { [weak self] in
+        guard let self, connected, devices.contains(where: \.online) else { return nil }
+        return core?.glance(projects: focus, handled: handled)
+    }, picture: { [weak self] in await self?.image(mac: $0, path: $1) }))
+    /// Your sessions in the phone's own search.
+    @ObservationIgnored private let sessionSearch = SessionSearch()
+    /// The projects the Focus on now narrows Queue to (`QueueFocus`); none for all of them.
+    private(set) var focus: [String] = QueueFocus.on
+    /// Something outside the app asked for Queue: the list goes to it.
+    var queueAsked = false
+    /// And asked to go through it hands-free (`HandsFreeView`).
+    var handsFreeAsked = false
+    /// Going through Queue hands-free, which goes on behind a locked screen: the app stays
+    /// connected for as long as it does.
+    @ObservationIgnored var goingHandsFree = false {
+        didSet { if !goingHandsFree, oldValue, !inFront, connected { leave() } }
+    }
     /// Launched for a check that goes through your real sessions (`LOOK_ONLY=1 scripts/run.sh`):
     /// nothing gone on from here is marked seen or done on its Mac, so the check leaves them as
     /// they were.
@@ -198,15 +214,36 @@ final class Store {
     /// (`QUEUE=<key>,<key> scripts/run.sh`): any sessions, waiting or not.
     private let testQueue = ProcessInfo.processInfo.environment["CODEALONG_QUEUE"].flatMap { $0.isEmpty ? nil : $0.split(separator: ",").map(String.init) }
 
-    init() {
-        let dir = URL.applicationSupportDirectory.appending(path: "Codealong", directoryHint: .isDirectory)
+    /// The app's one, which a Focus coming on reaches with no window open (`QueueFocus`).
+    static let shared = Store()
+
+    /// Makes the core, as the app starts, or as it opens where it couldn't then (before the phone
+    /// was first unlocked).
+    private func makeCore() {
+        let dir = Self.folder
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         do {
-            core = try Core(dir: dir.path(percentEncoded: false), key: DeviceKey.loadOrCreate(fallback: dir), name: UIDevice.current.name, tablet: UIDevice.current.userInterfaceIdiom == .pad, listener: Relay { [weak self] in
+            let key = try DeviceKey.loadOrCreate(fallback: dir)
+            DeviceKey.share(key)
+            core = try Core(dir: dir.path(percentEncoded: false), key: key, name: UIDevice.current.name, tablet: UIDevice.current.userInterfaceIdiom == .pad, listener: Relay { [weak self] in
                 Task { @MainActor in self?.refresh() }
             })
+            problem = nil
         } catch {
             problem = words(error)
+        }
+    }
+
+    /// Where the core keeps its links and the last feeds.
+    private static let folder = URL.applicationSupportDirectory.appending(path: "Codealong", directoryHint: .isDirectory)
+
+    init() {
+        makeCore()
+        Asked.take = { [weak self] in self?.take($0) }
+        // The share sheet connects as this phone: behind it, this lets go.
+        ShareKit.whenConnecting { [weak self] in
+            guard let self, connected, !inFront, !goingHandsFree else { return }
+            stop(timeIsUp: false)
         }
         Self.sayWeekStart()
         // Past midnight, this week starts a day later: a Mac before 0.54's rows say Done by it.
@@ -324,7 +361,10 @@ final class Store {
             reviews = reviewsWaiting()
         }
         if waits { keepPlace() }
-        if snap.projects != projects { projects = snap.projects }
+        if snap.projects != projects {
+            projects = snap.projects
+            UserDefaults.standard.set(projects, forKey: ProjectQuery.key)
+        }
         if snap.todoProjectVersion != todoProjectVersion { todoProjectVersion = snap.todoProjectVersion }
         if snap.prProjects != prProjects { prProjects = snap.prProjects }
         if snap.github != github { github = snap.github }
@@ -340,19 +380,45 @@ final class Store {
         // none on, so a sound that wouldn't play doesn't hold back the next one.
         if let sound = core.sound(on: inFront ? Sounds.on : []) { Sounds.play(sound) }
         showStatus()
+        sessionSearch.changed { [weak self] in self?.sessions }
     }
 
-    /// Has the lock screen and the Dynamic Island show the sessions as they are now, or nothing
-    /// once that's turned off.
+    /// Has the lock screen, the Dynamic Island and the widgets show the sessions as they are now,
+    /// or the first two nothing once that's turned off.
     func showStatus() {
-        guard connected else { return }
-        liveStatus.changed(canStart: { [weak self] in self?.inFront == true }, read: { [weak self] in
-            guard let self, connected, devices.contains(where: \.online) else { return nil }
-            return core?.glance()
-        }, picture: { [weak self] in await self?.image(mac: $0, path: $1) })
+        liveStatus.changed()
+    }
+
+    /// A Focus that narrows Queue came on, or went, which can be with the app closed: the lock
+    /// screen and the widgets go by it at once, from what the Macs last sent.
+    func focusChanged() async {
+        focus = QueueFocus.on
+        if let core { await liveStatus.focused(core.glance(projects: focus, handled: handled)) }
+    }
+
+    /// Queue shows every project again, till a Focus next comes on or goes.
+    func showAllProjects() {
+        Task { await QueueFocus.take([]) }
+    }
+
+    /// `project` is in Queue: one picked, or with none picked, any the Focus on now leaves in.
+    private func inQueue(_ its: String, _ project: String, _ focused: Bool) -> Bool {
+        project.isEmpty ? !focused || focus.isEmpty || focus.contains(its) : its == project
+    }
+
+    /// Something outside the app asked for it (`Asked`).
+    private func take(_ asked: Asked) {
+        switch asked {
+        case .queue: queueAsked = true
+        case .handsFree: (queueAsked, handsFreeAsked) = (true, true)
+        }
     }
 
     func start() {
+        if core == nil {
+            makeCore()
+            refresh()
+        }
         guard let core else { return }
         inFront = true
         connected = true
@@ -361,6 +427,7 @@ final class Store {
         leaving?.cancel()
         leaving = nil
         endBackgroundTime()
+        Task { await QueueFocus.catchUp() }
         let started = inTurn { () -> String? in
             do {
                 try core.start()
@@ -395,7 +462,9 @@ final class Store {
     /// time back sooner, it stops then.
     func leave() {
         inFront = false
-        guard core != nil, leaving == nil else { return }
+        liveStatus.wentBehind()
+        handToShareSheet()
+        guard core != nil, leaving == nil, !goingHandsFree else { return }
         if backgroundTime == .invalid {
             backgroundTime = UIApplication.shared.beginBackgroundTask(withName: "Stay connected") { [weak self] in
                 self?.stop(timeIsUp: true)
@@ -426,10 +495,22 @@ final class Store {
         } else {
             Task {
                 await stopped.value
+                await handToShareSheet().value
                 await left.value
                 UIApplication.shared.endBackgroundTask(time)
             }
         }
+    }
+
+    /// Gives the share sheet what it needs to send by itself: the links and last feeds as the core
+    /// has saved them, and where you last started a session.
+    @discardableResult
+    private func handToShareSheet() -> Task<Void, Never> {
+        let defaults = UserDefaults.standard
+        let kept = { defaults.string(forKey: $0) ?? "" }
+        let (folder, last) = (Self.folder, ShareKit.Last(device: kept("start.device"), account: kept("start.account"), place: kept("start.place"), project: kept("project")))
+        // The feeds are a few megabytes, so not on the main thread.
+        return Task.detached { ShareKit.hand(from: folder, last: last) }
     }
 
     private func endBackgroundTime() {
@@ -486,6 +567,10 @@ final class Store {
         // Mac's session it alone names answers to. Kept as the link, and named once the session
         // it names is listed (`listedKey`), which can be after the Macs answer.
         case "session": openWhenListed = url.absoluteString
+        // What the widgets open: Queue, or a page by its key.
+        case "queue": queueAsked = true
+        case "page":
+            if let key = Links.pageKey(url), key.hasPrefix("@") || key.hasPrefix(PrView.prefix) { openWhenListed = key }
         default: break
         }
     }
@@ -512,19 +597,20 @@ final class Store {
 
     /// Keeps where the page shown stands while it waits on you (`was`).
     private func keepPlace() {
-        guard let showing, let shown = waitingNow(project: "").first(where: { $0.key == showing }) else { return }
+        guard let showing, let shown = waitingNow(project: "", focused: false).first(where: { $0.key == showing }) else { return }
         was = shown.place
     }
 
-    /// What waits on you in `project` (empty for all), in no order: the sessions that need you or
-    /// whose turn ended, and the PRs waiting on your review.
-    private func waitingNow(project: String) -> [Waiting] {
+    /// What waits on you in `project` (empty for all, less what a Focus leaves out unless not
+    /// `focused`), in no order: the sessions that need you or whose turn ended, and the PRs
+    /// waiting on your review.
+    private func waitingNow(project: String, focused: Bool = true) -> [Waiting] {
         // A helper can be listed under its session without waiting on you. A Mac from before
         // the helpers' rule calls its turns Your turn, so the queue checks unattended too.
         let rows = sessions.filter { row in
-            !row.unattended && (row.section == .needsYou || row.section == .yourTurn) && (project.isEmpty || row.project == project)
+            !row.unattended && (row.section == .needsYou || row.section == .yourTurn) && inQueue(row.project, project, focused)
         }
-        return rows.map(Waiting.session) + reviews.filter { project.isEmpty || $0.project == project }.map(Waiting.pr)
+        return rows.map(Waiting.session) + reviews.filter { inQueue($0.project, project, focused) }.map(Waiting.pr)
     }
 
     /// `key` (a page's key in the list's path) is part of what you're going through: it waits on
@@ -551,7 +637,8 @@ final class Store {
     /// Queue and its end page both say how many sessions are working when nothing waits.
     func workingCount(project: String) -> UInt32 {
         _ = tick
-        return core?.workingCount(project: project) ?? 0
+        guard project.isEmpty, !focus.isEmpty else { return core?.workingCount(project: project) ?? 0 }
+        return focus.reduce(0) { $0 + (core?.workingCount(project: $1) ?? 0) }
     }
 
     /// The PRs waiting on your review, pinned or not, the longest wait first, as the Mac's queue
@@ -644,6 +731,33 @@ final class Store {
         if !device.online { return "\(device.name) isn't connected" }
         if !device.remoteControl { return "Remote control is off on \(device.name)" }
         return nil
+    }
+
+    /// What `row` comes to aloud (the core's `spokenTurn`), read from its Mac, or as last read
+    /// where that doesn't answer; and what it waits on you for.
+    func spoken(_ row: SessionRow) async -> (SpokenTurn, Pending?) {
+        let kept = await kept(row.key, read: true) ?? Kept()
+        return (spokenTurn(row: row, pending: kept.pending, items: kept.items, now: Date.now.ms), kept.pending)
+    }
+
+    /// Sends `row` what you said, as its box sends a message: into it while it runs, and where its
+    /// Mac would go on with it while it doesn't.
+    func reply(_ row: SessionRow, _ text: String) async {
+        guard let conv = conversation(row.key) else { return }
+        let way = await Task.detached { conv.way() }.value
+        let offered = if let known = choices[row.device] { known } else { try? await startChoices(row.device) }
+        let rules = ReplyRules(row: self.row(row.key) ?? row, way: way, choices: offered, resumePlace: nil)
+        let how: Outgoing.How = if rules.resuming, let place = rules.resumeAt { .resume(place: place.id, model: nil, effort: nil) } else { .send(now: false) }
+        post(row.key, title: row.title, text: text, how: how)
+        dealtWith(row.key)
+    }
+
+    /// Answers the questions `row` waits on.
+    func answer(_ row: SessionRow, _ pending: Pending, _ answers: [QuestionAnswer]) async throws {
+        guard let conv = conversation(row.key) else { throw CoreError.Failed(message: "That session isn't on a linked Mac any more.") }
+        let waited = waiting(row.key)?.since
+        _ = try await Task.detached { try conv.answerQuestions(id: pending.id, answers: answers) }.value
+        dealtWith(row.key, since: waited)
     }
 
     func markSeen(_ key: String) {

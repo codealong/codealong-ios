@@ -5,6 +5,8 @@
 /Widgets/Info.plist
 /Codealong/Codealong.entitlements
 /Widgets/CodealongWidgets.entitlements
+/Share/Info.plist
+/Share/CodealongShare.entitlements
 /Codealong/Generated/
 /build/
 /DerivedData/

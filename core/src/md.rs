@@ -1682,6 +1682,11 @@ fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool, cards: u8,
     }
 }
 
+/// Inline Markdown as its words alone, for a voice to say (`spoken.rs`).
+pub(crate) fn plain_words(text: &str) -> String {
+    plain(&inline(text), &mut false)
+}
+
 /// Inline Markdown with its links settled (`inline`) as it reads: what's escaped as itself, code
 /// as its text, a link as its words, and no marks; `links` set where it has a link.
 fn plain(md: &str, links: &mut bool) -> String {

@@ -1,0 +1,61 @@
+import SwiftUI
+import UIKit
+
+/// The + beside a box: photos from your library, or one taken now with the camera, where the phone
+/// has one. Without a camera it opens the library at once.
+struct AttachMenu<Mark: View>: View {
+    let library: () -> Void
+    /// A photo taken with the camera, as its file's bytes.
+    let took: (Data) -> Void
+    @ViewBuilder let mark: Mark
+    @State private var taking = false
+
+    var body: some View {
+        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            Menu {
+                Button("Take Photo", systemImage: "camera") { taking = true }
+                Button("Photo Library", systemImage: "photo.on.rectangle", action: library)
+            } label: {
+                mark
+            }
+            .buttonStyle(.plain)
+            .fullScreenCover(isPresented: $taking) {
+                Camera { data in
+                    taking = false
+                    if let data { took(data) }
+                }
+                .ignoresSafeArea()
+            }
+        } else {
+            Button(action: library) { mark }.buttonStyle(.plain)
+        }
+    }
+}
+
+/// iOS's own camera, for one photo; nothing when it's cancelled.
+private struct Camera: UIViewControllerRepresentable {
+    let done: (Data?) -> Void
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let camera = UIImagePickerController()
+        camera.sourceType = .camera
+        camera.delegate = context.coordinator
+        return camera
+    }
+
+    func updateUIViewController(_ camera: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let done: (Data?) -> Void
+
+        init(done: @escaping (Data?) -> Void) { self.done = done }
+
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            done((info[.originalImage] as? UIImage)?.jpegData(compressionQuality: 0.9))
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { done(nil) }
+    }
+}
