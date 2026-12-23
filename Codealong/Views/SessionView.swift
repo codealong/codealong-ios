@@ -230,6 +230,10 @@ struct SessionView: View {
     @State private var openingFile: (id: UUID, file: SentFile)?
     @State private var openingFileTask: Task<Void, Never>?
     @State private var preview = FilePreview()
+    /// The files it showed you, and the sheet that lists them.
+    @State private var shownFiles = ShownFiles()
+    /// A linked file macOS protects, asked about before it's read.
+    @State private var asksToShow: AsksToShow?
     /// The send button's size, which a line of the reply box matches; it grows with the text size.
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
     /// Reads the page before once you're this close to the top, so it's usually in before you
@@ -310,8 +314,8 @@ struct SessionView: View {
     /// A follow-up Codex offers, tapped in its reply, goes in the box after what's written there, to
     /// send or change, as a click on it does on the Mac.
     private func putInBox(_ prompt: String) {
-        guard canAct, !movedOn else {
-            store.notice = whyNot ?? "This session moved on as a copy: open that to follow up."
+        guard canAct, !boxless else {
+            store.notice = whyNot ?? row?.hostApp.map { "It runs in \($0): follow up there." } ?? "This session moved on as a copy: open that to follow up."
             return
         }
         guard !sending else { return }
@@ -364,6 +368,10 @@ struct SessionView: View {
             store.notice = "That file is no longer in the conversation."
             return
         }
+        openFile(file)
+    }
+
+    private func openFile(_ file: SentFile) {
         if openingFile?.file == file { return }
         openingFileTask?.cancel()
         let attempt = UUID()
@@ -371,6 +379,19 @@ struct SessionView: View {
         openingFileTask = Task {
             defer {
                 if openingFile?.id == attempt { openingFile = nil }
+            }
+            // A Mac that can say what it is does first: a folder opens to what's in it, and one macOS
+            // protects waits for you to say to show it.
+            if !file.asked, let look = await shownFiles.looked(file, conversation) {
+                guard !Task.isCancelled, openingFile?.id == attempt else { return }
+                if look.file.kind == .folder {
+                    shownFiles.open = FilesOpen(folder: look.file)
+                    return
+                }
+                if let protected = look.protected {
+                    asksToShow = AsksToShow(file: file, why: protected) { openFile($0) }
+                    return
+                }
             }
             do {
                 let url = try await store.sentFile(key, file, on: row?.device, asked: true)
@@ -390,6 +411,7 @@ struct SessionView: View {
                 .environment(\.conversationKey, key)
                 .environment(\.pressedOutput, pressedOutput)
                 .environment(\.openURL, OpenURLAction { openLink($0) })
+                .modifier(FilesShown(files: shownFiles, asks: $asksToShow, key: key, mac: row?.device, reads: opened && online ? conversation : nil, moved: row?.lastActivity ?? 0))
                 .filePreview(preview)
                 .onDisappear {
                     openingFileTask?.cancel()
@@ -451,13 +473,7 @@ struct SessionView: View {
         .sheet(item: $terminalShown) { shown in
             TerminalSheet(feed: terminals, mac: Names.short(row?.deviceName ?? ""), canAct: canAct, why: whyNot, picked: shown.first)
         }
-        .alert("Rename", isPresented: $renaming) {
-            TextField("Name", text: $newName)
-            Button("Rename") { Task { await rename() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Its harness keeps the name, so it shows there too.")
-        }
+        .asksName(row?.rename, isPresented: $renaming, name: $newName) { Task { await rename() } }
         .alert("New label", isPresented: $naming) {
             TextField("Name", text: $newLabel)
             Button("Add") { Task { await relabel(newLabel, on: true) } }
@@ -578,7 +594,7 @@ struct SessionView: View {
                     // at the conversation's end.
                     ConversationRows(shown: laid.rows(items, status: row?.status ?? .idle, inCard: cardLine), open: $turnsOpen) { item in
                         if item.kind == .you {
-                            ItemView(item: item, putBack: canAct && !movedOn ? { putBack($0) } : nil, editFrom: canAct && item.editable && row?.edits == true ? { editing = item } : nil, forkFrom: canAct ? { forking(item, $0) } : nil)
+                            ItemView(item: item, putBack: canAct && !boxless ? { putBack($0) } : nil, editFrom: canAct && item.editable && row?.edits == true ? { editing = item } : nil, forkFrom: canAct ? { forking(item, $0) } : nil)
                                 .onGeometryChange(for: PromptPlace.self) { [viewTop] geo in
                                     PromptPlace(geo.frame(in: .global), top: viewTop)
                                 } action: { place in
@@ -587,7 +603,7 @@ struct SessionView: View {
                                 .id(item.id)
                         } else {
                             // A message the session took back can go back in the box, whoever sent it.
-                            ItemView(item: item, putBack: canAct && item.withdrawn && !movedOn ? { putBack($0) } : nil, forkFrom: canAct ? { forking(item, $0) } : nil)
+                            ItemView(item: item, putBack: canAct && item.withdrawn && !boxless ? { putBack($0) } : nil, forkFrom: canAct ? { forking(item, $0) } : nil)
                         }
                     }
                     // A reply being written, or what it works on while it only waits on a command,
@@ -607,7 +623,7 @@ struct SessionView: View {
                     // One taken out that's no longer held to say why under: its words are still
                     // yours to write again.
                     if let unheld, unheld.removing, !heldShown.contains(where: { $0.id == unheld.id }) {
-                        UnheldView(unheld: unheld, putInBox: movedOn ? nil : unheld.words.map { w in { addToBox(w) } }) { self.unheld = nil }
+                        UnheldView(unheld: unheld, putInBox: boxless ? nil : unheld.words.map { w in { addToBox(w) } }) { self.unheld = nil }
                     }
                     // Moved to another account: the conversation goes on in the copy there (on its
                     // Mac's board, or the core wouldn't name it), which opens over this page, as the
@@ -768,10 +784,18 @@ struct SessionView: View {
         if online && terminals.known {
             Button("Terminal", systemImage: "terminal") { terminalShown = TerminalShown() }
         }
-        // Where its harness keeps a name Codealong can set, as the Mac's menu offers it.
-        if row?.renames == true {
+        // What it showed you, as the Mac's header has it on a chip.
+        if let words = shownFiles.all?.words {
+            Button { shownFiles.open = FilesOpen() } label: {
+                Label("Files", systemImage: "paperclip")
+                Text(words)
+            }
+        }
+        // Where its harness keeps a name Codealong can set, or its bot has one, as the Mac's menu
+        // offers it.
+        if let ask = row?.rename {
             Button("Rename…", systemImage: "pencil") {
-                newName = row?.name ?? row?.title ?? ""
+                newName = ask.called
                 renaming = true
             }
             .disabled(!online)
@@ -1021,7 +1045,7 @@ struct SessionView: View {
             if let limit = row?.limit {
                 // Snoozed from here as from its Snooze menu: it goes on to what's next, if anything.
                 // Carried on as the box sends a message, as Try again is.
-                LimitLine(note: limit, suggested: row?.suggestedSnooze, carryOn: canAct && pending == nil && !movedOn ? { carryOn(limit) } : nil, sending: store.carriedOn[key] == limit.at || !(store.outgoing[key] ?? []).isEmpty, snoozes: online) { s in Task { await snooze(until: Date(ms: s.until), wake: s.why == .room ? .room : nil) } }
+                LimitLine(note: limit, suggested: row?.suggestedSnooze, carryOn: canAct && pending == nil && !boxless ? { carryOn(limit) } : nil, sending: store.carriedOn[key] == limit.at || !(store.outgoing[key] ?? []).isEmpty, snoozes: online) { s in Task { await snooze(until: Date(ms: s.until), wake: s.why == .room ? .room : nil) } }
                     // Its row is read again as the limit lifts, which brings Carry on then, and as
                     // its Mac's few minutes before carrying it on by itself are up.
                     .task(id: limit.changesAt) {
@@ -1043,7 +1067,7 @@ struct SessionView: View {
             if let error = row?.apiError {
                 // Sent as the box sends a message, so one that isn't running goes on where the box
                 // would take it, as the Mac's goes on where Carry on would.
-                ApiErrorLine(note: error, tryAgain: canAct && pending == nil && !movedOn ? { Task { await send(text: error.message) } } : nil, sending: !(store.outgoing[key] ?? []).isEmpty)
+                ApiErrorLine(note: error, tryAgain: canAct && pending == nil && !boxless ? { Task { await send(text: error.message) } } : nil, sending: !(store.outgoing[key] ?? []).isEmpty)
             }
             // Its account signs in on its Mac, which does it for you here where it can (`signIn`).
             if let out = row?.signedOut {
@@ -1055,7 +1079,7 @@ struct SessionView: View {
                 }
             }
             if let cut = row?.cutOff {
-                CutOffLine(words: cut, carryOn: row?.carriesOn == true && canAct && pending == nil && !movedOn ? { Task { await carryOnCut() } } : nil, sending: sending)
+                CutOffLine(words: cut, carryOn: row?.carriesOn == true && canAct && pending == nil && !boxless ? { Task { await carryOnCut() } } : nil, sending: sending)
             }
             if row?.flagged == true {
                 SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)
@@ -1084,18 +1108,18 @@ struct SessionView: View {
             OutcomeLines(outcomes: $outcomes)
             // Not while you write here, or your own answer to a question: the room is theirs, and
             // what's next waits. A moved page has no box, so what it keeps written holds nothing up.
-            if let onward, movedOn || (draft.isEmpty && attached.isEmpty), !writingAnswer {
+            if let onward, boxless || (draft.isEmpty && attached.isEmpty), !writingAnswer {
                 GoOnBar(next: onward, left: after.count, going: going(swipeDoes), offers: SwipeOn.offers(row: row, pending: pending, acted: replied), pickTime: pickSnooze, auto: store.autoSnooze(key), autoSnooze: { autoSnooze(goingOn: onward) }) { goOn(to: onward, doing: $0 ?? swipeDoes) }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             // Snoozed from here as from its Snooze menu: it goes on to what's next, if anything. A
             // limit's is the button beside what its note says of it.
-            if let suggested = row?.suggestedSnooze, suggested.why == .reply, Date.now.ms < suggested.offeredTill, !movedOn {
+            if let suggested = row?.suggestedSnooze, suggested.why == .reply, Date.now.ms < suggested.offeredTill, !boxless {
                 SnoozeSuggestionLine(suggested: suggested) { Task { await snooze(until: Date(ms: suggested.until)) } }
             }
             // Its bot's question to you still open, over its box, as the Mac shows it there
             // (BotAsk.tsx `BotAskOver`): answered here as on the bot's page.
-            if let over = botAsk, let ask = over.asks.first, !movedOn {
+            if let over = botAsk, let ask = over.asks.first, !boxless {
                 AskCard(name: over.name, draftKey: AskDraft.key(bot: over.key, ask: ask.key), ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true, dismiss: { try await dismissBot(over, ask) }) { picks in
                     try await answerBot(over, ask, picks)
                 }
@@ -1103,7 +1127,7 @@ struct SessionView: View {
                 // Its other open asks are on its page, as the Mac stacks them under the first.
                 MoreAsks(over: over) { follow(BotView.prefix + over.key) }
             }
-            if let suggestions = row?.suggestions, !movedOn {
+            if let suggestions = row?.suggestions, !boxless {
                 SuggestedRepliesView(suggestions: suggestions, blocked: canAct && !waitsElsewhere ? nil : whyNot ?? "It waits on you where it runs: answer that there first") { reply in
                     Task { await send(text: reply) }
                 } edit: { reply in
@@ -1125,6 +1149,8 @@ struct SessionView: View {
                     store.carryDraft(from: key, to: copy.key)
                     follow(copy.key)
                 }
+            } else if let app = row?.hostApp {
+                HostAppNote(app: app)
             } else {
                 ReplyBox(open: replyOpen, size: sendSize, attach: canAttach ? { picking = true } : nil, attachDisabled: sending) {
                     // The images going with the reply sit in the box, over what's written.
@@ -1289,9 +1315,9 @@ struct SessionView: View {
     /// The Mac it's on, as the list of Macs has it.
     private var macRow: DeviceRow? { store.devices.first { $0.key == row?.device } }
 
-    /// Its Mac says it moved and goes on as a copy (`SessionRow.goesOnAs`), which it sends to in
-    /// its place: nothing here sends to it.
-    private var movedOn: Bool { row?.goesOnAs != nil }
+    /// It has no box here, since its Mac sends it nothing: it moved and goes on as a copy
+    /// (`SessionRow.goesOnAs`), or another app runs it (`SessionRow.hostApp`).
+    private var boxless: Bool { row?.goesOnAs != nil || row?.hostApp != nil }
 
     /// Its Mac is connected: naming it changes only how it's listed, so it needs no remote control.
     private var online: Bool {
@@ -1478,7 +1504,7 @@ struct SessionView: View {
     /// the box is on its way (a deny with your words, a `!` command), which empties it once it's
     /// gone: they go in once that's over.
     private func takeReturned() {
-        guard canAct, !movedOn, let conv = conversation else { return }
+        guard canAct, !boxless, let conv = conversation else { return }
         // Gathered while the box is busy, so what a Mac's box takes meanwhile, which its Mac then
         // lists no more, still comes here.
         // Its Mac's latest order goes for what it lists still, after those it lists no more.
@@ -2515,6 +2541,15 @@ struct SessionView: View {
             if let n = Int(what.dropFirst("jump:".count)), after.indices.contains(n - 1) { jump(to: after[n - 1]) }
             return
         }
+        // A file or folder of its files sheet, by its name there, or `<folder>/<name>` for one in a
+        // folder, as a tap opens it.
+        if what.hasPrefix("files:") {
+            for _ in 0..<60 where shownFiles.all?.words == nil { try? await Task.sleep(for: .milliseconds(500)) }
+            let parts = what.dropFirst("files:".count).split(separator: "/", maxSplits: 1).map(String.init)
+            let folder = shownFiles.all?.bundles.flatMap(\.files).first { $0.file.kind == .folder && $0.file.name == parts.first }
+            shownFiles.open = FilesOpen(folder: folder?.file, pressed: folder == nil ? parts.first : parts.dropFirst().first)
+            return
+        }
         if what.hasPrefix("label:") {
             let name = String(what.dropFirst("label:".count))
             if let worn = store.labelChoices(key).first(where: { $0.worn && $0.label.name == name }) {
@@ -2581,6 +2616,10 @@ struct SessionView: View {
         // The background line, and the first command's Output on its list.
         case "tasks":
             if row?.background != nil { background = BackgroundShown(showFirst: true) }
+        // Files in its menu, once its Mac has said what it showed you.
+        case "files":
+            for _ in 0..<60 where shownFiles.all?.words == nil { try? await Task.sleep(for: .milliseconds(500)) }
+            if shownFiles.all?.words != nil { shownFiles.open = FilesOpen() }
         // The menu's Started by, which opens the bot that started it.
         case "startedby":
             if let by = row?.startedBy { follow(BotView.prefix + by.bot) }
@@ -2720,7 +2759,7 @@ struct SessionView: View {
 
     private func rename() async {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name != row?.title else { return }
+        guard !name.isEmpty, name != row?.rename?.called else { return }
         do {
             try await store.rename(key, to: name)
         } catch {
@@ -3921,6 +3960,24 @@ private struct MoveFollow: Equatable {
     let at: Date
 }
 
+/// In place of the box of a session its Mac's config has another app run (`SessionRow.hostApp`): its
+/// Mac sends it nothing and never goes on with it elsewhere, so it's answered in that app, as the
+/// Mac says in its box's place (HostAppBits.tsx `HostAppFoot`).
+private struct HostAppNote: View {
+    let app: String
+
+    var body: some View {
+        Label {
+            Text("Runs in \(Text(app).fontWeight(.medium)). Reply in the app.")
+        } icon: {
+            Image(systemName: "macwindow").foregroundStyle(.secondary)
+        }
+        .font(.footnote)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 6)
+    }
+}
+
 /// In place of the box of a session its Mac says moved to another account or harness and goes on
 /// as the copy there (`SessionRow.goesOnAs`): its Mac neither sends to it nor resumes it, so the
 /// line says where it went and opens the copy, whose box is what you write in, as the Mac's panel
@@ -5034,13 +5091,23 @@ private struct ToolRun: View {
 /// A tool call as one quiet line, red when it failed, that opens to what went in and came out. A
 /// call that asked you questions says so and opens to them, with what you picked. The call the
 /// card below shows has none while it does (`cardLine`). A page on the web it made or opened (an
-/// artifact Claude Code published) is a link under it, and the files it handed you show there.
+/// artifact Claude Code published) is a link under it, and the files it handed you show there, or in
+/// its place where they're all there is to it.
 private struct ToolLine: View {
     let item: Item
     @State private var open = false
     @Environment(\.pressedOutput) private var pressed
 
     var body: some View {
+        // The files say it all: its line would only name the command that showed them.
+        if item.presents {
+            SentFilesView(files: item.files, caption: item.caption, headed: true)
+        } else {
+            line
+        }
+    }
+
+    private var line: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(.snappy) { open.toggle() }
@@ -5582,21 +5649,21 @@ struct SessionGlance: View {
             if let waits = row?.helperWaits {
                 SessionNote(words: waits, symbol: "terminal", tint: .orange)
             }
-            let movedOn = row?.goesOnAs != nil
+            let boxless = row?.goesOnAs != nil || row?.hostApp != nil
             if let limit = row?.limit {
-                LimitLine(note: limit, suggested: row?.suggestedSnooze, carryOn: canAct && pending == nil && !movedOn ? {} : nil, snoozes: online, now: .now) { _ in }
+                LimitLine(note: limit, suggested: row?.suggestedSnooze, carryOn: canAct && pending == nil && !boxless ? {} : nil, snoozes: online, now: .now) { _ in }
             }
             if let limit = row?.accountLimit {
                 AccountLimitLine(note: limit, snoozes: online, now: .now) { _ in }
             }
             if let error = row?.apiError {
-                ApiErrorLine(note: error, tryAgain: canAct && pending == nil && !movedOn ? {} : nil)
+                ApiErrorLine(note: error, tryAgain: canAct && pending == nil && !boxless ? {} : nil)
             }
             if let out = row?.signedOut {
                 SessionNote(words: out, symbol: "person.crop.circle.badge.exclamationmark", tint: .orange)
             }
             if let cut = row?.cutOff {
-                CutOffLine(words: cut, carryOn: row?.carriesOn == true && canAct && pending == nil && !movedOn ? {} : nil)
+                CutOffLine(words: cut, carryOn: row?.carriesOn == true && canAct && pending == nil && !boxless ? {} : nil)
             }
             if row?.flagged == true {
                 SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)
@@ -5620,15 +5687,15 @@ struct SessionGlance: View {
                 BackgroundLine(background: commands) {}
             }
             OutcomeLines(outcomes: .constant(outcome.map { [$0] } ?? []), fading: false)
-            if let next = onward, movedOn || !open {
+            if let next = onward, boxless || !open {
                 let replied = !(store.outgoing[key] ?? []).isEmpty
                 GoOnBar(next: next, left: after.count, going: Going.of(SwipeOn.swipe(row: row), row: row, pending: pending, acted: replied), offers: SwipeOn.offers(row: row, pending: pending, acted: replied)) { _ in }
             }
-            if let suggested = row?.suggestedSnooze, suggested.why == .reply, Date.now.ms < suggested.offeredTill, !movedOn {
+            if let suggested = row?.suggestedSnooze, suggested.why == .reply, Date.now.ms < suggested.offeredTill, !boxless {
                 SnoozeSuggestionLine(suggested: suggested) {}
             }
             // Its bot's question over its box, as the page draws it, so nothing moves as it takes over.
-            if let bot = row?.bot, bot.current, !movedOn, let over = store.sessionBotAsk(key, bot: bot.id) {
+            if let bot = row?.bot, bot.current, !boxless, let over = store.sessionBotAsk(key, bot: bot.id) {
                 if let ask = over.asks.first {
                     Group {
                         AskCard(name: over.name, draftKey: AskDraft.key(bot: over.key, ask: ask.key), ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true, dismiss: {}) { _ in "" }
@@ -5637,13 +5704,15 @@ struct SessionGlance: View {
                     .allowsHitTesting(false)
                 }
             }
-            if let suggestions = row?.suggestions, !movedOn {
+            if let suggestions = row?.suggestions, !boxless {
                 SuggestedRepliesView(suggestions: suggestions, blocked: canAct && pending?.cannot == nil ? nil : why ?? "It waits on you where it runs: answer that there first") { _ in } edit: { _ in } dismiss: {}
             }
             // Folded unless something's written or attached, and buttons as the screen's are,
             // dimmed as theirs are while there's nothing to send.
             if let copy = row?.goesOnAs {
                 MovedNote(copy: copy, open: nil)
+            } else if let app = row?.hostApp {
+                HostAppNote(app: app)
             } else {
                 ReplyBox(open: open, size: sendSize, attach: canAct && pending == nil ? {} : nil) {
                     if canAct && pending == nil && !attached.isEmpty {

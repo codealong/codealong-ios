@@ -238,15 +238,9 @@ struct QuickView: View {
             .sensoryFeedback(.impact(weight: .light), trigger: foldedLines)
             .sensoryFeedback(.success, trigger: started)
             .modifier(DoneHelpersDialog(asked: $helpersAsk, ask: { $0.ask }) { asked, answer in markDone(asked.row, helpers: answer, stop: asked.stop, cleanUp: asked.cleanUp) })
-            .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-                TextField("Name", text: $newName)
-                Button("Rename") {
-                    if let r = renaming { rename(r) }
-                    renaming = nil
-                }
-                Button("Cancel", role: .cancel) { renaming = nil }
-            } message: {
-                Text("Its harness keeps the name, so it shows there too.")
+            .asksName(renaming?.rename, isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), name: $newName) {
+                if let r = renaming { rename(r) }
+                renaming = nil
             }
         }
         // What the app tells you and asks you, over whatever page or sheet is showing.
@@ -1142,9 +1136,9 @@ struct QuickView: View {
         }
         Section {
             // Where its harness keeps a name Codealong can set, as the Mac's menu offers it.
-            if r.renames {
+            if let ask = r.rename {
                 Button("Rename…", systemImage: "pencil") {
-                    newName = r.name ?? r.title
+                    newName = ask.called
                     renaming = r
                 }
                 .disabled(!online)
@@ -1395,7 +1389,7 @@ struct QuickView: View {
 
     private func rename(_ r: SessionRow) {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name != r.title else { return }
+        guard !name.isEmpty, name != r.rename?.called else { return }
         act { try await store.rename(r.key, to: name) }
     }
 

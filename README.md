@@ -156,6 +156,13 @@ called under it, read from a Mac of 0.53 or later; an older one leaves its words
 links the file too)
 or asked you questions stay in view.
 
+What an agent puts in front of you (`codealong present`, or its harness's own way) shows in the
+place of the call that did it, under what it said of it: pictures in place, and films, documents and
+folders a line each. On a Mac of 0.60 or later a folder says what it holds and opens to it, its
+pictures side by side and its own folders a tap further in, and *Files* in the session's menu lists
+all it showed you, the latest first. What macOS protects on that Mac (a file in its Downloads, say)
+says so and waits until you say to show it, since macOS may ask about it on that Mac's screen.
+
 A local HTML file opens in its own preview so the page's controls work. While the page is open,
 the phone asks its Mac for the pictures, movies, audio, scripts and stylesheets the page names
 in its folder and subfolders, and for images and fonts in those stylesheets. Movies load as
@@ -205,6 +212,10 @@ too, the sheet's *More* menu pastes (confirming multi-line pastes that would run
 toggles *Fit to this phone* until the sheet closes, and closes a terminal you opened or one a command
 ran in, hanging up on what runs there, as the × on its tab on the Mac does (a Mac of 0.54 or
 later); not the one the session itself runs in, which Mark as done ends.
+
+A session that another app on its Mac runs (one its `config.toml` hands sessions to, on a Mac of
+0.60 or later) says which on its row, and that it's answered there in the place of its box: its Mac
+sends it nothing, nor goes on with it anywhere else.
 
 A session whose helper waits in its terminal before it starts (Codex's review of a repo's hooks)
 shows what the helper is asking. Answer from the helper's line on the Mac.
@@ -392,7 +403,9 @@ and *Quiet* (its turns stop waiting
 on you; it comes to you only when it needs you) work with any Mac, remote control or not, and so
 do *Labels*: the labels you put on a session there, as todos wear them, shown on its row and under
 its title, put on or taken off from its menu (*New label…* names one its Mac doesn't have yet), and
-found by name in the search. A turn its own agent marked seen says so rather than waiting on you.
+found by name in the search. Renaming the session a bot keeps going names the bot too, from its
+page or the session's (a Mac of 0.60 or later, with remote control on, as a change to a bot takes).
+A turn its own agent marked seen says so rather than waiting on you.
 
 **Review and merge PRs.** *Queue* lists PRs waiting on your review under *Review requested*,
 longest waiting first. The menu at the top counts them. A session on a PR ends the line that

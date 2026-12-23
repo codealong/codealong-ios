@@ -58,7 +58,9 @@ the core whenever `core/` isn't what it was last built from).
 - It reads with `session-page`, `session-newer`, `session-pending`, `session-way`,
   `session-stream`, `session-watch`, `start-options`, `route`, `search`, `session-task-output`, `session-tool-output`, `shell-commands`,
   `side-get`, `side-past`, `session-terminals`, `terminal-watch` (its screen then comes as `terminal`
-  messages, from a Mac whose hello says `terminals`), `pr-detail`, `pr-merge-box`, `image-read`, `session-sent-file`, `bot-conversation`, `todo-list` and `archived-sessions`
+  messages, from a Mac whose hello says `terminals`), `pr-detail`, `pr-merge-box`, `image-read`, `session-sent-file`, `session-files`,
+  `session-file-stat` and `session-folder-list` (what a session showed you and what's in its folders,
+  core/src/files.rs, asked only of a Mac of 0.60 or later), `bot-conversation`, `todo-list` and `archived-sessions`
   (core/src/archive.rs, whose query and answer mirror the main repo's archived.rs until
   `codealong-peer` carries them; asked only of a Mac that keeps archived sessions off the phone's
   feed, which it does only for a phone whose hello says `archived`, and the client's

@@ -2179,9 +2179,9 @@ mod tests {
         let zip = "/Users/me/Library/Application Support/Codealong/files/northwind/datasets.zip";
         let guide = "/Users/me/guides/setup.md";
         let files = vec![
-            crate::SentFile { path: brief.into(), name: "brief (final).pdf".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 0, shown: false },
-            crate::SentFile { path: zip.into(), name: "datasets.zip".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 1, shown: false },
-            crate::SentFile { path: guide.into(), name: "setup.md".into(), folder: "~/guides".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 2, shown: false },
+            crate::SentFile { path: brief.into(), name: "brief (final).pdf".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 0, shown: false, entry: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: zip.into(), name: "datasets.zip".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 1, shown: false, entry: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: guide.into(), name: "setup.md".into(), folder: "~/guides".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 2, shown: false, entry: String::new(), changed: 0, asked: false },
         ];
         let src = format!(
             "**[View comparison](<{brief}>)**\n[Download](<{zip}> \"ZIP\")\n[Notes](file:///Users/me/Library/Application%20Support/Codealong/files/northwind/brief%20(final).pdf#L1)\n[Guide](~/guides/setup.md)\n[Other](/Users/me/not-sent.pdf)"
@@ -2216,11 +2216,11 @@ mod tests {
         let root_doc = "/root/docs/spec.md";
         let src_file = "/Users/me/app/src/main.rs";
         let files = vec![
-            crate::SentFile { path: jp.into(), name: "日本.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 0, shown: false },
-            crate::SentFile { path: accented.into(), name: "aé.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 1, shown: false },
-            crate::SentFile { path: pct.into(), name: "100%.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 2, shown: false },
-            crate::SentFile { path: root_doc.into(), name: "spec.md".into(), folder: "/root/docs".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 3, shown: false },
-            crate::SentFile { path: src_file.into(), name: "main.rs".into(), folder: "~/app/src".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 4, shown: false },
+            crate::SentFile { path: jp.into(), name: "日本.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 0, shown: false, entry: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: accented.into(), name: "aé.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 1, shown: false, entry: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: pct.into(), name: "100%.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 2, shown: false, entry: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: root_doc.into(), name: "spec.md".into(), folder: "/root/docs".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 3, shown: false, entry: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: src_file.into(), name: "main.rs".into(), folder: "~/app/src".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 4, shown: false, entry: String::new(), changed: 0, asked: false },
         ];
         // Non-ASCII targets (both matched and unmatched), stray `%`, titles with `)`, `/root` home,
         // `:line:col` suffixes, and unbalanced `(` inside titles or destinations must never panic.
@@ -2284,8 +2284,8 @@ mod tests {
         let app_readme = "/Users/me/projects/app/README.md";
         let home_readme = "/Users/me/README.md";
         let files = vec![
-            crate::SentFile { path: app_readme.into(), name: "README.md".into(), folder: "~/projects/app".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 0, shown: false },
-            crate::SentFile { path: home_readme.into(), name: "README.md".into(), folder: "~".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 1, shown: false },
+            crate::SentFile { path: app_readme.into(), name: "README.md".into(), folder: "~/projects/app".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 0, shown: false, entry: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: home_readme.into(), name: "README.md".into(), folder: "~".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 1, shown: false, entry: String::new(), changed: 0, asked: false },
         ];
         assert_eq!(
             inline_with("[App](/Users/me/projects/app/README.md) and [Home](~/README.md)", &files),

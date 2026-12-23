@@ -56,9 +56,14 @@ final class SentFiles {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(name, isDirectory: true)
     }
 
-    /// A file as it's known here: one name for each a session hands you, fit for a folder's.
+    /// A file as it's known here: one name for each a session hands you, fit for a folder's. One in
+    /// its list or in a folder is a version of it, as its Mac said when it last changed: those are
+    /// written again as the work goes on.
     static func place(_ file: SentFile, of key: String) -> String {
-        let said = "\(key) \(file.cursor) \(file.n) \(file.index) \(file.name)"
+        // Its place in its folder changes as files are added there.
+        let index = file.entry.isEmpty ? file.index : 0
+        var said = "\(key) \(file.cursor) \(file.n) \(index) \(file.name)"
+        if !file.entry.isEmpty || file.changed != 0 { said += " \(file.path) \(file.entry) \(file.changed)" }
         return SHA256.hash(data: Data(said.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 

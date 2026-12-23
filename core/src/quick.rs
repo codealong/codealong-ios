@@ -1533,9 +1533,9 @@ pub(crate) mod tests {
             remote_control: None,
             edits: false,
             fork: crate::SessionFork::InBackground,
-            renames: false,
+            rename: None,
+            host_app: None,
             sides: false,
-            name: None,
             origin: None,
             moved_to: None,
             goes_on_as: None,
@@ -1686,7 +1686,7 @@ pub(crate) mod tests {
     #[test]
     fn a_search_finds_a_bot_by_its_name_among_the_rest() {
         let bot = |mut r: SessionRow, n: u32, current: bool| {
-            r.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "b1".into(), slug: "security".into(), name: "Security sweep".into(), emoji: None, n, current, paused: false }));
+            r.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "b1".into(), slug: "security".into(), name: "Security sweep".into(), emoji: None, n, current, paused: false, asks_first: false }));
             r
         };
         let now = bot(row("now", "Nightly look", Status::Idle, NOW - 3_600_000), 4, true);
@@ -2441,6 +2441,7 @@ pub(crate) mod tests {
             no_repo: 0.0,
             habit: Default::default(),
             duplicate: None,
+            teammate: None,
             agents: vec![],
             project_agents: Default::default(),
             needs: None,
@@ -2545,6 +2546,7 @@ pub(crate) mod tests {
             own_worktree_asked: own_worktree,
             habit: Default::default(),
             duplicate: None,
+            teammate: None,
             agents: vec![],
             project_agents: Default::default(),
             needs: None,

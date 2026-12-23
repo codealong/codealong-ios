@@ -15,14 +15,21 @@ extension EnvironmentValues {
 /// text, to look at or share. A picture that can't be shown is a line too, which says why and
 /// tries again on a tap. A picture a reply shows (`MdBlock.picture`) is one of these alone, under
 /// it what the reply calls it (`label`) in place of its name.
+///
+/// Where its Mac says what its sessions' files are (from 0.60), a folder says what it holds and opens
+/// to it (`FilesSheet`), and a file macOS protects opens once you say to show it.
 struct SentFilesView: View {
     let files: [SentFile]
     let caption: String?
+    /// They stand in the place of the call's own line (`Item.presents`), headed by what was said of
+    /// them, or how many there are.
+    var headed = false
     /// What a picture a reply shows is called there, said under it in place of its file's name.
     var label: String?
     @Environment(Store.self) private var store
     @Environment(\.conversationKey) private var key
     @Environment(\.imageMac) private var mac
+    @Environment(ShownFiles.self) private var shownFiles: ShownFiles?
     /// How each picture went, by its place among the files; none yet for one on its way.
     @State private var pictures: [UInt32: Picture] = [:]
     @State private var preview = FilePreview()
@@ -40,7 +47,18 @@ struct SentFilesView: View {
         let shown = files.filter { $0.kind == .picture && why($0) == nil }
         let lines = files.filter { $0.kind != .picture || why($0) != nil }
         VStack(alignment: .leading, spacing: 8) {
-            if let caption, !caption.isEmpty {
+            if headed {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "paperclip").foregroundStyle(.secondary)
+                    Text(caption.flatMap { $0.isEmpty ? nil : $0 } ?? (files.count == 1 ? "1 file" : "\(files.count) files"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // All it showed you, this among them.
+                    if files.count > 1, let shownFiles, shownFiles.all != nil {
+                        Button("All files") { shownFiles.open = FilesOpen() }
+                    }
+                }
+                .font(.caption)
+            } else if let caption, !caption.isEmpty {
                 Text(caption).font(.caption)
             }
             if shown.count == 1, let file = shown.first {
@@ -181,7 +199,8 @@ private struct SentPicture: View {
 }
 
 /// A file an agent handed you as a line, its name and the folder it's in on its Mac, that opens it:
-/// read from there first, with how much has come, and why under it when it can't be.
+/// read from there first, with how much has come, and why under it when it can't be. A folder says
+/// what it holds and opens to it.
 private struct SentLine: View {
     let file: SentFile
     /// What's said under it until it's tapped: why a picture is a line.
@@ -191,8 +210,15 @@ private struct SentLine: View {
     @Environment(Store.self) private var store
     @Environment(\.conversationKey) private var key
     @Environment(\.imageMac) private var mac
+    @Environment(ShownFiles.self) private var shownFiles: ShownFiles?
     @State private var opening = false
     @State private var why: String?
+    /// It's asked about first: macOS protects it on its Mac.
+    @State private var asks: AsksToShow?
+
+    /// What its Mac says it is, once it has.
+    private var look: FileLook? { shownFiles?.look(file) }
+    private var kind: FileKind { look?.file.kind ?? file.kind }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -200,15 +226,28 @@ private struct SentLine: View {
                 Task { await tapped() }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: icon)
+                    Image(systemName: look?.protected == nil ? kind.symbol : "lock")
                         .foregroundStyle(.secondary)
                         .frame(width: 20)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(file.name).font(.caption.weight(.medium)).truncationMode(.middle)
-                        Text(file.folder).font(.caption2).foregroundStyle(.tertiary).truncationMode(.head)
+                        // What a folder holds says more than where it is.
+                        if kind == .folder, let look {
+                            Text(look.what).font(.caption2).foregroundStyle(.secondary)
+                        } else {
+                            Text(file.folder).font(.caption2).foregroundStyle(.tertiary).truncationMode(.head)
+                        }
                     }
                     .lineLimit(1)
                     Spacer(minLength: 0)
+                    if kind == .folder, let look {
+                        ForEach(look.peek, id: \.self) { picture in
+                            // Its size isn't said until it's listed, so it's read as any picture is.
+                            FileThumb(look: FileLook(file: picture, what: "", size: 0, gone: false, protected: nil, peek: []))
+                                .frame(width: 28, height: 28)
+                        }
+                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
                     if opening {
                         if let come = key.flatMap({ store.sentFiles.come[SentFiles.place(file, of: $0)] }) {
                             Text(come, format: .percent.precision(.fractionLength(0)))
@@ -225,24 +264,34 @@ private struct SentLine: View {
             }
             .buttonStyle(.plain)
             .disabled(opening || key == nil)
-            .accessibilityLabel("\(file.name), in \(file.folder)")
-            .accessibilityHint("Opens it")
-            if let words = why ?? said, !opening {
+            .accessibilityLabel(kind == .folder ? "\(file.name), folder\(look.map { ", " + $0.what } ?? "")" : "\(file.name), in \(file.folder)")
+            .accessibilityHint(kind == .folder ? "Shows what’s in it" : "Opens it")
+            // Its Mac's own word for one macOS protects is that it opens only there.
+            if let words = why ?? (look?.protected == nil ? said : "macOS protects it: tap to show it."), !opening {
                 Text(words).font(.caption2).foregroundStyle(.secondary)
             }
         }
-    }
-
-    private var icon: String {
-        switch file.kind {
-        case .picture: "photo"
-        case .film: "film"
-        case .recording: "waveform"
-        case .html, .other: "doc"
-        }
+        .asksToShow($asks)
     }
 
     private func tapped() async {
+        guard let key else { return }
+        opening = true
+        defer { opening = false }
+        // Asked of its Mac where it hasn't said yet, so a folder never reads as a file that failed.
+        let look = await shownFiles?.looked(file, store.conversation(key))
+        if look?.file.kind == .folder {
+            shownFiles?.open = FilesOpen(folder: look?.file)
+            return
+        }
+        if let protected = look?.protected {
+            asks = AsksToShow(file: file, why: protected) { file in Task { await read(file) } }
+            return
+        }
+        await read(file)
+    }
+
+    private func read(_ file: SentFile) async {
         guard let key else { return }
         opening = true
         defer { opening = false }

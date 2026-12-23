@@ -28,6 +28,7 @@ mod archive;
 mod bots;
 mod directives;
 mod done_after;
+mod files;
 mod forks;
 mod helpers;
 mod html;
@@ -52,6 +53,7 @@ mod todos;
 mod turns;
 mod vocab;
 mod working;
+pub use files::{FileBundle, FileLook, FolderLook, SessionFiles};
 pub use limits::AccountLimitNote;
 pub use forks::{ForkAt, MessageFork, SessionFork};
 pub use helpers::HelperLine;
@@ -401,12 +403,15 @@ pub struct SessionRow {
     /// Claude Code, Codex and Antigravity can, as the Mac's slash.ts `side` has it. A Mac before
     /// 0.28 refuses an Antigravity session's, saying it has none.
     pub sides: bool,
-    /// Its harness keeps a name for it that Codealong can set (Rename…), as the Mac's harness.ts
-    /// `renames` has it: Claude Code, Codex (not an archived thread), OpenCode and Antigravity. A
-    /// Mac before 0.31 refuses an Antigravity session's, saying why.
-    pub renames: bool,
-    /// The name you gave it, where its harness keeps one.
-    pub name: Option<String>,
+    /// Rename…, where its harness keeps a name for it that Codealong can set, as the Mac's
+    /// harness.ts `renames` has it: Claude Code, Codex (not an archived thread), OpenCode and
+    /// Antigravity (a Mac before 0.31 refuses an Antigravity session's, saying why); or where it
+    /// names its bot.
+    pub rename: Option<RenameAsk>,
+    /// The app its Mac's config has it owned and run by (`Session::host_app`, the Mac's
+    /// HostAppBits.tsx), by its name there: it's read here and answered in that app, since its Mac
+    /// sends it nothing and never goes on with it elsewhere. None from Macs before 0.60.
+    pub host_app: Option<String>,
     /// The session it came from, when its harness or Codealong wrote that down.
     pub origin: Option<SessionOrigin>,
     /// It was moved to another account, and the copy that carries it on there is on its Mac's
@@ -2474,12 +2479,40 @@ fn renames(s: &Session) -> bool {
     }
 }
 
+/// What Rename… asks of a session (the Mac's RenameDialog.tsx).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct RenameAsk {
+    pub title: String,
+    /// What it's called now, to change: left as it is, nothing's asked of its Mac.
+    pub called: String,
+    pub says: String,
+    /// It names its bot, and it with it.
+    pub bot: bool,
+}
+
+/// `RenameAsk` of `s`: the session a bot keeps going is named with its bot, by the bot's own name,
+/// where its Mac takes that from a phone (`names_bots`: from 0.60, with remote control on, as every
+/// other change to a bot asks). Its harness needn't keep a name for that.
+fn rename_ask(s: &Session, names_bots: bool) -> Option<RenameAsk> {
+    let kept = renames(s).then_some("Its harness keeps the name, so it shows there too.");
+    match s.bot.as_ref().filter(|b| names_bots && b.current && !s.archived) {
+        Some(b) => {
+            let with = format!("Its session is named with it, and it stays bot:{} in a command.", b.slug);
+            Some(RenameAsk { title: "Rename bot".into(), called: b.name.clone(), says: std::iter::once(with.as_str()).chain(kept).collect::<Vec<_>>().join(" "), bot: true })
+        }
+        None => Some(RenameAsk { title: "Rename".into(), called: s.name.clone().unwrap_or_else(|| s.title.clone()), says: kept?.into(), bot: false }),
+    }
+}
+
 /// Where to answer what `s` asks on `mac` when it can't be answered from here (SessionReply.tsx
-/// `remoteAnswerWhere`): the app it's in (harness.ts `HARNESS_APP`), else the terminal its Mac
+/// `remoteAnswerWhere`): the app its Mac's config has it run in, else the one it's in (harness.ts
+/// `HARNESS_APP`), else the terminal its Mac
 /// says it runs in; just the Mac for one Codealong runs, or one in no terminal its Mac names.
 fn answer_where(s: &Session, mac: &str) -> String {
     let place = if s.hosted {
         None
+    } else if let Some(app) = &s.host_app {
+        Some(app.name.as_str())
     } else if s.surface == codealong_peer::model::Surface::App {
         Some(match s.harness {
             Harness::Claude => "Claude app",
@@ -2713,8 +2746,8 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 edits: forks::copies(s.harness),
                 fork: forks::session_fork(&d.app, s),
                 sides: matches!(s.harness, Harness::Claude | Harness::Codex | Harness::Antigravity),
-                renames: renames(s),
-                name: s.name.clone(),
+                rename: rename_ask(s, d.remote_control && builds_since(&d.app, BOT_NAMED_SINCE)),
+                host_app: s.host_app.as_ref().map(|a| a.name.clone()),
                 origin: origin_of(s, &by_key, &d.short, &parents),
                 // Where its Mac says where it went, that copy; else, from a Mac that says nothing
                 // of moves, as its lineage reads, as that Mac's row's chip does. So the menu and
@@ -2738,7 +2771,8 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 helpers: Vec::new(),
                 headless: s.headless,
                 runs: None,
-                suggestions: s.suggestions.as_ref().filter(|g| !g.replies.is_empty()).map(|g| SuggestedReplies { replies: g.replies.clone(), note: g.note.clone(), by: g.by_title.clone() }),
+                // One another app runs takes no reply from here.
+                suggestions: s.suggestions.as_ref().filter(|g| !g.replies.is_empty() && s.host_app.is_none()).map(|g| SuggestedReplies { replies: g.replies.clone(), note: g.note.clone(), by: g.by_title.clone() }),
                 emblem: s.emblem.as_ref().map(Emblem::from),
                 id: s.id.clone(),
                 archived: s.archived,
@@ -3237,6 +3271,10 @@ pub struct Item {
     pub files: Vec<SentFile>,
     /// What the agent said with them.
     pub caption: Option<String>,
+    /// It handed you files and that's all there is to it: its files show in its line's place, under
+    /// what it said of them (ThreadRows.tsx `presentsFiles`). One still running, gone wrong, or that
+    /// made a page too keeps its line, with them under it.
+    pub presents: bool,
     /// A prompt of yours that Edit from here can go back to (`Conversation::edit`), as the Mac's
     /// thread had them before 0.58 (SessionThread.tsx `editablePrompts`): one you wrote, not a
     /// command you ran nor one the session took back, with something of the agent's before it,
@@ -3867,6 +3905,16 @@ pub struct SentFile {
     /// (`proto::SENT_PICTURES`). Its `index` is past the item's other files, for it to be told
     /// apart from them here.
     pub shown: bool,
+    /// Inside the folder at `path`, which its session named: the way there from it, by which its
+    /// Mac is asked for it (`api::params::SentFile::entry`); `index` is its place in its folder.
+    /// Empty for the rest.
+    pub entry: String,
+    /// When it last changed on its Mac, where that's been said (`FileLook`): what's kept of it here
+    /// is of that version. 0 where it hasn't.
+    pub changed: i64,
+    /// You said to show it, or the folder it's in, where macOS protects it: its Mac reads it then,
+    /// though macOS may ask about it on its screen first (`params::SentFile::asked`).
+    pub asked: bool,
 }
 
 /// What a file an agent handed you is, by its name: a picture shows in place, and any other is a
@@ -3878,6 +3926,8 @@ pub enum FileKind {
     Recording,
     Html,
     Other,
+    /// A folder, which opens to what's in it (`Conversation::folder`).
+    Folder,
 }
 
 impl FileKind {
@@ -3922,9 +3972,29 @@ impl SentFile {
         files.iter().zip(0..).map(|(path, index)| SentFile { cursor: i.cursor, n: i.n, index, ..SentFile::of(path) }).collect()
     }
 
+    /// A file at `path`, told by its name; a path that ends in a slash is a folder's.
     fn of(path: &str) -> SentFile {
-        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        SentFile { path: path.to_string(), name: name.to_string(), folder: home_as_tilde(folder), kind: FileKind::of(name), cursor: 0, n: 0, index: 0, shown: false }
+        let bare = path.trim_end_matches('/');
+        let (folder, name) = bare.rsplit_once('/').unwrap_or(("", bare));
+        let kind = if bare.len() < path.len() { FileKind::Folder } else { FileKind::of(name) };
+        SentFile { path: path.to_string(), name: name.to_string(), folder: home_as_tilde(folder), kind, cursor: 0, n: 0, index: 0, shown: false, entry: String::new(), changed: 0, asked: false }
+    }
+
+    /// How its Mac is asked for it in the conversation `key`: by its place among its item's files,
+    /// which any Mac reads, or by its path where it's a picture a reply shows or in a folder. A Mac
+    /// from before that took a path would go by `file`, and there's none so far along.
+    fn request(&self, key: &str) -> params::SentFile {
+        let by_path = self.shown || !self.entry.is_empty();
+        params::SentFile {
+            key: key.to_string(),
+            cursor: self.cursor,
+            n: self.n,
+            file: if by_path { u32::MAX } else { self.index },
+            path: if by_path { self.path.clone() } else { String::new() },
+            entry: self.entry.clone(),
+            asked: self.asked,
+            ..Default::default()
+        }
     }
 
     /// The pictures an agent's reply `i` shows from its Mac (`md::shown_pictures`) that aren't
@@ -4828,6 +4898,9 @@ impl Thread {
                 let answers = result.map(|r| &r.answers).filter(|a| !a.is_empty()).or(Some(&i.answers).filter(|a| !a.is_empty()));
                 // What has the output it shows: its result, where that has one.
                 let printed = result.copied().filter(|r| r.output.is_some()).unwrap_or(i);
+                let failed = i.failed || result.is_some_and(|r| r.failed);
+                let done = kind != ItemKind::Tool || result.is_some() || i.output.is_some();
+                let link = i.link.as_ref().or(result.and_then(|r| r.link.as_ref()));
                 Some(Item {
                     id: item_id(i),
                     call: i.id.clone().filter(|_| kind == ItemKind::Tool),
@@ -4837,15 +4910,16 @@ impl Thread {
                     from: i.from.clone(),
                     input: i.input.clone(),
                     output: printed.output.clone(),
-                    failed: i.failed || result.is_some_and(|r| r.failed),
-                    done: kind != ItemKind::Tool || result.is_some() || i.output.is_some(),
+                    failed,
+                    done,
                     result_at: result.map_or(0, |r| r.at),
                     withdrawn: i.withdrawn,
                     questions: i.questions.iter().map(|q| question_of(q, answers)).collect(),
                     answers: Vec::new(),
-                    link: i.link.as_ref().or(result.and_then(|r| r.link.as_ref())).map(|l| WebLink { url: l.url.clone(), title: l.title.clone(), note: l.note.clone() }),
+                    link: link.map(|l| WebLink { url: l.url.clone(), title: l.title.clone(), note: l.note.clone() }),
                     files: SentFile::of_call(i),
                     caption: i.sent.as_ref().and_then(|s| s.caption.clone()),
+                    presents: kind == ItemKind::Tool && done && !failed && link.is_none() && i.sent.as_ref().is_some_and(|s| !s.files.is_empty()),
                     editable,
                     fork: None,
                     card: Card::of(i, last_at, named),
@@ -4911,6 +4985,7 @@ impl Item {
             link: None,
             files: Vec::new(),
             caption: None,
+            presents: false,
             editable: false,
             fork: None,
             card: None,
@@ -4988,20 +5063,26 @@ const CODEALONG_HEADER_SINCE: (u32, u32, u32) = (0, 43, 0);
 /// Codealong's message too, as its Mac's record has it.
 const CODEALONG_OUT_LOUD: &str = "[Codealong \u{b7} your user, out loud; reply here]";
 
+/// How the line over your own words that Codealong passes on to a helper begins and ends (marks.rs
+/// `GIVEN_OPENS`, `given_header`, on Macs from 0.60): your answer to an ask a bot made for it, or
+/// your go-ahead its parent handed on. Codealong's message too, as its Mac's record has it.
+const CODEALONG_GIVEN_OPENS: &str = "[Codealong \u{b7} your user's words, given to ";
+const CODEALONG_GIVEN_ENDS: &str = "; reply here]";
+
 /// How that line was worded before 2026-12-05 (glance.rs `FROM_CODEALONG_ITSELF_BEFORE`, which
 /// both its wordings start with), which a message held from before may still start with.
 const BY_CODEALONG: &str = "Codealong sent this by itself, as your user set it up to; it isn't something your user wrote.";
 
 /// Whether a Mac records `text` as Codealong's message: it starts with the line Codealong's own
 /// messages start with, as worded before, or now where that Mac reads it (`header`), or the one
-/// over what you said out loud, as its transcript.rs and the Mac's aheadModel.ts `fromCodealong`
+/// over what you said out loud or gave a helper, as its transcript.rs and the Mac's aheadModel.ts `fromCodealong`
 /// tell. A prompt that only starts as the line does is yours.
 fn from_codealong(text: &str, header: bool) -> bool {
     let t = text.trim_start();
     let line = t.split('\n').next().unwrap_or("").trim_end();
-    // The line over your words went in with talks themselves, so a message held under it is held by
-    // a Mac that reads it.
-    line == CODEALONG_OUT_LOUD || (header && line.starts_with(CODEALONG_HEADER_OPENS) && line.ends_with(CODEALONG_HEADER_ENDS)) || t.starts_with(BY_CODEALONG)
+    // The lines over your words went in with talks and with passing them on themselves, so a message
+    // held under one is held by a Mac that reads it.
+    line == CODEALONG_OUT_LOUD || (line.starts_with(CODEALONG_GIVEN_OPENS) && line.ends_with(CODEALONG_GIVEN_ENDS)) || (header && line.starts_with(CODEALONG_HEADER_OPENS) && line.ends_with(CODEALONG_HEADER_ENDS)) || t.starts_with(BY_CODEALONG)
 }
 
 /// An item's id, the same whichever page it was read in.
@@ -5058,6 +5139,7 @@ fn prompt_in(page: &api::Page, opens: bool) -> Option<Item> {
         link: None,
         files: Vec::new(),
         caption: None,
+        presents: false,
         editable: false,
         fork: None,
         card: None,
@@ -5136,6 +5218,7 @@ fn fold_quiet_runs(items: Vec<Item>, from_start: bool) -> Vec<Item> {
                     link: None,
                     files: Vec::new(),
                     caption: None,
+                    presents: false,
                     editable: false,
                     fork: None,
                     card: None,
@@ -5508,14 +5591,11 @@ impl Conversation {
         Arc::new(html::HtmlAssets::new(self, file))
     }
 
-    /// A part of a file an agent handed you or linked in its reply (`file`, one of `Item::files`),
-    /// from the byte `from`, as its Mac has it now. Any Mac answers it that knows it; Macs before
+    /// A part of a file an agent handed you or linked in its reply (`file`, one of `Item::files`), or
+    /// one in its list or a folder of it (`FileLook::file`), from the byte `from`, as its Mac has it now. Any Mac answers it that knows it; Macs before
     /// 2026-12-11 refuse it.
     pub fn sent_file(&self, file: SentFile, from: u64) -> Result<SentPart, CoreError> {
-        // A picture a reply shows is named by its path; a Mac from before that took it would go
-        // by `file`, and there's none so far along.
-        let (index, path) = if file.shown { (u32::MAX, file.path) } else { (file.index, String::new()) };
-        let asked = params::SentFile { key: self.key.clone(), cursor: file.cursor, n: file.n, file: index, from, path, ..Default::default() };
+        let asked = params::SentFile { from, ..file.request(&self.key) };
         let (bytes, part) = self.client.sent_file(&self.device, &asked).map_err(|e| older_mac(e, &self.client, &self.device, "show the files it sends you here"))?;
         Ok(SentPart { bytes, size: part.size, changed: part.changed })
     }
@@ -5906,6 +5986,8 @@ mod tests {
         let app = Session { surface: codealong_peer::model::Surface::App, ..s.clone() };
         assert_eq!(answer_where(&app, "Mac mini"), "Answer in Claude app on Mac mini");
         assert_eq!(answer_where(&Session { harness: Harness::Codex, ..app }, "Mac mini"), "Answer in Codex on Mac mini");
+        let owned = Session { host_app: Some(codealong_peer::model::SessionHostApp { name: "Atlas Desktop".into(), openable: false }), terminal: Some("Ghostty".into()), ..s.clone() };
+        assert_eq!(answer_where(&owned, "Mac mini"), "Answer in Atlas Desktop on Mac mini");
         assert_eq!(answer_where(&Session { hosted: true, terminal: Some("Ghostty".into()), ..s }, "Mac mini"), "Answer on Mac mini");
     }
 
@@ -5946,6 +6028,48 @@ mod tests {
         let by = |id: &str| rows.iter().find(|r| r.id == id).unwrap().send_why.as_str();
         assert_eq!(by("a"), "It gets this as a message from another session, in the Claude app.");
         assert_eq!(by("b"), "It gets this as its next message.");
+    }
+
+    /// One an app its Mac's config names owns: it's read here, offered no reply its Mac would refuse,
+    /// and answered there.
+    #[test]
+    fn a_session_another_app_runs_says_which() {
+        let row = |s: Session| row_on("0.60.0", true, s);
+        let app = codealong_peer::model::SessionHostApp { name: "Atlas Desktop".into(), openable: false };
+        let said = codealong_peer::model::Suggestions { replies: vec!["Go on".into()], ..Default::default() };
+        let plain = Session { suggestions: Some(said), ..Session::new(Harness::Claude, "claude", "a") };
+        assert!(row(plain.clone()).host_app.is_none() && row(plain.clone()).suggestions.is_some());
+        let owned = row(Session { host_app: Some(app), ..plain });
+        assert_eq!((owned.host_app.as_deref(), owned.answer_where.as_str()), (Some("Atlas Desktop"), "Answer in Atlas Desktop on Mac"));
+        assert!(owned.suggestions.is_none() && !owned.carries_on);
+    }
+
+    /// Rename on the session a bot keeps going names the bot, on a Mac that takes it so from a phone.
+    #[test]
+    fn a_bots_session_is_renamed_with_its_bot() {
+        let bot = |current| codealong_peer::model::SessionBot { id: "b-1".into(), slug: "patrol".into(), name: "Patrol".into(), n: 1, current, ..Default::default() };
+        let s = |h, current| Session { bot: Some(bot(current)), ..Session::new(h, "a", "1") };
+        let ask = |app, control, s: Session| row_on(app, control, s).rename;
+        let named = ask("0.60.0", true, s(Harness::Claude, true)).unwrap();
+        assert_eq!((named.title.as_str(), named.called.as_str(), named.bot), ("Rename bot", "Patrol", true));
+        assert_eq!(named.says, "Its session is named with it, and it stays bot:patrol in a command. Its harness keeps the name, so it shows there too.");
+        // Its harness keeps no names, and the bot has one all the same.
+        assert_eq!(ask("0.60.0", true, s(Harness::Aside, true)).unwrap().says, "Its session is named with it, and it stays bot:patrol in a command.");
+        // Only the session's, from there: a Mac before, one with remote control off, and one another
+        // took over from.
+        for (app, control, current) in [("0.59.0", true, true), ("0.60.0", false, true), ("0.60.0", true, false)] {
+            let own = ask(app, control, Session { name: Some("Watch".into()), ..s(Harness::Claude, current) }).unwrap();
+            assert_eq!((own.title.as_str(), own.called.as_str(), own.bot), ("Rename", "Watch", false), "{app} {control} {current}");
+        }
+        assert!(ask("0.59.0", true, s(Harness::Aside, true)).is_none());
+    }
+
+    /// The row of `s`, on a Mac of `app` with remote control on or off (`control`).
+    fn row_on(app: &str, control: bool, s: Session) -> SessionRow {
+        let mac = codealong_peer::client::Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: control, app: app.into(), loading: false, linked_back: true };
+        let mut lane = Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![s];
+        all_rows(&[(mac, &codealong_peer::feed::Replica { lanes: vec![lane], ..Default::default() })]).remove(0)
     }
 
     #[test]
@@ -6384,6 +6508,43 @@ mod tests {
         }
         assert!(tab("http://[2001:db8::1]/", "Site", true, None).opens);
         assert!(tab("https://user@docs.northwind.dev/", "Site", true, None).opens);
+    }
+
+    /// A call that handed you files shows them in its line's place, but where its line still says
+    /// something: that it's running, went wrong, or made a page.
+    #[test]
+    fn files_take_the_place_of_the_call_that_showed_them() {
+        use serde_json::json;
+        let call = |id: &str, extra: serde_json::Value| {
+            let mut it = json!({ "at": 5, "kind": "tool", "text": "Bash · `codealong present a.png`", "cursor": 120, "n": 1, "id": id, "sent": { "files": ["/w/a.png"], "caption": "The view" } });
+            it.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<api::Item>(it).unwrap()
+        };
+        let result = |id: &str, failed: bool| serde_json::from_value::<api::Item>(json!({ "at": 6, "kind": "result", "text": "", "cursor": 130, "n": 0, "id": id, "output": "Shown.", "failed": failed })).unwrap();
+        let presents = |items: Vec<api::Item>| {
+            let st = Thread { items, ..Default::default() };
+            st.shown(&|_: &str| None).iter().find(|i| i.kind == ItemKind::Tool).unwrap().presents
+        };
+        assert!(presents(vec![call("t1", json!({})), result("t1", false)]));
+        assert!(!presents(vec![call("t1", json!({}))]), "still running");
+        assert!(!presents(vec![call("t1", json!({})), result("t1", true)]), "it failed");
+        assert!(!presents(vec![call("t1", json!({ "link": { "url": "https://x.dev", "title": "A page" } })), result("t1", false)]));
+        assert!(!presents(vec![call("t1", json!({ "sent": null })), result("t1", false)]));
+    }
+
+    /// A file is asked for by its place, which every Mac reads; what's in a folder, or a picture a
+    /// reply shows, by its path.
+    #[test]
+    fn files_are_asked_for_by_place_or_by_path() {
+        let of = |path: &str| SentFile { cursor: 40, n: 1, index: 2, ..SentFile::of(path) };
+        let plain = of("/w/tour.mp4").request("k");
+        assert_eq!((plain.file, plain.path.as_str(), plain.entry.as_str(), plain.asked), (2, "", "", false));
+        let inside = SentFile { entry: "light/a.png".into(), asked: true, ..of("/w/renders/") }.request("k");
+        assert_eq!((inside.file, inside.path.as_str(), inside.entry.as_str(), inside.asked), (u32::MAX, "/w/renders/", "light/a.png", true));
+        let shown = SentFile { shown: true, ..of("/w/a.png") }.request("k");
+        assert_eq!((shown.file, shown.path.as_str()), (u32::MAX, "/w/a.png"));
+        let folder = of("/Users/me/w/renders/");
+        assert_eq!((folder.kind, folder.name.as_str(), folder.folder.as_str()), (FileKind::Folder, "renders", "~/w"));
     }
 
     #[test]
@@ -7122,7 +7283,7 @@ mod tests {
 
     #[test]
     fn an_orchestrators_runs_that_found_nothing_fold_into_a_line() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, fork: None, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
         let first = "Look over the sessions.\n\nThis comes from the schedule \u{201c}Orchestrator\u{201d}: its 8:00 run.";
         let items = vec![
             // The run that started it, from the start of the conversation: nothing found.
@@ -7240,7 +7401,7 @@ mod tests {
 
     #[test]
     fn a_message_sent_shows_once_the_record_has_a_prompt_after_it() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, fork: None, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
         let items = vec![said(ItemKind::You, 1_000, "old"), said(ItemKind::Agent, 9_000, "reply"), said(ItemKind::You, 10_000, "first"), said(ItemKind::Note, 12_000, "From another session: second")];
         // A message from Codealong comes as another session's: whole from Macs since 2026-10-14,
         // as a note of its first line from those before.
@@ -7264,7 +7425,7 @@ mod tests {
     /// `inRecord`). Which it is goes by the text as its Mac's build records it, however it went.
     #[test]
     fn codealongs_own_message_sent_now_is_found_as_codealongs() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, editable: false, fork: None, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
         let news = "On your PR #7: ken approved it.";
         let ours = |id: &str, at: i64, first: &str| SentAt { id: id.into(), at, text: format!("{first}\n{news}") };
         let items = vec![said(ItemKind::Agent, 5_000, "reply"), said(ItemKind::Codealong, 10_500, news)];
@@ -7288,6 +7449,8 @@ mod tests {
         // What you said out loud to a session that talks with you is Codealong's to its record too.
         assert!(from_codealong("[Codealong \u{b7} your user, out loud; reply here]\nHeard, line 3", true));
         assert!(!from_codealong("[Codealong \u{b7} your user, out loud; reply here] and more", true));
+        assert!(from_codealong("[Codealong \u{b7} your user's words, given to bot:triage, answering its ask for you; reply here]\nYes, go ahead.", true));
+        assert!(!from_codealong("[Codealong \u{b7} your user's words, given to me: approved", true));
         assert!(!from_codealong("[Codealong \u{b7} draft] notes\nnot from your user; reply here]", true));
     }
 
@@ -8250,6 +8413,8 @@ const DONE_KEPT_SINCE: (u32, u32, u32) = (0, 54, 0);
 /// The first build whose Mac answers `session-sent-file` for a picture a reply shows, by its path
 /// (`proto::SENT_PICTURES`, 2026-12-15).
 const SENT_PICTURES_SINCE: (u32, u32, u32) = (0, 53, 0);
+/// The first build whose Rename on a bot's session names the bot too (990214d55).
+const BOT_NAMED_SINCE: (u32, u32, u32) = (0, 60, 0);
 
 /// The first build whose Mac holds a switch made mid-turn in a session Codealong runs (c05baf18).
 const QUEUES_SWITCHES_SINCE: (u32, u32, u32) = (0, 32, 0);
@@ -8746,9 +8911,9 @@ mod order_tests {
             remote_control: None,
             edits: false,
             fork: SessionFork::InBackground,
-            renames: false,
+            rename: None,
+            host_app: None,
             sides: false,
-            name: None,
             origin: None,
             moved_to: None,
             goes_on_as: None,
@@ -9153,7 +9318,7 @@ mod order_tests {
         // days, its chip saying how long; past them while its worktree waits or is held, Kept;
         // then, or archived without Mark as done, Archived.
         use codealong_peer::model::DoneKept;
-        let kept = |at: i64, until: i64, waits: bool, held: Option<&str>| Session { done: Some(DoneKept { at, until, waits, held: held.map(String::from) }), ..gone.clone() };
+        let kept = |at: i64, until: i64, waits: bool, held: Option<&str>| Session { done: Some(DoneKept { at, until, waits, held: held.map(String::from), by_starter: false }), ..gone.clone() };
         let (done, chip) = done_stage(&kept(now - DAY, now + 2 * DAY, true, None), true, 0, now);
         assert!(done);
         assert_eq!(chip, Some(DoneKeptChip { until: Some(now + 2 * DAY), says: format!("Done: what was made for it goes {{until:{}}}, so until then it can come back as it was. Then it\u{2019}s cleaned up and archived.", now + 2 * DAY) }));
@@ -9467,7 +9632,7 @@ mod order_tests {
         assert_eq!(suggested_snooze(&jev, true, false, NOW, true).map(|s| s.why), Some(SnoozeWhy::Reply));
         // Not for a bot's session, whose reply names when something it watches is due; a usage
         // limit that stopped it is still offered.
-        let bot = Some(codealong_peer::model::SessionBot { id: "b-1".into(), slug: "watch".into(), name: "Watch".into(), emoji: None, n: 3, current: true, paused: false });
+        let bot = Some(codealong_peer::model::SessionBot { id: "b-1".into(), slug: "watch".into(), name: "Watch".into(), emoji: None, n: 3, current: true, paused: false, asks_first: false });
         assert_eq!(suggested_snooze(&Session { bot: bot.clone(), ..jev.clone() }, false, false, NOW, true), None);
         let limit = SessionLimit { meter: Some("session".into()), resets_at: Some(NOW + DAY), spend_capped: false, at: NOW - 1, move_to: None, continues: false, model: None };
         assert_eq!(suggested_snooze(&Session { bot, limit: Some(limit), ..jev.clone() }, false, false, NOW, true).map(|s| s.why), Some(SnoozeWhy::Limit));
@@ -9790,7 +9955,7 @@ mod order_tests {
         use codealong_peer::feed::Replica;
         use codealong_peer::model::SessionBot;
         let mac = |short: &str| Device { key: format!("key-{short}"), short: short.into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
-        let bot = |id: &str, slug: &str, name: &str, n: u32, current: bool| Some(SessionBot { id: id.into(), slug: slug.into(), name: name.into(), emoji: None, n, current, paused: false });
+        let bot = |id: &str, slug: &str, name: &str, n: u32, current: bool| Some(SessionBot { id: id.into(), slug: slug.into(), name: name.into(), emoji: None, n, current, paused: false, asks_first: false });
         let session = |id: &str, b| Session { bot: b, ..Session::new(Harness::Claude, "claude", id) };
         let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
         lane.sessions = vec![

@@ -179,6 +179,11 @@ struct QuickSessionRow: View {
             if let by = row.startedBy {
                 StartedByChip(by: by, mac: row.device)
             }
+            // Another app runs it, so it's answered there, as the Mac's row says it.
+            if let app = row.hostApp {
+                Chip(words: app, symbol: "macwindow", tint: .secondary)
+                    .accessibilityLabel("Runs in \(app)")
+            }
             if row.raised != nil {
                 Chip(words: "Top", symbol: "arrow.up", tint: .orange)
             }

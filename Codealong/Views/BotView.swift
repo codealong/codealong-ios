@@ -38,6 +38,9 @@ struct BotView: View {
     @State private var said: String?
     @State private var saidFailed = false
     @State private var typing = false
+    /// Rename… in its menu, asking for the name.
+    @State private var renaming = false
+    @State private var newName = ""
     @State private var atBottom = true
     /// It has opened at the end of what was read.
     @State private var landed = false
@@ -134,6 +137,7 @@ struct BotView: View {
                     .accessibilityLabel("More")
             }
         }
+        .asksName(naming, isPresented: $renaming, name: $newName) { Task { await rename() } }
         // Read again as it's added to (`said`), and once its Mac connects.
         .task(id: "\(key) \(bot?.said ?? 0) \(macOnline)") { await read() }
         // Run needs its session, which another can take over, and its Mac's remote control, which
@@ -244,6 +248,14 @@ struct BotView: View {
         OpenPrs(prs: bot?.prs ?? []) { pr in
             if let listed = store.pr(pr.key), !listed.slug.isEmpty { follow(PrView.prefix + listed.key) } else if let url = URL(string: pr.url) { openURL(url) }
         }
+        // Its session is named with it, on a Mac that names both from a phone.
+        if let ask = naming {
+            Button("Rename…", systemImage: "pencil") {
+                newName = ask.called
+                renaming = true
+            }
+            .disabled(!macOnline)
+        }
         if let bot {
             // Its Mac's own two (bots.ts `botActions`): a new session from its notes, or with none one
             // that starts; and its schedules skipped or waking it again.
@@ -271,6 +283,22 @@ struct BotView: View {
                 }
             }
             Button("Copy its handle", systemImage: "doc.on.doc") { UIPasteboard.general.string = "bot:\(bot.slug)" }
+        }
+    }
+
+    /// What Rename… asks, where the session it keeps going names it too.
+    private var naming: RenameAsk? {
+        bot?.session.flatMap { store.row($0)?.rename }.flatMap { $0.bot ? $0 : nil }
+    }
+
+    private func rename() async {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let session = bot?.session, !name.isEmpty, name != naming?.called else { return }
+        do {
+            try await store.rename(session, to: name)
+        } catch {
+            said = words(error)
+            saidFailed = true
         }
     }
 

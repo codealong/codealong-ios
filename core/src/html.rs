@@ -23,13 +23,13 @@ impl HtmlAssets {
     }
 }
 
-/// Always identify the page by its place in the conversation. An empty asset would
-/// ask the Mac for the page itself.
+/// Identify the page as it was asked for: by its place in the conversation, or by its path where
+/// it's in a folder. An empty asset would ask the Mac for the page itself.
 fn asset_request(key: &str, page: &SentFile, name: &str, from: u64) -> Result<params::SentFile, String> {
     if name.is_empty() || name.len() > 2048 {
         return Err("That isn't a local file.".into());
     }
-    Ok(params::SentFile { key: key.into(), cursor: page.cursor, n: page.n, file: page.index, asset: name.into(), from, ..Default::default() })
+    Ok(params::SentFile { asset: name.into(), from, ..page.request(key) })
 }
 
 /// One piece of the requested range. Its response headers describe the whole range,
@@ -127,12 +127,16 @@ mod tests {
     const CHUNK: u64 = api::FILE_PART_BYTES as u64;
 
     #[test]
-    fn asset_requests_name_the_page_by_its_place_and_never_by_path() {
+    fn asset_requests_name_the_page_as_it_was_asked_for() {
         let page = SentFile { cursor: 51, n: 2, index: 3, ..SentFile::of("/tmp/atlas/index.html") };
         let ask = |name| asset_request("atlas", &page, name, 74);
         assert_eq!(ask("clips/a.mp4").unwrap(), params::SentFile {
-            key: "atlas".into(), cursor: 51, n: 2, file: 3, path: String::new(), asset: "clips/a.mp4".into(), from: 74,
+            key: "atlas".into(), cursor: 51, n: 2, file: 3, asset: "clips/a.mp4".into(), from: 74, ..Default::default()
         });
+        // One in a folder it showed you: by the folder's path and the way there.
+        let inside = SentFile { cursor: 51, n: 2, entry: "site/index.html".into(), ..SentFile::of("/tmp/atlas") };
+        let asked = asset_request("atlas", &inside, "a.css", 0).unwrap();
+        assert_eq!((asked.path.as_str(), asked.entry.as_str(), asked.asset.as_str(), asked.file), ("/tmp/atlas", "site/index.html", "a.css", u32::MAX));
         assert!(ask("").is_err());
         assert!(ask(&"a".repeat(2049)).is_err());
     }

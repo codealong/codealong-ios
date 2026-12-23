@@ -834,7 +834,7 @@ mod tests {
     fn a_bots_session_leads_with_the_orchestrators() {
         let bot = |key: &str, project: &str, name: &str, n: u32, current: bool| {
             let mut s = in_worktree(key, project, "app-1", Status::Idle, NOW - HOUR);
-            s.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: name.into(), slug: name.to_lowercase(), name: name.into(), emoji: None, n, current, paused: false }));
+            s.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: name.into(), slug: name.to_lowercase(), name: name.into(), emoji: None, n, current, paused: false, asks_first: false }));
             s
         };
         let mut watching = in_worktree("all", crate::ELSEWHERE, "chats", Status::Idle, NOW - HOUR);
@@ -864,9 +864,9 @@ mod tests {
     fn an_orchestrator_thats_a_bot_leads_where_it_keeps_watch_once() {
         let mut nw = in_worktree("nw", crate::ELSEWHERE, "chats", Status::Idle, NOW - HOUR);
         nw.orchestrator = Some(crate::OrchestratorOf { project: Some("Northwind".into()), words: String::new(), header: String::new() });
-        nw.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "b-nw".into(), slug: "northwind-orchestrator".into(), name: "Northwind orchestrator".into(), emoji: None, n: 1, current: true, paused: false }));
+        nw.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "b-nw".into(), slug: "northwind-orchestrator".into(), name: "Northwind orchestrator".into(), emoji: None, n: 1, current: true, paused: false, asks_first: false }));
         let mut triage = in_worktree("triage", "Northwind", "app-1", Status::Idle, NOW - HOUR);
-        triage.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "b-t".into(), slug: "triage".into(), name: "Triage".into(), emoji: None, n: 1, current: true, paused: false }));
+        triage.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "b-t".into(), slug: "triage".into(), name: "Triage".into(), emoji: None, n: 1, current: true, paused: false, asks_first: false }));
         let rows = [triage, nw];
         let keys = |rows: Vec<SessionRow>| rows.into_iter().map(|r| r.key).collect::<Vec<_>>();
         assert_eq!(keys(orchestrator_sessions(&rows, "")), vec!["nw", "triage"]);

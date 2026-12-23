@@ -1826,7 +1826,7 @@ mod tests {
             BotCard { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), emoji: Some("🪶".into()), session: Some("claude:claude:now".into()), past: vec![codealong_peer::api::BotPast { key: "claude:claude:before".into(), n: 1, from: 1, to: 2, ended: BotEnded::Fresh }], ..BotCard::default() },
             BotCard { id: "b-2".into(), slug: "atlas".into(), ..BotCard::default() },
         ];
-        let named = Session { bot: Some(SessionBot { id: "b-2".into(), slug: "atlas".into(), name: "Atlas".into(), current: false, n: 3, emoji: None, paused: false }), ..session("named") };
+        let named = Session { bot: Some(SessionBot { id: "b-2".into(), slug: "atlas".into(), name: "Atlas".into(), current: false, n: 3, emoji: None, paused: false, asks_first: false }), ..session("named") };
         let yours = session("yours");
         let by_key: HashMap<&str, &Session> = [("claude:claude:named", &named), ("claude:claude:yours", &yours)].into_iter().collect();
         let of = |s: Session| started_by(&s, &by_key, &cards, "m1");
