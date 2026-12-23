@@ -136,7 +136,7 @@ struct BotView: View {
                     .accessibilityLabel("More")
             }
         }
-        .asksName($renaming) { name in Task { await rename(name) } }
+        .asksName($renaming) { name, ask in Task { await rename(name, ask) } }
         // Read again as it's added to (`said`), and once its Mac connects.
         .task(id: "\(key) \(bot?.said ?? 0) \(macOnline)") { await read() }
         // Run needs its session, which another can take over, and its Mac's remote control, which
@@ -292,10 +292,10 @@ struct BotView: View {
         bot?.session.flatMap { store.rows([$0]).first?.rename }.flatMap { $0.bot ? $0 : nil }
     }
 
-    private func rename(_ name: String) async {
+    private func rename(_ name: String, _ ask: RenameAsk) async {
         guard let session = bot?.session else { return }
         do {
-            try await store.rename(session, to: name)
+            try await store.rename(session, to: name, asked: ask)
         } catch {
             said = words(error)
             saidFailed = true

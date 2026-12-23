@@ -1181,9 +1181,14 @@ final class Store {
         if endedFrom?.key == key { endedFrom = nil }
     }
 
-    /// Names a session on its Mac, where its harness keeps its name.
-    func rename(_ key: String, to name: String) async throws {
+    /// Names a session on its Mac, where its harness keeps its name, and its bot with it where
+    /// that's what was `asked`: which its Mac does goes by its remote control as this reaches it,
+    /// so what changed since is asked again.
+    func rename(_ key: String, to name: String, asked: RenameAsk) async throws {
         let core = try running()
+        guard rows([key]).first?.rename?.bot == asked.bot else {
+            throw CoreError.Failed(message: asked.bot ? "Its Mac no longer names the bot from here. Rename it again to name only its session." : "Its Mac names its bot with it now. Rename it again to name both.")
+        }
         try await Task.detached { try core.rename(key: key, name: name) }.value
     }
 

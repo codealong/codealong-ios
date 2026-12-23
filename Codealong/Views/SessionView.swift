@@ -472,7 +472,7 @@ struct SessionView: View {
         .sheet(item: $terminalShown) { shown in
             TerminalSheet(feed: terminals, mac: Names.short(row?.deviceName ?? ""), canAct: canAct, why: whyNot, picked: shown.first)
         }
-        .asksName($renaming) { name in Task { await rename(name) } }
+        .asksName($renaming) { name, ask in Task { await rename(name, ask) } }
         .alert("New label", isPresented: $naming) {
             TextField("Name", text: $newLabel)
             Button("Add") { Task { await relabel(newLabel, on: true) } }
@@ -2543,7 +2543,7 @@ struct SessionView: View {
         if what == "rename" || what.hasPrefix("rename:") {
             for _ in 0..<30 where !online || row?.rename == nil { try? await Task.sleep(for: .milliseconds(500)) }
             guard let ask = row?.rename else { return }
-            if what == "rename" { renaming = Renaming(ask) } else { await rename(String(what.dropFirst("rename:".count))) }
+            if what == "rename" { renaming = Renaming(ask) } else { await rename(String(what.dropFirst("rename:".count)), ask) }
             return
         }
         // A file or folder of its files sheet, by its name there, or `<folder>/<name>` for one in a
@@ -2762,9 +2762,9 @@ struct SessionView: View {
         }
     }
 
-    private func rename(_ name: String) async {
+    private func rename(_ name: String, _ ask: RenameAsk) async {
         do {
-            try await store.rename(key, to: name)
+            try await store.rename(key, to: name, asked: ask)
         } catch {
             said = words(error)
         }

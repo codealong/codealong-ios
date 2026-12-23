@@ -20,15 +20,15 @@ struct Renaming {
 
 extension View {
     /// Asks for the name of what `renaming` is of (`SessionRow.rename`), and gives it to `rename`
-    /// where it's another.
-    func asksName(_ renaming: Binding<Renaming?>, rename: @escaping (String) -> Void) -> some View {
+    /// where it's another, with what was asked.
+    func asksName(_ renaming: Binding<Renaming?>, rename: @escaping (String, RenameAsk) -> Void) -> some View {
         alert(
             renaming.wrappedValue?.ask.title ?? "Rename",
             isPresented: Binding(get: { renaming.wrappedValue != nil }, set: { if !$0 { renaming.wrappedValue = nil } })
         ) {
             TextField("Name", text: Binding(get: { renaming.wrappedValue?.name ?? "" }, set: { renaming.wrappedValue?.name = $0 }))
             Button("Rename") {
-                if let name = renaming.wrappedValue?.changed { rename(name) }
+                if let it = renaming.wrappedValue, let name = it.changed { rename(name, it.ask) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {

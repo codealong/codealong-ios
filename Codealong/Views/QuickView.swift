@@ -238,8 +238,8 @@ struct QuickView: View {
             .sensoryFeedback(.impact(weight: .light), trigger: foldedLines)
             .sensoryFeedback(.success, trigger: started)
             .modifier(DoneHelpersDialog(asked: $helpersAsk, ask: { $0.ask }) { asked, answer in markDone(asked.row, helpers: answer, stop: asked.stop, cleanUp: asked.cleanUp) })
-            .asksName($renaming) { name in
-                if let r = renamed { act { try await store.rename(r, to: name) } }
+            .asksName($renaming) { name, ask in
+                if let r = renamed { act { try await store.rename(r, to: name, asked: ask) } }
             }
         }
         // What the app tells you and asks you, over whatever page or sheet is showing.
@@ -1507,6 +1507,12 @@ struct QuickView: View {
             let prompt = await makePrompt(asked, improving: improving, on: row.device)
             acting = false
             guard let prompt else { return }
+            // Another app can have taken it since it was suggested: its Mac would send it nothing, and
+            // its page has no box for the words to come back to. They stay here.
+            guard store.rows([row.key]).first?.hostApp == nil else {
+                path.append(row.key)
+                return
+            }
             store.post(row.key, title: row.title, text: prompt, how: .send(now: false))
             // Words written meanwhile didn't go, so they stay.
             if query == asked { text = "" }
