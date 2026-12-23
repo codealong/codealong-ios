@@ -698,7 +698,11 @@ struct SessionView: View {
             .onChange(of: pending?.id) { _, _ in questionsOpen = false }
             // So does another move to the top: it's another comment.
             .onChange(of: row?.raised?.at) { _, _ in raisedOpen = false }
-            // The room is the keyboard's while you write.
+            // It and the keyboard don't fit over a small screen's conversation together: opening
+            // it puts the keyboard away, and writing folds it.
+            .onChange(of: raisedOpen) { _, open in
+                if open { typing = false }
+            }
             .onChange(of: typing) { _, on in
                 if on { raisedOpen = false }
             }
@@ -1092,7 +1096,7 @@ struct SessionView: View {
             }
             if let raised = row?.raised {
                 if let by = raised.by {
-                    RaisedCard(raised: raised, by: by, mac: row?.device ?? "", whole: $raisedOpen, open: follow)
+                    RaisedCard(raised: raised, by: by, whole: $raisedOpen, open: follow)
                 } else {
                     SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: .orange)
                 }
@@ -3725,8 +3729,6 @@ struct SessionNote: View {
 private struct RaisedCard: View {
     let raised: Raised
     let by: RaisedBy
-    /// The Mac the session is on, which keeps its agent's picture.
-    let mac: String
     @Binding var whole: Bool
     let open: (String) -> Void
     @ScaledMetric(relativeTo: .subheadline) private var side: CGFloat = 30
@@ -3816,7 +3818,7 @@ private struct RaisedCard: View {
     private var face: some View {
         Group {
             if let face = by.face {
-                EmblemView(emblem: face, mac: mac, size: 20)
+                EmblemView(emblem: face, mac: by.mac, size: 20)
             } else {
                 Image(systemName: "safari")
                     .font(.system(size: side * 0.55, weight: .medium))
@@ -5805,7 +5807,7 @@ struct SessionGlance: View {
             }
             if let raised = row?.raised {
                 if let by = raised.by {
-                    RaisedCard(raised: raised, by: by, mac: row?.device ?? "", whole: .constant(false), open: { _ in })
+                    RaisedCard(raised: raised, by: by, whole: .constant(false), open: { _ in })
                 } else {
                     SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: .orange)
                 }

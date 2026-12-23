@@ -1215,9 +1215,12 @@ pub struct Raised {
 pub struct RaisedBy {
     /// Its session's title when it moved it, else "An agent".
     pub name: String,
-    /// Its bot's face, else its session's emblem, where its Mac lists that session still.
+    /// Its bot's face, else its session's emblem, where a Mac lists that session still.
     pub face: Option<Emblem>,
-    /// Its session's key here, where its Mac lists it still, which the comment opens.
+    /// The Mac its session is on, which keeps its picture.
+    pub mac: String,
+    /// Its session's key here, where a Mac lists it still, which the comment opens. None for one
+    /// that moved itself: its page is the one that says so.
     pub session: Option<String>,
     /// Why, as it wrote it, when it said.
     pub note: Option<String>,
@@ -1229,24 +1232,40 @@ pub struct RaisedBy {
 const RAISED_UNTIL: &str = "It\u{2019}s first in every queue until you send it something or see its finished turn.";
 
 impl Raised {
-    /// `by_key` is what its Mac lists and `cards` the bots it shares, where the agent's session and
-    /// face are found; `short` names that Mac here.
-    fn of(r: &codealong_peer::model::Raised, by_key: &std::collections::HashMap<&str, &Session>, cards: &[codealong_peer::api::BotCard], short: &str) -> Raised {
+    /// `from` is the agent's session, where a Mac lists it still (`raiser`), and `key` the raised
+    /// session's own on its Mac: one that raised itself has no other session to open.
+    fn of(r: &codealong_peer::model::Raised, from: Option<Raiser>, key: &str) -> Raised {
         let title = r.by_title.as_deref().filter(|t| !t.is_empty());
         let by = if r.agent { format!(" by {}", title.unwrap_or("an agent")) } else { String::new() };
         let says = format!("Moved to the top{by}{}. {RAISED_UNTIL}", because(r.note.as_deref()));
-        let by = r.agent.then(|| {
-            let session = r.by.as_deref().and_then(|k| by_key.get(k));
-            RaisedBy {
-                name: title.unwrap_or("An agent").to_string(),
-                face: session.and_then(|s| bots::face_of(s, cards).or_else(|| s.emblem.as_ref().map(Emblem::from))),
-                session: session.map(|s| remote_key(short, &s.key)),
-                note: r.note.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string),
-                until: RAISED_UNTIL.to_string(),
-            }
+        let by = r.agent.then(|| RaisedBy {
+            name: title.unwrap_or("An agent").to_string(),
+            face: from.as_ref().and_then(|f| bots::face_of(f.session, f.bots).or_else(|| f.session.emblem.as_ref().map(Emblem::from))),
+            mac: from.as_ref().map(|f| f.device.key.clone()).unwrap_or_default(),
+            session: from.as_ref().filter(|f| f.session.key != key).map(|f| remote_key(&f.device.short, &f.session.key)),
+            note: r.note.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string),
+            until: RAISED_UNTIL.to_string(),
         });
         Raised { at: r.at, agent: r.agent, says, by }
     }
+}
+
+/// The session of an agent that moved another to the top, the Mac that lists it, and the bots that
+/// Mac shares.
+struct Raiser<'a> {
+    device: &'a codealong_peer::client::Device,
+    bots: &'a [codealong_peer::api::BotCard],
+    session: &'a Session,
+}
+
+/// The session `key` names, on the raised one's own Mac (`here`, whose sessions `by_key` has) or
+/// else another: an agent that moves another Mac's session names its own as its Mac knows it, with
+/// nothing to say which Mac that is. A key holds its session's id, so no two Macs' are the same.
+fn raiser<'a>(feeds: &'a Feeds<'a>, here: &'a Feed<'a>, by_key: &std::collections::HashMap<&str, &'a Session>, key: &str) -> Option<Raiser<'a>> {
+    let of = |(device, replica): &'a Feed<'a>, session: &'a Session| Raiser { device, bots: &replica.bots, session };
+    by_key.get(key).map(|s| of(here, s)).or_else(|| {
+        feeds.iter().filter(|(d, _)| d.key != here.0.key).find_map(|feed| feed.1.lanes.iter().flat_map(|l| l.sessions.iter()).find(|s| s.key == key).map(|s| of(feed, s)))
+    })
 }
 
 /// A label you put on a session, from the ones todos wear on its Mac (todos.json there).
@@ -2418,7 +2437,8 @@ pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-type Feeds<'a> = [(codealong_peer::client::Device, &'a codealong_peer::feed::Replica)];
+type Feed<'a> = (codealong_peer::client::Device, &'a codealong_peer::feed::Replica);
+type Feeds<'a> = [Feed<'a>];
 
 /// The Mac a link to a session (`name`, as the link writes it) in a conversation of the Mac `on`
 /// (`DeviceRow::key`) is read on, by its short id: none for any Mac without `on`, and nothing at
@@ -2652,7 +2672,8 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
     let open_prs = session_prs::OpenPrs::of(feeds.iter().map(|(_, r)| *r));
     let mut sessions = Vec::new();
     let mut unlisted = Vec::new();
-    for (d, replica) in feeds {
+    for feed in feeds {
+        let (d, replica) = feed;
         // A Mac gone back to a build that lists its archived sessions, or with none left,
         // says what it has itself.
         let kept: Vec<&archive::Entry> = if archive::has_archived(replica) { archived.of_for(&d.key, d.online, search) } else { Vec::new() };
@@ -2814,7 +2835,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 done_after: done_after::note(s),
                 arms_done: done_after::offered(s, &d.app),
                 sends_done: done_after::sends_done(s, &d.app),
-                raised: s.raised.as_ref().map(|r| Raised::of(r, &by_key, &replica.bots, &d.short)),
+                raised: s.raised.as_ref().map(|r| Raised::of(r, r.by.as_deref().and_then(|k| raiser(feeds, feed, &by_key, k)), &s.key)),
                 labels: s.labels.iter().map(SessionLabel::from).collect(),
                 agent_seen: s.agent_seen.as_ref().map(agent_seen_words),
                 side_answer: s.side_answer.as_ref().map(|a| SideAnswer { id: a.id.clone(), open: a.open, at: a.at }),
@@ -9126,6 +9147,36 @@ mod order_tests {
         assert_eq!(row("side").side_answer, Some(SideAnswer { id: "1793-4".into(), open: true, at: 8 }));
         // From a Mac before these, a row says none of it.
         assert_eq!((row("side").raised.clone(), row("side").agent_seen.clone(), row("seen").side_answer.clone()), (None, None, None));
+    }
+
+    /// The comment's face and link: a bot's face before its session's emblem, an agent's on another
+    /// Mac found there, and no link from a session that moved itself.
+    #[test]
+    fn who_moved_a_session_to_the_top_has_its_face_and_its_session_whichever_mac_its_on() {
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::{Emblem as Drawn, Raised as Sent, SessionBot};
+        let mac = |short: &str| Device { key: format!("{short}-key"), short: short.into(), name: short.into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
+        let by = |id: &str| Some(Sent { at: 6, agent: true, by: Some(format!("claude:claude:{id}")), by_title: Some(id.into()), ..Sent::default() });
+        let emblem = |emoji: &str| Some(Drawn { emoji: Some(emoji.into()), name: "it".into(), ..Default::default() });
+        let session = |id: &str| Session::new(Harness::Claude, "claude", id);
+        let replica = |sessions: Vec<Session>, bots: Vec<codealong_peer::api::BotCard>| {
+            let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
+            lane.sessions = sessions;
+            Replica { lanes: vec![lane], bots, ..Replica::default() }
+        };
+        let kestrel = codealong_peer::api::BotCard { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), emoji: Some("\u{1fab6}".into()), ..Default::default() };
+        let bot = Session { emblem: emblem("\u{1f9ed}"), bot: Some(SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), current: true, n: 1, emoji: None, paused: false, asks_first: false }), ..session("bot") };
+        let here = replica(vec![Session { raised: by("bot"), ..session("by-bot") }, Session { raised: by("far"), ..session("by-far") }, Session { raised: by("itself"), emblem: emblem("\u{1f9ed}"), ..session("itself") }, bot], vec![kestrel]);
+        let there = replica(vec![Session { emblem: emblem("\u{26f5}"), ..session("far") }], Vec::new());
+        let rows = all_rows(&[(mac("a"), &here), (mac("b"), &there)]);
+        let found = |id: &str| {
+            let by = rows.iter().find(|r| r.id == id).unwrap().raised.clone().unwrap().by.unwrap();
+            (by.face.and_then(|f| f.emoji).unwrap(), by.mac, by.session)
+        };
+        assert_eq!(found("by-bot"), ("\u{1fab6}".into(), "a-key".into(), Some("@a:claude:claude:bot".into())));
+        assert_eq!(found("by-far"), ("\u{26f5}".into(), "b-key".into(), Some("@b:claude:claude:far".into())));
+        assert_eq!(found("itself"), ("\u{1f9ed}".into(), "a-key".into(), None));
     }
 
     #[test]
