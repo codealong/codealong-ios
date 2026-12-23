@@ -171,7 +171,7 @@ private struct EndMessage: View {
     /// How many sessions are at work (the core's count, as the list's note has it), and with
     /// nothing waiting, that what does will show up here.
     private var words: String? {
-        let working = store.quick(project: project, query: "", said: [], ranked: []).working
+        let working = store.workingCount(project: project)
         let atWork: String? = switch working {
         case 0: nil
         case 1: "1 session is working."

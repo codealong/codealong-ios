@@ -512,6 +512,12 @@ final class Store {
         queue(after: EndView.key, project: project).filter { !($0.key == endedFrom?.key && $0.stamp == endedFrom?.stamp) }
     }
 
+    /// Queue and its end page both say how many sessions are working when nothing waits.
+    func workingCount(project: String) -> UInt32 {
+        _ = tick
+        return core?.workingCount(project: project) ?? 0
+    }
+
     /// The PRs waiting on your review, pinned or not, the longest wait first, as the Mac's queue
     /// takes them (the core's rules). Only ones its Mac can read can be opened here.
     private func reviewsWaiting() -> [PrRow] {
@@ -1374,6 +1380,8 @@ final class Store {
             return true
         }
         outgoing[key] = list.filter { o in !back.contains { $0.id == o.id } }
+        // Send took it off Queue at once. If the message came back, its question still waits.
+        if !back.isEmpty { comeRound(key) }
         drafts[key] = putBack(sends: back.map { PutBack(text: $0.text, doneAfter: $0.doneAfter) }, draft: drafts[key] ?? "")
         let away = "Your message to “\(title)” didn't go: \(why) It's back in its box."
         sendNotes[key] = SendNote(here: "Your message didn't go: \(why) It's back in the box.", away: .problem(away))

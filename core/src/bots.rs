@@ -1198,7 +1198,7 @@ impl BotTalk {
 /// (`orchestrator_sessions`), but for those of bots that aren't active whose faces are there,
 /// which stand for them (`band_has`).
 pub(crate) fn listed(feeds: &Feeds, project: &str) -> (Vec<BotRow>, Vec<SessionRow>) {
-    let leads = crate::lists::orchestrator_sessions(&crate::all_rows(feeds), project);
+    let leads = crate::lists::orchestrator_sessions(&crate::unarchived_rows(feeds), project);
     // Every session's rows are read only where a Mac shares its bots.
     if feeds.iter().all(|(_, r)| r.bots.is_empty()) {
         return (Vec::new(), leads);

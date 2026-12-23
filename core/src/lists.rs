@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use codealong_peer::feed::remote_key;
 
 use crate::session_prs::SessionPr;
-use crate::{all_rows, all_worktrees, helpers, in_inbox, now_ms, project_list, Core, Feeds, PrRow, SessionRow, Status, Worktree};
+use crate::{unarchived_rows, all_worktrees, helpers, in_inbox, now_ms, project_list, Core, Feeds, PrRow, SessionRow, Status, Worktree};
 
 /// Merged and closed PRs stay on the page this long after their last change.
 const DONE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -291,13 +291,12 @@ fn status_rank(s: Status) -> u8 {
     }
 }
 
-/// By project and Recent keep a session with active helpers, however long since its own turn.
+/// Age folds older helpers but never drops their family from Sessions.
 /// Bots and orchestrators have their own list, sometimes just a face, so a question from one
 /// of their helpers still gets its own row.
 fn listed<'a>(rows: &'a [SessionRow], project: &str, now: i64) -> impl Iterator<Item = std::borrow::Cow<'a, SessionRow>> {
     let these: Vec<_> = rows.iter().filter(|r| !r.archived && !keeps_watch(r) && (project.is_empty() || r.project == project)).collect();
-    let recent = move |s: &SessionRow| in_inbox(s, now);
-    helpers::families(&these, recent).into_iter().filter(move |r| helpers::visible(r).any(recent))
+    helpers::families(&these, |s| in_inbox(s, now)).into_iter()
 }
 
 /// The ones among `rows` hearing a meeting now, which lead every order, above the pinned ones, as
@@ -485,25 +484,25 @@ impl Core {
         self.client.with_feeds(|feeds| {
             let shorts = shorts(feeds);
             let worktrees: HashMap<String, Worktree> = all_worktrees(feeds).into_iter().filter_map(|w| Some((remote_key(shorts.get(w.device.as_str())?, &w.id), w))).collect();
-            project_groups(&all_rows(feeds), &worktrees, &shorts, &project, now_ms())
+            project_groups(&unarchived_rows(feeds), &worktrees, &shorts, &project, now_ms())
         })
     }
 
     /// The list's sessions in `project` (empty for all), the last active first.
     pub fn recent(&self, project: String) -> Vec<SessionRow> {
-        self.client.with_feeds(|feeds| recent_sessions(&all_rows(feeds), &project, now_ms()))
+        self.client.with_feeds(|feeds| recent_sessions(&unarchived_rows(feeds), &project, now_ms()))
     }
 
     /// The list's pinned sessions in `project` (empty for all), in their Macs' order: they lead
     /// By project and Recent, as `quick` puts them first.
     pub fn pinned(&self, project: String) -> Vec<SessionRow> {
-        self.client.with_feeds(|feeds| pinned_sessions(&all_rows(feeds), &project, now_ms()))
+        self.client.with_feeds(|feeds| pinned_sessions(&unarchived_rows(feeds), &project, now_ms()))
     }
 
     /// The list's sessions in `project` (empty for all) hearing a meeting now: they lead By project
     /// and Recent above the pinned ones, as `quick` puts them first.
     pub fn listening(&self, project: String) -> Vec<SessionRow> {
-        self.client.with_feeds(|feeds| listening_sessions(&all_rows(feeds), &project, now_ms()))
+        self.client.with_feeds(|feeds| listening_sessions(&unarchived_rows(feeds), &project, now_ms()))
     }
 
     /// The orchestrators' sessions for `project` (empty for all), which lead By project and Recent
@@ -965,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn by_project_and_recent_leave_out_what_the_list_does() {
+    fn by_project_and_recent_include_old_sessions_but_leave_out_archived_ones() {
         let mut helper = in_worktree("h", "App", "app-1", Status::Unread, NOW - HOUR);
         helper.unattended = true;
         // A helper that needs you isn't unattended (`Session::unattended`): it's listed.
@@ -974,12 +973,13 @@ mod tests {
         old.last_prompt_at = NOW - 5 * 24 * HOUR;
         let other = in_worktree("x", "Site", "site", Status::Idle, NOW - 3 * HOUR);
         let kept = in_worktree("a", "App", "app-1", Status::Idle, NOW - 2 * HOUR);
-        let rows = [helper, asking_helper, old, other, kept];
+        let archived = SessionRow { archived: true, ..in_worktree("done", "App", "app-1", Status::Idle, NOW) };
+        let rows = [helper, asking_helper, old, other, kept, archived];
         let keys = |rows: Vec<SessionRow>| rows.into_iter().map(|r| r.key).collect::<Vec<_>>();
-        assert_eq!(keys(recent_sessions(&rows, "App", NOW)), vec!["k", "a"]);
-        assert_eq!(keys(recent_sessions(&rows, "", NOW)), vec!["k", "a", "x"]);
+        assert_eq!(keys(recent_sessions(&rows, "App", NOW)), vec!["k", "a", "o"]);
+        assert_eq!(keys(recent_sessions(&rows, "", NOW)), vec!["k", "a", "x", "o"]);
         let by = project_groups(&rows, &HashMap::new(), &HashMap::new(), "App", NOW);
         assert_eq!(by.len(), 1);
-        assert_eq!(keys(by[0].worktrees[0].sessions.clone()), vec!["k", "a"]);
+        assert_eq!(keys(by[0].worktrees[0].sessions.clone()), vec!["k", "a", "o"]);
     }
 }

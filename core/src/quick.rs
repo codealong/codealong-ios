@@ -1,7 +1,6 @@
 //! The quick search, as the Mac's quick panel has it (the main repo's `src/quick.ts` and
-//! `src/route.ts`). With nothing typed it lists the sessions that need you, then the ones whose
-//! turn ended; with nothing waiting, the ones working. Under them go the rest of the sessions
-//! started in the last day. Typed words find sessions, then PRs: every word has to be in what
+//! `src/route.ts`). With nothing typed this is Sessions in Needs you first order, including
+//! older sessions. Typed words find sessions, then PRs: every word has to be in what
 //! describes them, or, for a session, in what was said in it (each Mac's text search). A Mac
 //! asked where the typed text goes (Jev, through it) adds suggestions above them.
 
@@ -14,9 +13,6 @@ use codealong_peer::model::{Merge, PrState};
 use crate::working::Working;
 use crate::{all_rows, all_worktrees, inbox_order, new_work_in, now_ms, Core, CoreError, Feeds, InboxSection, SessionRow, SnoozeWake, Status, Worktree};
 
-/// How far back the empty list's recent sessions go, and how many it lists at most.
-const RECENT_MS: i64 = 24 * 60 * 60 * 1000;
-const RECENT_SESSIONS: usize = 20;
 /// A search lists this many sessions and PRs at most.
 const FOUND_SESSIONS: usize = 9;
 const FOUND_PRS: usize = 4;
@@ -773,9 +769,12 @@ pub(crate) fn quick_list(rows: &[SessionRow], prs: &[PrRow], project: &str, quer
     quick_list_served(rows, prs, project, query, said, ranked, archived, now, None, &Working::default())
 }
 
-/// Started in the last day, or active in it when its start isn't known.
-pub(crate) fn within_a_day(r: &SessionRow, now: i64) -> bool {
-    now - r.started_at.unwrap_or(r.last_activity) <= RECENT_MS
+/// Queue needs only the count when clear. Count families just as Sessions does without
+/// sending the entire list across to Swift.
+fn working_count(rows: &[SessionRow], project: &str, now: i64) -> u32 {
+    let rows: Vec<_> = rows.iter().filter(|r| !r.archived && (project.is_empty() || r.project == project)).collect();
+    crate::helpers::families(&rows, |r| crate::in_inbox(r, now)).iter()
+        .filter(|r| crate::helpers::lead(r).section == InboxSection::Working).count() as u32
 }
 
 /// `quick_list`, the archived sessions found counted with what the Macs that serve them answered
@@ -791,8 +790,7 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
     let mut sections = Vec::new();
 
     if words.is_empty() {
-        let recent_enough = |r: &SessionRow| within_a_day(r, now);
-        let families = crate::helpers::families(&rows, recent_enough);
+        let families = crate::helpers::families(&rows, |r| crate::in_inbox(r, now));
         let rows: Vec<&SessionRow> = families.iter().map(|r| r.as_ref()).collect();
         // What's hearing a meeting leads, then what's pinned, whatever its state, helpers too: a
         // pin is yours to make.
@@ -805,10 +803,6 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
         attention.sort_by(|a, b| held.order(*a, *b));
         let working = attention.iter().filter(|(_, lead)| lead.section == InboxSection::Working).count() as u32;
         let waiting = attention.iter().any(|(_, lead)| lead.section != InboxSection::Working);
-        // PRs that wait on your review, the longest wait first, as the Mac's queue takes them.
-        let mut reviews: Vec<&PrRow> = prs.iter().filter(|p| p.waits && inp(&p.project)).collect();
-        reviews.sort_by(|a, b| crate::lists::by_wait(a, b));
-        let waiting = waiting || !reviews.is_empty();
         let mut shown = std::collections::HashSet::new();
         // The ones hearing and the pinned ones aren't listed again below.
         if !listening.is_empty() {
@@ -838,20 +832,16 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
                 shown.extend(these.iter().map(|r| r.key.clone()));
                 sections.push(QuickSection { group, count: these.len() as u32, rows: these.into_iter().map(session).collect() });
             }
-            // Reviews go after the turns that ended, before what's working.
-            if section == InboxSection::YourTurn && !reviews.is_empty() {
-                sections.push(QuickSection { group: QuickGroup::Reviews, count: reviews.len() as u32, rows: reviews.iter().map(|p| QuickRow::Pr { pr: (*p).clone() }).collect() });
-            }
         }
-        let mut recent: Vec<&SessionRow> = rows.iter().copied().filter(|r| !shown.contains(&r.key) && crate::helpers::visible(r).any(recent_enough)).collect();
-        // What's working is here while something waits on you, and keeps its place here too.
+        // Sessions has no age or row limit. A working session keeps its place here too.
+        let mut recent: Vec<&SessionRow> = rows.iter().copied().filter(|r| !shown.contains(&r.key)).collect();
         let at = |r: &SessionRow| match crate::helpers::lead(r) {
             lead if lead.section == InboxSection::Working => held.at(r, lead),
             _ => status_time(r),
         };
         recent.sort_by(|a, b| at(b).cmp(&at(a)).then_with(|| a.key.cmp(&b.key)));
         if !recent.is_empty() {
-            sections.push(QuickSection { group: QuickGroup::Recent, count: recent.len() as u32, rows: recent.into_iter().take(RECENT_SESSIONS).map(session).collect() });
+            sections.push(QuickSection { group: QuickGroup::Recent, count: recent.len() as u32, rows: recent.into_iter().map(session).collect() });
         }
         return QuickList { sections, nothing_waits: !waiting, working, archived_found: 0 };
     }
@@ -1383,6 +1373,11 @@ impl Core {
         owners
     }
 
+    /// How many sessions are working in Queue's project, counting each family once.
+    pub fn working_count(&self, project: String) -> u32 {
+        self.client.with_feeds(|feeds| working_count(&all_rows(feeds), &project, now_ms()))
+    }
+
     /// What the quick search lists for `query` in `project` (empty for all), with the Macs' text
     /// search hits for it (`said`) and the sessions a Mac's suggestion ranked first (`ranked`);
     /// archived sessions too when `archived` asks for them.
@@ -1392,8 +1387,7 @@ impl Core {
     /// (`archive`). Without `archived`, the Done ones are listed (`SessionRow::done`) and the rest
     /// counted.
     pub fn quick(&self, project: String, query: String, said: Vec<SaidHit>, ranked: Vec<String>, archived: bool) -> QuickList {
-        // Sessions the list leaves out (archived ones, and those in worktrees in no project) are
-        // read only for words, which find them, and count the archived ones listed or not.
+        // Only a search needs archived sessions, to count them even if they aren't shown.
         let words = words_of(&query);
         let searching = !words.is_empty();
         let search = searching.then(|| {
@@ -1411,13 +1405,16 @@ impl Core {
         self.client.with_feeds(|feeds| {
             let kept = self.kept_archive();
             let served = search.as_ref().and_then(|s| kept.served(s));
-            let (rows, now) = (crate::session_rows_for(feeds, searching, &kept, search.as_ref()), now_ms());
+            let scope = if searching { crate::RowScope::Every } else { crate::RowScope::Sessions };
+            let rows = crate::session_rows_for(feeds, scope, &kept, search.as_ref());
+            let prs = if searching { all_prs(feeds, &self.you(feeds)) } else { Vec::new() };
+            let now = now_ms();
             let mut held = self.working.lock().unwrap_or_else(|e| e.into_inner());
             // A search lists none under Working: what's kept stands till the list is back.
             if !searching {
                 held.listed(&rows, &project, now);
             }
-            quick_list_served(&rows, &all_prs(feeds, &self.you(feeds)), &project, &query, &said, &ranked, archived, now, served, &held)
+            quick_list_served(&rows, &prs, &project, &query, &said, &ranked, archived, now, served, &held)
         })
     }
 
@@ -1606,7 +1603,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn nothing_typed_lists_what_waits_then_the_last_day() {
+    fn needs_first_lists_all_sessions_even_when_something_waits() {
         let hour = 3600 * 1000;
         let rows = vec![
             row("needs", "a", Status::Needs, NOW - hour),
@@ -1616,8 +1613,8 @@ pub(crate) mod tests {
             row("old", "e", Status::Idle, NOW - 30 * hour),
         ];
         let l = quick_list(&rows, &[], "", "", &[], &[], false, NOW);
-        // What's working stays out of the way while something waits, and shows in the last day.
-        assert_eq!(keys(&l), [(QuickGroup::NeedsYou, vec!["needs".to_string()]), (QuickGroup::YourTurn, vec!["turn".into()]), (QuickGroup::Recent, vec!["working".into(), "idle".into()])]);
+        // What's working stays with the other sessions while something waits.
+        assert_eq!(keys(&l), [(QuickGroup::NeedsYou, vec!["needs".to_string()]), (QuickGroup::YourTurn, vec!["turn".into()]), (QuickGroup::Recent, vec!["working".into(), "idle".into(), "old".into()])]);
         assert!(!l.nothing_waits);
         // With nothing waiting, what's working shows.
         let l = quick_list(&rows[2..], &[], "", "", &[], &[], false, NOW);
@@ -2391,18 +2388,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn reviews_that_wait_on_you_follow_your_turn_the_longest_wait_first() {
-        let rows = vec![row("turn", "Done", Status::Unread, NOW)];
-        let mut late = pr_row("o/app#4", "Later", true);
-        late.requested_at = Some(NOW - 5);
-        let mut early = pr_row("o/app#5", "Earlier", true);
-        early.requested_at = Some(NOW - 50);
-        let prs = [late, early, pr_row("o/app#6", "Not asked", false)];
-        let l = quick_list(&rows, &prs, "", "", &[], &[], false, NOW);
-        assert_eq!(keys(&l)[..2], [(QuickGroup::YourTurn, vec!["turn".to_string()]), (QuickGroup::Reviews, vec!["o/app#5".to_string(), "o/app#4".into()])]);
-        assert!(!l.nothing_waits);
-        // A review alone is something waiting on you.
-        assert!(!quick_list(&[], &prs, "", "", &[], &[], false, NOW).nothing_waits);
+    fn sessions_has_no_cutoff_or_review_rows_and_queue_counts_work_by_project() {
+        let mut rows: Vec<_> = (0..30).map(|i| row(&format!("old{i}"), "Atlas", Status::Idle, i)).collect();
+        rows.push(row("working", "Atlas", Status::Working, NOW));
+        rows.push(SessionRow { project: "Kestrel".into(), ..row("other", "Plan", Status::Working, NOW) });
+        rows.push(SessionRow { archived: true, ..row("done", "Done", Status::Stopped, NOW) });
+        let prs = [pr_row("o/app#4", "Review", true)];
+        let list = quick_list(&rows, &prs, "App", "", &[], &[], false, NOW);
+        assert_eq!(list.sections.iter().map(|s| (s.group, s.rows.len())).collect::<Vec<_>>(), [(QuickGroup::Working, 1), (QuickGroup::Recent, 30)]);
+        assert_eq!(working_count(&rows, "App", NOW), list.working);
+        assert_eq!(working_count(&rows, "", NOW), 2);
+        assert_eq!(working_count(&rows, "Atlas", NOW), 0);
     }
 
     #[test]

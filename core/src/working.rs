@@ -37,7 +37,7 @@ impl Working {
         for (scope, rows) in under {
             self.project = scope.to_string();
             let mut held = HashMap::new();
-            for r in helpers::families(&rows, |r| crate::quick::within_a_day(r, now)) {
+            for r in helpers::families(&rows, |r| crate::in_inbox(r, now)) {
                 let lead = helpers::lead(&r);
                 if lead.section == InboxSection::Working && !r.listening && r.pinned.is_none() {
                     held.insert(r.key.clone(), self.at(&r, lead));
@@ -168,10 +168,10 @@ mod tests {
         assert_eq!(list(&mut held, &[working("a", 4), working("b", 2)]), ["b", "a"]);
     }
 
-    /// With something waiting on you, what's working is listed with the rest of the day's, the
+    /// With something waiting on you, what's working is listed with the other sessions, the
     /// newest first, where it keeps its place as well.
     #[test]
-    fn among_the_days_rest_they_keep_their_place_too() {
+    fn among_the_other_sessions_they_keep_their_place_too() {
         let asks = row("n", "n", Status::Needs, NOW - HOUR);
         let mut held = Working::default();
         let mut recent = |rows: &[SessionRow]| {

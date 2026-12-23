@@ -33,8 +33,8 @@
 agent you run (Claude Code, Codex, OpenCode, Antigravity and Cursor, on every account) and shows
 what each one is doing and which ones need you. Codealong for iPhone takes that with you.
 
-Link your phone with your Macs once, and it shows every session on all of them in one list: the
-agents that need you first, then the ones that just finished, then the rest. Open one to read its
+Link your phone with your Macs once. *Queue* shows what needs your attention across all of them.
+*Sessions* lists all your unarchived sessions. Open one to read its
 conversation and reply to it, allow what it wants to run, answer its questions, or start a new
 session on any Mac, without walking back to your desk.
 
@@ -43,11 +43,12 @@ other: directly, encrypted end to end, with no Codealong server in between.
 
 ## What you can do
 
-**See what needs you.** The home screen is the Mac's quick panel: a search box, and under it the
-sessions hearing a meeting first (*Listening*), then those pinned on your Macs, in each Mac's order
-(pin or unpin one from its long-press menu; a snoozed one is out of sight until *Show N snoozed*
-beside the heading lists it, and a search finds it as ever), then the ones that need you, then the ones whose turn ended, each the longest wait first (the working ones when
-nothing is waiting, the longest at it first, each keeping its place while it works), then the rest from the last day. Typing in the box finds sessions, by what
+**See what needs you.** The app opens on *Queue* each time you launch it. Anything moved to the
+top comes first, then *Needs you*, *Review requested* and *Your turn*, in the same order you
+swipe through them. A helper with a question has its own row here. When nothing waits, you see
+how many sessions are working. Switch to *Sessions* to see them.
+
+**Search from any page.** Typing in the box finds sessions, by what
 was said in them too, and PRs; the Done ones (marked done, with what was made for them still kept
 so they can come back whole: a check where the others have the box, and a chip saying how long
 that's kept, or *Kept* while something keeps their worktree; on a Mac before 0.54, the ones
@@ -58,7 +59,7 @@ archived sessions off what it sends here is asked for them as they're wanted: th
 search finds there, and the ones a PR, a link or a page
 open here names, which stay here for while that Mac is away.
 
-The menu at the top left switches between *Sessions*, *PRs*, *Bots* and *Todos*. *Bots* lists
+The menu at the top left switches between *Queue*, *Sessions*, *PRs*, *Bots* and *Todos*. *Bots* lists
 each bot by name with its face and status. Tap one for its conversation. On a Mac that only
 shares its bots' sessions, the row opens the session instead.
 
@@ -71,9 +72,13 @@ edit the title, description, project and status, swipe left to mark it done or r
 tap *New todo* and choose which Mac keeps it. If your Mac changed it while you were editing,
 refresh and open it again. Older versions of Codealong on a Mac need an update to share todos.
 
-On *Sessions*, the menu orders the sessions *By project* instead,
-worktree by worktree (tap a worktree to fold it away, or its ✎ to start a session in it), or
-*Recent*, the last active first. Both lead with your orchestrators' sessions (*Orchestrator*), as
+*Sessions* includes older sessions and those in no project. Choose *Recent* for the last active
+first, *By project* to go worktree by worktree (tap a worktree to fold it away, or its ✎ to start
+a session in it), or *Needs you first* to put waiting sessions above the rest. Sessions hearing a
+meeting (*Listening*) and those pinned on your Macs have their own sections. Pin or unpin one
+from its long-press menu. Tap *Show N snoozed* beside *Pinned* to see snoozed pins.
+
+*Recent* and *By project* lead with your orchestrators' sessions (*Orchestrator*), as
 the Mac's Sessions does: the one that keeps watch over the project picked, or under All every one,
 each saying what it keeps watch over where another session says its worktree, and never among the
 sessions it watches (an orchestrator that's a bot, on a Mac of 0.42 or later, is listed once, with
@@ -389,9 +394,9 @@ do *Labels*: the labels you put on a session there, as todos wear them, shown on
 its title, put on or taken off from its menu (*New label…* names one its Mac doesn't have yet), and
 found by name in the search. A turn its own agent marked seen says so rather than waiting on you.
 
-**Review and merge PRs.** The PRs that wait on your review are listed after the sessions whose
-turn ended (*Review requested*), longest waiting first, and the *Sessions* menu at the top counts
-them. A session on a PR ends the line that says where it is with its number, its
+**Review and merge PRs.** *Queue* lists PRs waiting on your review under *Review requested*,
+longest waiting first. The menu at the top counts them. A session on a PR ends the line that
+says where it is with its number, its
 icon and a mark for where it stands (checks passed or failing, approved, your move), with how many
 more it's on, and so does the line under its title; a tap on the title offers *Open PR*, or all of
 them to pick from. Those are the PRs it worked on, whichever worktree they're from, the ones its

@@ -68,7 +68,7 @@ pub use turns::*;
 /// Changes reach Swift at most this often: a busy Mac sends a feed a second, and each can come
 /// with several connections' worth of changes.
 const COALESCE: Duration = Duration::from_millis(150);
-/// Sessions that are idle or stopped show for this long after their last prompt.
+/// The inbox snapshot keeps idle or stopped sessions this long after their last prompt.
 const RECENT_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 /// Pages read back past the oldest shown, looking for the prompt behind it, before giving up, as
 /// the Mac's panel does.
@@ -1827,8 +1827,7 @@ pub struct Snapshot {
     pub sessions: Vec<SessionRow>,
     /// Every PR the Macs list, once each (`quick::all_prs`).
     pub prs: Vec<quick::PrRow>,
-    /// The projects those sessions are in, lined up across Macs (`Projects`): by name, with
-    /// worktrees in no project last, as the Mac lists them.
+    /// Projects with unarchived sessions or waiting reviews, including sessions outside the inbox.
     pub projects: Vec<String>,
     /// The names and repositories that determine todo project choices across Macs.
     pub todo_project_version: u64,
@@ -2182,9 +2181,7 @@ impl Core {
             sessions.sort_by(inbox_order);
             let you = self.you(feeds);
             let prs = quick::all_prs(feeds, &you);
-            // A project whose reviews wait on you can be narrowed to, though no session of it is
-            // in the list.
-            let projects = project_list(sessions.iter().map(|s| s.project.as_str()).chain(prs.iter().filter(|p| p.waits && !p.project.is_empty()).map(|p| p.project.as_str())));
+            let projects = session_projects(feeds, &prs);
             let pr_projects = lists::pr_projects(&prs, now);
             Snapshot { devices, sessions, prs, projects, todo_project_version: todos::project_version(feeds), pr_projects, github: you.accounts }
         })
@@ -2527,6 +2524,17 @@ pub(crate) fn all_rows(feeds: &Feeds) -> Vec<SessionRow> {
     session_rows(feeds, false)
 }
 
+/// Sessions includes worktrees outside the Mac's board, without reading archived conversations.
+pub(crate) fn unarchived_rows(feeds: &Feeds) -> Vec<SessionRow> {
+    session_rows_for(feeds, RowScope::Sessions, &archive::Archive::default(), None)
+}
+
+enum RowScope {
+    Inbox,
+    Sessions,
+    Every,
+}
+
 /// Every session on the linked Macs once, as `all_rows` has them, then with `every` the ones it
 /// leaves out too (archived ones, and those in worktrees in no project), as the Mac's search finds
 /// them: for a search, and a page opened from one. Those come after, as they are, counting no runs.
@@ -2565,12 +2573,12 @@ fn archived_link_keys(feeds: &Feeds, name: &str, on: Option<&str>) -> Vec<String
 /// (else as its Mac sent it). Without `every` they're read only for what names them: where a
 /// session moved, and what it was started from.
 pub(crate) fn session_rows_with(feeds: &Feeds, every: bool, archived: &archive::Archive) -> Vec<SessionRow> {
-    session_rows_for(feeds, every, archived, None)
+    session_rows_for(feeds, if every { RowScope::Every } else { RowScope::Inbox }, archived, None)
 }
 
 /// `session_rows_with`, for `search`: once it's answered, the archived sessions other searches
 /// found are left out (`Archive::of_for`).
-pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::Archive, search: Option<&archive::Search>) -> Vec<SessionRow> {
+fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive, search: Option<&archive::Search>) -> Vec<SessionRow> {
     let now = now_ms();
     let week_start = week_start(now);
     let projects = Projects::of_feeds(feeds);
@@ -2605,11 +2613,11 @@ pub(crate) fn session_rows_for(feeds: &Feeds, every: bool, archived: &archive::A
             if !seen.insert(s.key.as_str()) {
                 continue;
             }
-            // Worktrees in no project stay off the Mac's board unless they need you, and
-            // off here unless another Mac has their repo in a project. One pinned there stays.
+            // The queue follows the Mac's board. Sessions also lists worktrees in no project.
             let project = projects.lane(lane);
-            let listed = !s.archived && !(lane.hidden && project.is_none() && !matches!(s.status, PeerStatus::Needs | PeerStatus::Error) && s.pin.is_none());
-            if !listed && !every {
+            let hidden = lane.hidden && project.is_none() && !matches!(s.status, PeerStatus::Needs | PeerStatus::Error) && s.pin.is_none();
+            let listed = !s.archived && (!hidden || matches!(scope, RowScope::Sessions));
+            if !listed && !matches!(scope, RowScope::Every) {
                 continue;
             }
             let status: Status = s.status.into();
@@ -3102,6 +3110,15 @@ impl Projects {
     fn orchestrated(&self, lanes: &[Lane], project: &str) -> String {
         lanes.iter().filter(|l| l.project.eq_ignore_ascii_case(project)).find_map(|l| self.lane(l)).or_else(|| self.of(project, &[])).unwrap_or_else(|| project.to_string())
     }
+}
+
+/// The pills must also reach projects whose only sessions are older than the inbox keeps.
+fn session_projects(feeds: &Feeds, prs: &[PrRow]) -> Vec<String> {
+    let projects = Projects::of_feeds(feeds);
+    let lanes = feeds.iter().flat_map(|(_, replica)| &replica.lanes)
+        .filter(|lane| lane.sessions.iter().any(|s| !s.archived && s.visitor.is_none()))
+        .map(|lane| projects.lane(lane).unwrap_or_else(|| lane.project.clone())).collect::<Vec<_>>();
+    project_list(lanes.iter().map(String::as_str).chain(prs.iter().filter(|p| p.waits && !p.project.is_empty()).map(|p| p.project.as_str())))
 }
 
 /// Projects by name, each once, with worktrees in no project last.
@@ -9825,6 +9842,9 @@ mod order_tests {
         let keys = |rows: &[SessionRow]| rows.iter().map(|r| (r.key.trim_start_matches("@m:claude:claude:").to_string(), r.archived)).collect::<Vec<_>>();
         let listed = all_rows(&feeds);
         assert_eq!(keys(&listed), [("new".to_string(), false), ("run".into(), false)]);
+        // Sessions includes the unfiled worktree and its pill, but not the archive.
+        assert_eq!(keys(&unarchived_rows(&feeds)), [("new".to_string(), false), ("run".into(), false), ("aside".into(), false)]);
+        assert_eq!(session_projects(&feeds, &[]), ["App", "Elsewhere"]);
         let every = session_rows(&feeds, true);
         assert_eq!(keys(&every), [("new".to_string(), false), ("run".into(), false), ("old".into(), true), ("aside".into(), false)]);
         // The run is listed as a session of its own either way, and the archived one counts none.

@@ -21,8 +21,7 @@ pub(crate) fn active(row: &SessionRow) -> bool {
     matches!(row.section, InboxSection::NeedsYou | InboxSection::Working) || (row.section == InboxSection::YourTurn && !row.unattended)
 }
 
-/// Age limits and activity order apply to the whole family. Expanding finished helpers shouldn't
-/// change where the family appears or bring back a session that aged out of the list.
+/// Expanding finished helpers should not change where the family appears.
 pub(crate) fn visible(row: &SessionRow) -> impl Iterator<Item = &SessionRow> {
     std::iter::once(row).chain(row.helpers.iter().filter(|h| !h.folded).map(|h| &h.row))
 }
@@ -265,9 +264,10 @@ mod tests {
         assert_eq!(list.sections[0].group, QuickGroup::Recent);
         assert_eq!(first(&list).helpers.iter().map(|h| (h.row.key.as_str(), h.folded)).collect::<HashMap<_, _>>(), HashMap::from([("mine", false), ("done", true)]));
         assert_eq!(lists::recent_sessions(&rows, "", NOW), [first(&list).clone()]);
-        assert!(quick_list(&rows, &[], "", "", &[], &[], false, NOW + DAY).sections.is_empty());
-        assert_eq!(lists::recent_sessions(&rows, "", NOW + DAY).len(), 1);
-        assert!(lists::recent_sessions(&rows, "", NOW + 3 * DAY).is_empty());
+        // Older helpers fold, but the parent stays in Sessions in either order.
+        let later = quick_list(&rows, &[], "", "", &[], &[], false, NOW + 3 * DAY);
+        assert!(first(&later).helpers.iter().all(|h| h.folded));
+        assert_eq!(lists::recent_sessions(&rows, "", NOW + 3 * DAY), [first(&later).clone()]);
     }
 
     #[test]
@@ -276,8 +276,8 @@ mod tests {
         let mine = |key, days| SessionRow { helper_of: Some("parent".into()), ..row(key, key, Status::Idle, NOW - days * DAY) };
         let rows = [row("parent", "Map", Status::Working, NOW), mine("two", 2), mine("four", 4)];
         let list = quick(&rows);
-        assert_eq!(first(&list).helpers.iter().filter(|h| h.folded).count(), 2);
         let recent = lists::recent_sessions(&rows, "", NOW);
+        assert_eq!(first(&list), &recent[0]);
         assert_eq!(recent[0].helpers.iter().map(|h| (h.row.key.as_str(), h.folded)).collect::<Vec<_>>(), [("two", false), ("four", true)]);
     }
 

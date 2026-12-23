@@ -1,14 +1,10 @@
 import PhotosUI
 import SwiftUI
 
-/// The app's first screen, as the Mac's quick panel is: an input at the top, and below it what
-/// you can do next. With nothing typed it lists the sessions that need you, then the ones whose
-/// turn ended (the ones working when nothing waits), then the rest started in the last day; the
-/// page menu over the input orders them by project or the last active first instead, or lists
-/// PRs, bots or todos. The pills narrow the list to one project. Typed words find sessions (by what was said
-/// in them too) and PRs, a Mac suggests where what's typed goes, over the row at the bottom that
-/// starts a new session with it as the prompt, on the Mac, in the worktree, on the account and
-/// where the chips under it say, with the photos attached under the input. The core has the rules.
+/// The app opens on Queue, the same sessions and PRs a swipe goes through. The menu above the
+/// input also lists all sessions, PRs, bots or todos. The pills narrow the list to one project.
+/// Typed words find sessions by title or conversation, and PRs. A Mac suggests where the prompt
+/// goes, above the bar that starts a new session with it.
 struct QuickView: View {
     @Environment(Store.self) private var store
     @Environment(\.openURL) private var openURL
@@ -20,8 +16,8 @@ struct QuickView: View {
     @State private var path: [String] = []
     /// The copy a row's Fork opens once it's listed, while the list stays where it was.
     @State private var rowFork: String?
-    @AppStorage("page") private var page = Page.sessions
-    @AppStorage("order") private var order = Order.needs
+    @State private var page = Page.queue
+    @AppStorage("order") private var order = Order.recent
     /// Whose PRs the PRs page lists, as the Mac's PRs view's tabs: every one, yours or others'.
     @AppStorage("prs.tab") private var prTab = PrTabPick.all
     /// The project the list is narrowed to, as the Macs line projects up; empty for all of them.
@@ -89,10 +85,11 @@ struct QuickView: View {
     @Namespace private var pills
 
     enum Page: String, CaseIterable {
-        case sessions, prs, bots, todos
+        case queue, sessions, prs, bots, todos
 
         var title: String {
             switch self {
+            case .queue: "Queue"
             case .sessions: "Sessions"
             case .prs: "PRs"
             case .bots: "Bots"
@@ -102,6 +99,7 @@ struct QuickView: View {
 
         var symbol: String {
             switch self {
+            case .queue: "tray"
             case .sessions: "bubble.left.and.text.bubble.right"
             case .prs: "arrow.triangle.pull"
             case .bots: "cpu"
@@ -403,9 +401,9 @@ struct QuickView: View {
             if page == .sessions {
                 Section("Order") {
                     Picker("Order", selection: animated($order)) {
-                        Label("Needs you first", systemImage: "bell").tag(Order.needs)
-                        Label("By project", systemImage: "folder").tag(Order.project)
                         Label("Recent", systemImage: "clock").tag(Order.recent)
+                        Label("By project", systemImage: "folder").tag(Order.project)
+                        Label("Needs you first", systemImage: "bell").tag(Order.needs)
                     }
                     .pickerStyle(.inline)
                 }
@@ -449,7 +447,7 @@ struct QuickView: View {
         }
         .tint(.primary)
         .accessibilityLabel(page != .prs && reviews > 0 ? "\(page.title), \(reviews == 1 ? "a PR waits" : "\(reviews) PRs wait") on your review" : page.title)
-        .accessibilityHint("Switches between sessions, PRs, bots and todos")
+        .accessibilityHint("Switches between the queue, sessions, PRs, bots and todos")
     }
 
     /// A binding whose changes animate, so a menu's pick moves the list rather than swapping it.
@@ -585,6 +583,7 @@ struct QuickView: View {
             return .quick(store.quick(project: project, query: query, said: said, ranked: routedFor == query ? route?.ranked ?? [] : [], archived: withArchived))
         }
         switch page {
+        case .queue: return .quick(queueList)
         case .prs: return .prs(store.prList(project: project, tab: prTab.tab))
         case .bots: return .bots(store.botList(project: project))
         case .todos: return .todos
@@ -595,6 +594,36 @@ struct QuickView: View {
         case .project: return .projects(leads, store.byProject(project: project))
         case .recent: return .recent(leads, store.recent(project: project))
         }
+    }
+
+    /// Give the swipe queue headings without changing its order. A helper with a question opens
+    /// directly here, even when its parent is working or pinned in Sessions.
+    private var queueList: QuickList {
+        let waiting = store.queue(after: "", project: project)
+        var sections: [QuickSection] = []
+        for item in waiting {
+            let place = item.place
+            let group: QuickGroup = if place.raised != nil {
+                .top
+            } else {
+                switch place.waits {
+                case .needs: .needsYou
+                case .reviews: .reviews
+                case .unread: .yourTurn
+                }
+            }
+            if sections.last?.group != group {
+                sections.append(QuickSection(group: group, count: 0, rows: []))
+            }
+            let row: QuickRow = switch item {
+            case .session(let r): .session(row: r, said: nil)
+            case .pr(let pr): .pr(pr: pr)
+            }
+            sections[sections.count - 1].rows.append(row)
+            sections[sections.count - 1].count += 1
+        }
+        let working = waiting.isEmpty ? store.workingCount(project: project) : 0
+        return QuickList(sections: sections, nothingWaits: waiting.isEmpty, working: working, archivedFound: 0)
     }
 
     /// The projects as pills that scroll sideways, the one picked lit, the light sliding over as
@@ -643,7 +672,7 @@ struct QuickView: View {
     @ViewBuilder
     private func notes(_ content: Listed, suggested: [Suggestion]) -> some View {
         Group {
-            if query.isEmpty, case let .quick(quick) = content, quick.nothingWaits {
+            if page == .queue, query.isEmpty, case let .quick(quick) = content, quick.nothingWaits {
                 Note(text: "Nothing needs you\(quick.working > 0 ? " · \(quick.working) working" : "").")
             }
             if routing {
@@ -1392,9 +1421,12 @@ struct QuickView: View {
                 let whose = prTab == .mine ? " of yours" : prTab == .others ? " of others" : ""
                 ContentUnavailableView("No PRs", systemImage: "arrow.triangle.pull", description: Text(project.isEmpty ? "Your Macs know no open PRs\(whose)." : "Your Macs know no open PRs\(whose) in \(project)."))
                     .allowsHitTesting(false)
-            case .projects, .recent:
-                ContentUnavailableView("No sessions", systemImage: "bubble.left.and.text.bubble.right", description: Text(project.isEmpty ? "No session has been active in the last three days." : "No session in \(project) has been active in the last three days."))
-            case .quick, .todos:
+            case .projects, .recent, .quick:
+                if page == .sessions {
+                    ContentUnavailableView("No sessions", systemImage: Page.sessions.symbol, description: Text(project.isEmpty ? "Your Macs have no open sessions." : "No open sessions in \(project)."))
+                        .allowsHitTesting(false)
+                }
+            case .todos:
                 EmptyView()
             }
         }
@@ -1654,6 +1686,12 @@ struct QuickView: View {
 
     private func openListed() {
         guard let wanted = store.openWhenListed else { return }
+        // Check the full list in the simulator with OPEN=sessions scripts/run.sh.
+        if wanted == "sessions" {
+            store.openWhenListed = nil
+            page = .sessions
+            return
+        }
         // A bot's page, for a check of it (`OPEN=bot:<slug> scripts/run.sh`), once its Mac lists it.
         if wanted.hasPrefix(BotView.prefix) {
             guard let bot = store.bot(String(wanted.dropFirst(BotView.prefix.count))) else { return }
@@ -1713,7 +1751,7 @@ extension QuickGroup {
         case .working: "Working"
         case .sessions: "Sessions"
         case .prs: "PRs"
-        case .recent: "Last 24 hours"
+        case .recent: "Other sessions"
         }
     }
 

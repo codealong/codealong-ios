@@ -84,6 +84,22 @@ mod tests {
         HashMap::new()
     }
 
+    #[test]
+    fn the_queue_page_starts_at_the_top_and_skips_answered_items_just_as_swiping_does() {
+        let places = vec![
+            place("turn", Waits::Unread, 1),
+            place("review", Waits::Reviews, 8),
+            place("asked", Waits::Needs, 4),
+            place("answered", Waits::Needs, 3),
+            raised("top", Waits::Unread, 5, 10, false),
+        ];
+        let handled = HashMap::from([("answered".into(), 3)]);
+        let page = left_after(places.clone(), String::new(), handled.clone(), None, None);
+        assert_eq!(page, ["top", "asked", "review", "turn"]);
+        let next = left_after(places, page[0].clone(), handled, None, None);
+        assert_eq!(next, page[1..]);
+    }
+
     fn after(places: Vec<QueuePlace>, key: &str) -> Vec<String> {
         left_after(places, key.into(), none(), None, None)
     }
