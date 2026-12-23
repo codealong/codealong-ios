@@ -48,10 +48,10 @@ enum Snooze {
         }
 
         /// It in a word or two, for a button too narrow for its label: "1 hour", "Tomorrow", or
-        /// "9 AM" where the morning it runs to is still today's.
+        /// "Morning" in the small hours, when the morning it runs to is still today's.
         func short(now: Date = .now) -> String {
             let choice = picked(now: now)
-            if self == .morning, !Calendar.current.isDate(choice.until, inSameDayAs: now) { return "Tomorrow" }
+            if self == .morning { return Calendar.current.isDate(choice.until, inSameDayAs: now) ? "Morning" : "Tomorrow" }
             return choice.label.replacing(#/^(For|Until) /#, with: "")
         }
     }
