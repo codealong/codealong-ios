@@ -14,6 +14,9 @@ struct QuickView: View {
     /// Pick a time… in a row's Snooze menu, asking for the time.
     @State private var snoozing: SnoozePick?
     @State private var path: [String] = []
+    /// Keep the full list while a detail page covers it. Streaming replies change the store
+    /// several times a second, and each read decodes every unarchived session.
+    @State private var coveredSessions: Listed?
     /// The copy a row's Fork opens once it's listed, while the list stays where it was.
     @State private var rowFork: String?
     @State private var page = Page.queue
@@ -143,13 +146,19 @@ struct QuickView: View {
     private var startProject: String { store.improving?.target.project ?? project }
 
     var body: some View {
+        let waiting = store.queue(after: "", project: project)
+        let firstWaiting = Array(waiting.lazy.compactMap { item -> String? in
+            if case .session(let row) = item { return row.key }
+            return nil
+        }.prefix(2))
+        let content = path.isEmpty ? listed(waiting) : coveredSessions ?? listed(waiting)
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 // The input takes the lines it needs before the list gets any: with the keyboard
                 // up, an even split leaves it too short, and it scrolls its first lines away.
                 header.layoutPriority(1)
                 Divider()
-                list
+                list(content)
                     .safeAreaBar(edge: .bottom) {
                         if !store.devices.isEmpty {
                             // The suggestions for what's typed go over the capsule, above the
@@ -191,7 +200,12 @@ struct QuickView: View {
             }
             .onChange(of: path, initial: true) { _, now in
                 // Back at the list, swiping back starts again from the next session opened.
-                if now.isEmpty { store.trail.removeAll() }
+                if now.isEmpty {
+                    store.trail.removeAll()
+                    coveredSessions = nil
+                } else if page == .sessions, query.isEmpty, coveredSessions == nil {
+                    coveredSessions = content
+                }
                 // A session a search found outside the list (an older or archived one) has its
                 // row read for its page while it's open.
                 store.follow(now)
@@ -466,8 +480,7 @@ struct QuickView: View {
     // MARK: The list
 
     @ViewBuilder
-    private var list: some View {
-        let content = listed
+    private func list(_ content: Listed) -> some View {
         if case .todos = content, !store.devices.isEmpty {
             TodosView(project: project, open: { path.append($0) }) { names in
                 listHeader(names)
@@ -578,12 +591,12 @@ struct QuickView: View {
     }
 
     /// Typed words search, whatever the page; with none, the page in its order.
-    private var listed: Listed {
+    private func listed(_ waiting: [Waiting]) -> Listed {
         if !query.isEmpty {
             return .quick(store.quick(project: project, query: query, said: said, ranked: routedFor == query ? route?.ranked ?? [] : [], archived: withArchived))
         }
         switch page {
-        case .queue: return .quick(queueList)
+        case .queue: return .quick(queueList(waiting))
         case .prs: return .prs(store.prList(project: project, tab: prTab.tab))
         case .bots: return .bots(store.botList(project: project))
         case .todos: return .todos
@@ -598,29 +611,15 @@ struct QuickView: View {
 
     /// Give the swipe queue headings without changing its order. A helper with a question opens
     /// directly here, even when its parent is working or pinned in Sessions.
-    private var queueList: QuickList {
-        let waiting = store.queue(after: "", project: project)
-        var sections: [QuickSection] = []
-        for item in waiting {
-            let place = item.place
-            let group: QuickGroup = if place.raised != nil {
-                .top
-            } else {
-                switch place.waits {
-                case .needs: .needsYou
-                case .reviews: .reviews
-                case .unread: .yourTurn
+    private func queueList(_ waiting: [Waiting]) -> QuickList {
+        let sections = queueSections(places: waiting.map(\.place)).map { section in
+            let rows: [QuickRow] = section.indices.map { index in
+                switch waiting[Int(index)] {
+                case .session(let r): .session(row: r, said: nil)
+                case .pr(let pr): .pr(pr: pr)
                 }
             }
-            if sections.last?.group != group {
-                sections.append(QuickSection(group: group, count: 0, rows: []))
-            }
-            let row: QuickRow = switch item {
-            case .session(let r): .session(row: r, said: nil)
-            case .pr(let pr): .pr(pr: pr)
-            }
-            sections[sections.count - 1].rows.append(row)
-            sections[sections.count - 1].count += 1
+            return QuickSection(group: section.group, count: UInt32(rows.count), rows: rows)
         }
         let working = waiting.isEmpty ? store.workingCount(project: project) : 0
         return QuickList(sections: sections, nothingWaits: waiting.isEmpty, working: working, archivedFound: 0)
@@ -1423,7 +1422,12 @@ struct QuickView: View {
                     .allowsHitTesting(false)
             case .projects, .recent, .quick:
                 if page == .sessions {
-                    ContentUnavailableView("No sessions", systemImage: Page.sessions.symbol, description: Text(project.isEmpty ? "Your Macs have no open sessions." : "No open sessions in \(project)."))
+                    let description = switch project {
+                    case "": "Your Macs have no open sessions."
+                    case "Elsewhere": "All open sessions belong to a project."
+                    default: "No open sessions in \(project)."
+                    }
+                    ContentUnavailableView("No sessions", systemImage: Page.sessions.symbol, description: Text(description))
                         .allowsHitTesting(false)
                 }
             case .todos:
@@ -1490,11 +1494,6 @@ struct QuickView: View {
     /// listed over it, the same start was there twice.
     private func suggestions(_ route: RouteAnswer?) -> [Suggestion] {
         (route?.suggestions ?? []).filter { !composer.startsAs($0, store: store, project: startProject) }
-    }
-
-    /// The first two sessions that wait on you, in the inbox's order and its project.
-    private var firstWaiting: [String] {
-        store.sessions.filter { ($0.section == .needsYou || $0.section == .yourTurn) && (project.isEmpty || $0.project == project) }.prefix(2).map(\.key)
     }
 
     /// The Mac that suggests: the one new sessions start on, else any that's connected.

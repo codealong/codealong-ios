@@ -9836,7 +9836,7 @@ mod order_tests {
         // A worktree in no project, which the list leaves out while nothing in it needs you.
         let mut scratch = codealong_peer::model::Lane::new("/scratch", "Elsewhere", "scratch");
         scratch.hidden = true;
-        scratch.sessions = vec![Session::new(Harness::Claude, "claude", "aside")];
+        scratch.sessions = vec![Session { status: PeerStatus::Working, ..Session::new(Harness::Claude, "claude", "aside") }];
         let replica = Replica { lanes: vec![lane, scratch], ..Replica::default() };
         let feeds = [(mac, &replica)];
         let keys = |rows: &[SessionRow]| rows.iter().map(|r| (r.key.trim_start_matches("@m:claude:claude:").to_string(), r.archived)).collect::<Vec<_>>();
@@ -9845,6 +9845,7 @@ mod order_tests {
         // Sessions includes the unfiled worktree and its pill, but not the archive.
         assert_eq!(keys(&unarchived_rows(&feeds)), [("new".to_string(), false), ("run".into(), false), ("aside".into(), false)]);
         assert_eq!(session_projects(&feeds, &[]), ["App", "Elsewhere"]);
+        assert_eq!(quick::working_in(&feeds, "Elsewhere"), 1);
         let every = session_rows(&feeds, true);
         assert_eq!(keys(&every), [("new".to_string(), false), ("run".into(), false), ("old".into(), true), ("aside".into(), false)]);
         // The run is listed as a session of its own either way, and the archived one counts none.

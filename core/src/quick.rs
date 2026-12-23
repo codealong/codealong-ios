@@ -771,6 +771,10 @@ pub(crate) fn quick_list(rows: &[SessionRow], prs: &[PrRow], project: &str, quer
 
 /// Queue needs only the count when clear. Count families just as Sessions does without
 /// sending the entire list across to Swift.
+pub(crate) fn working_in(feeds: &Feeds, project: &str) -> u32 {
+    working_count(&crate::unarchived_rows(feeds), project, now_ms())
+}
+
 fn working_count(rows: &[SessionRow], project: &str, now: i64) -> u32 {
     let rows: Vec<_> = rows.iter().filter(|r| !r.archived && (project.is_empty() || r.project == project)).collect();
     crate::helpers::families(&rows, |r| crate::in_inbox(r, now)).iter()
@@ -1375,7 +1379,7 @@ impl Core {
 
     /// How many sessions are working in Queue's project, counting each family once.
     pub fn working_count(&self, project: String) -> u32 {
-        self.client.with_feeds(|feeds| working_count(&all_rows(feeds), &project, now_ms()))
+        self.client.with_feeds(|feeds| working_in(feeds, &project))
     }
 
     /// What the quick search lists for `query` in `project` (empty for all), with the Macs' text

@@ -1908,6 +1908,12 @@ struct SessionView: View {
     private func saySent() {
         guard let note = store.sendNotes[key] else { return }
         store.sendNotes[key] = nil
+        // A failed send put the question back in Queue. A swipe here must treat it as
+        // unanswered too, including when the next turn ends while this page stays open.
+        if note.away.mark == .problem {
+            acted = false
+            actedSaid = nil
+        }
         // Sliding away (Send and go to next), what's said here goes with it.
         if swipe.to == nil { said = note.here } else { store.lateOutcomes.append(note.away) }
     }

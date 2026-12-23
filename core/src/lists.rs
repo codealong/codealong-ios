@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use codealong_peer::feed::remote_key;
 
 use crate::session_prs::SessionPr;
-use crate::{unarchived_rows, all_worktrees, helpers, in_inbox, now_ms, project_list, Core, Feeds, PrRow, SessionRow, Status, Worktree};
+use crate::{all_worktrees, helpers, in_inbox, now_ms, project_list, unarchived_rows, Core, Feeds, PrRow, SessionRow, Status, Worktree};
 
 /// Merged and closed PRs stay on the page this long after their last change.
 const DONE_MS: i64 = 7 * 24 * 60 * 60 * 1000;

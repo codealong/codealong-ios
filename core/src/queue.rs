@@ -6,7 +6,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use crate::{raised_order, Raised};
+use crate::{raised_order, QuickGroup, Raised};
 
 /// What something waits on you as, the most urgent first (queue.ts `WAITS`): a session that needs
 /// you, a PR waiting on your review, a turn that ended.
@@ -30,6 +30,35 @@ pub struct QueuePlace {
     /// A finished turn that's only yours to read (`SessionRow::waits_finished`): after the rest of
     /// its kind.
     pub finished: bool,
+}
+
+/// A heading and its rows in the store's swipe queue. Only the positions cross back to Swift,
+/// which already has the sessions and PRs.
+#[derive(uniffi::Record, Debug, PartialEq, Eq)]
+pub struct QueueSection {
+    pub group: QuickGroup,
+    pub indices: Vec<u32>,
+}
+
+/// The page starts at the top, so each kind is together, except that raised items of every
+/// kind lead under one heading. A simulator check can supply them in any order.
+#[uniffi::export]
+pub fn queue_sections(places: Vec<QueuePlace>) -> Vec<QueueSection> {
+    let mut sections: Vec<QueueSection> = Vec::new();
+    for (i, place) in places.iter().enumerate() {
+        let group = match (place.raised.is_some(), place.waits) {
+            (true, _) => QuickGroup::Top,
+            (_, Waits::Needs) => QuickGroup::NeedsYou,
+            (_, Waits::Reviews) => QuickGroup::Reviews,
+            (_, Waits::Unread) => QuickGroup::YourTurn,
+        };
+        if let Some(section) = sections.iter_mut().find(|s| s.group == group) {
+            section.indices.push(i as u32);
+        } else {
+            sections.push(QueueSection { group, indices: vec![i as u32] });
+        }
+    }
+    sections
 }
 
 /// The order what waits on you is gone through in (queue.ts `byPlace`): the ones moved to the top
@@ -96,8 +125,25 @@ mod tests {
         let handled = HashMap::from([("answered".into(), 3)]);
         let page = left_after(places.clone(), String::new(), handled.clone(), None, None);
         assert_eq!(page, ["top", "asked", "review", "turn"]);
+        let shown = page.iter().map(|key| places.iter().find(|p| &p.key == key).unwrap().clone()).collect();
+        assert_eq!(queue_sections(shown), [
+            QueueSection { group: QuickGroup::Top, indices: vec![0] },
+            QueueSection { group: QuickGroup::NeedsYou, indices: vec![1] },
+            QueueSection { group: QuickGroup::Reviews, indices: vec![2] },
+            QueueSection { group: QuickGroup::YourTurn, indices: vec![3] },
+        ]);
         let next = left_after(places, page[0].clone(), handled, None, None);
         assert_eq!(next, page[1..]);
+    }
+
+    #[test]
+    fn a_mixed_queue_has_only_one_heading_for_each_kind() {
+        assert!(queue_sections(vec![]).is_empty());
+        let places = vec![raised("a", Waits::Needs, 1, 2, false), place("b", Waits::Needs, 2), raised("c", Waits::Unread, 3, 4, true)];
+        assert_eq!(queue_sections(places), [
+            QueueSection { group: QuickGroup::Top, indices: vec![0, 2] },
+            QueueSection { group: QuickGroup::NeedsYou, indices: vec![1] },
+        ]);
     }
 
     fn after(places: Vec<QueuePlace>, key: &str) -> Vec<String> {
