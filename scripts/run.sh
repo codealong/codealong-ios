@@ -16,6 +16,7 @@
 # API error that ended its last turn, PRESS=carryon presses Carry on beside a usage limit that
 # stopped it once the limit has lifted, PRESS=questions opens the questions card below, as a tap
 # on its folded head does, PRESS=raised opens the comment of the agent that moved it to the top,
+# PRESS=hidecomment presses × on it, and PRESS=showcomment shows it again,
 # PRESS=tasks opens the list of what
 # its agent left running in the background with the first one's output shown, PRESS=terminal
 # opens its terminals' sheet on the one it waits on, PRESS=taskstop

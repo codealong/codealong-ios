@@ -155,6 +155,22 @@ final class Store {
         UserDefaults.standard.set(linksOpened, forKey: "linksOpened")
     }
 
+    /// The comments of agents that moved sessions to the top (`RaisedCard`) hidden here, by session
+    /// and when it was moved, the latest last, kept across launches: moved again, it has another
+    /// comment. The session stays at the top.
+    private(set) var commentsHidden: [String] = UserDefaults.standard.stringArray(forKey: "commentsHidden") ?? []
+    private static let commentsHiddenKept = 200
+
+    /// Whether the comment of the agent that moved `key` to the top was hidden here.
+    func commentHidden(_ key: String, _ raised: Raised) -> Bool { commentsHidden.contains("\(key) \(raised.at)") }
+
+    /// Hides the comment of the agent that moved `key` to the top, or shows it again.
+    func hideComment(_ key: String, _ raised: Raised, _ hidden: Bool) {
+        let comment = "\(key) \(raised.at)"
+        commentsHidden = Array((commentsHidden.filter { $0 != comment } + (hidden ? [comment] : [])).suffix(Self.commentsHiddenKept))
+        UserDefaults.standard.set(commentsHidden, forKey: "commentsHidden")
+    }
+
     /// Sessions whose messages are going now: one at a time each, so they arrive in order.
     @ObservationIgnored private var pumping: Set<String> = []
 

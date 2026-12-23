@@ -909,6 +909,9 @@ struct SessionView: View {
             // It joins the top of what waits on you rather than leaving it, so you stay here.
             Button(row?.raised == nil ? "Move to top" : "Back in line", systemImage: row?.raised == nil ? "arrow.up.to.line" : "arrow.uturn.down") { Task { await raise() } }
                 .disabled(!online)
+            if let raised = row?.raised, let by = raised.by, store.commentHidden(key, raised) {
+                Button("Show \(by.name)’s comment", systemImage: "text.bubble") { hideComment(false) }
+            }
         }
         if row?.archived != true, !orchestrating {
             Menu("Snooze", systemImage: "moon.zzz") {
@@ -1097,7 +1100,9 @@ struct SessionView: View {
             }
             if let raised = row?.raised {
                 if let by = raised.by {
-                    RaisedCard(raised: raised, by: by, whole: $raisedOpen, open: follow)
+                    if !store.commentHidden(key, raised) {
+                        RaisedCard(raised: raised, by: by, whole: $raisedOpen, open: follow) { hideComment(true) }
+                    }
                 } else {
                     SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: .orange)
                 }
@@ -2639,6 +2644,9 @@ struct SessionView: View {
         case "raised":
             try? await Task.sleep(for: .seconds(2))
             if row?.raised?.by != nil { withAnimation(.snappy) { raisedOpen = true } }
+        // × on it, and Show … comment in the menu.
+        case "hidecomment": hideComment(true)
+        case "showcomment": hideComment(false)
         // The background line, and the first command's Output on its list.
         case "tasks":
             if row?.background != nil { background = BackgroundShown(showFirst: true) }
@@ -2697,6 +2705,15 @@ struct SessionView: View {
             said = on ? "Moved to the top: every queue goes to it first." : "Back in line."
         } catch {
             said = words(error)
+        }
+    }
+
+    /// Hides why an agent moved it to the top, or shows it again, folded.
+    private func hideComment(_ hidden: Bool) {
+        guard let raised = row?.raised else { return }
+        withAnimation(.snappy) {
+            raisedOpen = false
+            store.hideComment(key, raised, hidden)
         }
     }
 
@@ -3726,12 +3743,13 @@ struct SessionNote: View {
 /// Why an agent (an orchestrator, say) moved a session to the top, as a comment of its over the
 /// box: its face, its name, Top as the session's row has it, when, and what it wrote. Long, it's cut
 /// to a few lines, so the conversation keeps its room; a tap shows it whole, with how long it stays
-/// at the top and its agent's session to open.
+/// at the top and its agent's session to open. × hides it, and leaves the session at the top.
 private struct RaisedCard: View {
     let raised: Raised
     let by: RaisedBy
     @Binding var whole: Bool
     let open: (String) -> Void
+    let hide: () -> Void
     @ScaledMetric(relativeTo: .subheadline) private var side: CGFloat = 30
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -3775,6 +3793,7 @@ private struct RaisedCard: View {
             if let session = by.session {
                 Button("Open \(by.name)", systemImage: "arrow.up.right") { open(session) }
             }
+            Button("Hide", systemImage: "xmark") { hide() }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(raised.says)
@@ -3801,8 +3820,18 @@ private struct RaisedCard: View {
                     .monospacedDigit()
             }
             .fixedSize()
-            Image(systemName: whole ? "chevron.down" : "chevron.up")
-                .fontWeight(.semibold)
+            // More room to tap than it shows in, into the card's edge, so the line is no taller.
+            Button(action: hide) {
+                Image(systemName: "xmark")
+                    .fontWeight(.semibold)
+                    .padding(10)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .padding(-10)
+            .padding(.leading, 4)
+            .accessibilityLabel("Hide this comment")
+            .accessibilityHint("The session stays at the top")
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -5808,7 +5837,9 @@ struct SessionGlance: View {
             }
             if let raised = row?.raised {
                 if let by = raised.by {
-                    RaisedCard(raised: raised, by: by, whole: .constant(false), open: { _ in })
+                    if !store.commentHidden(key, raised) {
+                        RaisedCard(raised: raised, by: by, whole: .constant(false), open: { _ in }) {}
+                    }
                 } else {
                     SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: .orange)
                 }

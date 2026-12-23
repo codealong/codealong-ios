@@ -388,7 +388,7 @@ only named.
 Renaming, archiving, marking seen, *Mark as unread*, *Move to top* (first in every queue, on every
 device, and listed under *Moved to top*, until you send it something or see its finished turn;
 *Back in line* undoes it; one an agent moved, an orchestrator say, has its comment above the box:
-who moved it and why), *Snooze*
+who moved it and why, which × hides without moving the session), *Snooze*
 (off what waits on you until the time you pick, on every device; a session whose last reply says its
 work goes on later is offered a snooze until then, above its box and first in its menu, saying
 who read the reply so (Jev, or the agent that tagged it) and never beside a question it asks you,
