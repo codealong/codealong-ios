@@ -1424,7 +1424,7 @@ struct QuickView: View {
                 if page == .sessions {
                     let description = switch project {
                     case "": "Your Macs have no open sessions."
-                    case "Elsewhere": "All open sessions belong to a project."
+                    case "Elsewhere": "No sessions to show outside a project."
                     default: "No open sessions in \(project)."
                     }
                     ContentUnavailableView("No sessions", systemImage: Page.sessions.symbol, description: Text(description))
