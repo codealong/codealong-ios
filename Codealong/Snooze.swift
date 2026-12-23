@@ -21,6 +21,10 @@ enum Snooze {
     enum For: CaseIterable, Hashable {
         case quarter, half, hour, hours, evening, morning, week
 
+        /// The ones picked most, which the bar's menu has in sight, the rest a tap further
+        /// (`GoOnBar`).
+        static let common: Set<For> = [.hour, .hours, .morning]
+
         /// It as the menus offer it now, or nil while they don't: 5 PM, from an hour before it
         /// until the morning.
         func choice(now: Date = .now) -> Choice? {
@@ -41,6 +45,14 @@ enum Snooze {
         /// morning once it isn't.
         func picked(now: Date = .now) -> Choice {
             choice(now: now) ?? Snooze.morningChoice(now: now)
+        }
+
+        /// It in a word or two, for a button too narrow for its label: "1 hour", "Tomorrow", or
+        /// "9 AM" where the morning it runs to is still today's.
+        func short(now: Date = .now) -> String {
+            let choice = picked(now: now)
+            if self == .morning, !Calendar.current.isDate(choice.until, inSameDayAs: now) { return "Tomorrow" }
+            return choice.label.replacing(#/^(For|Until) /#, with: "")
         }
     }
 

@@ -5,7 +5,7 @@ import SwiftUI
 protocol GoOnPick: Hashable {
     var label: String { get }
     var symbol: String { get }
-    /// The time it snoozes to: it goes under Snooze in the bar's menu.
+    /// The time it snoozes to: it goes among the snoozes in the bar's menu.
     var time: Snooze.For? { get }
 }
 
@@ -213,10 +213,11 @@ struct GoOnBar<Pick: GoOnPick>: View {
     let going: Going
     /// What else can be done to it on the way, in the menu's order (`Going.offered`).
     var offers: [Pick] = []
-    /// Pick a time… under Snooze: asks for a time to snooze it to, then goes on.
+    /// Pick a time… under More snooze times: asks for a time to snooze it to, then goes on.
     var pickTime: (() -> Void)?
-    /// Auto snooze, first under Snooze where snoozing is offered, as the Mac's queue strip has it
-    /// on its Snooze button (a Mac of 0.38 or later), and what pressing it does before going on.
+    /// Auto snooze, first under More snooze times where snoozing is offered, as the Mac's queue
+    /// strip has it on its Snooze button (a Mac of 0.38 or later), and what pressing it does
+    /// before going on.
     var auto: AutoSnooze?
     var autoSnooze: (() -> Void)?
     /// Does a pick to it and goes on; nil for what a swipe does.
@@ -255,7 +256,15 @@ struct GoOnBar<Pick: GoOnPick>: View {
         }
         let snoozes = offers.filter { $0.time != nil }
         if !snoozes.isEmpty {
-            Menu("Snooze", systemImage: "moon.zzz") {
+            let common = snoozes.filter { $0.time.map(Snooze.For.common.contains) == true }
+            // The times picked most, a tap each. A menu shows no heading over a row of buttons, so
+            // the moon on each says what they do.
+            ControlGroup {
+                ForEach(common, id: \.self) { pick in
+                    Button(pick.time?.short() ?? pick.label, systemImage: pick.symbol) { go(pick) }
+                }
+            }
+            Menu("More snooze times", systemImage: "clock") {
                 if let auto, let autoSnooze {
                     Section {
                         Button(action: autoSnooze) {
@@ -264,7 +273,7 @@ struct GoOnBar<Pick: GoOnPick>: View {
                         }
                     }
                 }
-                ForEach(snoozes, id: \.self) { pick in
+                ForEach(snoozes.filter { !common.contains($0) }, id: \.self) { pick in
                     Button(pick.time?.picked().label ?? pick.label) { go(pick) }
                 }
                 if let pickTime {
