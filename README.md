@@ -485,6 +485,12 @@ Codealong button sends its windows. With no Mac holding this app's source it goe
 app's, which a Codealong from October 12 or later marks. Moved to a Mac that hasn't got that source, it
 waits for you to pick another Mac or a repo rather than start in one of that Mac's own.
 
+**On the lock screen.** Your sessions at a glance on the lock screen and in the Dynamic Island: how
+many need you, whose turn is yours and how many are working, over the first three by name and how
+long each has waited. A tap on one opens it. It starts when you open the app and never sounds. It
+changes while the app is connected, and after that says when it was last so. *Show on the lock
+screen* in the Macs sheet turns it off.
+
 **Write ahead.** A message shows in the conversation the moment you send it, marked sending, then
 sent, so you can write the next one or move on. One that doesn't go comes back to its box.
 
@@ -589,7 +595,7 @@ on the Mac can send and answer for that agent (see the Mac app's
 
 **Will it notify me when an agent needs me?**
 While the app is open, with a sound: a pop when a session needs you, a tink when its turn ends.
-With it closed, not yet: notifications are planned, with widgets and an iPad layout.
+With it closed, not yet: the lock screen shows how your sessions stood when it was last connected.
 
 **What if my Mac runs an older version of Codealong?**
 The phone works with Macs on older and newer builds. A Mac that doesn't know a request yet says
@@ -609,6 +615,8 @@ so the two can't drift apart.
 
 ```
 Codealong/          SwiftUI: the quick search, a session, the Macs sheet, the store
+Widgets/            The Live Activity on the lock screen and in the Dynamic Island, an extension of its own
+Shared/             What the app hands it
 core/               Rust: a thin layer over codealong-peer's client, exported with UniFFI
 scripts/            build-core.sh (core → XCFramework + Swift bindings), build.sh, run.sh, install-device.sh, make-sounds.swift
 project.yml         XcodeGen's spec; Codealong.xcodeproj is generated from it

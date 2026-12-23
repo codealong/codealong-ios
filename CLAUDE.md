@@ -81,6 +81,9 @@ the core whenever `core/` isn't what it was last built from).
 - It's connected while the app is open and for 20 seconds after it goes to the background
   (`Store.leave`, on time iOS gives for it), and shows the last feeds it saved until the Macs
   answer.
+- The lock screen's Live Activity (`Widgets/`, kept up by `LiveStatus`) shows what the core's
+  `glance` sums up. The extension has no core and no network, so `Shared/GlanceAttributes.swift` is
+  all it's handed, within the 4 KB iOS takes.
 
 ## Checking changes
 

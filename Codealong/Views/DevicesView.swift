@@ -8,6 +8,7 @@ struct DevicesView: View {
     @State private var code = ""
     @AppStorage(Sounds.needsYouKey) private var needsYouSound = true
     @AppStorage(Sounds.yourTurnKey) private var yourTurnSound = true
+    @AppStorage(LiveStatus.key) private var liveStatus = true
     /// A Mac (its short id) whose accounts it opens to, for a check of them (`OPEN=macs:<short>`).
     var opening: String?
     @State private var opened: String?
@@ -65,6 +66,12 @@ struct DevicesView: View {
                 // Turned on, it plays, so you know what you'll hear.
                 .onChange(of: needsYouSound) { _, on in if on { Sounds.play(.needsYou) } }
                 .onChange(of: yourTurnSound) { _, on in if on { Sounds.play(.yourTurn) } }
+                Section {
+                    Toggle("Show on the lock screen", isOn: $liveStatus)
+                } footer: {
+                    Text("Your sessions at a glance on the lock screen and in the Dynamic Island: how many need you, whose turn is yours and how many are working.")
+                }
+                .onChange(of: liveStatus) { store.showStatus() }
                 if let problem = store.problem {
                     Section { Text(problem).foregroundStyle(.red) }
                 }

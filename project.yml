@@ -14,6 +14,10 @@ settings:
     # Signed to run locally in the simulator: an unsigned app has no keychain, and the device key
     # lives there. A build for a phone needs your team (DEVELOPMENT_TEAM).
     CODE_SIGN_IDENTITY[sdk=iphonesimulator*]: "-"
+    # The app's ID, which its widgets' starts with. The simulator's, and a phone's signed by
+    # Codealong's own team; install-device.sh gives dev.codealong.app.<team ID> for any other team,
+    # since an App ID belongs to one.
+    CODEALONG_ID: dev.codealong.app
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
@@ -22,7 +26,9 @@ targets:
     platform: iOS
     sources:
       - path: Codealong
+      - path: Shared
     dependencies:
+      - target: CodealongWidgets
       # The Rust core, built by scripts/build-core.sh: a static library, so nothing is embedded.
       - framework: build/CodealongCore.xcframework
         embed: false
@@ -38,6 +44,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        # Your sessions at a glance on the lock screen and in the Dynamic Island (Widgets/).
+        NSSupportsLiveActivities: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations:
@@ -56,10 +64,33 @@ targets:
             CFBundleURLSchemes: [codealong]
     settings:
       base:
-        # The simulator's ID, and a phone's signed by Codealong's own team; install-device.sh signs
-        # it as dev.codealong.app.<team ID> for any other team, since an App ID belongs to one.
-        PRODUCT_BUNDLE_IDENTIFIER: dev.codealong.app
+        PRODUCT_BUNDLE_IDENTIFIER: $(CODEALONG_ID)
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+  # What Codealong shows outside the app: the Live Activity. It has no core, only what the app
+  # hands it (Shared/).
+  CodealongWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+        excludes: [Info.plist]
+      - path: Shared
+    dependencies:
+      - sdk: SwiftUI.framework
+      - sdk: WidgetKit.framework
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Codealong
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(CODEALONG_ID).widgets
+        TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic

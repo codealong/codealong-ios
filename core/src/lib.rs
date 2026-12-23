@@ -31,6 +31,7 @@ mod directives;
 mod done_after;
 mod files;
 mod forks;
+mod glance;
 mod helpers;
 mod html;
 mod kept;

@@ -133,7 +133,7 @@ fi
 build=(xcodebuild -project Codealong.xcodeproj -scheme Codealong -configuration Release
   -destination "platform=iOS,id=$udid" -derivedDataPath DerivedData
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration
-  DEVELOPMENT_TEAM="$team" PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" build -quiet)
+  DEVELOPMENT_TEAM="$team" CODEALONG_ID="$bundle_id" build -quiet)
 if [ "${DRY_RUN:-}" = 1 ]; then
   echo "Would build with: ${build[*]}"
   exit 0

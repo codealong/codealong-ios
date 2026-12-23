@@ -186,6 +186,10 @@ final class Store {
     /// The app is open in front: sounds play only then, not while it stays connected behind
     /// another app.
     @ObservationIgnored private var inFront = false
+    /// The app is connected to its Macs, or connecting: from `start` until `stop`.
+    @ObservationIgnored private var connected = false
+    /// Your sessions on the lock screen and in the Dynamic Island.
+    @ObservationIgnored private let liveStatus = LiveStatus()
     /// Launched for a check that goes through your real sessions (`LOOK_ONLY=1 scripts/run.sh`):
     /// nothing gone on from here is marked seen or done on its Mac, so the check leaves them as
     /// they were.
@@ -335,11 +339,23 @@ final class Store {
         // Asked at every change, so what came meanwhile isn't news later; behind another app with
         // none on, so a sound that wouldn't play doesn't hold back the next one.
         if let sound = core.sound(on: inFront ? Sounds.on : []) { Sounds.play(sound) }
+        showStatus()
+    }
+
+    /// Has the lock screen and the Dynamic Island show the sessions as they are now, or nothing
+    /// once that's turned off.
+    func showStatus() {
+        guard connected else { return }
+        liveStatus.changed(canStart: { [weak self] in self?.inFront == true }, read: { [weak self] in
+            guard let self, connected, devices.contains(where: \.online) else { return nil }
+            return core?.glance()
+        })
     }
 
     func start() {
         guard let core else { return }
         inFront = true
+        connected = true
         Self.sayWeekStart()
         // Back before the stop it was waiting to make: it's still connected.
         leaving?.cancel()
@@ -398,7 +414,10 @@ final class Store {
         guard let core else { return }
         leaving?.cancel()
         leaving = nil
+        connected = false
+        let online = devices.contains(where: \.online)
         let stopped = inTurn { core.stop() }
+        let left = Task { await liveStatus.leave(online: online) }
         let time = backgroundTime
         backgroundTime = .invalid
         guard time != .invalid else { return }
@@ -407,6 +426,7 @@ final class Store {
         } else {
             Task {
                 await stopped.value
+                await left.value
                 UIApplication.shared.endBackgroundTask(time)
             }
         }
