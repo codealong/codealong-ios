@@ -89,6 +89,7 @@ final class ShareModel {
         var (hears, gone) = (false, false)
         ShareKit.when(.hearing) { hears = true }
         ShareKit.when(.letGo) { gone = true }
+        ShareKit.when(.opening) { [weak self] in if self?.closing == nil { ShareKit.say(.connecting) } }
         ShareKit.say(.connecting)
         for i in 0..<150 where !gone && closing == nil && (hears || i < 10) { try? await Task.sleep(for: .milliseconds(100)) }
         guard closing == nil, gone || !hears else { return closing != nil }

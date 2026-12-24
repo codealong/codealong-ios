@@ -1,14 +1,12 @@
 import SwiftUI
 import UIKit
 
-/// The + beside a box: photos from your library, or one taken now with the camera, where the phone
-/// has one. Without a camera it opens the library at once.
+/// The + beside a box: photos from your library, or one taken now with the camera (`View.camera`),
+/// where the phone has one. Without a camera it opens the library at once.
 struct AttachMenu<Mark: View>: View {
     let library: () -> Void
-    /// A photo taken with the camera, as its file's bytes.
-    let took: (Data) -> Void
+    let camera: () -> Void
     @ViewBuilder let mark: Mark
-    @State private var taking = false
 
     var body: some View {
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
@@ -16,22 +14,29 @@ struct AttachMenu<Mark: View>: View {
                 Button("Take Photo", systemImage: "camera") {
                     // The keyboard would stay up over the camera, with its buttons behind it.
                     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    taking = true
+                    camera()
                 }
                 Button("Photo Library", systemImage: "photo.on.rectangle", action: library)
             } label: {
                 mark
             }
             .buttonStyle(.plain)
-            .fullScreenCover(isPresented: $taking) {
-                Camera { data in
-                    taking = false
-                    if let data { took(data) }
-                }
-                .ignoresSafeArea()
-            }
         } else {
             Button(action: library) { mark }.buttonStyle(.plain)
+        }
+    }
+}
+
+extension View {
+    /// The camera, for one photo, whose file's bytes `took` has. On what stays as the keyboard
+    /// goes: a menu in a box that folds then would take the camera with it.
+    func camera(_ taking: Binding<Bool>, took: @escaping (Data) -> Void) -> some View {
+        fullScreenCover(isPresented: taking) {
+            Camera { data in
+                taking.wrappedValue = false
+                if let data { took(data) }
+            }
+            .ignoresSafeArea()
         }
     }
 }

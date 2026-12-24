@@ -42,12 +42,20 @@ final class SessionSearch {
     private func index(_ rows: [SessionRow]) async {
         let now = Dictionary(rows.filter { !$0.archived && !$0.unattended }.map { ($0.key, Entry(title: $0.title, project: $0.project, mac: $0.deviceName)) }, uniquingKeysWith: { first, _ in first })
         guard now != indexed || !fresh else { return }
-        let gone = indexed.keys.filter { now[$0] == nil }
-        let changed = now.filter { indexed[$0.key] != $0.value }
         let index = CSSearchableIndex.default()
+        // What's indexed is kept step by step: one that fails is all that's tried again.
         do {
-            if !fresh { try await index.deleteSearchableItems(withDomainIdentifiers: [Self.domain]) }
-            if !gone.isEmpty { try await index.deleteSearchableItems(withIdentifiers: Array(gone)) }
+            if !fresh {
+                try await index.deleteSearchableItems(withDomainIdentifiers: [Self.domain])
+                (indexed, fresh) = ([:], true)
+            }
+            let gone = indexed.keys.filter { now[$0] == nil }
+            if !gone.isEmpty {
+                try await index.deleteSearchableItems(withIdentifiers: Array(gone))
+                for key in gone { indexed[key] = nil }
+            }
+            let changed = now.filter { indexed[$0.key] != $0.value }
+            guard !changed.isEmpty else { return }
             try await index.indexSearchableItems(changed.map { key, entry in
                 let says = CSSearchableItemAttributeSet(contentType: .content)
                 says.title = entry.title
@@ -55,7 +63,7 @@ final class SessionSearch {
                 says.keywords = [entry.project, "session"]
                 return CSSearchableItem(uniqueIdentifier: key, domainIdentifier: Self.domain, attributeSet: says)
             })
-            (indexed, fresh) = (now, true)
+            indexed = now
         } catch {
             // Tried again with the next change.
         }

@@ -436,6 +436,7 @@ final class Store {
         Task { await QueueFocus.catchUp() }
         // With the connection lent, it's back once that ends (`takeBack`).
         let lent = lent != nil
+        if !lent { ShareKit.say(.opening) }
         let started = inTurn { () -> String? in
             if lent { return nil }
             do {
@@ -520,7 +521,8 @@ final class Store {
         ShareKit.say(.hearing)
         let borrowed = lent != nil
         let mine = UUID()
-        lent = mine
+        // Without a core there's no connection to be back on, and opening asks again (`opening`).
+        if core != nil { lent = mine }
         if connected, !borrowed {
             if inFront || goingHandsFree, let core { _ = inTurn { core.stop() } } else { stop(timeIsUp: false) }
         }
@@ -540,9 +542,9 @@ final class Store {
     }
 
     private func takeBack() {
-        guard lent != nil, let core else { return }
+        guard lent != nil else { return }
         lent = nil
-        guard connected else { return }
+        guard connected, let core else { return }
         _ = inTurn { try? core.start() }
     }
 

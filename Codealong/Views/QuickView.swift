@@ -15,8 +15,10 @@ struct QuickView: View {
     @State private var setAside: [Begun] = []
     /// One taken up again whose project the list is just going back to, for where it starts.
     @State private var takenUp: Begun?
-    /// When Queue was last asked for from outside the app.
-    @State private var queueShown = Date.distantPast
+    /// What's being started or sent now, while `acting`: a prompt set aside meanwhile is that one.
+    @State private var submitting = UUID()
+    /// The camera, for a photo to go with what's written.
+    @State private var taking = false
     /// The Mac whose accounts the Macs sheet opens to (`OPEN=macs:<short>`), for a check of them.
     @State private var macsOpening: String?
     /// Pick a time… in a row's Snooze menu, asking for the time.
@@ -96,7 +98,8 @@ struct QuickView: View {
     @Namespace private var pills
 
     /// A prompt begun and not started.
-    private struct Begun {
+    private struct Begun: Identifiable {
+        let id = UUID()
         let text: String
         let photos: [AttachedImage]
         let project: String
@@ -106,8 +109,8 @@ struct QuickView: View {
         let repo: (project: String, repo: String)?
         /// The improving of Codealong it was for.
         let improving: UUID?
-
-        var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        /// It was on its way to a Mac then (`submitting`): it's only for if it doesn't go.
+        let submission: UUID?
     }
 
     enum Page: String, CaseIterable {
@@ -240,12 +243,6 @@ struct QuickView: View {
                 if id != nil, let target = store.improving?.target { takeUpImprove(target) } else { composer.pick(worktree: nil) }
             }
             .task(id: query) { await searchSaid() }
-            .onChange(of: typing) { _, now in
-                guard now else { return }
-                // iOS gives the box its cursor back as Control Center or a question over the app
-                // goes: that's not you going back to it, and Queue is what was asked for.
-                if Date.now.timeIntervalSince(queueShown) < 1 { typing = false } else { takeUpBegun() }
-            }
             .task(id: "\(query)\u{1}\(startProject)\u{1}\(routeDevice ?? "")") { await suggest() }
             .onAppear {
                 // Text typed for a test at launch (`QUERY=<text> scripts/run.sh`), the cursor in
@@ -278,6 +275,7 @@ struct QuickView: View {
             }
         }
         .fullScreenCover(isPresented: $handsFree) { HandsFreeView(store: store, project: project) }
+        .background { Color.clear.camera($taking) { hold($0) } }
         // What the app tells you and asks you, over whatever page or sheet is showing.
         .background { StoreAlerts() }
         // The Mac to start on and what it can start, read on the stack rather than the list,
@@ -358,7 +356,7 @@ struct QuickView: View {
             HStack(alignment: .top, spacing: 8) {
                 // Photos go with what starts from here, as the reply box's + adds them to a reply.
                 if !store.devices.isEmpty {
-                    AttachMenu(library: { picking = true }, took: { hold($0) }) {
+                    AttachMenu(library: { picking = true }, camera: { taking = true }) {
                         // A line of the field's font, so it sits on the field's first line.
                         Text(Image(systemName: "plus"))
                             .font(.title3.weight(.medium))
@@ -370,7 +368,7 @@ struct QuickView: View {
                     .accessibilityHint("They go with the session you start")
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    let placeholder = store.improving == nil ? (setAside.isEmpty ? "Search or prompt…" : "Go on with your prompt…") : "Describe how to improve Codealong…"
+                    let placeholder = store.improving == nil ? "Search or prompt…" : "Describe how to improve Codealong…"
                     ZStack(alignment: .topLeading) {
                         if text.isEmpty {
                             Text(placeholder)
@@ -532,6 +530,20 @@ struct QuickView: View {
     private func listHeader(_ names: [String]) -> some View {
         if !store.devices.isEmpty {
             pillsRow(names)
+        }
+        if query.isEmpty, let begun {
+            HStack(spacing: 6) {
+                let words = begun.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                Label(words.isEmpty ? "Your photos" : words, systemImage: "square.and.pencil")
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button("Go on") { withAnimation(.snappy) { takeUp(begun) } }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Go on with your prompt")
+            }
+            .font(.footnote)
+            .listRowSeparator(.hidden)
         }
         // Queue is short of what a Focus leaves out, so it says so.
         if page == .queue, query.isEmpty, project.isEmpty, !store.focus.isEmpty {
@@ -1559,6 +1571,8 @@ struct QuickView: View {
             // What's typed as it's tapped: the box stays open while the photos go to the Mac.
             let asked = query
             let improving = store.improving
+            let submission = UUID()
+            submitting = submission
             acting = true
             problem = nil
             let prompt = await makePrompt(asked, improving: improving, on: row.device)
@@ -1573,7 +1587,7 @@ struct QuickView: View {
             store.post(row.key, title: row.title, text: prompt, how: .send(now: false))
             // Words written meanwhile didn't go, so they stay.
             if query == asked { text = "" }
-            setAside.removeAll { $0.query == asked }
+            setAside.removeAll { $0.submission == submission }
             photos = []
             leaveImproving(improving)
             store.dealtWith(row.key)
@@ -1595,6 +1609,8 @@ struct QuickView: View {
         let asked = query
         let (model, effort) = composer.takesModel ? (composer.model, composer.effort) : (nil, nil)
         let improving = store.improving
+        let submission = UUID()
+        submitting = submission
         acting = true
         problem = nil
         guard let prompt = await makePrompt(asked, improving: improving, on: worktree.device) else {
@@ -1607,7 +1623,7 @@ struct QuickView: View {
             started += 1
             // Words written meanwhile didn't go, so they stay.
             if query == asked { text = "" }
-            setAside.removeAll { $0.query == asked }
+            setAside.removeAll { $0.submission == submission }
             photos = []
             typing = false
             leaveImproving(improving)
@@ -1736,32 +1752,37 @@ struct QuickView: View {
     }
 
     /// Queue, asked for from the lock screen or a widget: the list, on every project it shows,
-    /// with nothing over it. A prompt you'd begun is set aside, and back as you go to the box
-    /// (`takeUpBegun`).
+    /// with nothing over it. A prompt you'd begun is set aside, for the line above the list to go
+    /// on with (`takeUp`).
     private func showQueue() {
         store.queueAsked = false
-        queueShown = .now
         (path, showingMacs, typing, page) = ([], false, false, .queue)
         if !query.isEmpty || !photos.isEmpty {
-            setAside.append(Begun(text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id))
+            setAside.append(Begun(text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id, submission: acting ? submitting : nil))
             (text, photos) = ("", [])
         }
         project = ""
         if store.handsFreeAsked { (store.handsFreeAsked, handsFree) = (false, true) }
     }
 
-    /// The last prompt set aside for Queue, with its photos, its project and where it was to
-    /// start, once the box is yours again. Improving Codealong, only one that's for that.
-    private func takeUpBegun() {
+    /// The last prompt set aside for Queue that can go back in the box: improving Codealong, only
+    /// one that's for that.
+    private var begun: Begun? {
         let improving = store.improving?.id
-        guard text.isEmpty, photos.isEmpty, let last = setAside.lastIndex(where: { improving == nil || $0.improving == improving }) else { return }
-        let begun = setAside.remove(at: last)
-        (text, photos) = (begun.text, begun.photos)
+        return setAside.last { improving == nil || $0.improving == improving }
+    }
+
+    /// `begun` in the box again, with its photos, its project and where it was to start. A photo
+    /// that came since was on its way for it.
+    private func takeUp(_ begun: Begun) {
+        setAside.removeAll { $0.id == begun.id }
+        (text, photos) = (begun.text, begun.photos + photos)
         if project == begun.project {
             pickAgain(begun)
         } else {
             (takenUp, project) = (begun, begun.project)
         }
+        typing = true
     }
 
     /// Where the prompt taken up was to start, while that's still the Mac picked.

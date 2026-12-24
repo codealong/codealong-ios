@@ -52,6 +52,9 @@ enum ShareKit {
         /// The share sheet's: it's about to connect, or is still at it, said again well within
         /// each `lease`.
         case connecting
+        /// The app's: it's opening, about to connect. A share sheet at it says so at once
+        /// (`connecting`), for an app that wasn't running to hear it before.
+        case opening
         /// The app's: it's running, and letting go.
         case hearing
         /// The app's: it has, and what the share sheet needs is there (`hand`).

@@ -179,9 +179,9 @@ final class LiveStatus {
         gathering = nil
         askedAt = [:]
         stopRenewing()
-        if online, var kept {
-            kept.at = at
-            KeptGlance.write(kept)
+        if online, kept != nil {
+            kept?.at = at
+            if let kept { KeptGlance.write(kept) }
             widgetsBehind = true
         }
         drawWidgets()

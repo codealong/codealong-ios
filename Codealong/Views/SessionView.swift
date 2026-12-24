@@ -6073,6 +6073,7 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
     let action: Action
     /// The box's words are this much further in than its buttons, clear of its round corners.
     private let textInset: CGFloat = 10
+    @State private var taking = false
 
     init(open: Bool, size: CGFloat, attach: (() -> Void)?, took: @escaping (Data) -> Void = { _ in }, attachDisabled: Bool = false, @ViewBuilder above: () -> Above, @ViewBuilder field: () -> Field, @ViewBuilder tools: () -> Tools, @ViewBuilder action: () -> Action) {
         self.open = open
@@ -6111,13 +6112,14 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
         .padding(replyInset)
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: size / 2 + replyInset))
         .animation(.snappy(duration: 0.25), value: open)
+        .camera($taking, took: took)
     }
 
     @ViewBuilder
     private var photos: some View {
         // Photos go with the reply, kept on its Mac as they're picked.
         if let attach {
-            AttachMenu(library: attach, took: took) {
+            AttachMenu(library: attach, camera: { taking = true }) {
                 Image(systemName: "plus")
                     .font(.system(size: size / 2, weight: .medium))
                     .foregroundStyle(.secondary)
