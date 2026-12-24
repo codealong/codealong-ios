@@ -98,6 +98,12 @@ fn say(block: MdBlock, out: &mut Vec<String>, cards: u8) {
             out.push(sentence(&words(&title)));
             out.extend(text.map(|t| sentence(&words(&t))));
         }
+        // Each is about lines you'd have to see; its verdict is a line of its own, said as one.
+        MdBlock::Review { comments, .. } => out.push(match comments.len() {
+            0 => "It has no comments on the code.".into(),
+            1 => "There's a comment on the code here.".into(),
+            n => format!("There are {n} comments on the code here."),
+        }),
         MdBlock::Step { text, .. } => out.push(sentence(&words(&text))),
         MdBlock::Rule => {}
     }
@@ -427,8 +433,8 @@ mod tests {
         assert_eq!((got.lead.as_str(), got.pieces.as_slice(), got.wants), ("Offline maps, in Atlas. Its turn ended, 12 minutes ago.", &["It works.".to_string()][..], SpokenWants::Reply));
         // Nothing said since: its Mac's sentence for it, without a time that would be stale.
         assert_eq!(spoken_turn(r.clone(), None, vec![item(ItemKind::Agent, "Old."), item(ItemKind::You, "Go")], NOW).pieces, ["Pushed to main."]);
-        // Nor since a helper's report or a PR's news, which start turns by themselves.
-        for told in [ItemKind::Peer, ItemKind::Codealong, ItemKind::Note] {
+        // Nor since a helper's report, a PR's news or another agent's brief, which start turns too.
+        for told in [ItemKind::Peer, ItemKind::Codealong, ItemKind::Note, ItemKind::Brief] {
             assert_eq!(spoken_turn(r.clone(), None, vec![item(ItemKind::Agent, "Old."), item(told, "Checks failed")], NOW).pieces, ["Pushed to main."]);
         }
     }
@@ -455,6 +461,15 @@ mod tests {
             let asks = Pending { questions: vec![question(&["Remove worktree", "Keep it"])], label: "Exiting".into(), ..harness };
             assert_eq!((ask(asks.clone()).wants, ask(asks).pieces), (SpokenWants::Look, vec!["Exiting.".to_string()]));
         }
+    }
+
+    #[test]
+    fn a_review_says_its_words_and_verdict_and_how_many_comments() {
+        let review = |json: &str| spoken(&format!("The retry never stops.\n\n```review-comments\n{json}\n```\n\nVerdict: request changes"));
+        let one = r#"{"path": "src/retry.rs", "line": 42, "body": "It loops. Cap it."}"#;
+        assert_eq!(review(&format!("[{one}, {one}]")), ["The retry never stops.", "There are 2 comments on the code here.", "Verdict: request changes."]);
+        assert_eq!(review(&format!("[{one}]"))[1], "There's a comment on the code here.");
+        assert_eq!(review("[]")[1], "It has no comments on the code.");
     }
 
     #[test]
