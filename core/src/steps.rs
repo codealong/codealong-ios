@@ -144,8 +144,21 @@ fn labelled(text: &str) -> (&str, Option<&str>) {
     text.split_once(" \u{b7} ").map_or((text, None), |(tool, rest)| (tool, Some(rest)))
 }
 
-/// The letters and digits of a command's label that tell it's its input's.
-const LABEL_START: usize = 12;
+/// A line without what a label leaves out of it: what reads as a Markdown link is its words
+/// (`[a-z](foo|bar)`, `a-z`; the engine's util.rs `strip_links`).
+fn without_links(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(open) = rest.find('[') {
+        let Some(close) = rest[open..].find("](").map(|i| open + i) else { break };
+        let Some(end) = rest[close..].find(')').map(|i| close + i) else { break };
+        out.push_str(&rest[..open]);
+        out.push_str(&rest[open + 1..close]);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
 
 /// Whether what went into a call, `input`, is a shell command. The Mac's windows are told so
 /// (`TranscriptItem::shell`), which the feed doesn't carry, so it goes by its tool and its label: a
@@ -157,10 +170,8 @@ fn runs_command(text: &str, input: Option<&str>) -> bool {
     let named = labelled(text).1.map(|n| n.trim().trim_matches('`').trim_end_matches('…')).unwrap_or_default();
     let line = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
     let arguments = input.trim_start().starts_with('{') && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(input).is_ok();
-    // A link in a command (`[a](b)`, as a pattern can read) is its words in the label, so what's
-    // before it is enough.
-    let start: String = line(named).chars().take(LABEL_START).collect();
-    !start.is_empty() && !arguments && line(input).contains(&start)
+    let named = line(named);
+    !named.is_empty() && !arguments && line(&without_links(input)).contains(&named)
 }
 
 /// What a call's line shows, from its label, what it says it's for, what went in and what came out
@@ -309,7 +320,7 @@ mod tests {
             let tool = line(text, None, Some(input), None, false);
             assert_eq!((tool.words.as_str(), tool.command), (text, None));
         }
-        for (text, input) in [("Bash \u{b7} `echo 'hi' && cargo te…`", "echo `hi` &&\n  cargo test"), ("Bash \u{b7} `rg --glob '/*.swift' needle`", "rg --glob '**/*.swift' needle"), ("Bash \u{b7} `grep -rn 'see the notes' docs`", "grep -rn 'see [the notes](notes.md)' docs")] {
+        for (text, input) in [("Bash \u{b7} `echo 'hi' && cargo te…`", "echo `hi` &&\n  cargo test"), ("Bash \u{b7} `rg --glob '/*.swift' needle`", "rg --glob '**/*.swift' needle"), ("Bash \u{b7} `grep -rn 'see the notes' docs`", "grep -rn 'see [the notes](notes.md)' docs"), ("Bash \u{b7} `rg 'a-z' src`", "rg '[a-z](foo|bar)' src")] {
             assert!(runs_command(text, Some(input)), "{input}");
         }
         assert_eq!(line("Read \u{b7} `main.rs`", None, Some("/a/main.rs"), None, false).words, "Read `main.rs`");

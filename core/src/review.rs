@@ -82,8 +82,9 @@ fn asked_again(pr: &PrRow, given: Option<i64>) -> String {
     let again = if pr.requested_at.zip(given).is_none_or(|(asked, given)| asked >= given) { " again" } else { "" };
     match &pr.requested_by {
         // Where a teammate's agent asks you something about it, its Mac sends that in the request's
-        // place (peerfeed.rs), by a name ("Sam's agent") no GitHub login could be.
-        Some(who) if who.contains(char::is_whitespace) => format!("{who} asked you about it{}", when(pr.requested_at)),
+        // place (peerfeed.rs), by a name ("Sam's agent") no GitHub login could be. The time with it is
+        // the latest of all that waits on it, which can be another's.
+        Some(who) if who.contains(char::is_whitespace) => format!("{who} asked you about it"),
         Some(who) => format!("{who} asked for your review{again}{}", when(pr.requested_at)),
         None => format!("Your review was asked for{again}{}", when(pr.requested_at)),
     }
@@ -310,7 +311,7 @@ mod tests {
         assert_eq!(says(&|p| p.back = turn("author-replied", Some(14))), "ana replied {ago:14}: you approved it {ago:9}");
         assert_eq!(says(&|p| p.back = turn("author-replied", Some(11))), "mira asked for your review again {ago:12}: you approved it {ago:9}");
         // A teammate's agent's question stands in for the request.
-        assert_eq!(says(&|p| p.requested_by = Some("Sam\u{2019}s agent".into())), "Sam\u{2019}s agent asked you about it {ago:12}: you approved it {ago:9}");
+        assert_eq!(says(&|p| p.requested_by = Some("Sam\u{2019}s agent".into())), "Sam\u{2019}s agent asked you about it: you approved it {ago:9}");
         // An approval from before the latest commits is one still to give.
         let mut old = p.clone();
         old.stale = Some("me approved 1a2b3c4, before the latest commits".into());
