@@ -16,6 +16,11 @@ final class LiveStatus {
     private static let replaceAfter: TimeInterval = 4 * 60 * 60
     /// Changes closer together than this go as one.
     private static let gather: Duration = .seconds(1)
+    /// What's up is good for this long, and told again this often while a Mac is connected. The
+    /// app says itself when it lets the Macs go, but iOS may end it first, and then draws what's
+    /// up as out of date once that's over.
+    private static let standsFor: TimeInterval = 90
+    private static let renewEvery: Duration = .seconds(40)
     /// A picture its Mac didn't send is asked for again no sooner than this.
     private static let askAgainAfter: TimeInterval = 30
 
@@ -43,6 +48,9 @@ final class LiveStatus {
     private var kept: QueueGlance?
     /// The widgets haven't been asked to draw what they were last given.
     private var widgetsBehind = false
+    /// When what's up was last told to iOS, and what tells it again while nothing changes.
+    private var toldAt: Date?
+    private var renewing: Task<Void, Never>?
     /// When each picture not there yet was asked for.
     private var askedAt: [String: Date] = [:]
     private var gathering: Task<Void, Never>?
@@ -88,6 +96,7 @@ final class LiveStatus {
     /// The last Mac was unlinked: nothing of what it had stays outside the app.
     private func clear() {
         (shown, kept, widgetsBehind) = (nil, nil, true)
+        stopRenewing()
         KeptGlance.clear()
         drawWidgets()
         send {
@@ -100,6 +109,23 @@ final class LiveStatus {
     /// widgets, so they're asked to draw what changed.
     func wentBehind() {
         drawWidgets()
+    }
+
+    /// Tells iOS again now and then that what's up still stands, until the Macs are let go.
+    private func renew() {
+        guard renewing == nil else { return }
+        renewing = Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: Self.renewEvery)
+                guard let self, !Task.isCancelled else { return }
+                await now()
+            }
+        }
+    }
+
+    private func stopRenewing() {
+        renewing?.cancel()
+        (renewing, toldAt) = (nil, nil)
     }
 
     private func keep(_ glance: QueueGlance) {
@@ -121,15 +147,19 @@ final class LiveStatus {
         let up = Activity<GlanceAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
         var state = glance
         state.rows = Array(glance.rows.prefix(GlanceAttributes.rows))
-        let content = ActivityContent(state: state, staleDate: nil)
+        // Let go, it says so itself.
+        let content = ActivityContent(state: state, staleDate: state.letGo ? nil : .now + Self.standsFor)
+        if state.letGo { stopRenewing() } else { renew() }
         if let one = up.first, !source.inFront() || Date.now.timeIntervalSince(one.attributes.started) < Self.replaceAfter {
-            guard !same(state, shown) else { return }
-            shown = state
+            // A little early, or a renewal a moment short of due would wait for the next.
+            let due = toldAt.map { Date.now.timeIntervalSince($0) > Self.standsFor / 3 } ?? true
+            guard !same(state, shown) || (due && !state.letGo) else { return }
+            (shown, toldAt) = (state, .now)
             send { await Self.update(content) }
             return
         }
         guard source.inFront(), ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        shown = state
+        (shown, toldAt) = (state, .now)
         let pictures = Set(glance.rows.compactMap(\.picture))
         send {
             await Self.endAll()
@@ -145,6 +175,7 @@ final class LiveStatus {
         gathering?.cancel()
         gathering = nil
         askedAt = [:]
+        stopRenewing()
         if online, var kept {
             kept.at = .now
             KeptGlance.write(kept)
@@ -164,6 +195,7 @@ final class LiveStatus {
     /// Takes the Live Activity down: it was turned off. The widgets stay.
     private func end() {
         shown = nil
+        stopRenewing()
         send { await Self.endAll() }
     }
 

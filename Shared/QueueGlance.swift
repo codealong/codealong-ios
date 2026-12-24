@@ -15,7 +15,8 @@ struct QueueGlance: Codable, Hashable {
     /// When a Mac last said so.
     var at: Date
     /// Nothing is keeping it up to date now, so it says when it was so. A Live Activity's own
-    /// stale date can say it too, but iOS doesn't always draw it again for one just past.
+    /// stale date says it too, for an app iOS ended before it could (`LiveStatus.standsFor`), but
+    /// a while later.
     var letGo = false
 
     /// How many wait in Queue.

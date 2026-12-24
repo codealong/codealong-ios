@@ -469,7 +469,7 @@ final class Store {
         inFront = false
         liveStatus.wentBehind()
         handToShareSheet()
-        guard core != nil, leaving == nil, !goingHandsFree else { return }
+        guard core != nil, connected, leaving == nil, !goingHandsFree else { return }
         if backgroundTime == .invalid {
             backgroundTime = UIApplication.shared.beginBackgroundTask(withName: "Stay connected") { [weak self] in
                 self?.stop(timeIsUp: true)
@@ -483,9 +483,11 @@ final class Store {
     }
 
     /// Disconnects and saves the last feeds. With `timeIsUp`, iOS wants its time back at once, so
-    /// it's handed back without waiting for the stop, which ends when the app next runs.
+    /// it's handed back without waiting for the stop, even one begun before, which ends when the
+    /// app next runs: iOS kills an app that keeps the time past that.
     private func stop(timeIsUp: Bool) {
-        guard let core else { return }
+        defer { if timeIsUp { endBackgroundTime() } }
+        guard let core, connected else { return }
         leaving?.cancel()
         leaving = nil
         connected = false
@@ -493,17 +495,13 @@ final class Store {
         let stopped = inTurn { core.stop() }
         let left = Task { await liveStatus.leave(online: online) }
         let time = backgroundTime
-        backgroundTime = .invalid
-        guard time != .invalid else { return }
-        if timeIsUp {
-            UIApplication.shared.endBackgroundTask(time)
-        } else {
-            Task {
-                await stopped.value
-                await handToShareSheet().value
-                await left.value
-                UIApplication.shared.endBackgroundTask(time)
-            }
+        guard !timeIsUp, time != .invalid else { return }
+        Task {
+            await stopped.value
+            await handToShareSheet().value
+            await left.value
+            // Handed back meanwhile, any it has now is for another time behind.
+            if backgroundTime == time { endBackgroundTime() }
         }
     }
 
