@@ -144,16 +144,23 @@ fn labelled(text: &str) -> (&str, Option<&str>) {
     text.split_once(" \u{b7} ").map_or((text, None), |(tool, rest)| (tool, Some(rest)))
 }
 
+/// The letters and digits of a command's label that tell it's its input's.
+const LABEL_START: usize = 12;
+
 /// Whether what went into a call, `input`, is a shell command. The Mac's windows are told so
 /// (`TranscriptItem::shell`), which the feed doesn't carry, so it goes by its tool and its label: a
-/// command's has its start (`cargo test --work…`, with a `'` for a backtick), where an MCP tool with
-/// "terminal" in its name has the tool's own, and its arguments are JSON.
+/// command's has its start (`cargo test --work…`), where an MCP tool with "terminal" in its name has
+/// the tool's own, and its arguments are JSON. By their letters and digits alone: a label has a `'`
+/// for a backtick, and is without a glob's `**` (the engine's util.rs `one_line`).
 fn runs_command(text: &str, input: Option<&str>) -> bool {
     let Some(input) = input.filter(|_| action_of(text) == Action::Command) else { return false };
     let named = labelled(text).1.map(|n| n.trim().trim_matches('`').trim_end_matches('…')).unwrap_or_default();
-    let line = |s: &str| s.replace('`', "'").split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
     let arguments = input.trim_start().starts_with('{') && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(input).is_ok();
-    !named.is_empty() && !arguments && line(input).contains(&line(named))
+    // A link in a command (`[a](b)`, as a pattern can read) is its words in the label, so what's
+    // before it is enough.
+    let start: String = line(named).chars().take(LABEL_START).collect();
+    !start.is_empty() && !arguments && line(input).contains(&start)
 }
 
 /// What a call's line shows, from its label, what it says it's for, what went in and what came out
@@ -302,7 +309,9 @@ mod tests {
             let tool = line(text, None, Some(input), None, false);
             assert_eq!((tool.words.as_str(), tool.command), (text, None));
         }
-        assert!(runs_command("Bash \u{b7} `echo 'hi' && cargo te…`", Some("echo `hi` &&\n  cargo test")));
+        for (text, input) in [("Bash \u{b7} `echo 'hi' && cargo te…`", "echo `hi` &&\n  cargo test"), ("Bash \u{b7} `rg --glob '/*.swift' needle`", "rg --glob '**/*.swift' needle"), ("Bash \u{b7} `grep -rn 'see the notes' docs`", "grep -rn 'see [the notes](notes.md)' docs")] {
+            assert!(runs_command(text, Some(input)), "{input}");
+        }
         assert_eq!(line("Read \u{b7} `main.rs`", None, Some("/a/main.rs"), None, false).words, "Read `main.rs`");
         assert_eq!(line("Grep \u{b7} `x`", None, Some("x"), None, false), CallLine { words: "Grep \u{b7} `x`".into(), command: None, wrong: None, code: None, about: false });
     }

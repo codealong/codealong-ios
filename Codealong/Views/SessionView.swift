@@ -685,7 +685,7 @@ struct SessionView: View {
                 if phase == .interacting {
                     scroll.settling = false
                     scroll.backToEnd = false
-                    scroll.grew += 1
+                    scroll.covered = false
                     outcomes.letGo()
                 }
                 if scroll.still, let waiting = scroll.waiting { show(waiting) }
@@ -1804,22 +1804,16 @@ struct SessionView: View {
         // it. However little it grew: at the end is within a few lines of it, and a line said
         // would hide the conversation's last. By the mark at its end, as new items keep it there:
         // the position already says the end, so asking it for the end again changed nothing. It can
-        // be said in two: first that it's no longer at the end, with nothing scrolled nor added,
-        // then how far what's over the box grew, which left a short reply under a line that came up
-        // as its turn ended. Asked for in between, the end is where it was, so it's asked for again
-        // once that's in, unless you've taken it from there or gone to a prompt.
-        let covered = !place.atEnd && place.offset == was.offset && place.height == was.height
-        if was.atEnd && (covered || place.bottom > was.bottom + 0.5) && scroll.hold == .none {
+        // be said in two: that it's no longer at the end, with nothing scrolled nor added, then how
+        // far what's over the box grew, as when a line comes up there as a turn ends, which was left
+        // over a short reply. Not before that's in: an animated scroll with nowhere to go yet leaves
+        // the scroll view animating for good.
+        let grew = place.bottom > was.bottom + 0.5
+        if (was.atEnd || scroll.covered) && grew && scroll.hold == .none {
             withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) }
-            scroll.grew += 1
-            let (grew, trip) = (scroll.grew, scroll.trip)
-            Task {
-                try? await Task.sleep(for: .milliseconds(350))
-                if scroll.grew == grew, scroll.trip == trip, scroll.still, scroll.hold == .none {
-                    withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) }
-                }
-            }
         }
+        let moved = abs(place.offset - was.offset) >= 1 || abs(place.height - was.height) >= 1
+        scroll.covered = (was.atEnd || scroll.covered) && !place.atEnd && !grew && !moved
         // A page went in above: what's in view moves down with it, so it holds still. At the end,
         // or in a conversation shorter than the screen, the scroll view has done it already. By the
         // offset, not `top`: a short conversation sits at the bottom by a top inset that changes
@@ -4384,9 +4378,9 @@ private struct SuggestedRepliesView: View {
     /// The bars came in and moved it off the newest: it's going back, and no page is read above
     /// until it's there.
     var backToEnd = false
-    /// Counts the times what's over the box grew with the newest in view, and the times you took it
-    /// from there: it goes to the newest again once it's still only where neither came since.
-    var grew = 0
+    /// The newest went out of view with nothing scrolled nor added: what's over the box is growing
+    /// over it, and by how much comes next.
+    var covered = false
     /// Counts the places it's been sent to, a prompt or the newest: a prompt being read back to
     /// goes there only if it's still the last one asked for.
     var trip = 0

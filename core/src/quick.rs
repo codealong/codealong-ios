@@ -148,6 +148,9 @@ pub struct PrRow {
     pub agent_review: Option<AgentReviewLine>,
     /// Whose move it is, where its review state doesn't say; none from Macs before 2026-10-23.
     pub turn: Option<PrTurn>,
+    /// The same, and while Codealong's agent holds it from you too, for why one you've reviewed is
+    /// back (review.rs `asked_again`).
+    pub back: Option<PrTurn>,
     /// Where Codealong's agent stands on it, which says more than whose move it is and goes in its
     /// place; none from Macs before 2026-11-09.
     pub agent: Option<PrAgent>,
@@ -1018,6 +1021,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                     let open = !matches!(out[i].state.as_str(), "draft" | "merged" | "closed");
                     if ours && open && told.insert(i) {
                         out[i].turn = turn(p);
+                        out[i].back = p.turn.as_ref().and_then(turn_line);
                     }
                     // A draft asked of you is reviewed too; the line over the review box goes with
                     // the pill, where the Mac it's asked of sent none. Macs read GitHub each on
@@ -1096,6 +1100,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 stale,
                 agent_review: p.auto_review.as_ref().map(agent_review_line),
                 turn: if ours { turn(p) } else { None },
+                back: p.turn.as_ref().filter(|_| ours).and_then(turn_line),
                 // Your sign-off, as whose move it is, is asked of the account a Mac is signed in as.
                 agent: if ours { agent_pill(p) } else { None },
                 // Once the other Macs have had their say, below.
@@ -1174,6 +1179,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 stale,
                 agent_review: None,
                 turn: None,
+                back: None,
                 agent: None,
                 standing: PrStanding::default(),
                 mark: PrMark::default(),
@@ -1797,6 +1803,7 @@ pub(crate) mod tests {
             stale: None,
             agent_review: None,
             turn: None,
+            back: None,
             agent: None,
             standing: PrStanding::default(),
             mark: PrMark::default(),
@@ -2186,6 +2193,9 @@ pub(crate) mod tests {
         // Not your move while the agent's review holds it, by the Mac that says so; a round that
         // holds nothing doesn't stand in its way.
         assert_eq!((turn(9), turn(13), turn(10).as_deref()), (None, None, Some("Author replied")));
+        // Why it's back is still said, by who did it.
+        let back = |n: u64| prs.iter().find(|p| p.number == n).and_then(|p| p.back.as_ref()).map(|t| t.who.clone());
+        assert_eq!((back(13).as_deref(), back(10).as_deref(), back(8)), (Some("ken"), Some("ken"), None));
         assert_eq!((turn(14), turn(15).as_deref()), (None, Some("Author replied")));
         // Nor does an older word from another Mac outlast the PR, or what a Mac ahead of it said.
         assert_eq!((turn(12), turn(16)), (None, None));

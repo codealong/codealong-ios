@@ -70,7 +70,7 @@ fn asked(pr: &PrRow) -> Option<Asked<'_>> {
 /// for, again unless that was before the one you gave at `given`.
 fn asked_again(pr: &PrRow, given: Option<i64>) -> String {
     let when = |at: Option<i64>| at.map(|at| format!(" {{ago:{at}}}")).unwrap_or_default();
-    if let Some(t) = &pr.turn {
+    if let Some(t) = &pr.back {
         let at = t.since.or(pr.requested_at);
         let asked_since = pr.requested_at.zip(t.since).is_some_and(|(asked, replied)| asked > replied);
         match t.kind.as_str() {
@@ -81,6 +81,9 @@ fn asked_again(pr: &PrRow, given: Option<i64>) -> String {
     }
     let again = if pr.requested_at.zip(given).is_none_or(|(asked, given)| asked >= given) { " again" } else { "" };
     match &pr.requested_by {
+        // Where a teammate's agent asks you something about it, its Mac sends that in the request's
+        // place (peerfeed.rs), by a name ("Sam's agent") no GitHub login could be.
+        Some(who) if who.contains(char::is_whitespace) => format!("{who} asked you about it{}", when(pr.requested_at)),
         Some(who) => format!("{who} asked for your review{again}{}", when(pr.requested_at)),
         None => format!("Your review was asked for{again}{}", when(pr.requested_at)),
     }
@@ -303,9 +306,11 @@ mod tests {
         };
         let turn = |kind: &str, since: Option<i64>| Some(crate::quick::PrTurn { kind: kind.into(), words: String::new(), yours: true, says: String::new(), who: "ana".into(), since });
         assert_eq!(says(&|p| p.requested_at = Some(5)), "mira asked for your review {ago:5}: you approved it {ago:9}");
-        assert_eq!(says(&|p| p.turn = turn("assigned", Some(11))), "ana assigned you {ago:11}: you approved it {ago:9}");
-        assert_eq!(says(&|p| p.turn = turn("author-replied", Some(14))), "ana replied {ago:14}: you approved it {ago:9}");
-        assert_eq!(says(&|p| p.turn = turn("author-replied", Some(11))), "mira asked for your review again {ago:12}: you approved it {ago:9}");
+        assert_eq!(says(&|p| p.back = turn("assigned", Some(11))), "ana assigned you {ago:11}: you approved it {ago:9}");
+        assert_eq!(says(&|p| p.back = turn("author-replied", Some(14))), "ana replied {ago:14}: you approved it {ago:9}");
+        assert_eq!(says(&|p| p.back = turn("author-replied", Some(11))), "mira asked for your review again {ago:12}: you approved it {ago:9}");
+        // A teammate's agent's question stands in for the request.
+        assert_eq!(says(&|p| p.requested_by = Some("Sam\u{2019}s agent".into())), "Sam\u{2019}s agent asked you about it {ago:12}: you approved it {ago:9}");
         // An approval from before the latest commits is one still to give.
         let mut old = p.clone();
         old.stale = Some("me approved 1a2b3c4, before the latest commits".into());
