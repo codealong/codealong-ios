@@ -152,6 +152,8 @@ include:
 settings:
   base:
     CODEALONG_ID: "$bundle_id"
+    # The simulator's stays as it is, for a run from Xcode after this.
+    CODEALONG_ID[sdk=iphonesimulator*]: dev.codealong.app
     DEVELOPMENT_TEAM: "$team"
 EOF
 xcodegen generate --quiet --spec build/device.yml --project . --project-root .

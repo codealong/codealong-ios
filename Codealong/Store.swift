@@ -866,6 +866,8 @@ final class Store {
         } catch {
             return not("Its Mac didn't say whether it has moved on.")
         }
+        // One sent before that the conversation has now isn't on its way any more.
+        shown(row.key, conv: conv)
         // Last, with nothing waited for after it.
         guard waitsAsRead(row) else { return movedOn }
         guard !Task.isCancelled else { return not("I stopped.") }

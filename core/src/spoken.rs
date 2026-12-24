@@ -59,13 +59,14 @@ pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, 
 }
 
 /// The agent's last words, since what it was last told, by you or anyone (a helper's report, a
-/// PR's news), and the error that ended its turn after them, which its harness writes as one of its
-/// replies: a turn can end on a call it made after them, and one that said nothing since says
-/// nothing here, so what's read out is never an earlier turn's.
+/// PR's news), and the error that ended its turn after them, which Claude Code writes as one of its
+/// replies and Codex as a note: a turn can end on a call it made after them, and one that said
+/// nothing since says nothing here, so what's read out is never an earlier turn's.
 fn last_words(items: &[Item]) -> (Option<&str>, Option<&str>) {
-    let mut said = items.iter().rev().take_while(|i| !crate::turns::begins_turn(i.kind)).filter(|i| i.kind == ItemKind::Agent && !i.text.trim().is_empty()).peekable();
-    let error = said.next_if(|i| i.failed).map(|i| i.text.as_str());
-    (said.find(|i| !i.failed).map(|i| i.text.as_str()), error)
+    let errs = |i: &Item| i.failed && matches!(i.kind, ItemKind::Agent | ItemKind::Note);
+    let mut said = items.iter().rev().take_while(|i| errs(i) || !crate::turns::begins_turn(i.kind)).filter(|i| (errs(i) || i.kind == ItemKind::Agent) && !i.text.trim().is_empty()).peekable();
+    let error = said.next_if(|i| errs(i)).map(|i| i.text.as_str());
+    (said.find(|i| !errs(i)).map(|i| i.text.as_str()), error)
 }
 
 /// Markdown as it's said: a piece for each paragraph, item or heading.
@@ -451,8 +452,11 @@ mod tests {
     fn an_error_that_ended_a_turn_is_said_after_the_agents_last_words() {
         let r = row("a", "Offline maps", Status::Unread, NOW);
         let error = Item { failed: true, ..item(ItemKind::Agent, "The service is overloaded.") };
-        let ended = spoken_turn(r.clone(), None, vec![item(ItemKind::You, "Go"), item(ItemKind::Agent, "The map loads."), item(ItemKind::Tool, "npm test"), error.clone()], NOW);
-        assert_eq!((ended.lead.as_str(), ended.pieces), ("Offline maps, in App. It stopped on an error.", vec!["The map loads.".to_string(), "The service is overloaded.".into()]));
+        // Codex's is a note, which otherwise starts a turn.
+        for error in [error.clone(), Item { kind: ItemKind::Note, ..error.clone() }] {
+            let ended = spoken_turn(r.clone(), None, vec![item(ItemKind::You, "Go"), item(ItemKind::Agent, "The map loads."), item(ItemKind::Tool, "npm test"), error], NOW);
+            assert_eq!((ended.lead.as_str(), ended.pieces), ("Offline maps, in App. It stopped on an error.", vec!["The map loads.".to_string(), "The service is overloaded.".into()]));
+        }
         // Alone, it's what there is to say.
         assert_eq!(spoken_turn(r.clone(), None, vec![item(ItemKind::Agent, "Old."), item(ItemKind::You, "Go"), error.clone()], NOW).pieces, ["The service is overloaded."]);
         // One the agent went on from didn't end its turn.
