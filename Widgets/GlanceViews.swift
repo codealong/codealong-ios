@@ -143,7 +143,7 @@ struct AsOf: View {
     }
 }
 
-/// What's said beside the rest: gray as ever, and brighter on glass, where what's behind it would
+/// What's said beside the rest: gray as ever, and stronger on glass, where what's behind it would
 /// take it away.
 struct Lesser: ShapeStyle {
     func resolve(in environment: EnvironmentValues) -> AnyShapeStyle {
