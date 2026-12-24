@@ -336,6 +336,8 @@ private struct TodoEditor: View {
             .navigationTitle(edit.row == nil ? "New todo" : "Todo")
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(saving || changed)
+            .onChange(of: saving || changed, initial: true) { _, now in store.writingTodo = now }
+            .onDisappear { store.writingTodo = false }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(writable || changed ? "Cancel" : "Close") { dismiss() }.disabled(saving)

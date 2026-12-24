@@ -124,11 +124,11 @@ final class Voice {
         }
         var words = ""
         var changed = Date.now
-        var over = false
+        var (over, sure) = (false, false)
         while !Task.isCancelled, !enough {
             try? await Task.sleep(for: .milliseconds(120))
             let now: String
-            (now, over) = heard.now
+            (now, over, sure) = heard.now
             if now != words {
                 words = now
                 changed = .now
@@ -147,11 +147,11 @@ final class Voice {
         end()
         for _ in 0..<25 where !over && !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(120))
-            (words, over) = heard.now
+            (words, over, sure) = heard.now
         }
         guard !Task.isCancelled else { return nil }
         partly(words)
-        return words.isEmpty ? nil : Said(words: words, sure: heard.sure)
+        return words.isEmpty ? nil : Said(words: words, sure: sure)
     }
 
     /// A tink as it begins to listen, so you know when to speak without looking.
@@ -202,9 +202,10 @@ private final class Heard: @unchecked Sendable {
     private var over = false
     private var final = false
 
-    var now: (String, Bool) { lock.withLock { (Self.join(before, latest), over) } }
-    /// It's all of it as iOS settled on it, not what it had when it gave up.
-    var sure: Bool { lock.withLock { final } }
+    /// What it has, whether no more is to come, and whether that's all of it as iOS settled on it,
+    /// not what it had when it gave up: read together, or words it had since changed its mind
+    /// about could pass for settled.
+    var now: (words: String, over: Bool, sure: Bool) { lock.withLock { (Self.join(before, latest), over, final) } }
 
     func take(_ words: String, final: Bool) {
         lock.withLock {

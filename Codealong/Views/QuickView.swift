@@ -15,8 +15,11 @@ struct QuickView: View {
     @State private var setAside: [Begun] = []
     /// One taken up again whose project the list is just going back to, for where it starts.
     @State private var takenUp: Begun?
-    /// What's being started or sent now, while `acting`: a prompt set aside meanwhile is that one.
-    @State private var submitting = UUID()
+    /// What's being started or sent now, while `acting`, and its words: set aside meanwhile with
+    /// the same, a prompt is that one.
+    @State private var submitting = (id: UUID(), words: "")
+    /// The prompt in the box, which a photo still loading belongs to.
+    @State private var writing = UUID()
     /// The camera, for a photo to go with what's written.
     @State private var taking = false
     /// The Mac whose accounts the Macs sheet opens to (`OPEN=macs:<short>`), for a check of them.
@@ -99,9 +102,9 @@ struct QuickView: View {
 
     /// A prompt begun and not started.
     private struct Begun: Identifiable {
-        let id = UUID()
+        let id: UUID
         let text: String
-        let photos: [AttachedImage]
+        var photos: [AttachedImage]
         let project: String
         /// Where it was to start: the worktree or the repo picked, on this Mac.
         let device: String?
@@ -218,7 +221,11 @@ struct QuickView: View {
             // changes neither its sessions nor its PRs as it comes.
             .onChange(of: store.tick) { _, _ in openListed() }
             .onChange(of: store.openWhenListed) { _, _ in openListed() }
-            .onChange(of: store.queueAsked, initial: true) { _, asked in if asked { showQueue() } }
+            .onChange(of: store.queueAsked && !store.writingTodo, initial: true) { _, asked in if asked { showQueue() } }
+            // A Focus come on narrows Queue, and a project picked before it isn't one picked past it.
+            .onChange(of: store.focus, initial: true) { _, focus in
+                if !focus.isEmpty, !project.isEmpty, !focus.contains(project) { project = "" }
+            }
             .onChange(of: path) { _, _ in dropRowFork() }
             // The first that wait on you are the likeliest to be opened: read them ahead, so they
             // show at once. Again as they change, and once a Mac connects.
@@ -412,21 +419,27 @@ struct QuickView: View {
             guard !items.isEmpty else { return }
             picked = []
             loadingPhotos += items.count
+            let prompt = writing
             // One after another, so they're in the prompt as they were picked.
             Task {
                 for item in items {
                     let data = try? await item.loadTransferable(type: Data.self)
                     loadingPhotos -= 1
-                    if let data { hold(data) } else { problem = "That photo couldn't be read from your library." }
+                    if let data { hold(data, for: prompt) } else { problem = "That photo couldn't be read from your library." }
                 }
             }
         }
     }
 
-    /// Holds a photo for the prompt, picked or pasted.
-    private func hold(_ data: Data) {
+    /// Holds a photo, picked or pasted, for the prompt in the box, or for the one it was picked
+    /// for, set aside since.
+    private func hold(_ data: Data, for prompt: UUID? = nil) {
         if let image = AttachedImage.held(data) {
-            withAnimation(.snappy) { photos.append(image) }
+            if let at = setAside.firstIndex(where: { $0.id == prompt }) {
+                setAside[at].photos.append(image)
+            } else if prompt == nil || prompt == writing {
+                withAnimation(.snappy) { photos.append(image) }
+            }
         } else {
             problem = "That isn't an image."
         }
@@ -531,7 +544,7 @@ struct QuickView: View {
         if !store.devices.isEmpty {
             pillsRow(names)
         }
-        if query.isEmpty, let begun {
+        if query.isEmpty, photos.isEmpty, let begun {
             HStack(spacing: 6) {
                 let words = begun.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 Label(words.isEmpty ? "Your photos" : words, systemImage: "square.and.pencil")
@@ -1572,7 +1585,7 @@ struct QuickView: View {
             let asked = query
             let improving = store.improving
             let submission = UUID()
-            submitting = submission
+            submitting = (submission, asked)
             acting = true
             problem = nil
             let prompt = await makePrompt(asked, improving: improving, on: row.device)
@@ -1610,7 +1623,7 @@ struct QuickView: View {
         let (model, effort) = composer.takesModel ? (composer.model, composer.effort) : (nil, nil)
         let improving = store.improving
         let submission = UUID()
-        submitting = submission
+        submitting = (submission, asked)
         acting = true
         problem = nil
         guard let prompt = await makePrompt(asked, improving: improving, on: worktree.device) else {
@@ -1758,8 +1771,8 @@ struct QuickView: View {
         store.queueAsked = false
         (path, showingMacs, typing, page) = ([], false, false, .queue)
         if !query.isEmpty || !photos.isEmpty {
-            setAside.append(Begun(text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id, submission: acting ? submitting : nil))
-            (text, photos) = ("", [])
+            setAside.append(Begun(id: writing, text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id, submission: acting && query == submitting.words ? submitting.id : nil))
+            (text, photos, writing) = ("", [], UUID())
         }
         project = ""
         if store.handsFreeAsked { (store.handsFreeAsked, handsFree) = (false, true) }
@@ -1772,11 +1785,10 @@ struct QuickView: View {
         return setAside.last { improving == nil || $0.improving == improving }
     }
 
-    /// `begun` in the box again, with its photos, its project and where it was to start. A photo
-    /// that came since was on its way for it.
+    /// `begun` in the empty box again, with its photos, its project and where it was to start.
     private func takeUp(_ begun: Begun) {
         setAside.removeAll { $0.id == begun.id }
-        (text, photos) = (begun.text, begun.photos + photos)
+        (text, photos, writing) = (begun.text, begun.photos, begun.id)
         if project == begun.project {
             pickAgain(begun)
         } else {

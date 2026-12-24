@@ -7,6 +7,9 @@ import Foundation
 final class SessionSearch {
     /// Changes closer together than this go as one: titles and headlines change all the time.
     private static let gather: Duration = .seconds(5)
+    /// What iOS wouldn't take is tried again after this, whether or not anything changes: a
+    /// session that's gone isn't to be found till it does.
+    private static let retry: Duration = .seconds(60)
     private static let domain = "sessions"
 
     /// What each session was last indexed as.
@@ -16,6 +19,7 @@ final class SessionSearch {
     private var gathering: Task<Void, Never>?
     /// Something changed since what's being indexed was read.
     private var again = false
+    private var failed = false
 
     private struct Entry: Equatable {
         var title: String
@@ -31,9 +35,10 @@ final class SessionSearch {
         // first had just put there.
         gathering = Task { [weak self] in
             while let self, again {
-                try? await Task.sleep(for: Self.gather)
-                again = false
+                try? await Task.sleep(for: failed ? Self.retry : Self.gather)
+                (again, failed) = (false, false)
                 if let rows = read() { await index(rows) }
+                if failed { again = true }
             }
             self?.gathering = nil
         }
@@ -65,7 +70,7 @@ final class SessionSearch {
             })
             indexed = now
         } catch {
-            // Tried again with the next change.
+            failed = true
         }
     }
 }

@@ -108,7 +108,8 @@ final class HandsFree {
             left = waiting().count
             nowPlaying()
             guard await take(next) else { break }
-            passed[next.key] = Waiting.session(next).since
+            // As it was read out, which can be later than it was listed.
+            passed[next.key] = Waiting.session(row ?? next).since
             (heard, confirming) = ("", false)
             await sayWhatWent()
         }
@@ -137,8 +138,14 @@ final class HandsFree {
 
     /// One session; false to stop.
     private func take(_ row: SessionRow) async -> Bool {
-        let (turn, pending) = await store.spoken(row)
+        let (row, turn, pending, stale) = await store.spoken(row)
+        self.row = row
         _ = await say(turn.lead)
+        if let stale {
+            // Not what it says now, so nothing of it is read out, answered or marked seen.
+            _ = await say(stale)
+            return true
+        }
         switch turn.wants {
         case .look:
             for piece in turn.pieces { guard await say(piece) else { break } }

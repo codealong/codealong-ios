@@ -50,16 +50,15 @@ enum ShareKit {
     /// connection while the share sheet has one, and connects again after.
     enum Word: String {
         /// The share sheet's: it's about to connect, or is still at it, said again well within
-        /// each `lease`.
+        /// each `lease` (`claim`).
         case connecting
-        /// The app's: it's opening, about to connect. A share sheet at it says so at once
-        /// (`connecting`), for an app that wasn't running to hear it before.
-        case opening
         /// The app's: it's running, and letting go.
         case hearing
         /// The app's: it has, and what the share sheet needs is there (`hand`).
         case letGo
-        /// The share sheet's: it has disconnected.
+        /// The app's: a Mac was unlinked, so the links the share sheet took aren't yours any more.
+        case unlinked
+        /// The share sheet's: it has disconnected (`release`).
         case done
 
         /// Its name on this phone, where every app hears every one: this build's own.
@@ -68,7 +67,33 @@ enum ShareKit {
 
     /// How long the app stays off the Macs after last hearing from the share sheet, which can be
     /// ended without a word.
-    static let lease: Duration = .seconds(60)
+    static let lease: Duration = .seconds(30)
+
+    /// When the share sheet last said it has the connection, for as long as it does. The app goes
+    /// by this: what's said while it isn't running it never hears, and what's said while iOS has it
+    /// suspended it hears all at once as it's back, in no order to go by.
+    private static let claimed = folder?.appending(path: "claimed.plist")
+
+    /// The share sheet's: it has the connection, or is about to, for a `lease` from now.
+    static func claim() {
+        if let folder, let claimed, let now = try? PropertyListEncoder().encode([Date.now]) {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? now.write(to: claimed, options: AppGroup.writing)
+        }
+        say(.connecting)
+    }
+
+    /// The share sheet's: it has disconnected.
+    static func release() {
+        if let claimed { try? FileManager.default.removeItem(at: claimed) }
+        say(.done)
+    }
+
+    /// A share sheet has the connection now.
+    static var isClaimed: Bool {
+        guard let claimed, let data = try? Data(contentsOf: claimed), let at = try? PropertyListDecoder().decode([Date].self, from: data).first else { return false }
+        return abs(at.timeIntervalSinceNow) < TimeInterval(lease.components.seconds)
+    }
 
     static func say(_ word: Word) {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(word.name as CFString), nil, nil, true)

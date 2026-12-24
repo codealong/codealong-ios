@@ -89,14 +89,22 @@ final class ShareModel {
         var (hears, gone) = (false, false)
         ShareKit.when(.hearing) { hears = true }
         ShareKit.when(.letGo) { gone = true }
-        ShareKit.when(.opening) { [weak self] in if self?.closing == nil { ShareKit.say(.connecting) } }
-        ShareKit.say(.connecting)
+        ShareKit.when(.unlinked) { [weak self] in
+            guard let self, closing == nil else { return }
+            stage = .failed("A Mac was just unlinked in Codealong. Share again to send this to another.")
+            Task { await self.close() }
+        }
+        ShareKit.claim()
         for i in 0..<150 where !gone && closing == nil && (hears || i < 10) { try? await Task.sleep(for: .milliseconds(100)) }
-        guard closing == nil, gone || !hears else { return closing != nil }
+        guard closing == nil, gone || !hears else {
+            // It never let go, so it isn't to wait for this either.
+            if closing == nil { ShareKit.release() }
+            return closing != nil
+        }
         staying = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: ShareKit.lease / 3)
-                if !Task.isCancelled { ShareKit.say(.connecting) }
+                if !Task.isCancelled { ShareKit.claim() }
             }
         }
         return true
@@ -113,7 +121,7 @@ final class ShareModel {
                 await starting?.value
                 core?.stop()
                 if let folder { try? FileManager.default.removeItem(at: folder) }
-                ShareKit.say(.done)
+                ShareKit.release()
             }
         }
         await closing?.value

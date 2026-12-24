@@ -203,6 +203,9 @@ final class Store {
     private(set) var focus: [String] = QueueFocus.on
     /// Something outside the app asked for Queue: the list goes to it.
     var queueAsked = false
+    /// A todo is being written: what's asked for from outside the app waits for it to be saved or
+    /// let go, as its page would take it along.
+    var writingTodo = false
     /// And asked to go through it hands-free (`HandsFreeView`).
     var handsFreeAsked = false
     /// The share sheet has the connection to the Macs for now, by which time of its saying so
@@ -249,8 +252,8 @@ final class Store {
     init() {
         makeCore()
         Asked.take = { [weak self] in self?.take($0) }
-        ShareKit.when(.connecting) { [weak self] in self?.lend() }
-        ShareKit.when(.done) { [weak self] in self?.takeBack() }
+        ShareKit.when(.connecting) { [weak self] in if ShareKit.isClaimed { self?.lend() } }
+        ShareKit.when(.done) { [weak self] in if !ShareKit.isClaimed { self?.takeBack() } }
         Self.sayWeekStart()
         // Past midnight, this week starts a day later: a Mac before 0.54's rows say Done by it.
         NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
@@ -434,9 +437,10 @@ final class Store {
         leaving = nil
         endBackgroundTime()
         Task { await QueueFocus.catchUp() }
-        // With the connection lent, it's back once that ends (`takeBack`).
-        let lent = lent != nil
-        if !lent { ShareKit.say(.opening) }
+        // With the connection lent, it's back once that ends (`takeBack`): lent while the app
+        // wasn't running too, and over if it ended while iOS had the app suspended.
+        if !ShareKit.isClaimed { self.lent = nil } else if self.lent == nil { lend() }
+        let lent = self.lent != nil
         let started = inTurn { () -> String? in
             if lent { return nil }
             do {
@@ -521,7 +525,7 @@ final class Store {
         ShareKit.say(.hearing)
         let borrowed = lent != nil
         let mine = UUID()
-        // Without a core there's no connection to be back on, and opening asks again (`opening`).
+        // Without a core there's no connection to be back on, and opening it looks again.
         if core != nil { lent = mine }
         if connected, !borrowed {
             if inFront || goingHandsFree, let core { _ = inTurn { core.stop() } } else { stop(timeIsUp: false) }
@@ -600,6 +604,11 @@ final class Store {
         guard let core else { return }
         try? core.unlink(device: device.key)
         refresh()
+        // A share sheet at it has the links as they were: it's to stop, and the next has these.
+        Task {
+            await handToShareSheet().value
+            ShareKit.say(.unlinked)
+        }
     }
 
     /// A link from outside the app: a Mac's link code (`codealong://link/<code>`), which waits for
@@ -778,11 +787,29 @@ final class Store {
         return nil
     }
 
-    /// What `row` comes to aloud (the core's `spokenTurn`), read from its Mac, or as last read
-    /// where that doesn't answer; and what it waits on you for.
-    func spoken(_ row: SessionRow) async -> (SpokenTurn, Pending?) {
-        let kept = await kept(row.key, read: true) ?? Kept()
-        return (spokenTurn(row: row, pending: kept.pending, items: kept.items, now: Date.now.ms), kept.pending)
+    /// What `row` comes to aloud (the core's `spokenTurn`) and what it waits on you for, read from
+    /// its Mac now, with the row as it was both before and after: a reply goes only while it's
+    /// still so (`waitsAsRead`), so the words read out have to be those of that turn. When they
+    /// can't be had, `stale` says why, in a sentence.
+    func spoken(_ row: SessionRow) async -> (row: SessionRow, turn: SpokenTurn, pending: Pending?, stale: String?) {
+        var row = self.row(row.key) ?? row
+        var why = cannotReach(row)
+        if why == nil, let conv = conversation(row.key) {
+            // Once more, or twice, when it changed as it was read.
+            for _ in 0..<3 {
+                let asks = row.status == .needs
+                guard let (items, pending) = try? await Task.detached(priority: .userInitiated, operation: { (try conv.refresh(), asks ? try conv.pending() : nil) }).value else {
+                    why = "Its Mac didn't say what it said last"
+                    break
+                }
+                if waitsAsRead(row) { return (row, spokenTurn(row: row, pending: pending, items: items, now: Date.now.ms), pending, nil) }
+                guard let now = self.row(row.key) else { break }
+                row = now
+            }
+        }
+        let working = why == nil && row.status == .working
+        let stale = working ? "It has gone on working since." : "\(why ?? "It's changing as I read it"), so I'll leave it in your queue."
+        return (row, spokenTurn(row: row, pending: nil, items: [], now: Date.now.ms), nil, stale)
     }
 
     /// What came of a reply sent by voice, which has no conversation open to show it.
