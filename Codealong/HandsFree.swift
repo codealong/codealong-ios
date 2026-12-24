@@ -138,13 +138,18 @@ final class HandsFree {
 
     /// One session; false to stop.
     private func take(_ row: SessionRow) async -> Bool {
-        let (row, turn, pending, stale) = await store.spoken(row)
+        let (row, turn, pending, last, stale) = await store.spoken(row)
         self.row = row
         _ = await say(turn.lead)
         if let stale {
             // Not what it says now, so nothing of it is read out, answered or marked seen.
             _ = await say(stale)
-            return true
+            switch pressedNow() {
+            case .repeat: return await take(row)
+            case .stop: return follow(.stop, row)
+            case .open: return follow(.open, row)
+            case .next, .more, nil: return true
+            }
         }
         switch turn.wants {
         case .look:
@@ -156,12 +161,12 @@ final class HandsFree {
             for piece in turn.pieces { guard await say(piece) else { break } }
             return await questions(row, pending)
         case .reply:
-            return await reply(row, turn.pieces)
+            return await reply(row, turn.pieces, after: last)
         }
     }
 
     /// What it said, a stretch at a time, and what you say to it.
-    private func reply(_ row: SessionRow, _ pieces: [String]) async -> Bool {
+    private func reply(_ row: SessionRow, _ pieces: [String], after last: String?) async -> Bool {
         let stretches = Self.stretches(pieces)
         var at = 0
         var again = true
@@ -184,7 +189,7 @@ final class HandsFree {
                 switch await confirm(words.words, as: { "Your reply: \($0)" }) {
                 case .send(let words):
                     phase = .sending
-                    let (went, id) = await store.reply(row, words)
+                    let (went, id) = await store.reply(row, words, after: last)
                     switch went {
                     case .sent:
                         sent += 1

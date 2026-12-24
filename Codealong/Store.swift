@@ -781,19 +781,25 @@ final class Store {
     /// Why a reply or an answer can't go to a session from here, or nil when it can: only a
     /// connected Mac with remote control on takes one.
     func cannotReach(_ row: SessionRow?) -> String? {
+        if let why = cannotRead(row) { return why }
+        guard let row, let device = devices.first(where: { $0.key == row.device }), !device.remoteControl else { return nil }
+        return "Remote control is off on \(device.name)"
+    }
+
+    /// Why a session can't be read from here, or nil when it can: any connected Mac says what its
+    /// sessions said.
+    private func cannotRead(_ row: SessionRow?) -> String? {
         guard let row, let device = devices.first(where: { $0.key == row.device }) else { return "That session isn't on a linked Mac any more" }
-        if !device.online { return "\(device.name) isn't connected" }
-        if !device.remoteControl { return "Remote control is off on \(device.name)" }
-        return nil
+        return device.online ? nil : "\(device.name) isn't connected"
     }
 
     /// What `row` comes to aloud (the core's `spokenTurn`) and what it waits on you for, read from
     /// its Mac now, with the row as it was both before and after: a reply goes only while it's
     /// still so (`waitsAsRead`), so the words read out have to be those of that turn. When they
-    /// can't be had, `stale` says why, in a sentence.
-    func spoken(_ row: SessionRow) async -> (row: SessionRow, turn: SpokenTurn, pending: Pending?, stale: String?) {
+    /// can't be had, `stale` says why, in a sentence. `last` is the last thing in it, by its id.
+    func spoken(_ row: SessionRow) async -> (row: SessionRow, turn: SpokenTurn, pending: Pending?, last: String?, stale: String?) {
         var row = self.row(row.key) ?? row
-        var why = cannotReach(row)
+        var why = cannotRead(row)
         if why == nil, let conv = conversation(row.key) {
             // Once more, or twice, when it changed as it was read.
             for _ in 0..<3 {
@@ -802,14 +808,14 @@ final class Store {
                     why = "Its Mac didn't say what it said last"
                     break
                 }
-                if waitsAsRead(row) { return (row, spokenTurn(row: row, pending: pending, items: items, now: Date.now.ms), pending, nil) }
+                if waitsAsRead(row) { return (row, spokenTurn(row: row, pending: pending, items: items, now: Date.now.ms), pending, items.last?.id, nil) }
                 guard let now = self.row(row.key) else { break }
                 row = now
             }
         }
         let working = why == nil && row.status == .working
         let stale = working ? "It has gone on working since." : "\(why ?? "It's changing as I read it"), so I'll leave it in your queue."
-        return (row, spokenTurn(row: row, pending: nil, items: [], now: Date.now.ms), nil, stale)
+        return (row, spokenTurn(row: row, pending: nil, items: [], now: Date.now.ms), nil, nil, stale)
     }
 
     /// What came of a reply sent by voice, which has no conversation open to show it.
@@ -837,8 +843,10 @@ final class Store {
     /// Sends `row`, as it was read out, what you said, as its box sends a message: into it while it
     /// runs, and where its Mac would go on with it while it doesn't. One that has moved on, or has
     /// come to ask you to allow something, isn't told words meant for what it said before. With
-    /// the reply's id while its Mac hasn't said it took it (`went`).
-    func reply(_ row: SessionRow, _ text: String) async -> (Went, id: String?) {
+    /// the reply's id while its Mac hasn't said it took it (`went`). `last` is the last thing in it
+    /// as it was read out (`spoken`): its Mac is asked again just before, since what it last sent
+    /// of the session can be a moment behind.
+    func reply(_ row: SessionRow, _ text: String, after last: String?) async -> (Went, id: String?) {
         let kept = "So I haven't sent that, and it's still in your queue."
         let not = { (why: String) -> (Went, id: String?) in (.not("\(why) \(kept)"), nil) }
         if let why = cannotReach(self.row(row.key)) { return not("\(why).") }
@@ -852,8 +860,14 @@ final class Store {
         }
         let way = await Task.detached { conv.way() }.value
         let offered = if let known = choices[row.device] { known } else { try? await startChoices(row.device) }
+        let movedOn = (Went.not("It has moved on since I read it out, so I haven't sent that."), id: String?.none)
+        do {
+            guard try await Task.detached(operation: { try conv.refresh().last?.id }).value == last else { return movedOn }
+        } catch {
+            return not("Its Mac didn't say whether it has moved on.")
+        }
         // Last, with nothing waited for after it.
-        guard waitsAsRead(row) else { return (.not("It has moved on since I read it out, so I haven't sent that."), nil) }
+        guard waitsAsRead(row) else { return movedOn }
         guard !Task.isCancelled else { return not("I stopped.") }
         // Behind another it would go whenever that did, to whatever the session says by then: one its
         // Mac hasn't answered for can have left the list already, as the session has it.

@@ -73,7 +73,11 @@ final class ShareModel {
             })
             self.core = core
             refresh()
-            guard !devices.isEmpty else { return stage = .failed("Open Codealong and link a Mac, then share again.") }
+            guard !devices.isEmpty else {
+                stage = .failed("Open Codealong and link a Mac, then share again.")
+                // The app needs the connection for that.
+                return await close()
+            }
             project = projects.contains(last.project) ? last.project : ""
             device = (devices.first { $0.key == last.device } ?? devices[0]).key
             starting = Task.detached { try? core.start() }
@@ -92,6 +96,7 @@ final class ShareModel {
         ShareKit.when(.unlinked) { [weak self] in
             guard let self, closing == nil else { return }
             stage = .failed("A Mac was just unlinked in Codealong. Share again to send this to another.")
+            (rows, devices, projects, choices) = ([], [], [], nil)
             Task { await self.close() }
         }
         ShareKit.claim()

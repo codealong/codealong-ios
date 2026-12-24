@@ -53,10 +53,11 @@ pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, 
     SpokenTurn { lead, pieces: vec![sentence(&words(&pending.label))], wants: SpokenWants::Look }
 }
 
-/// The agent's last words, since what it was last told: a turn can end on a call it made after
-/// them, and one that said nothing since says nothing here.
+/// The agent's last words, since what it was last told, by you or anyone (a helper's report, a
+/// PR's news): a turn can end on a call it made after them, and one that said nothing since says
+/// nothing here, so what's read out is never an earlier turn's.
 fn last_reply(items: &[Item]) -> Option<&str> {
-    items.iter().rev().take_while(|i| !matches!(i.kind, ItemKind::You | ItemKind::Answers)).find(|i| i.kind == ItemKind::Agent && !i.text.trim().is_empty()).map(|i| i.text.as_str())
+    items.iter().rev().take_while(|i| !crate::turns::begins_turn(i.kind)).find(|i| i.kind == ItemKind::Agent && !i.text.trim().is_empty()).map(|i| i.text.as_str())
 }
 
 /// Markdown as it's said: a piece for each paragraph, item or heading.
@@ -425,7 +426,11 @@ mod tests {
         let got = spoken_turn(r.clone(), None, items, NOW);
         assert_eq!((got.lead.as_str(), got.pieces.as_slice(), got.wants), ("Offline maps, in Atlas. Its turn ended, 12 minutes ago.", &["It works.".to_string()][..], SpokenWants::Reply));
         // Nothing said since: its Mac's sentence for it, without a time that would be stale.
-        assert_eq!(spoken_turn(r, None, vec![item(ItemKind::Agent, "Old."), item(ItemKind::You, "Go")], NOW).pieces, ["Pushed to main."]);
+        assert_eq!(spoken_turn(r.clone(), None, vec![item(ItemKind::Agent, "Old."), item(ItemKind::You, "Go")], NOW).pieces, ["Pushed to main."]);
+        // Nor since a helper's report or a PR's news, which start turns by themselves.
+        for told in [ItemKind::Peer, ItemKind::Codealong, ItemKind::Note] {
+            assert_eq!(spoken_turn(r.clone(), None, vec![item(ItemKind::Agent, "Old."), item(told, "Checks failed")], NOW).pieces, ["Pushed to main."]);
+        }
     }
 
     fn question(labels: &[&str]) -> Question {

@@ -15,9 +15,6 @@ struct QuickView: View {
     @State private var setAside: [Begun] = []
     /// One taken up again whose project the list is just going back to, for where it starts.
     @State private var takenUp: Begun?
-    /// What's being started or sent now, while `acting`, and its words: set aside meanwhile with
-    /// the same, a prompt is that one.
-    @State private var submitting = (id: UUID(), words: "")
     /// The prompt in the box, which a photo still loading belongs to.
     @State private var writing = UUID()
     /// The camera, for a photo to go with what's written.
@@ -112,8 +109,8 @@ struct QuickView: View {
         let repo: (project: String, repo: String)?
         /// The improving of Codealong it was for.
         let improving: UUID?
-        /// It was on its way to a Mac then (`submitting`): it's only for if it doesn't go.
-        let submission: UUID?
+
+        var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     enum Page: String, CaseIterable {
@@ -385,8 +382,9 @@ struct QuickView: View {
                                 .accessibilityHidden(true)
                         }
                         // A copied image pasted here goes with the session, as a photo picked with + does.
+                        let box = writing
                         WritingField(text: $text, focused: $typing, label: placeholder, style: .title3, pasted: store.devices.isEmpty || acting ? nil : { data in
-                            if let data { hold(data) } else { problem = "The image you copied couldn't be read." }
+                            if let data { hold(data, for: box) } else { problem = "The image you copied couldn't be read." }
                         }, reading: $loadingPhotos)
                     }
                     if !text.isEmpty {
@@ -429,6 +427,16 @@ struct QuickView: View {
                 }
             }
         }
+    }
+
+    /// The prompt `box` with the words `asked` went to its Mac, with its photos: it leaves the box,
+    /// or what was set aside meanwhile. Words written since didn't go, so they stay.
+    private func went(_ asked: String, from box: UUID) {
+        setAside.removeAll { $0.id == box && $0.words == asked }
+        if let at = setAside.firstIndex(where: { $0.id == box }) { setAside[at].photos = [] }
+        guard writing == box else { return }
+        if query == asked { text = "" }
+        photos = []
     }
 
     /// Holds a photo, picked or pasted, for the prompt in the box, or for the one it was picked
@@ -546,8 +554,7 @@ struct QuickView: View {
         }
         if query.isEmpty, photos.isEmpty, let begun {
             HStack(spacing: 6) {
-                let words = begun.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                Label(words.isEmpty ? "Your photos" : words, systemImage: "square.and.pencil")
+                Label(begun.words.isEmpty ? "Your photos" : begun.words, systemImage: "square.and.pencil")
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -1584,8 +1591,7 @@ struct QuickView: View {
             // What's typed as it's tapped: the box stays open while the photos go to the Mac.
             let asked = query
             let improving = store.improving
-            let submission = UUID()
-            submitting = (submission, asked)
+            let box = writing
             acting = true
             problem = nil
             let prompt = await makePrompt(asked, improving: improving, on: row.device)
@@ -1598,10 +1604,7 @@ struct QuickView: View {
                 return
             }
             store.post(row.key, title: row.title, text: prompt, how: .send(now: false))
-            // Words written meanwhile didn't go, so they stay.
-            if query == asked { text = "" }
-            setAside.removeAll { $0.submission == submission }
-            photos = []
+            went(asked, from: box)
             leaveImproving(improving)
             store.dealtWith(row.key)
             path.append(row.key)
@@ -1622,8 +1625,7 @@ struct QuickView: View {
         let asked = query
         let (model, effort) = composer.takesModel ? (composer.model, composer.effort) : (nil, nil)
         let improving = store.improving
-        let submission = UUID()
-        submitting = (submission, asked)
+        let box = writing
         acting = true
         problem = nil
         guard let prompt = await makePrompt(asked, improving: improving, on: worktree.device) else {
@@ -1634,10 +1636,7 @@ struct QuickView: View {
             let begun = try await store.startSession(device: worktree.device, worktree: worktree.id, account: account, place: place, prompt: prompt, model: model, effort: effort, newWorktree: newTree)
             acting = false
             started += 1
-            // Words written meanwhile didn't go, so they stay.
-            if query == asked { text = "" }
-            setAside.removeAll { $0.submission == submission }
-            photos = []
+            went(asked, from: box)
             typing = false
             leaveImproving(improving)
             // What its Mac says of it, with a key too: where it went instead, or that its prompt
@@ -1770,8 +1769,9 @@ struct QuickView: View {
     private func showQueue() {
         store.queueAsked = false
         (path, showingMacs, typing, page) = ([], false, false, .queue)
-        if !query.isEmpty || !photos.isEmpty {
-            setAside.append(Begun(id: writing, text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id, submission: acting && query == submitting.words ? submitting.id : nil))
+        (picking, taking) = (false, false)
+        if !query.isEmpty || !photos.isEmpty || loadingPhotos > 0 {
+            setAside.append(Begun(id: writing, text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id))
             (text, photos, writing) = ("", [], UUID())
         }
         project = ""
@@ -1782,7 +1782,7 @@ struct QuickView: View {
     /// one that's for that.
     private var begun: Begun? {
         let improving = store.improving?.id
-        return setAside.last { improving == nil || $0.improving == improving }
+        return setAside.last { (improving == nil || $0.improving == improving) && !($0.words.isEmpty && $0.photos.isEmpty) }
     }
 
     /// `begun` in the empty box again, with its photos, its project and where it was to start.

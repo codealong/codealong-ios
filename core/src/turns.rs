@@ -216,10 +216,16 @@ fn undrawn(i: &Item) -> bool {
 }
 
 /// What starts a turn: a prompt of yours, the one it was started with where you didn't write it,
-/// Codealong's or another session's message, a note, or your answers to questions it asked (turnFolds.ts `isBoundary`), and when it did.
+/// Codealong's or another session's message, a note, or your answers to questions it asked
+/// (turnFolds.ts `isBoundary`).
+pub(crate) fn begins_turn(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::You | ItemKind::Brief | ItemKind::Codealong | ItemKind::Peer | ItemKind::Note | ItemKind::Answers)
+}
+
+/// When the turn `r` starts did, if it starts one.
 fn starts_turn(r: &Base) -> Option<i64> {
     match r {
-        Base::Said(i) if matches!(i.kind, ItemKind::You | ItemKind::Brief | ItemKind::Codealong | ItemKind::Peer | ItemKind::Note | ItemKind::Answers) => Some(i.at),
+        Base::Said(i) if begins_turn(i.kind) => Some(i.at),
         _ => None,
     }
 }
