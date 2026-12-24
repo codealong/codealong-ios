@@ -18,6 +18,9 @@ settings:
     # Codealong's own team; install-device.sh gives dev.codealong.app.<team ID> for any other team,
     # since an App ID belongs to one.
     CODEALONG_ID: dev.codealong.app
+    # The App Groups the app shares with its widgets and share sheet are registered with your team,
+    # as the App IDs are. Xcode goes by the project here, not by what xcodebuild is given.
+    REGISTER_APP_GROUPS: YES
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:

@@ -142,7 +142,19 @@ fi
 # The core for the phone itself, not only the simulator, when core/ changed since it was built.
 if [ "${CORE:-}" != 1 ]; then export IF_CHANGED=1; fi
 SIM_ONLY='' scripts/build-core.sh
-xcodegen generate --quiet
+# The project itself has the team and the app's ID: Xcode registers the App Groups with your team by
+# those, and passes over them when only xcodebuild is given them.
+mkdir -p build
+cat > build/device.yml <<EOF
+include:
+  - path: project.yml
+    relativePaths: false
+settings:
+  base:
+    CODEALONG_ID: "$bundle_id"
+    DEVELOPMENT_TEAM: "$team"
+EOF
+xcodegen generate --quiet --spec build/device.yml --project . --project-root .
 "${build[@]}"
 app=DerivedData/Build/Products/Release-iphoneos/Codealong.app
 built_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
