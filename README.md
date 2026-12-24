@@ -494,10 +494,13 @@ names and leaves in Queue. Your voice becomes words on this phone and is sent no
 the best your phone has: *Settings › Accessibility › Read & Speak › Voices* downloads better ones.
 
 **On the lock screen.** What waits in *Queue* at a glance on the lock screen, in the Dynamic Island,
-and wherever iOS shows the phone's Live Activities besides (an Apple Watch, CarPlay): how many need
-you, how many reviews wait, whose turn is yours and how many are working, over the first three by
-emblem and name and how long each has waited. A tap opens *Queue*; a prompt you'd begun is kept above
-the list, with *Go on*. It starts when you open the app and never sounds. It changes while the app is connected, and after that says when it was last so.
+and wherever iOS shows the phone's Live Activities besides (an Apple Watch, CarPlay). It's drawn as a
+line coming toward you: the one *Queue* opens on first and largest, the rest behind it by emblem
+under *Queue*'s own headings (moved to the top, needs you, reviews, your turn), and a light further
+back for each that's working, with how many there are of each. One that comes to need you moves up the
+line. The first three are under it by name, with how long each has waited. A tap opens *Queue*; a
+prompt you'd begun is kept above the list, with *Go on*. It starts when you open the app and never
+sounds. It changes while the app is connected, and after that says when it was last so.
 *Show on the lock screen* in the Macs sheet turns it off.
 
 **Widgets and controls.** The same on the Home Screen, in StandBy and among the lock screen's

@@ -13,8 +13,8 @@ struct CodealongWidgets: WidgetBundle {
 }
 
 /// Your sessions on the lock screen and in the Dynamic Island, and where iOS shows the phone's
-/// Live Activities besides (the Watch, CarPlay): how much waits in Queue by kind, and how many
-/// work, over the first few by name. A tap opens Queue.
+/// Live Activities besides (the Watch, CarPlay): what waits in Queue in a line (`QueueLine`), and
+/// what works behind it, over the first few by name. A tap opens Queue.
 struct GlanceActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: GlanceAttributes.self) { context in
@@ -24,15 +24,25 @@ struct GlanceActivity: Widget {
             let lead = context.state.lead
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
-                    LockScreen(glance: context.state, stale: context.isStale || context.state.letGo)
-                        .padding(.horizontal, 4)
+                    // The camera takes a row's height from it.
+                    LockScreen(glance: context.state, stale: context.isStale || context.state.letGo, rows: 2)
+                        // In from its corners, which are rounder than the lock screen's.
+                        .padding(.horizontal, 10)
                 }
             } compactLeading: {
-                Image(systemName: lead.symbol)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(lead.color)
-                    .padding(.leading, 3)
-                    .accessibilityLabel(lead.words)
+                // The one Queue opens on, or nothing waits.
+                Group {
+                    if let first = context.state.line?.first?.first.first {
+                        LineBead(bead: first, size: 24)
+                    } else {
+                        Image(systemName: lead.symbol)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(lead.color)
+                            .padding(.leading, 3)
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(lead.words)
             } compactTrailing: {
                 LeadCount(glance: context.state).padding(.trailing, 4)
             } minimal: {
@@ -67,25 +77,37 @@ private struct ActivityView: View {
         if family == .small {
             Small(glance: glance, stale: stale).padding(10)
         } else {
-            LockScreen(glance: glance, stale: stale)
+            LockScreen(glance: glance, stale: stale, rows: GlanceAttributes.rows)
                 .padding(.horizontal, 16)
-                .padding(.vertical, 14)
+                .padding(.vertical, 12)
         }
     }
 }
 
 private struct LockScreen: View {
     let glance: QueueGlance
+    /// No Mac has said anything since: it's how things stood then, and says when.
     let stale: Bool
+    /// How many it names, at the usual size of text.
+    let rows: Int
+    @Environment(\.dynamicTypeSize) private var type
+
+    /// iOS cuts it off past 160 points: larger text has room for fewer.
+    private var fit: Int { type.isAccessibilitySize ? 1 : type > .large ? min(rows, 2) : rows }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Counts(glance: glance)
-            if !glance.rows.isEmpty {
-                VStack(spacing: 7) { ForEach(glance.rows.prefix(GlanceAttributes.rows)) { GlanceLine(row: $0) } }
+        VStack(alignment: .leading, spacing: 8) {
+            if let line = glance.line {
+                QueueLine(glance: glance, groups: line, stale: stale)
+            } else {
+                // One started by a build before the line.
+                Counts(glance: glance)
             }
-            // No Mac has said anything since: what's above is how it stood then.
-            if stale { AsOf(at: glance.at) }
+            if !glance.rows.isEmpty {
+                VStack(spacing: 6) { ForEach(glance.rows.prefix(fit)) { GlanceLine(row: $0) } }
+            }
+            // The line says it itself.
+            if stale, glance.line == nil { AsOf(at: glance.at) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

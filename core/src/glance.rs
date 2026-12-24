@@ -5,9 +5,9 @@
 
 use std::collections::HashMap;
 
-use crate::queue::{left_after, QueuePlace, Waits};
+use crate::queue::{left_after, queue_sections, QueuePlace, Waits};
 use crate::working::Working;
-use crate::{helpers, status_at, Core, Emblem, InboxSection, PrRow, SessionRow, Status};
+use crate::{helpers, status_at, Core, Emblem, InboxSection, PrRow, QuickGroup, SessionRow, Status};
 
 /// How many are named: what the largest widget has room for. The lock screen shows the first few.
 const ROWS: usize = 8;
@@ -26,6 +26,31 @@ pub struct SessionsGlance {
     pub turns: u32,
     pub working: u32,
     pub rows: Vec<GlanceRow>,
+    /// What waits as the lock screen draws it, in a line: Queue's headings in its order, so the
+    /// first in the first of them is what Queue opens on.
+    pub line: Vec<GlanceGroup>,
+}
+
+/// One of Queue's headings in the line: how many are under it, and the first few to draw.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct GlanceGroup {
+    pub group: QuickGroup,
+    pub count: u32,
+    pub first: Vec<GlanceBead>,
+}
+
+/// A session or a PR in the line, which has no room for its name.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct GlanceBead {
+    /// Tells it from the others from one glance to the next, in far less room than its key.
+    pub id: String,
+    /// The Mac it's on, which keeps its emblem's picture.
+    pub device: String,
+    pub emblem: Option<Emblem>,
+    /// The first letter of its title, for a session with no emblem, or with only a picture, which
+    /// isn't there until its Mac sends it.
+    pub letter: Option<String>,
+    pub state: GlanceState,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -51,6 +76,35 @@ pub enum GlanceState {
     Working,
 }
 
+/// How many of a heading's the line is handed emblems for: what it has room for at its widest.
+fn drawn(group: QuickGroup) -> usize {
+    match group {
+        QuickGroup::Top | QuickGroup::Reviews => 3,
+        QuickGroup::NeedsYou => 4,
+        _ => 5,
+    }
+}
+
+/// FNV-1a: the same for a key on every launch, which Rust's own hasher doesn't promise.
+fn short(key: &str) -> String {
+    format!("{:08x}", key.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)))
+}
+
+fn bead(row: &GlanceRow) -> GlanceBead {
+    let drawn = row.emblem.as_ref().is_some_and(|e| e.emoji.is_some());
+    let letter = (!drawn && row.state != GlanceState::Review).then(|| row.title.chars().find(|c| c.is_alphanumeric())).flatten();
+    GlanceBead { id: short(&row.key), device: row.device.clone(), emblem: row.emblem.clone(), letter: letter.map(|c| c.to_uppercase().collect()), state: row.state }
+}
+
+/// The line, from what waits in Queue's order: the places Queue makes its headings of, each with
+/// its row.
+fn line_of(waiting: &[(QueuePlace, GlanceRow)]) -> Vec<GlanceGroup> {
+    queue_sections(waiting.iter().map(|(place, _)| place.clone()).collect())
+        .into_iter()
+        .map(|s| GlanceGroup { group: s.group, count: s.indices.len() as u32, first: s.indices.iter().take(drawn(s.group)).map(|i| bead(&waiting[*i as usize].1)).collect() })
+        .collect()
+}
+
 fn cut(title: &str) -> String {
     title.chars().take(TITLE_CHARS).collect()
 }
@@ -66,8 +120,7 @@ fn session(row: &SessionRow, state: GlanceState, since: i64) -> GlanceRow {
 /// those working by when each came under Working (`held`).
 fn glance_of(queue: &[SessionRow], rows: &[SessionRow], reviews: &[PrRow], projects: &[String], handled: HashMap<String, i64>, held: &Working, now: i64) -> SessionsGlance {
     let listed = |project: &String| projects.is_empty() || projects.contains(project);
-    let mut waiting: HashMap<String, GlanceRow> = HashMap::new();
-    let mut places = Vec::new();
+    let mut waiting: HashMap<String, (QueuePlace, GlanceRow)> = HashMap::new();
     // A helper's question waits by itself, as Queue has it.
     for r in queue.iter().filter(|r| !r.archived && !r.unattended && listed(&r.project)) {
         let (waits, state) = match r.section {
@@ -77,17 +130,19 @@ fn glance_of(queue: &[SessionRow], rows: &[SessionRow], reviews: &[PrRow], proje
             _ => continue,
         };
         let since = status_at(r);
-        places.push(QueuePlace { key: r.key.clone(), waits, since, raised: r.raised.clone(), finished: r.waits_finished });
-        waiting.insert(r.key.clone(), session(r, state, since));
+        let place = QueuePlace { key: r.key.clone(), waits, since, raised: r.raised.clone(), finished: r.waits_finished };
+        waiting.insert(r.key.clone(), (place, session(r, state, since)));
     }
     for pr in reviews.iter().filter(|pr| !pr.slug.is_empty() && listed(&pr.project)) {
         let (key, since) = (format!("{PR_PAGE}{}", pr.key), pr.requested_at.unwrap_or(pr.updated_at));
-        places.push(QueuePlace { key: key.clone(), waits: Waits::Reviews, since, raised: None, finished: false });
-        waiting.insert(key.clone(), GlanceRow { key, device: pr.device.clone(), title: cut(&pr.title), project: pr.project.clone(), emblem: None, state: GlanceState::Review, since });
+        let place = QueuePlace { key: key.clone(), waits: Waits::Reviews, since, raised: None, finished: false };
+        waiting.insert(key.clone(), (place, GlanceRow { key, device: pr.device.clone(), title: cut(&pr.title), project: pr.project.clone(), emblem: None, state: GlanceState::Review, since }));
     }
     let mut out = SessionsGlance::default();
-    for key in left_after(places, String::new(), handled, None, None) {
-        let Some(row) = waiting.remove(&key) else { continue };
+    let places = waiting.values().map(|(place, _)| place.clone()).collect();
+    let waiting: Vec<_> = left_after(places, String::new(), handled, None, None).iter().filter_map(|key| waiting.remove(key)).collect();
+    out.line = line_of(&waiting);
+    for (_, row) in waiting {
         *match row.state {
             GlanceState::Needs | GlanceState::Error => &mut out.needs,
             GlanceState::Review => &mut out.reviews,
@@ -124,6 +179,7 @@ impl Core {
 mod tests {
     use super::*;
     use crate::quick::tests::{pr_row, row};
+    use crate::Raised;
 
     const NOW: i64 = 100 * 24 * 60 * 60 * 1000;
 
@@ -152,6 +208,60 @@ mod tests {
         assert_eq!((got.needs, got.reviews, got.turns, got.working), (2, 1, 1, 1));
         assert_eq!(keys(&got), [("e", GlanceState::Error), ("n2", GlanceState::Needs), ("pr:o/app#4", GlanceState::Review), ("t", GlanceState::Turn), ("w", GlanceState::Working)]);
         assert_eq!(got.rows.iter().map(|r| r.since).collect::<Vec<_>>(), [NOW - 300, NOW - 100, NOW - 5000, NOW - 800, NOW - 900]);
+    }
+
+    fn line(g: &SessionsGlance) -> Vec<(QuickGroup, u32, usize)> {
+        g.line.iter().map(|l| (l.group, l.count, l.first.len())).collect()
+    }
+
+    #[test]
+    fn the_line_has_queues_headings_in_its_order_with_what_queue_opens_on_first() {
+        let up = Raised { at: NOW - 10, agent: false, says: String::new(), by: None };
+        let rows = [
+            row("t", "Saved routes", Status::Unread, NOW - 800),
+            row("n", "Trip sharing", Status::Needs, NOW - 100),
+            row("e", "Search index", Status::Error, NOW - 300),
+            SessionRow { raised: Some(up), ..row("top", "Offline maps", Status::Unread, NOW - 50) },
+            row("w", "Icons", Status::Working, NOW - 900),
+        ];
+        let got = glance_of(&rows, &rows, &[review("o/app#4", "App", NOW - 5000)], &[], HashMap::new(), &Working::default(), NOW);
+        assert_eq!(line(&got), [(QuickGroup::Top, 1, 1), (QuickGroup::NeedsYou, 2, 2), (QuickGroup::Reviews, 1, 1), (QuickGroup::YourTurn, 1, 1)]);
+        assert_eq!(got.line[0].first[0].id, short(&got.rows[0].key));
+        assert_eq!(got.line[1].first.iter().map(|s| s.state).collect::<Vec<_>>(), [GlanceState::Error, GlanceState::Needs]);
+        // Counted by what they wait as all the same.
+        assert_eq!((got.needs, got.reviews, got.turns), (2, 1, 2));
+        assert_eq!(glance(&[row("w", "Icons", Status::Working, NOW - 900)]).line, []);
+    }
+
+    #[test]
+    fn the_line_draws_the_first_of_each_and_counts_the_rest() {
+        let many = |status: Status| (0..9).map(move |i| row(&format!("{status:?}{i}"), "N", status, NOW - 100 + i));
+        let rows: Vec<_> = many(Status::Needs).chain(many(Status::Unread)).collect();
+        let reviews: Vec<_> = (0..9).map(|i| review(&format!("o/app#{i}"), "App", NOW - i)).collect();
+        let got = glance_of(&rows, &rows, &reviews, &[], HashMap::new(), &Working::default(), NOW);
+        assert_eq!(line(&got), [(QuickGroup::NeedsYou, 9, 4), (QuickGroup::Reviews, 9, 3), (QuickGroup::YourTurn, 9, 5)]);
+        // Past the ones named too, and each told from the rest.
+        let ids: std::collections::HashSet<_> = got.line.iter().flat_map(|l| &l.first).map(|s| &s.id).collect();
+        assert_eq!(ids.len(), 12);
+    }
+
+    #[test]
+    fn a_session_without_an_emblem_goes_by_its_first_letter_in_the_line() {
+        let emblem = Emblem { emoji: Some("🗺️".into()), picture: None, name: "map".into() };
+        let picture = Emblem { emoji: None, picture: Some("images/0123456789abcdef.png".into()), name: "bag".into() };
+        let rows = [
+            row("a", "“élan” vital", Status::Needs, NOW - 50),
+            SessionRow { emblem: Some(emblem.clone()), ..row("b", "Offline maps", Status::Needs, NOW - 40) },
+            row("c", "…", Status::Needs, NOW - 30),
+            SessionRow { emblem: Some(picture.clone()), ..row("d", "Trip sharing", Status::Needs, NOW - 20) },
+        ];
+        let got = glance_of(&rows, &rows, &[review("o/app#4", "App", NOW - 5)], &[], HashMap::new(), &Working::default(), NOW);
+        let of = |g: usize| got.line[g].first.iter().map(|s| (s.letter.as_deref(), s.emblem.as_ref())).collect::<Vec<_>>();
+        assert_eq!(of(0), [(Some("É"), None), (None, Some(&emblem)), (None, None), (Some("T"), Some(&picture))]);
+        // A PR has a sign of its own.
+        assert_eq!(of(1), [(None, None)]);
+        // The same from one launch to the next.
+        assert_eq!(got.line[0].first[0].id, "e40c292c");
     }
 
     #[test]

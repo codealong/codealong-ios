@@ -12,6 +12,9 @@ struct QueueGlance: Codable, Hashable {
     var working = 0
     /// The first of them, in Queue's order and then the longest at work.
     var rows: [Row] = []
+    /// What waits as the Live Activity draws it (`QueueLine`): Queue's headings in its order. None
+    /// in what the widgets are given, nor from a build before it.
+    var line: [Group]?
     /// When a Mac last said so.
     var at: Date
     /// Nothing is keeping it up to date now, so it says when it was so. A Live Activity's own
@@ -40,6 +43,26 @@ struct QueueGlance: Codable, Hashable {
 
         /// Opens its page (`Store.open`).
         var link: URL? { Links.page(key) }
+    }
+
+    /// One of Queue's headings: how many are under it, and the first few of them.
+    struct Group: Codable, Hashable {
+        enum Kind: String, Codable { case top, needs, reviews, turns }
+
+        var kind: Kind
+        var count: Int
+        var first: [Bead]
+    }
+
+    /// A session or a PR by its emblem alone. It's told from the others by an ID far shorter than
+    /// its key: iOS takes 4 KB for all of this.
+    struct Bead: Codable, Hashable, Identifiable {
+        var id: String
+        var picture: String?
+        var emoji: String?
+        /// The first of its title, where it has no emblem or its picture isn't here yet.
+        var letter: String?
+        var state: Row.State
     }
 }
 

@@ -68,23 +68,14 @@ struct Count: View {
 /// A session or a PR by name, and how long it has waited or worked.
 struct GlanceLine: View {
     let row: QueueGlance.Row
+    /// Room for the longest time (59m), which would take the whole line if it were let.
+    @ScaledMetric(relativeTo: .footnote) private var time: CGFloat = 34
 
     var body: some View {
         HStack(spacing: 7) {
             Lamp(color: row.state.color, size: 7)
-            if let picture = row.picture.flatMap(GlancePictures.image) {
-                Image(uiImage: picture)
-                    .resizable()
-                    .interpolation(.high)
-                    .widgetAccentedRenderingMode(.fullColor)
-                    .scaledToFit()
-                    .frame(width: 20, height: 20)
-                    .accessibilityHidden(true)
-            } else if let emoji = row.emoji {
-                Text(emoji)
-                    .font(.system(size: 16))
-                    .frame(width: 20, height: 20)
-                    .accessibilityHidden(true)
+            if let emblem = GlanceEmblem(picture: row.picture, emoji: row.emoji, side: 20) {
+                emblem
             } else if row.state == .review {
                 Image(systemName: "arrow.triangle.pull")
                     .font(.system(size: 13, weight: .medium))
@@ -103,18 +94,51 @@ struct GlanceLine: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .multilineTextAlignment(.trailing)
-                .frame(width: 34, alignment: .trailing)
+                .frame(width: time, alignment: .trailing)
         }
+    }
+}
+
+/// A session's emblem, where it has one: its picture once it's here, and until then its emoji.
+struct GlanceEmblem: View {
+    private let picture: UIImage?
+    private let emoji: String?
+    private let side: CGFloat
+
+    init?(picture: String?, emoji: String?, side: CGFloat) {
+        (self.picture, self.emoji, self.side) = (picture.flatMap(GlancePictures.image), emoji, side)
+        if self.picture == nil && emoji == nil { return nil }
+    }
+
+    var body: some View {
+        Group {
+            if let picture {
+                Image(uiImage: picture)
+                    .resizable()
+                    .interpolation(.high)
+                    .widgetAccentedRenderingMode(.fullColor)
+                    .scaledToFit()
+            } else if let emoji {
+                Text(emoji).font(.system(size: side * 0.8))
+            }
+        }
+        .frame(width: side, height: side)
+        .accessibilityHidden(true)
     }
 }
 
 /// When it was so, once nothing keeps it up to date.
 struct AsOf: View {
     let at: Date
+    var font: Font = .caption2
+
+    static func words(_ at: Date) -> String {
+        "As of \(Calendar.current.isDateInToday(at) ? at.formatted(date: .omitted, time: .shortened) : at.formatted(.dateTime.weekday().hour().minute()))"
+    }
 
     var body: some View {
-        Text(Calendar.current.isDateInToday(at) ? "As of \(at, style: .time)" : "As of \(at, format: .dateTime.weekday().hour().minute())")
-            .font(.caption2)
+        Text(Self.words(at))
+            .font(font)
             .foregroundStyle(.secondary)
     }
 }

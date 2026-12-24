@@ -129,6 +129,9 @@ final class LiveStatus {
     }
 
     private func keep(_ glance: QueueGlance) {
+        // The widgets have no line, and iOS draws them only so often: a change there isn't theirs.
+        var glance = glance
+        glance.line = nil
         // Its time is the last a Mac stood by it, so it's written even when nothing else changed;
         // iOS is asked to draw it only when something did, and not while the app covers it.
         KeptGlance.write(glance)
@@ -163,7 +166,7 @@ final class LiveStatus {
         guard source.inFront(), ActivityAuthorizationInfo().areActivitiesEnabled else { return stopRenewing() }
         (shown, toldAt) = (state, .now)
         if !state.letGo { renew() }
-        let pictures = Set(glance.rows.compactMap(\.picture))
+        let pictures = Set(glance.rows.compactMap(\.picture) + (glance.line ?? []).flatMap(\.first).compactMap(\.picture))
         send {
             await Self.endAll()
             // Nothing up shows the ones from before any more.
@@ -204,12 +207,12 @@ final class LiveStatus {
 
     /// Reads the pictures it shows without, and shows it again with each that comes.
     private func bring(_ read: SessionsGlance) {
-        for row in read.rows {
-            guard let path = row.emblem?.picture, let name = Self.picture(row), !GlancePictures.has(name) else { continue }
+        for (device, emblem) in read.rows.map({ ($0.device, $0.emblem) }) + read.line.flatMap(\.first).map({ ($0.device, $0.emblem) }) {
+            guard let path = emblem?.picture, let name = Self.picture(emblem), !GlancePictures.has(name) else { continue }
             if let asked = askedAt[name], Date.now.timeIntervalSince(asked) < Self.askAgainAfter { continue }
             askedAt[name] = .now
             Task { [weak self, source] in
-                guard let image = await source.picture(row.device, path), GlancePictures.put(image, as: name) else { return }
+                guard let image = await source.picture(device, path), GlancePictures.put(image, as: name) else { return }
                 self?.changed()
             }
         }
@@ -242,13 +245,35 @@ final class LiveStatus {
 
     private func glance(_ read: SessionsGlance) -> QueueGlance {
         QueueGlance(needs: Int(read.needs), reviews: Int(read.reviews), turns: Int(read.turns), working: Int(read.working), rows: read.rows.map { row in
-            .init(key: row.key, title: row.title, picture: Self.picture(row).flatMap { GlancePictures.has($0) ? $0 : nil }, emoji: row.emblem?.emoji, state: Self.state(row.state), since: Date(ms: row.since))
+            .init(key: row.key, title: row.title, picture: Self.here(row.emblem), emoji: row.emblem?.emoji, state: Self.state(row.state), since: Date(ms: row.since))
+        }, line: read.line.compactMap { group in
+            Self.kind(group.group).map { kind in
+                .init(kind: kind, count: Int(group.count), first: group.first.map { bead in
+                    .init(id: bead.id, picture: Self.here(bead.emblem), emoji: bead.emblem?.emoji, letter: bead.letter, state: Self.state(bead.state))
+                })
+            }
         }, at: .now)
     }
 
     /// The file name of a session's picture, which its Mac keeps under `images/`.
-    private static func picture(_ row: GlanceRow) -> String? {
-        row.emblem?.picture.map { ($0 as NSString).lastPathComponent }
+    private static func picture(_ emblem: Emblem?) -> String? {
+        emblem?.picture.map { ($0 as NSString).lastPathComponent }
+    }
+
+    /// The same, once it's where the extension can read it.
+    private static func here(_ emblem: Emblem?) -> String? {
+        picture(emblem).flatMap { GlancePictures.has($0) ? $0 : nil }
+    }
+
+    /// Queue's headings: a list has others, which it never does.
+    private static func kind(_ group: QuickGroup) -> QueueGlance.Group.Kind? {
+        switch group {
+        case .top: .top
+        case .needsYou: .needs
+        case .reviews: .reviews
+        case .yourTurn: .turns
+        default: nil
+        }
     }
 
     private static func state(_ state: GlanceState) -> QueueGlance.Row.State {

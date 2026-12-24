@@ -82,10 +82,12 @@ the core whenever `core/` isn't what it was last built from).
   (`Store.leave`, on time iOS gives for it), and shows the last feeds it saved until the Macs
   answer.
 - The lock screen's Live Activity and the widgets (`Widgets/`, kept up by `LiveStatus`) show what
-  the core's `glance` sums up: Queue's own count and order, so a change to what Queue lists goes
-  there too. The extension has no core and no network: `Shared/QueueGlance.swift` is all it's handed
-  (within the 4 KB iOS takes for the Live Activity), and the emblems' pictures, which the app leaves
-  in the folder of the App Group (`Shared/GlancePictures.swift`).
+  the core's `glance` sums up: Queue's own count, order and headings (which the Live Activity draws
+  as a line, `Widgets/QueueLine.swift`), so a change to what Queue lists goes there too. The
+  extension has no core and no network: `Shared/QueueGlance.swift` is all it's handed (within the
+  4 KB iOS takes for the Live Activity), and the emblems' pictures, which the app leaves in the
+  folder of the App Group (`Shared/GlancePictures.swift`). iOS cuts the lock screen's card off past
+  160 points.
 - The share sheet (`Share/`) connects to the Macs by itself, as this phone: a core of its own over
   copies of the app's links and feeds (`Shared/ShareKit.swift`) and the device key, in an App Group
   the widgets aren't in (`Shared/AppGroup.swift`). A Mac keeps one connection from a phone, the
