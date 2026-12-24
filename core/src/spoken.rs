@@ -32,16 +32,21 @@ pub enum SpokenWants {
 pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, now: i64) -> SpokenTurn {
     let place = if row.project.is_empty() || row.project == "Elsewhere" || row.project == row.title { String::new() } else { format!(", in {}", row.project) };
     let waited = waited(now - crate::status_at(&row));
+    let (reply, error) = last_words(&items);
     let how = match (&pending, row.status) {
         (Some(p), _) if !p.questions.is_empty() => "It has a question for you",
         (Some(_), _) => "It needs your approval",
-        (None, Status::Error) => "It stopped on an error",
+        (None, status) if status == Status::Error || error.is_some() => "It stopped on an error",
         (None, Status::Needs) => "It needs you",
         _ => "Its turn ended",
     };
     let lead = format!("{}{place}. {how}{waited}.", ended_off(&words(&row.title)));
     let Some(pending) = pending else {
-        let said = last_reply(&items).map(spoken).filter(|p| !p.is_empty()).unwrap_or_else(|| spoken(&times_out(&row.headline)));
+        // The error under what it said before it, as its conversation has them.
+        let mut said: Vec<String> = [reply, error].into_iter().flatten().flat_map(spoken).collect();
+        if said.is_empty() {
+            said = spoken(&times_out(&row.headline));
+        }
         return SpokenTurn { lead, pieces: said, wants: SpokenWants::Reply };
     };
     // What its harness itself asks (whether to delete the worktree it leaves, whether to stop asking
@@ -54,10 +59,13 @@ pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, 
 }
 
 /// The agent's last words, since what it was last told, by you or anyone (a helper's report, a
-/// PR's news): a turn can end on a call it made after them, and one that said nothing since says
+/// PR's news), and the error that ended its turn after them, which its harness writes as one of its
+/// replies: a turn can end on a call it made after them, and one that said nothing since says
 /// nothing here, so what's read out is never an earlier turn's.
-fn last_reply(items: &[Item]) -> Option<&str> {
-    items.iter().rev().take_while(|i| !crate::turns::begins_turn(i.kind)).find(|i| i.kind == ItemKind::Agent && !i.text.trim().is_empty()).map(|i| i.text.as_str())
+fn last_words(items: &[Item]) -> (Option<&str>, Option<&str>) {
+    let mut said = items.iter().rev().take_while(|i| !crate::turns::begins_turn(i.kind)).filter(|i| i.kind == ItemKind::Agent && !i.text.trim().is_empty()).peekable();
+    let error = said.next_if(|i| i.failed).map(|i| i.text.as_str());
+    (said.find(|i| !i.failed).map(|i| i.text.as_str()), error)
 }
 
 /// Markdown as it's said: a piece for each paragraph, item or heading.
@@ -437,6 +445,19 @@ mod tests {
         for told in [ItemKind::Peer, ItemKind::Codealong, ItemKind::Note, ItemKind::Brief] {
             assert_eq!(spoken_turn(r.clone(), None, vec![item(ItemKind::Agent, "Old."), item(told, "Checks failed")], NOW).pieces, ["Pushed to main."]);
         }
+    }
+
+    #[test]
+    fn an_error_that_ended_a_turn_is_said_after_the_agents_last_words() {
+        let r = row("a", "Offline maps", Status::Unread, NOW);
+        let error = Item { failed: true, ..item(ItemKind::Agent, "The service is overloaded.") };
+        let ended = spoken_turn(r.clone(), None, vec![item(ItemKind::You, "Go"), item(ItemKind::Agent, "The map loads."), item(ItemKind::Tool, "npm test"), error.clone()], NOW);
+        assert_eq!((ended.lead.as_str(), ended.pieces), ("Offline maps, in App. It stopped on an error.", vec!["The map loads.".to_string(), "The service is overloaded.".into()]));
+        // Alone, it's what there is to say.
+        assert_eq!(spoken_turn(r.clone(), None, vec![item(ItemKind::Agent, "Old."), item(ItemKind::You, "Go"), error.clone()], NOW).pieces, ["The service is overloaded."]);
+        // One the agent went on from didn't end its turn.
+        let on = spoken_turn(r, None, vec![item(ItemKind::You, "Go"), error, item(ItemKind::Agent, "It works.")], NOW);
+        assert_eq!((on.lead.as_str(), on.pieces), ("Offline maps, in App. Its turn ended.", vec!["It works.".to_string()]));
     }
 
     fn question(labels: &[&str]) -> Question {

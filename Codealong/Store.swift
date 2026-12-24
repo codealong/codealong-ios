@@ -870,8 +870,9 @@ final class Store {
         guard waitsAsRead(row) else { return movedOn }
         guard !Task.isCancelled else { return not("I stopped.") }
         // Behind another it would go whenever that did, to whatever the session says by then: one its
-        // Mac hasn't answered for can have left the list already, as the session has it.
-        guard !pumping.contains(row.key), (outgoing[row.key] ?? []).allSatisfy({ if case .sent = $0.state { true } else { false } }) else { return not("Another message to it is still on its way.") }
+        // Mac hasn't answered for can have left the list already, as the session has it. One its Mac
+        // took can be starting a turn that neither the row nor the conversation shows yet.
+        guard !pumping.contains(row.key), (outgoing[row.key] ?? []).allSatisfy({ if case .sent = $0.state { !$0.beginsTurn } else { false } }) else { return not("Another message to it is still on its way.") }
         guard !lookOnly else { return (.sent, nil) }
         let rules = ReplyRules(row: self.row(row.key) ?? row, way: way, choices: offered, resumePlace: nil)
         let how: Outgoing.How = if rules.resuming, let place = rules.resumeAt { .resume(place: place.id, model: nil, effort: nil) } else { .send(now: false) }
