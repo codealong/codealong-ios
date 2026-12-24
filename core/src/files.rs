@@ -64,6 +64,148 @@ pub struct FolderLook {
     pub entries: Vec<FileLook>,
     /// It holds more than its Mac listed.
     pub more: bool,
+    /// It has a filter: there's more than one thing in it, or a folder to look in.
+    pub filters: bool,
+}
+
+/// All that's in a folder and in the folders in it, by name, as its Mac went through them
+/// (`Conversation::folder_tree`), for its filter to go through as you type: up to 20,000 files and
+/// folders, so it's kept here rather than handed to Swift.
+#[derive(uniffi::Object)]
+pub struct FolderTree {
+    tree: api::FolderTree,
+}
+
+/// What a folder's filter leaves (`filter_folder`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct FolderFound {
+    /// Of what's right in it, in its order.
+    pub here: Vec<FileLook>,
+    /// What's further in, the nearest first, each with the way to it from the folder. Only its name
+    /// and size are known: it's asked about as it's opened (`Conversation::look`).
+    pub further: Vec<FoundFurther>,
+    /// How far it looked, where that isn't all of it, and what else there is to say, a line each.
+    pub notes: Vec<String>,
+    /// What to say in place of what it found, where it found nothing.
+    pub nothing: Option<String>,
+    /// The words typed to find, to mark in what's found.
+    pub words: Vec<String>,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct FoundFurther {
+    pub look: FileLook,
+    /// The folders it's in, from the one filtered: `src/ui/`.
+    pub way: String,
+}
+
+/// The most the filter's finds in a folder's own folders show: past it another word is quicker than
+/// reading on (FolderView.tsx `UNDER_MOST`).
+const FURTHER_MOST: usize = 200;
+
+/// What's typed in a filter, as words to find and words that leave a name out (`-word`), in lower
+/// case (the Mac's prFiles.ts `fileQuery`). A `-` alone is a word like any other.
+struct FileQuery {
+    want: Vec<String>,
+    skip: Vec<String>,
+}
+
+impl FileQuery {
+    fn of(text: &str) -> FileQuery {
+        let (skip, want) = text.split_whitespace().map(str::to_lowercase).partition::<Vec<String>, _>(|w| w.len() > 1 && w.starts_with('-'));
+        FileQuery { want, skip: skip.into_iter().map(|w| w[1..].to_string()).collect() }
+    }
+
+    /// Whether it leaves what's called `name` in `way` (filePreview.ts `hitOf`): the whole way to it
+    /// holds every word typed, and none that comes after a `-`. One of the words is in its own name,
+    /// at least in part, or a folder's name would bring up all that's in it.
+    fn leaves(&self, way: &str, name: &str) -> bool {
+        let dir = way.to_lowercase();
+        let whole = format!("{dir}{}", name.to_lowercase());
+        self.want.iter().all(|w| whole.contains(w)) && !self.skip.iter().any(|w| whole.contains(w)) && (way.is_empty() || self.want.iter().any(|w| whole.match_indices(w.as_str()).any(|(at, _)| at + w.len() > dir.len())))
+    }
+}
+
+/// What the filter `text` leaves of the folder `look`: of what's right in it, and, once its Mac has
+/// said what's under it (`tree`), of all that, but for what its own list has (filePreview.ts
+/// `filterEntries`, `filterTree`; FolderView.tsx). Nothing further in until there's a word to find:
+/// all that's under it isn't an answer. `why`: its Mac couldn't say, and why.
+#[uniffi::export]
+pub fn filter_folder(look: FolderLook, tree: Option<std::sync::Arc<FolderTree>>, why: Option<String>, text: String) -> FolderFound {
+    let query = FileQuery::of(&text);
+    let named = |f: &FileLook| if f.file.kind == FileKind::Folder { format!("{}/", f.file.name) } else { f.file.name.clone() };
+    let here: Vec<FileLook> = look.entries.iter().filter(|f| query.leaves("", &named(f))).cloned().collect();
+    let inner = look.entries.iter().any(|f| f.file.kind == FileKind::Folder);
+    let deep = looks_further(look.clone(), text);
+    let tree = tree.filter(|_| deep);
+    let listed: std::collections::HashSet<&str> = look.entries.iter().map(|f| f.file.name.as_str()).collect();
+    let mut further = Vec::new();
+    let mut found = 0;
+    let mut find = |way: &str, name: &str, folder: bool, size: u64| {
+        let shown = if folder { format!("{name}/") } else { name.to_string() };
+        if (way.is_empty() && listed.contains(name)) || !query.leaves(way, &shown) {
+            return;
+        }
+        found += 1;
+        if further.len() < FURTHER_MOST {
+            further.push(FoundFurther { look: found_look(&look.folder.file, way, name, folder, size), way: way.to_string() });
+        }
+    };
+    for f in tree.iter().flat_map(|t| &t.tree.folders) {
+        if !f.way.is_empty() {
+            let (way, name) = f.way.split_at(f.way.rfind('/').map_or(0, |at| at + 1));
+            find(way, name, true, 0);
+        }
+        let way = if f.way.is_empty() { String::new() } else { format!("{}/", f.way) };
+        for file in &f.files {
+            find(&way, &file.name, false, file.size);
+        }
+    }
+    let mut notes = Vec::new();
+    match (&tree, why) {
+        _ if !deep => {}
+        (Some(t), _) => {
+            if found > FURTHER_MOST {
+                notes.push(format!("These are the first {FURTHER_MOST} of {} in its folders. Another word narrows them.", grouped(found as u64)));
+            }
+            if t.tree.more {
+                notes.push("It holds too much to look through all of it.".into());
+            }
+            let mut shut: Vec<&str> = Vec::new();
+            for name in t.tree.folders.iter().filter(|f| f.shut).map(|f| f.way.rsplit('/').next().unwrap_or(&f.way)) {
+                if !shut.contains(&name) {
+                    shut.push(name);
+                }
+            }
+            if !shut.is_empty() {
+                notes.push(format!("Not looked in: {}/. Open one to filter what\u{2019}s in it.", shut.join("/, ")));
+            }
+        }
+        (None, Some(why)) => notes.push(format!("Its folders weren\u{2019}t looked in. {why}")),
+        (None, None) => notes.push("Looking in its folders\u{2026}".into()),
+    }
+    let looking = deep && tree.is_none() && notes.last().is_some_and(|n| n.starts_with("Looking"));
+    let nothing = (here.is_empty() && further.is_empty() && !looking).then(|| format!("Nothing in this folder{} has that in its name.", if tree.is_some() && inner { " or the folders in it" } else { "" }));
+    FolderFound { here, further, notes, nothing, words: query.want }
+}
+
+/// Whether the filter `text` goes further than what's right in the folder: it has folders in it, or
+/// more than its Mac listed, and there's a word to find (words that only leave names out find
+/// nothing further in). Its Mac is asked for what's under it then, once.
+#[uniffi::export]
+pub fn looks_further(look: FolderLook, text: String) -> bool {
+    (look.more || look.entries.iter().any(|f| f.file.kind == FileKind::Folder)) && !FileQuery::of(&text).want.is_empty()
+}
+
+/// `name`, in `way` from the folder `at`, as far as its Mac has said: by its name and size.
+fn found_look(at: &SentFile, way: &str, name: &str, folder: bool, size: u64) -> FileLook {
+    let mut file = inside(at, &format!("{way}{name}"), 0);
+    file.name = name.to_string();
+    if let Some(dir) = way.strip_suffix('/') {
+        file.folder = format!("{}/{dir}", file.folder);
+    }
+    file.kind = if folder { FileKind::Folder } else { FileKind::of(name) };
+    FileLook { what: if folder { "Folder".into() } else { format!("{} \u{b7} {}", type_word(name), size_words(size)) }, size, gone: false, protected: None, peek: Vec::new(), file }
 }
 
 fn count(n: u64, one: &str) -> String {
@@ -244,8 +386,9 @@ fn session_files(said: &api::SessionFiles, mac: &str) -> SessionFiles {
 
 fn folder_look(file: SentFile, said: &api::FolderList, mac: &str) -> FolderLook {
     let folder = look(file, &said.folder, mac);
-    let entries = said.entries.iter().zip(0..).map(|(e, index)| look(inside(&folder.file, &e.name, index), e, mac)).collect();
-    FolderLook { folder, entries, more: said.more }
+    let entries: Vec<FileLook> = said.entries.iter().zip(0..).map(|(e, index)| look(inside(&folder.file, &e.name, index), e, mac)).collect();
+    let filters = entries.len() > 1 || entries.iter().any(|f| f.file.kind == FileKind::Folder);
+    FolderLook { folder, entries, more: said.more, filters }
 }
 
 impl Conversation {
@@ -285,6 +428,14 @@ impl Conversation {
         let mac = self.files_mac().ok_or_else(|| CoreError::Failed(format!("Update Codealong on {} to look through its sessions\u{2019} files here.", crate::mac_name(&self.client, &self.device))))?;
         let said: api::FolderList = self.ask_files(api::SESSION_FOLDER_LIST, params::FolderList { key: self.key.clone(), at: at(&file), asked: file.asked })?;
         Ok(folder_look(file, &said, &mac))
+    }
+
+    /// All that's in a folder it showed you (`file`), or in one under it, and in the folders in it,
+    /// for its filter. A Mac from before 0.61 isn't asked (`proto::FOLDER_TREE`, which the client
+    /// goes by): the error says to update it.
+    pub fn folder_tree(&self, file: SentFile) -> Result<std::sync::Arc<FolderTree>, CoreError> {
+        let tree: api::FolderTree = self.ask_files(api::SESSION_FOLDER_TREE, params::FolderList { key: self.key.clone(), at: at(&file), asked: file.asked })?;
+        Ok(std::sync::Arc::new(FolderTree { tree }))
     }
 }
 
@@ -351,6 +502,50 @@ mod tests {
         let deeper = api::FolderList { folder: folder("/Users/me/atlas/renders/eye level", None), entries: vec![file("/Users/me/atlas/renders/eye level/b.png", 10)], more: false };
         let got = folder_look(got.entries[1].file.clone(), &deeper, "Mini");
         assert_eq!((got.entries[0].file.entry.as_str(), got.entries[0].file.folder.as_str()), ("eye level/b.png", "~/atlas/renders/eye level"));
+        assert!(!got.filters, "one file has nothing to filter");
+    }
+
+    /// As filePreview.test.ts has it: the words can be anywhere on the way, one of them in the name.
+    #[test]
+    fn a_folders_filter_finds_whats_in_its_folders_too() {
+        let top = SentFile { cursor: 40, n: 1, ..SentFile::of("/Users/me/atlas") };
+        let said = api::FolderList { folder: folder("/Users/me/atlas", None), entries: vec![file("/Users/me/atlas/README.md", 10), file("/Users/me/atlas/map.png", 10), folder("/Users/me/atlas/src", None)], more: false };
+        let look = folder_look(top, &said, "Mini");
+        assert!(look.filters);
+        let files = |names: &[&str]| names.iter().map(|n| api::TreeFile { name: (*n).into(), size: 2_100 }).collect::<Vec<_>>();
+        let tree = std::sync::Arc::new(FolderTree {
+            tree: api::FolderTree {
+                folders: vec![
+                    api::TreeFolder { way: String::new(), files: files(&["README.md", "map.png"]), shut: false },
+                    api::TreeFolder { way: "src".into(), files: files(&["map.ts"]), shut: false },
+                    api::TreeFolder { way: "node_modules".into(), files: vec![], shut: true },
+                    api::TreeFolder { way: "src/map".into(), files: files(&["tiles.ts", "map-pins.ts"]), shut: false },
+                ],
+                more: false,
+            },
+        });
+        let find = |tree: Option<&std::sync::Arc<FolderTree>>, why: Option<&str>, text: &str| filter_folder(look.clone(), tree.cloned(), why.map(String::from), text.into());
+        let names = |f: &FolderFound| (f.here.iter().map(|l| l.file.name.clone()).collect::<Vec<_>>(), f.further.iter().map(|l| format!("{}{}", l.way, l.look.file.name)).collect::<Vec<_>>());
+        let map = find(Some(&tree), None, "MAP");
+        assert_eq!(names(&map), (vec!["map.png".into()], vec!["src/map.ts".into(), "src/map".into(), "src/map/map-pins.ts".into()]), "a folder's name doesn't bring up all that's in it");
+        assert_eq!((map.notes, map.words), (vec!["Not looked in: node_modules/. Open one to filter what\u{2019}s in it.".to_string()], vec!["map".to_string()]));
+        // Asked for by the way there from the folder its session named.
+        let pins = &map.further[2].look;
+        assert_eq!((pins.file.entry.as_str(), pins.file.folder.as_str(), pins.what.as_str(), pins.file.path.as_str()), ("src/map/map-pins.ts", "~/atlas/src/map", "TypeScript \u{b7} 2.1 KB", "/Users/me/atlas"));
+        assert_eq!(map.further[1].look.file.kind, FileKind::Folder);
+        // Words on the way and in the name, in any order; one after a `-` leaves out what holds it.
+        assert_eq!(names(&find(Some(&tree), None, "ts src")).1, ["src/map.ts", "src/map/tiles.ts", "src/map/map-pins.ts"]);
+        assert_eq!(names(&find(Some(&tree), None, "map -pins -png")), (vec![], vec!["src/map.ts".into(), "src/map".into()]));
+        // Words that only leave names out look no further in.
+        let without = find(Some(&tree), None, "-map");
+        assert_eq!((names(&without), without.notes), ((vec!["README.md".into(), "src".into()], vec![]), vec![]));
+        assert!(!looks_further(look.clone(), "-map".into()) && looks_further(look.clone(), "a".into()));
+        // While it's looking, nothing isn't said yet; what its Mac can't say, it says why.
+        let looking = find(None, None, "tiles");
+        assert_eq!((looking.nothing, looking.notes), (None, vec!["Looking in its folders\u{2026}".to_string()]));
+        let old = find(None, Some("Update Codealong on Mini."), "tiles");
+        assert_eq!((old.nothing.as_deref(), old.notes), (Some("Nothing in this folder has that in its name."), vec!["Its folders weren\u{2019}t looked in. Update Codealong on Mini.".to_string()]));
+        assert_eq!(find(Some(&tree), None, "zebra").nothing.as_deref(), Some("Nothing in this folder or the folders in it has that in its name."));
     }
 
     /// One macOS protects says so until you say to show it, and then all that's in it shows.

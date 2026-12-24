@@ -27,7 +27,8 @@
 # it in the conversation does (a `codealong://session/…` one, named as that session's Mac names
 # its sessions), PRESS=box opens its reply box as a tap on it does, and PRESS=mode:<id> picks
 # that mode (`acceptEdits`, say) in the menu beside Send; PRESS=turn opens the newest finished turn's
-# "Worked for …" line, as a tap on it does; PRESS=output opens the newest call whose output its Mac
+# "Worked for …" line, as a tap on it does; PRESS=steps opens the newest run of calls in it and the
+# first of them; PRESS=output opens the newest call whose output its Mac
 # cut, with the turn and run it's in, so its whole is read, or reads the whole under a command you
 # ran; PRESS=autosnooze presses Auto snooze, first in its Snooze
 # menu; PRESS=useheld presses Use as answer, and PRESS=discardheld Discard, on the first message
@@ -36,7 +37,8 @@
 # menu, PRESS=doneafter Done after this turn or Cancel done after turn there, PRESS=fork its Fork, PRESS=fork:reply|prompt|first Fork from
 # here on the newest reply or prompt of yours that has it, or the first message, and PRESS=startedby its Started by, which opens the bot that started it;
 # PRESS=files opens Files in its menu, PRESS=files:<name> the file or folder so named there and
-# PRESS=files:<folder>/<name> one in a folder of it, PRESS=rename its Rename…, and PRESS=rename:<name>
+# PRESS=files:<folder>/<name> one in a folder of it, PRESS=files:<folder>?<words> the folder with
+# those in its filter, PRESS=rename its Rename…, and PRESS=rename:<name>
 # names it that; PRESS=botanswer:<words>|<words> answers the ask its bot shows over its box, each question
 # with its words in turn, and PRESS=botdismiss dismisses it. PRESS=side:<acts> acts in the side conversations SIDE opens, once it has asked: acts split by
 # `;`, each ask:<words> (asked as Ask does), now:<words> (Send now), steer, edit or remove (Send now,

@@ -606,7 +606,7 @@ final class Store {
         return await Task.detached(priority: .utility) {
             if read { core.prefetch(key: key) }
             let pending = waits ? try? conv.pending() : nil
-            return Kept(items: conv.kept(), hasOlder: conv.hasOlder(), pending: pending, way: conv.way())
+            return Kept(items: conv.kept(), hasOlder: conv.hasOlder(), pending: pending, way: conv.way(), repo: conv.repoHere())
         }.value
     }
 
@@ -614,7 +614,7 @@ final class Store {
     /// Mac: a slide to it can't wait on one that's slow to answer.
     func keptHere(_ key: String) async -> Kept? {
         guard let conv = conversation(key) else { return nil }
-        return await Task.detached(priority: .userInitiated) { Kept(items: conv.kept(), hasOlder: conv.hasOlder()) }.value
+        return await Task.detached(priority: .userInitiated) { Kept(items: conv.kept(), hasOlder: conv.hasOlder(), repo: conv.repoHere()) }.value
     }
 
     /// Why a reply or an answer can't go to a session from here, or nil when it can: only a
@@ -1687,6 +1687,15 @@ struct Outgoing: Identifiable, Equatable {
             return id.map { id in row.queued.contains { $0.id == id } } ?? false
         }
         return row.queuedAt.map { Double($0) >= at.timeIntervalSince1970 * 1000 - Self.slack } ?? false
+    }
+
+    /// It's on its way into a new turn, as opposed to one its harness holds, or that shows no sign of
+    /// having got there (`confirm`): what its session goes on with is that turn (the Mac's
+    /// aheadModel.ts `startsNewTurn`).
+    var beginsTurn: Bool {
+        guard starts, heldAs == nil else { return false }
+        if case .sent(_, let went, _) = state { return went.timeIntervalSinceNow > -Self.confirm }
+        return true
     }
 
     /// Something held a little before it went still counts as it: the Mac's clock may be behind.

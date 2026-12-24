@@ -12,9 +12,13 @@
 //! A picture a reply shows from its Mac (`![alt](/full/path.png)`) is a block of its own where its
 //! Mac answers for it by its path (`SentFile::shown`, `shown_pictures`), else its words. What
 //! Codex's app draws in a reply (a piece of writing to use elsewhere, a step it took in git, a
-//! follow-up to tap) is read by directives.rs.
+//! follow-up to tap) is read by directives.rs, and a review an agent wrote for Codealong by
+//! review_reply.rs. A PR or a commit named without a link is one in a session's conversation
+//! (refs.rs).
 
 use crate::directives::{self, CardField, CardKind, CardVersion, StepKind};
+use crate::refs::{self, RepoHere};
+use crate::review_reply::{self, ReviewComment, ReviewVerdict};
 use crate::run::{code_run, fence_lang, CodeRun};
 
 /// A block of what an agent wrote.
@@ -45,6 +49,9 @@ pub enum MdBlock {
     /// A comment Codex attached to lines of a file: its title, where (`~/app/retry.rs:3–5`), and
     /// what it says.
     Comment { title: String, place: Option<String>, text: Option<String> },
+    /// A review an agent wrote for Codealong, as a card (review_reply.rs, the Mac's Markdown.tsx
+    /// `Review`): the verdict it ends on, once it's written, how many comments it has, and each.
+    Review { verdict: Option<ReviewVerdict>, count: String, comments: Vec<ReviewComment> },
     /// What Codex says it did, on a line of its own: its steps in git as one, an inbox item, a
     /// chat it started, with a line under it (plain words).
     Step { icon: StepKind, text: String, detail: Option<String> },
@@ -77,29 +84,74 @@ pub struct MdPart {
 /// Markdown's blocks, each one's text as inline Markdown with its links settled (`inline`).
 #[uniffi::export]
 pub fn markdown(text: String) -> Vec<MdPart> {
-    markdown_with_files(text, Vec::new())
+    markdown_with_files(text, Vec::new(), None)
+}
+
+/// What a text's links are settled by: the files its session's Mac hands over for it, and the repo
+/// it's about, where it's said in a session's conversation.
+#[derive(Clone, Copy, Default)]
+struct Settle<'a> {
+    files: &'a [crate::SentFile],
+    here: Option<&'a RepoHere>,
+    /// What's written ahead of the text in its line, which can say whose PR a number in it is.
+    ahead: &'a str,
 }
 
 /// Markdown's blocks, settling local file links that match one of `files` (from an agent reply's
 /// `Item::sent`) into `codealong://sent/<cursor>/<n>/<index>` links the phone can download and
-/// preview (`sent_link`).
+/// preview (`sent_link`), and the PRs and commits it names in the repo it's about, `here`, into
+/// links to them (refs.rs).
 #[uniffi::export]
-pub fn markdown_with_files(text: String, files: Vec<crate::SentFile>) -> Vec<MdPart> {
-    parts(&text)
+pub fn markdown_with_files(text: String, files: Vec<crate::SentFile>, here: Option<RepoHere>) -> Vec<MdPart> {
+    let by = Settle { files: &files, here: here.as_ref(), ahead: "" };
+    reply_parts(&text)
         .into_iter()
         .flat_map(|(depth, b)| match b {
-            MdBlock::Paragraph { text } => with_pictures(&text, &files).into_iter().map(|block| MdPart { depth, block }).collect(),
-            MdBlock::List { ordered, start, items } => list_with_pictures(depth, ordered, start, &items, &files),
-            b => vec![MdPart { depth, block: settled(b, &files) }],
+            MdBlock::Paragraph { text } => with_pictures(&text, by).into_iter().map(|block| MdPart { depth, block }).collect(),
+            MdBlock::List { ordered, start, items } => list_with_pictures(depth, ordered, start, &items, by),
+            b => vec![MdPart { depth, block: settled(b, by) }],
         })
         .collect()
+}
+
+/// A reply's blocks (`parts`), the verdict it ends on drawn on its review's card, or on one of its
+/// own when it has no comments on lines, and a line all in bold over what it's about as the heading
+/// agents write that way as often (the Mac's Markdown.tsx `replyBlocks`).
+fn reply_parts(text: &str) -> Vec<(u8, MdBlock)> {
+    let (words, verdict) = review_reply::verdict_of(text);
+    let mut out = parts(words);
+    let last = out.len().saturating_sub(1);
+    for (_, b) in out.iter_mut().take(last).filter(|(depth, _)| *depth == 0) {
+        if let MdBlock::Paragraph { text } = b {
+            if let Some(said) = bold_heading(text) {
+                *b = MdBlock::Heading { level: 3, text: said };
+            }
+        }
+    }
+    if let Some(said) = verdict {
+        match out.iter_mut().find_map(|(_, b)| if let MdBlock::Review { verdict, .. } = b { Some(verdict) } else { None }) {
+            Some(verdict) => *verdict = Some(said),
+            None => out.push((0, MdBlock::Review { verdict: Some(said), count: review_reply::comments_said(0), comments: Vec::new() })),
+        }
+    }
+    out
+}
+
+/// The words of a paragraph that's only a few in bold, and not a sentence: `**What changed**`,
+/// `**Still to do:**` (`boldHeading`).
+fn bold_heading(text: &str) -> Option<String> {
+    let text = text.trim();
+    let (text, colon) = text.strip_suffix("**:").map(|t| (t, ":")).or_else(|| Some((text.strip_suffix("**")?, "")))?;
+    let words = text.strip_prefix("**").filter(|w| !w.is_empty() && !w.contains(['*', '\n']) && w.chars().count() <= 80 && !w.ends_with(['.', '!', '?']))?;
+    Some(format!("{words}{colon}"))
 }
 
 /// A paragraph, cut around the pictures in it that its Mac answers for (`SentFile`s of pictures:
 /// one it shows, asked for by path, or one it links too, by its place): each one a `Picture` block
 /// where it was, the words before and after it paragraphs of their own. One inside a link
 /// (`[![alt](…)](url)`) stays as its words, since the link around it would be cut.
-fn with_pictures(text: &str, files: &[crate::SentFile]) -> Vec<MdBlock> {
+fn with_pictures(text: &str, by: Settle) -> Vec<MdBlock> {
+    let files = by.files;
     let mut out = Vec::new();
     if files.iter().any(|f| f.kind == crate::FileKind::Picture) {
         let mut from = 0;
@@ -114,31 +166,31 @@ fn with_pictures(text: &str, files: &[crate::SentFile]) -> Vec<MdBlock> {
             }
             let words = text[from..at].trim();
             if !words.is_empty() {
-                out.push(MdBlock::Paragraph { text: inline_with(words, files) });
+                out.push(MdBlock::Paragraph { text: inline_with(words, by) });
             }
             out.push(MdBlock::Picture { file: file.clone(), alt: alt.trim().to_string() });
             from = at + len;
         }
         let words = text[from..].trim();
         if from > 0 && !words.is_empty() {
-            out.push(MdBlock::Paragraph { text: inline_with(words, files) });
+            out.push(MdBlock::Paragraph { text: inline_with(words, by) });
         }
         if from > 0 {
             return out;
         }
     }
-    vec![MdBlock::Paragraph { text: inline_with(text, files) }]
+    vec![MdBlock::Paragraph { text: inline_with(text, by) }]
 }
 
 /// A list whose items show pictures (`with_pictures`): cut after each such item, which keeps the
 /// words it starts with, what follows them (its pictures and the words between) under it a level
 /// in, in their order, and the list going on after them where it was, its numbers too.
-fn list_with_pictures(depth: u8, ordered: bool, start: u32, items: &[String], files: &[crate::SentFile]) -> Vec<MdPart> {
+fn list_with_pictures(depth: u8, ordered: bool, start: u32, items: &[String], by: Settle) -> Vec<MdPart> {
     let mut out = Vec::new();
     let mut run: Vec<String> = Vec::new();
     let mut run_start = start;
     for (k, item) in items.iter().enumerate() {
-        let mut pieces = with_pictures(item, files).into_iter();
+        let mut pieces = with_pictures(item, by).into_iter();
         let first = pieces.next();
         let rest: Vec<MdBlock> = pieces.collect();
         match first {
@@ -166,15 +218,16 @@ fn list_with_pictures(depth: u8, ordered: bool, start: u32, items: &[String], fi
     out
 }
 
-fn settled(b: MdBlock, files: &[crate::SentFile]) -> MdBlock {
+fn settled(b: MdBlock, by: Settle) -> MdBlock {
     match b {
-        MdBlock::Heading { level, text } => MdBlock::Heading { level, text: inline_with(&text, files) },
-        MdBlock::Paragraph { text } => MdBlock::Paragraph { text: inline_with(&text, files) },
-        MdBlock::List { ordered, start, items } => MdBlock::List { ordered, start, items: items.iter().map(|i| inline_with(i, files)).collect() },
-        MdBlock::Quote { text } => MdBlock::Quote { text: inline_with(&text, files) },
-        MdBlock::Step { icon, text, detail } => MdBlock::Step { icon, text: inline_with(&text, files), detail },
-        MdBlock::Comment { title, place, text } => MdBlock::Comment { title: inline_with(&title, files), place, text: text.map(|t| inline_with(&t, files)) },
-        MdBlock::Table { align, head, rows } => MdBlock::Table { align, head: head.iter().map(|c| inline_with(c, files)).collect(), rows: rows.iter().map(|r| r.iter().map(|c| inline_with(c, files)).collect()).collect() },
+        MdBlock::Heading { level, text } => MdBlock::Heading { level, text: inline_with(&text, by) },
+        MdBlock::Paragraph { text } => MdBlock::Paragraph { text: inline_with(&text, by) },
+        MdBlock::List { ordered, start, items } => MdBlock::List { ordered, start, items: items.iter().map(|i| inline_with(i, by)).collect() },
+        MdBlock::Quote { text } => MdBlock::Quote { text: inline_with(&text, by) },
+        MdBlock::Step { icon, text, detail } => MdBlock::Step { icon, text: inline_with(&text, by), detail },
+        MdBlock::Comment { title, place, text } => MdBlock::Comment { title: inline_with(&title, by), place, text: text.map(|t| inline_with(&t, by)) },
+        MdBlock::Review { verdict, count, comments } => MdBlock::Review { verdict, count, comments: comments.into_iter().map(|c| ReviewComment { says: c.says.into_iter().map(|p| MdPart { block: settled(p.block, by), ..p }).collect(), ..c }).collect() },
+        MdBlock::Table { align, head, rows } => MdBlock::Table { align, head: head.iter().map(|c| inline_with(c, by)).collect(), rows: rows.iter().map(|r| r.iter().map(|c| inline_with(c, by)).collect()).collect() },
         other => other,
     }
 }
@@ -183,11 +236,13 @@ fn settled(b: MdBlock, files: &[crate::SentFile]) -> MdBlock {
 /// an agent's reply has them, but a paragraph's, a quote's or an item's lines stay lines, each with
 /// its indentation, as you typed them. The images Codealong kept for it are left out, with the line
 /// each stood alone on, since they're shown apart (`prompt_parts`); a file it kept is its name.
+/// `here`: the repo its conversation is about, whose PRs and commits it can name.
 #[uniffi::export]
-pub fn prompt_markdown(text: String) -> Vec<MdPart> {
+pub fn prompt_markdown(text: String, here: Option<RepoHere>) -> Vec<MdPart> {
+    let by = Settle { here: here.as_ref(), ..Settle::default() };
     parts_as(&prompt_words(&text), true)
         .into_iter()
-        .map(|(depth, b)| MdPart { depth, block: settled(b, &[]) })
+        .map(|(depth, b)| MdPart { depth, block: settled(b, by) })
         .collect()
 }
 
@@ -264,6 +319,14 @@ fn marked_words(b: MdBlock, words: &mut Vec<String>, cards: u8) {
         MdBlock::Picture { alt, .. } => words.push(escaped(&alt)),
         MdBlock::Step { text, detail, .. } => words.extend([inline(&text)].into_iter().chain(detail.map(|d| escaped(&d)))),
         MdBlock::Comment { title, place, text } => words.extend([inline(&title)].into_iter().chain(place.map(|p| escaped(&p))).chain(text.map(|t| inline(&t)))),
+        MdBlock::Review { comments, .. } => {
+            for c in comments {
+                words.push(escaped(&c.place()));
+                for p in c.says {
+                    marked_words(p.block, words, cards);
+                }
+            }
+        }
         MdBlock::Card { label, versions, .. } => {
             words.push(escaped(&label));
             for b in card_blocks(&versions, cards) {
@@ -669,6 +732,12 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
                     out.push((depth, MdBlock::Carousel { slides }));
                     continue;
                 }
+            }
+            // Not in a prompt, which shows as it was typed: one can quote a review whole, for an
+            // agent to check.
+            if let Some(comments) = (closed && !written && lang == review_reply::FENCE).then(|| review_reply::comments_in(&text)).flatten() {
+                out.push((depth, MdBlock::Review { verdict: None, count: review_reply::comments_said(comments.len()), comments }));
+                continue;
             }
             let run = code_run(&lang, &text, closed);
             out.push((depth, MdBlock::Code { text, run }));
@@ -1578,6 +1647,14 @@ fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool, cards: u8)
         // shows first.
         MdBlock::Step { text, detail, .. } => words.extend([plain(&inline(&text), links)].into_iter().chain(detail)),
         MdBlock::Comment { title, place, text } => words.extend([plain(&inline(&title), links)].into_iter().chain(place).chain(text.map(|t| plain(&inline(&t), links)))),
+        MdBlock::Review { comments, .. } => {
+            for c in comments {
+                words.push(c.place());
+                for p in c.says {
+                    block_words(p.block, words, links, cards);
+                }
+            }
+        }
         MdBlock::Card { label, fields, versions, .. } => {
             words.push(label);
             if versions.len() > 1 {
@@ -1709,16 +1786,17 @@ pub(crate) fn keeps_entity(line: &str) -> bool {
 /// words in italics. Bold and italics are kept where the Mac draws them (`emphasis_at`), and any
 /// other `*` or `_` is escaped, so Swift's reading draws it as written.
 pub(crate) fn inline(text: &str) -> String {
-    inline_as(text, true, &[])
+    inline_as(text, true, Settle::default())
 }
 
-fn inline_with(text: &str, files: &[crate::SentFile]) -> String {
-    inline_as(text, true, files)
+fn inline_with(text: &str, by: Settle) -> String {
+    inline_as(text, true, by)
 }
 
 /// `inline`, with `links` false for a link's own words, where nothing more is a link: Markdown
 /// draws a link inside another as written.
-fn inline_as(text: &str, links: bool, files: &[crate::SentFile]) -> String {
+fn inline_as(text: &str, links: bool, by: Settle) -> String {
+    let files = by.files;
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     let b = text.as_bytes();
@@ -1743,6 +1821,8 @@ fn inline_as(text: &str, links: bool, files: &[crate::SentFile]) -> String {
                     out.push_str(&format!("[{}]({SESSION_LINK}{code})", &rest[..end + 2]));
                 } else if let Some(bot) = bot_named_by(code).filter(|_| links) {
                     out.push_str(&format!("[{}]({BOT_LINK}{bot})", &rest[..end + 2]));
+                } else if let Some(here) = by.here.filter(|_| links && refs::is_hash(code)) {
+                    out.push_str(&format!("[{}]({})", &rest[..end + 2], here.commit(code)));
                 } else {
                     out.push_str(&rest[..end + 2]);
                 }
@@ -1773,11 +1853,11 @@ fn inline_as(text: &str, links: bool, files: &[crate::SentFile]) -> String {
                 } else if links && own_link(target) {
                     // A session or bot an agent names, as the codealong skill has it written:
                     // `[its title](codealong://session/<key>)`, `[its name](codealong://bot/<slug>)`.
-                    out.push_str(&format!("[{}]({target})", inline_as(words, false, files)));
+                    out.push_str(&format!("[{}]({target})", inline_as(words, false, by)));
                 } else if let Some(f) = links.then(|| match_sent_file(target, files)).flatten() {
-                    out.push_str(&format!("[{}]({SENT_LINK}{}/{}/{})", inline_as(words, false, files), f.cursor, f.n, f.index));
+                    out.push_str(&format!("[{}]({SENT_LINK}{}/{}/{})", inline_as(words, false, by), f.cursor, f.n, f.index));
                 } else {
-                    out.push_str(&inline_as(words, links, files));
+                    out.push_str(&inline_as(words, links, by));
                 }
                 i += len;
                 continue;
@@ -1791,6 +1871,18 @@ fn inline_as(text: &str, links: bool, files: &[crate::SentFile]) -> String {
                     continue;
                 }
             }
+        } else if let Some((link, len)) = by.here.filter(|_| links && (c == '#' || c.is_ascii_hexdigit())).and_then(|here| {
+            // A PR by its number, or a commit by its hash, standing by itself.
+            let (named, len) = refs::named_at(rest, text[..i].chars().next_back())?;
+            let link = match named {
+                refs::Named::Pr(number) => here.pr_link(number, &format!("{}{}", by.ahead, refs::tail(&text[..i])))?,
+                refs::Named::Commit(sha) => format!("[{sha}]({})", here.commit(sha)),
+            };
+            Some((link, len))
+        }) {
+            out.push_str(&link);
+            i += len;
+            continue;
         } else if let Some(len) = (links && (c == 'c' || c == 'C') && (i == 0 || !(b[i - 1] as char).is_alphanumeric())).then(|| session_link_len(rest).or_else(|| bot_link_len(rest))).flatten() {
             // A session's or bot's link written bare: its words are the link.
             out.push_str(&format!("[{}]({})", escaped(&rest[..len]), &rest[..len]));
@@ -1822,7 +1914,8 @@ fn inline_as(text: &str, links: bool, files: &[crate::SentFile]) -> String {
         } else if c == '*' || c == '_' {
             if let Some((mark, inner, len)) = emphasis_at(rest, text[..i].chars().next_back()) {
                 out.push_str(mark);
-                out.push_str(&inline_as(inner, links, files));
+                let ahead = by.here.filter(|_| links).map_or_else(String::new, |_| format!("{}{}", by.ahead, refs::tail(&text[..i + mark.len()])));
+                out.push_str(&inline_as(inner, links, Settle { ahead: &ahead, ..by }));
                 out.push_str(mark);
                 i += len;
                 continue;
@@ -1842,6 +1935,40 @@ mod tests {
 
     fn para(s: &str) -> MdBlock {
         MdBlock::Paragraph { text: s.into() }
+    }
+
+    /// A PR by its number and a commit by its hash are links in a session's conversation, and words
+    /// elsewhere.
+    #[test]
+    fn prs_and_commits_named_are_links_in_a_repos_conversation() {
+        let here = refs::tests::here();
+        let by = Settle { here: Some(&here), ..Settle::default() };
+        let pr = |slug: &str, n: u64| format!("[#{n}](https://github.com/{slug}/pull/{n})");
+        for (text, read) in [
+            ("Merged #1075, and 732e96062.", format!("Merged {}, and [732e96062](https://github.com/acme/web/commit/732e96062).", pr("acme/web", 1075))),
+            ("`732e96062` is up", "[`732e96062`](https://github.com/acme/web/commit/732e96062) is up".into()),
+            ("**infra** #574 and infra **#574**", format!("**infra** {} and infra **{}**", pr("acme/acme-infra", 574), pr("acme/acme-infra", 574))),
+            // A place in a list, a color, code, and a link's own words stay as they are.
+            ("Step #2, #000123, `#1075`, [#1075](https://x.com)", "Step #2, #000123, `#1075`, [#1075](https://x.com)".into()),
+            ("[see #1075](notes.md)", format!("see {}", pr("acme/web", 1075))),
+            ("[#1075](codealong://session/claude:work:k2)", "[#1075](codealong://session/claude:work:k2)".into()),
+        ] {
+            assert_eq!(inline_with(text, by), read, "{text}");
+        }
+        assert_eq!(inline("Merged #1075, and 732e96062."), "Merged #1075, and 732e96062.");
+        let first = |parts: Vec<MdPart>| parts[0].block.clone();
+        assert_eq!(first(markdown_with_files("See #7".into(), vec![], Some(here.clone()))), para(&format!("See {}", pr("acme/web", 7))));
+        assert_eq!(first(prompt_markdown("See #7".into(), Some(here))), para(&format!("See {}", pr("acme/web", 7))));
+    }
+
+    /// A line all in bold over what it's about is a heading; a sentence, or the last line, isn't.
+    #[test]
+    fn a_line_in_bold_over_what_its_about_is_a_heading() {
+        let read = |s: &str| markdown(s.into()).into_iter().map(|p| p.block).collect::<Vec<_>>();
+        let h = |s: &str| MdBlock::Heading { level: 3, text: s.into() };
+        assert_eq!(read("**What changed**\n\nThe log.\n\n**Still to do:**\n\nTests.\n\n**Next**:\n\nMore."), [h("What changed"), para("The log."), h("Still to do:"), para("Tests."), h("Next:"), para("More.")]);
+        assert_eq!(read("**It's in.**\n\n**One** and **two**\n\n**Done**"), [para("**It's in.**"), para("**One** and **two**"), para("**Done**")]);
+        assert_eq!(prompt_markdown("**What changed**\n\nThe log.".into(), None)[0].block, para("**What changed**"));
     }
 
     #[test]
@@ -2120,7 +2247,7 @@ mod tests {
         let picture = |path: &str, index: u32| crate::SentFile { index, cursor: 40, n: 1, shown: true, ..crate::SentFile::of(path) };
         let files = vec![picture(channel, 0), picture(dm, 1)];
         let src = format!("Here it is: ![Team channel](<{channel}>) and **after** it.\n\n![](/tmp/Team%20DM.png)\n\n[![linked](<{channel}>)](https://example.com) `![code](<{channel}>)`");
-        let blocks: Vec<MdBlock> = markdown_with_files(src.clone(), files.clone()).into_iter().map(|p| p.block).collect();
+        let blocks: Vec<MdBlock> = markdown_with_files(src.clone(), files.clone(), None).into_iter().map(|p| p.block).collect();
         assert_eq!(
             blocks[..4],
             [
@@ -2134,13 +2261,13 @@ mod tests {
         assert!(matches!(&blocks[4..], [MdBlock::Paragraph { text }] if text.contains("*linked*") && text.contains("`![code]")));
         // One it links too is drawn in place all the same, asked for by its place among its files.
         let linked = crate::SentFile { shown: false, ..picture(channel, 0) };
-        let drawn: Vec<MdBlock> = markdown_with_files(format!("![Team channel](<{channel}>) [Download](<{channel}>)"), vec![linked.clone()]).into_iter().map(|p| p.block).collect();
+        let drawn: Vec<MdBlock> = markdown_with_files(format!("![Team channel](<{channel}>) [Download](<{channel}>)"), vec![linked.clone()], None).into_iter().map(|p| p.block).collect();
         assert_eq!(drawn[0], MdBlock::Picture { file: linked, alt: "Team channel".into() });
         // Without its files (a Mac from before 0.53), each is its words.
         assert!(markdown(src).iter().all(|p| !matches!(p.block, MdBlock::Picture { .. })));
         // In a list, an item keeps its words and its pictures go under it, the list going on after.
         let list = format!("1. Before: ![Team channel](<{channel}>)\n2. ![](/tmp/Team%20DM.png)\n3. The rest");
-        let parts = markdown_with_files(list, files.clone());
+        let parts = markdown_with_files(list, files.clone(), None);
         let said: Vec<(u8, MdBlock)> = parts.into_iter().map(|p| (p.depth, p.block)).collect();
         assert_eq!(
             said,
@@ -2154,7 +2281,7 @@ mod tests {
         );
         // Words between its pictures stay between them, under the item's first words.
         let between = format!("- Before: ![](<{channel}>) After: ![](/tmp/Team%20DM.png)\n- Next");
-        let said: Vec<(u8, MdBlock)> = markdown_with_files(between, files.clone()).into_iter().map(|p| (p.depth, p.block)).collect();
+        let said: Vec<(u8, MdBlock)> = markdown_with_files(between, files.clone(), None).into_iter().map(|p| (p.depth, p.block)).collect();
         assert_eq!(
             said,
             vec![
@@ -2166,7 +2293,7 @@ mod tests {
             ]
         );
         // A list numbered as far as it goes doesn't overflow.
-        let last = markdown_with_files(format!("4294967295. ![x](<{channel}>)"), files.clone());
+        let last = markdown_with_files(format!("4294967295. ![x](<{channel}>)"), files.clone(), None);
         assert!(matches!(last[0].block, MdBlock::List { start: 4294967295, .. }));
         // So does one with an item under its last number.
         assert!(matches!(markdown("4294967295. Parent\n   - Child\n4294967296. Next".into())[0].block, MdBlock::List { start: 4294967295, .. }));
@@ -2187,7 +2314,7 @@ mod tests {
             "**[View comparison](<{brief}>)**\n[Download](<{zip}> \"ZIP\")\n[Notes](file:///Users/me/Library/Application%20Support/Codealong/files/northwind/brief%20(final).pdf#L1)\n[Guide](~/guides/setup.md)\n[Other](/Users/me/not-sent.pdf)"
         );
         // With `files`, matching local links rewrite to `codealong://sent/<cursor>/<n>/<index>`.
-        let parts = markdown_with_files(src.clone(), files);
+        let parts = markdown_with_files(src.clone(), files, None);
         assert_eq!(
             parts,
             vec![MdPart {
@@ -2237,7 +2364,7 @@ mod tests {
             "| Code | [main.rs](/Users/me/app/src/main.rs:12:4) |",
         ]
         .join("\n");
-        let got = markdown_with_files(md, files);
+        let got = markdown_with_files(md, files, None);
         assert_eq!(
             got,
             vec![
@@ -2288,7 +2415,7 @@ mod tests {
             crate::SentFile { path: home_readme.into(), name: "README.md".into(), folder: "~".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 1, shown: false, entry: String::new(), changed: 0, asked: false },
         ];
         assert_eq!(
-            inline_with("[App](/Users/me/projects/app/README.md) and [Home](~/README.md)", &files),
+            inline_with("[App](/Users/me/projects/app/README.md) and [Home](~/README.md)", Settle { files: &files, ..Settle::default() }),
             "[App](codealong://sent/20/0/0) and [Home](codealong://sent/20/0/1)"
         );
     }
@@ -2336,7 +2463,7 @@ mod tests {
         let shot = "![shot](images/0123456789abcdef.png)";
         let file = "[log.txt](files/0123456789abcdef/log.txt)";
         let src = format!("{shot}\nFix **this**, see {file}:\n  indented\nlast line\n\n- one\n  wrapped\n- two\n\n> said\n> twice\n\n```\nls *.ts\n```");
-        let shown: Vec<MdBlock> = prompt_markdown(src).into_iter().map(|p| p.block).collect();
+        let shown: Vec<MdBlock> = prompt_markdown(src, None).into_iter().map(|p| p.block).collect();
         assert_eq!(
             shown,
             [
@@ -2349,11 +2476,11 @@ mod tests {
         );
         // A kept file's name is escaped once, so its underscores show as they are.
         let files = "[test_result.txt](files/0123456789abcdef/test_result.txt) and [__init__.py](files/0123456789abcdef/__init__.py)";
-        assert_eq!(prompt_markdown(files.into()).into_iter().map(|p| p.block).collect::<Vec<_>>(), [para("test\\_result.txt and \\_\\_init\\_\\_.py")]);
+        assert_eq!(prompt_markdown(files.into(), None).into_iter().map(|p| p.block).collect::<Vec<_>>(), [para("test\\_result.txt and \\_\\_init\\_\\_.py")]);
         // A reply's lines are joined, as before.
         assert_eq!(blocks("one\n  two"), [para("one two")]);
         // Only images: no words to show.
-        assert_eq!(prompt_markdown(shot.into()), []);
+        assert_eq!(prompt_markdown(shot.into(), None), []);
     }
 
     #[test]

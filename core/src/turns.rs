@@ -1,13 +1,16 @@
 //! A session's conversation as rows, laid out as the Mac's thread lays it out since 2026-11-23
 //! (the main repo's `src/turnFolds.ts`, under `[appearance] tools = "folded"`, its default): runs
-//! of tool calls each one line that says in plain words what they did ("Edited 2 files and ran 3
-//! commands"), and each finished turn's work, its calls and the agent's updates along the way,
-//! folded into one "Worked for 2m · Ran 19 commands" line above the reply that ended it. What you
-//! need to see stays out of a fold: a turn still going, one with a call that failed, a call that
-//! made a page, handed you files or asked you questions. The phone has no setting for it: a Mac's
-//! `[appearance] tools` is that Mac's own, and the phone reads as the Mac does by default.
+//! of tool calls each one line that says what they did, in the agent's own words for them where it
+//! has them ("Find the callers · Read a.rs and b.rs · Run the tests", steps.rs) and in plain ones
+//! where it doesn't ("Edited 2 files and ran 3 commands"), and each finished turn's work, its calls
+//! and the agent's updates along the way, folded into one "Worked for 2m · Ran 19 commands · 1
+//! failed" line above the reply that ended it. What you need to see stays out of a fold: a turn
+//! still going, one that ended without a reply, a call that made a page, handed you files or asked
+//! you questions; and a call that failed is on a line of its own until the agent goes on from it.
+//! The phone has no setting for it: a Mac's `[appearance] tools` is that Mac's own, and the phone
+//! reads as the Mac does by default.
 
-use crate::{Item, ItemKind, Status};
+use crate::{steps, Item, ItemKind, Status};
 
 /// What a row of the conversation is.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,8 +18,9 @@ pub enum RowKind {
     /// Something said: a prompt of yours, the agent's reply, a note, a card (`ThreadRow::items`
     /// holds it).
     Said,
-    /// A tool call on a line of its own: one alone between what was said, one that failed, made a
-    /// page, handed you files or asked you questions.
+    /// A tool call on a line of its own: one alone between what was said, one that failed and that
+    /// the agent hasn't gone on from, or one that made a page, handed you files or asked you
+    /// questions.
     Tool,
     /// Two or more calls in a row, as one line saying what they did (`label`), which opens to them.
     Tools,
@@ -47,9 +51,16 @@ pub struct ThreadRow {
     /// Where in the items given what it shows is: what's said, the one call, or a run's calls; none
     /// for a turn. Places, not the items, so a long conversation isn't copied back each time.
     pub items: Vec<u32>,
-    /// A run's words ("Ran 3 commands · 1 failed"), or a turn's ("Worked for 2m · Ran 19
-    /// commands"); empty otherwise.
+    /// A run's words, as inline Markdown: its calls' own for what they did, in order, or how many
+    /// did what ("Ran 3 commands · 1 failed"); or a turn's ("Worked for 2m · Ran 19 commands");
+    /// empty otherwise.
     pub label: String,
+    /// Where a run's words are its calls' own, how many there are, at its line's end, after how many
+    /// failed: "1 failed · 28".
+    pub count: Option<String>,
+    /// And what its line says in their place while it's open, since the calls under it say what they
+    /// did: "28 steps".
+    pub opened: Option<String>,
     pub icon: RunIcon,
     /// A run's last call shows on its own line under the run's: one the session is running, or
     /// waits on you for. The run's words are of the calls before it then.
@@ -64,15 +75,18 @@ const FOLD_AT: usize = 2;
 /// The conversation `items` as rows, as the Mac's thread lays them out (`rowsOf`, `foldTurns`).
 /// `status` is the session's: its last turn is still going while it works or waits on you, and
 /// isn't folded. `in_card`: the call the card at the end of the page shows, which has no line here
-/// (the Mac's `inBox`), as it waits on you.
+/// (the Mac's `inBox`), as it waits on you. `on_the_way`: a prompt from here that starts a turn
+/// shows below what's read (`Outgoing::starts`), so what's going on is that one's, and the turn
+/// before it stays folded: unfolded until the prompt is read back, all its steps were laid out, and
+/// what was at the end of the page was pushed out of view (SessionThread.tsx `activeInRecord`).
 #[uniffi::export]
-pub fn thread_rows(items: Vec<Item>, status: Status, in_card: Option<String>) -> Vec<ThreadRow> {
+pub fn thread_rows(items: Vec<Item>, status: Status, in_card: Option<String>, on_the_way: bool) -> Vec<ThreadRow> {
     let active = matches!(status, Status::Working | Status::Needs);
     // The last call with no answer yet is what's running, or what the session waits on you for.
     let pending = items.last().filter(|i| i.kind == ItemKind::Tool && !i.done).map(|i| i.id.as_str()).filter(|_| active);
     let listened = items.iter().any(|i| i.kind == ItemKind::Codealong && told(&i.text));
     let rows = rows_of(&items, pending, in_card.as_deref(), listened);
-    fold_turns(rows, active)
+    fold_turns(rows, active && !on_the_way)
 }
 
 /// What Codealong tells a session it has asked to listen in on a meeting, as listening.ts
@@ -181,10 +195,17 @@ fn rows_of<'a>(items: &'a [Item], pending: Option<&str>, in_card: Option<&str>, 
         .collect()
 }
 
-/// A call that stays on its own line, out of runs and folds: one that made a page, handed you
-/// files or asked you questions (`isPinnedCall`), or failed, so what went wrong is never hidden.
+/// A call that stays in view, out of runs and folds: one that made a page, handed you files or
+/// asked you questions (`isPinnedCall`).
+fn pinned(c: &Item) -> bool {
+    c.link.is_some() || !c.files.is_empty() || !c.questions.is_empty()
+}
+
+/// A call on its own line, out of runs: one that stays in view (`pinned`), or that failed and that
+/// its agent hasn't gone on from (`Item::gone_on`). Once it has, its run says how many failed, and
+/// has it.
 fn stays_out(c: &Item) -> bool {
-    c.link.is_some() || !c.files.is_empty() || !c.questions.is_empty() || c.failed
+    pinned(c) || (c.failed && !c.gone_on)
 }
 
 /// A reply that says there's nothing to say, a dash, as a session hearing a meeting answers most
@@ -194,11 +215,11 @@ fn undrawn(i: &Item) -> bool {
     i.kind == ItemKind::Agent && crate::says_nothing(&i.text)
 }
 
-/// What starts a turn: a prompt of yours, Codealong's or another session's message, a note, or
-/// your answers to questions it asked (turnFolds.ts `isBoundary`), and when it did.
+/// What starts a turn: a prompt of yours, the one it was started with where you didn't write it,
+/// Codealong's or another session's message, a note, or your answers to questions it asked (turnFolds.ts `isBoundary`), and when it did.
 fn starts_turn(r: &Base) -> Option<i64> {
     match r {
-        Base::Said(i) if matches!(i.kind, ItemKind::You | ItemKind::Codealong | ItemKind::Peer | ItemKind::Note | ItemKind::Answers) => Some(i.at),
+        Base::Said(i) if matches!(i.kind, ItemKind::You | ItemKind::Brief | ItemKind::Codealong | ItemKind::Peer | ItemKind::Note | ItemKind::Answers) => Some(i.at),
         _ => None,
     }
 }
@@ -214,9 +235,10 @@ fn calls_in<'a>(rows: &[Base<'a>]) -> Vec<At<'a>> {
 }
 
 /// Each finished turn's work before the reply that ended it folded into a line (`foldTurns`,
-/// folded): a turn still going (the last, while `active`), one with a call that failed, and one
-/// with nothing before its reply stay as they are; a call that stays out of runs stays out of the
-/// fold too, the work either side of it folding apart.
+/// folded): a turn still going (the last, while `active`), one that ended without a reply, and one
+/// with nothing before its reply stay as they are; a call that stays in view (`pinned`) stays out
+/// of the fold too, the work either side of it folding apart. The reply is the agent's last words,
+/// not the error that ended the turn after them, which its harness writes as one (`Item::failed`).
 fn fold_turns(rows: Vec<Base>, active: bool) -> Vec<ThreadRow> {
     let mut out = Vec::new();
     let mut seg: Vec<Base> = Vec::new();
@@ -237,14 +259,9 @@ fn fold_turns(rows: Vec<Base>, active: bool) -> Vec<ThreadRow> {
 
 /// A turn's rows into `out`, its work folded where it's finished (`going` false).
 fn emit(seg: Vec<Base>, start_at: i64, going: bool, out: &mut Vec<ThreadRow>) {
-    let failed = seg.iter().any(|r| match r {
-        Base::Tool(c) => c.failed,
-        Base::Tools { calls, .. } => calls.iter().any(|c| c.failed),
-        Base::Said(_) => false,
-    });
-    let reply = seg.iter().rposition(|r| matches!(r, Base::Said(i) if i.kind == ItemKind::Agent));
+    let reply = seg.iter().rposition(|r| matches!(r, Base::Said(i) if i.kind == ItemKind::Agent && !i.failed));
     let reply = match reply {
-        Some(at) if at > 0 && !going && !failed => at,
+        Some(at) if at > 0 && !going => at,
         _ => {
             out.extend(seg.into_iter().map(|r| row(r, None)));
             return;
@@ -261,7 +278,7 @@ fn emit(seg: Vec<Base>, start_at: i64, going: bool, out: &mut Vec<ThreadRow>) {
     // Only the first fold of a turn goes from the turn's start.
     let mut from = start_at;
     for r in rest {
-        if matches!(&r, Base::Tool(c) if stays_out(c)) {
+        if matches!(&r, Base::Tool(c) if pinned(c)) {
             if fold(std::mem::take(&mut chunk), from, 0, out) {
                 from = 0;
             }
@@ -296,7 +313,7 @@ fn fold(chunk: Vec<Base>, from: i64, to: i64, out: &mut Vec<ThreadRow>) -> bool 
         summarize(&calls)
     };
     let head = took.map_or_else(|| "Worked".to_string(), |t| format!("Worked for {t}"));
-    out.push(ThreadRow { id: id.clone(), kind: RowKind::Turn, items: vec![], label: format!("{head} · {summary}"), icon: RunIcon::Other, last_shown: false, turn: None });
+    out.push(ThreadRow { id: id.clone(), kind: RowKind::Turn, items: vec![], label: format!("{head} · {summary}"), count: None, opened: None, icon: RunIcon::Other, last_shown: false, turn: None });
     out.extend(chunk.into_iter().map(|r| row(r, Some(id.clone()))));
     true
 }
@@ -320,11 +337,24 @@ fn row_id(r: &Base) -> String {
 fn row(r: Base, turn: Option<String>) -> ThreadRow {
     let id = row_id(&r);
     match r {
-        Base::Said(i) => ThreadRow { id, kind: RowKind::Said, items: vec![i.n], label: String::new(), icon: RunIcon::Other, last_shown: false, turn },
-        Base::Tool(c) => ThreadRow { id, kind: RowKind::Tool, items: vec![c.n], label: String::new(), icon: RunIcon::Other, last_shown: false, turn },
+        Base::Said(i) => ThreadRow { id, kind: RowKind::Said, items: vec![i.n], label: String::new(), count: None, opened: None, icon: RunIcon::Other, last_shown: false, turn },
+        Base::Tool(c) => ThreadRow { id, kind: RowKind::Tool, items: vec![c.n], label: String::new(), count: None, opened: None, icon: RunIcon::Other, last_shown: false, turn },
         Base::Tools { calls, last_shown } => {
-            let said = &calls[..if last_shown { calls.len() - 1 } else { calls.len() }];
-            ThreadRow { id, kind: RowKind::Tools, label: summarize(said), icon: icon_of(said), items: calls.iter().map(|c| c.n).collect(), last_shown, turn }
+            let said: Vec<&Item> = calls[..if last_shown { calls.len() - 1 } else { calls.len() }].iter().map(|c| c.item).collect();
+            let phrases = steps::phrases_of(&said);
+            let own = !phrases.is_empty();
+            let failed = said.iter().filter(|c| c.failed).count();
+            ThreadRow {
+                id,
+                kind: RowKind::Tools,
+                label: if own { phrases.join(" \u{b7} ") } else { summarize(&said) },
+                count: own.then(|| if failed > 0 { format!("{failed} failed \u{b7} {}", said.len()) } else { said.len().to_string() }),
+                opened: own.then(|| format!("{} {}", said.len(), if said.len() == 1 { "step" } else { "steps" })),
+                icon: icon_of(&said),
+                items: calls.iter().map(|c| c.n).collect(),
+                last_shown,
+                turn,
+            }
         }
     }
 }
@@ -332,7 +362,7 @@ fn row(r: Base, turn: Option<String>) -> ThreadRow {
 /// What a call does, by the tool that leads its label ("Bash · `ls`"), as turnFolds.ts
 /// `classifyTool` reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Action {
+pub(crate) enum Action {
     Edit,
     Command,
     Agent,
@@ -342,7 +372,7 @@ enum Action {
     Other,
 }
 
-fn action_of(label: &str) -> Action {
+pub(crate) fn action_of(label: &str) -> Action {
     let name = label.split(" · ").next().unwrap_or("").trim().to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
     // "run" as a word of its own at the start: Run, run_shell_command, not "runner".
@@ -351,7 +381,7 @@ fn action_of(label: &str) -> Action {
         Action::Edit
     } else if has(&["bash", "shell", "exec", "command", "terminal"]) || runs {
         Action::Command
-    } else if has(&["agent", "task", "subagent"]) {
+    } else if steps::runs_subagent(&name) {
         Action::Agent
     } else if has(&["skill"]) {
         Action::Skill
@@ -493,7 +523,7 @@ mod tests {
     use crate::{Question, WebLink};
 
     fn item(kind: ItemKind, id: &str, at: i64, text: &str) -> Item {
-        Item { id: id.into(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, done: true, result_at: 0, ran_note: None, clipped: None }
+        Item { id: id.into(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, done: true, result_at: 0, ran_note: None, clipped: None, line: None, gone_on: true }
     }
     fn you(id: &str, at: i64) -> Item {
         item(ItemKind::You, id, at, "Do it")
@@ -539,24 +569,24 @@ mod tests {
     #[test]
     fn a_finished_turns_work_folds_above_its_reply() {
         let items = vec![you("p", 1_000), agent("a1", 2_000, "Looking."), call("c1", 3_000, "Read · `a.rs`"), call("c2", 4_000, "Edit · `a.rs`"), call("c3", 5_000, "Bash · `cargo test`"), agent("a2", 121_000, "Done.")];
-        let rows = thread_rows(items.clone(), Status::Unread, None);
+        let rows = thread_rows(items.clone(), Status::Unread, None, false);
         assert_eq!(
             laid(&rows),
             [
                 "Said p",
                 "Turn turn:c3 “Worked for 2m · Edited 1 file, ran 1 command and 1 other action”",
                 "Said a1 in turn:c3",
-                "Tools run:c1 “Edited 1 file, ran 1 command and 1 other action” in turn:c3",
+                "Tools run:c1 “Read a.rs · Edit a.rs” in turn:c3",
                 "Said a2",
             ]
         );
         // Still going, it isn't folded; a call it's running shows under its run.
         let going = [&items[..5], &[Item { done: false, ..call("c4", 6_000, "Bash · `ls`") }]].concat();
-        assert_eq!(laid(&thread_rows(going.clone(), Status::Working, None)), ["Said p", "Said a1", "Tools run:c1 “Edited 1 file, ran 1 command and 1 other action” +last"]);
+        assert_eq!(laid(&thread_rows(going.clone(), Status::Working, None, false)), ["Said p", "Said a1", "Tools run:c1 “Read a.rs · Edit a.rs” +last"]);
         // One waiting on you shows in the card, not here.
-        assert_eq!(laid(&thread_rows(going, Status::Needs, Some("c4".into()))), ["Said p", "Said a1", "Tools run:c1 “Edited 1 file, ran 1 command and 1 other action”"]);
+        assert_eq!(laid(&thread_rows(going, Status::Needs, Some("c4".into()), false)), ["Said p", "Said a1", "Tools run:c1 “Read a.rs · Edit a.rs”"]);
         // Done while it was working, a run is one line.
-        assert_eq!(laid(&thread_rows(items[..5].to_vec(), Status::Working, None)), ["Said p", "Said a1", "Tools run:c1 “Edited 1 file, ran 1 command and 1 other action”"]);
+        assert_eq!(laid(&thread_rows(items[..5].to_vec(), Status::Working, None, false)), ["Said p", "Said a1", "Tools run:c1 “Read a.rs · Edit a.rs”"]);
     }
 
     /// In a conversation that listened to a meeting, a reply of a dash alone is drawn nowhere and
@@ -565,15 +595,15 @@ mod tests {
     fn a_listening_sessions_dash_says_nothing() {
         let heard = item(ItemKind::Codealong, "h", 1_000, "Heard, lines 3 to 5 of /m/notes.md:\n> Ana: Ship it.");
         let items = vec![heard.clone(), call("c1", 2_000, "Bash · `ls`"), agent("a1", 3_000, "Something worth saying."), agent("a2", 4_000, "—")];
-        assert_eq!(laid(&thread_rows(items.clone(), Status::Idle, None)), ["Said h", "Turn turn:c1 “Worked for 2s · Ran 1 command”", "Tool c1 in turn:c1", "Said a1"]);
+        assert_eq!(laid(&thread_rows(items.clone(), Status::Idle, None, false)), ["Said h", "Turn turn:c1 “Worked for 2s · Ran 1 command”", "Tool c1 in turn:c1", "Said a1"]);
         let elsewhere = items[1..].to_vec();
-        assert_eq!(laid(&thread_rows(elsewhere, Status::Idle, None)), ["Turn turn:a1 “Worked for 2s · Ran 1 command”", "Tool c1 in turn:a1", "Said a1 in turn:a1", "Said a2"]);
+        assert_eq!(laid(&thread_rows(elsewhere, Status::Idle, None, false)), ["Turn turn:a1 “Worked for 2s · Ran 1 command”", "Tool c1 in turn:a1", "Said a1 in turn:a1", "Said a2"]);
         assert!(told("Your user asked you to listen in on a meeting through Codealong. …") && told("The listening has ended: the call ended. Finish up as you were asked to.") && !told("On your PR #4"));
         assert!(told("Heard, line 3 of /m/notes.md, too much to put here: read it there."));
         assert!(!told("Heard, line 12 needs a correction.") && !told("Heard, lines 3 of x") && !told("The listening has ended: soon."));
         // A dash between calls still keeps them apart, as the Mac's rows do.
         let apart = vec![heard, call("A", 2_000, "Bash · `ls`"), agent("d", 2_500, "-"), call("B", 3_000, "Bash · `pwd`"), agent("r", 4_000, "Done.")];
-        assert_eq!(laid(&thread_rows(apart, Status::Idle, None)), ["Said h", "Turn turn:B “Worked for 3s · Ran 2 commands”", "Tool A in turn:B", "Tool B in turn:B", "Said r"]);
+        assert_eq!(laid(&thread_rows(apart, Status::Idle, None, false)), ["Said h", "Turn turn:B “Worked for 3s · Ran 2 commands”", "Tool A in turn:B", "Tool B in turn:B", "Said r"]);
     }
 
     /// A fold keeps its id as older pages are read in above it, so one you opened stays open.
@@ -581,16 +611,53 @@ mod tests {
     fn a_folds_id_holds_as_older_pages_come_in() {
         let newest = vec![call("c2", 3_000, "Bash · `pwd`"), agent("a2", 4_000, "Done.")];
         let all = [vec![you("p", 1_000), call("c1", 2_000, "Bash · `ls`")], newest.clone()].concat();
-        let turn = |items: Vec<Item>| thread_rows(items, Status::Idle, None).into_iter().find(|r| r.kind == RowKind::Turn).map(|r| r.id);
+        let turn = |items: Vec<Item>| thread_rows(items, Status::Idle, None, false).into_iter().find(|r| r.kind == RowKind::Turn).map(|r| r.id);
         assert_eq!(turn(newest), Some("turn:c2".to_string()));
         assert_eq!(turn(all), Some("turn:c2".to_string()));
+    }
+
+    /// While a prompt that starts a turn is on its way, Working is that one's: the turn before it
+    /// stays folded.
+    #[test]
+    fn the_turn_before_a_prompt_on_its_way_stays_folded() {
+        let items = vec![you("p", 1_000), call("c1", 2_000, "Bash · `ls`"), agent("a", 3_000, "Done.")];
+        let kinds = |on_the_way: bool| thread_rows(items.clone(), Status::Working, None, on_the_way).iter().map(|r| r.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(true), [RowKind::Said, RowKind::Turn, RowKind::Tool, RowKind::Said]);
+        assert_eq!(kinds(false), [RowKind::Said, RowKind::Tool, RowKind::Said]);
+    }
+
+    /// A run is a line of its calls' own words for what they did, in order, with how many there are.
+    #[test]
+    fn a_run_says_what_its_calls_did() {
+        let line = |c: Item, about: Option<&str>, input: Option<&str>| Item { line: Some(steps::call_line(&c.text, about, input, None, false)), input: input.map(String::from), ..c };
+        let said = |id: &str, about: &str| line(call(id, 2_000, "Bash · `x`"), Some(about), Some("x"));
+        let read = |id: &str, name: &str| line(call(id, 2_000, &format!("Read · `{name}`")), None, None);
+        let items = vec![
+            said("1", "Find the files behind the picker"),
+            read("2", "a_b.rs"),
+            read("3", "b.rs"),
+            read("4", "a_b.rs"),
+            read("5", "c.rs"),
+            line(call("6", 2_000, "Edit · `b.rs`"), None, None),
+            line(call("7", 2_000, "Task · Review the *diff*"), None, None),
+            said("8", "Run the tests"),
+            Item { failed: true, gone_on: true, ..said("9", "Run the tests") },
+        ];
+        let row = &thread_rows(items.clone(), Status::Idle, None, false)[0];
+        assert_eq!(row.label, "Find the files behind the picker · Read a\\_b.rs, b.rs and 1 more · Edit b.rs · Review the *diff* · Run the tests");
+        assert_eq!((row.count.as_deref(), row.opened.as_deref()), (Some("1 failed · 9"), Some("9 steps")));
+        // Most of its commands not saying what they're for, it says how many it ran.
+        let bare = |id: &str| line(call(id, 2_000, "Bash · `x`"), None, Some("x"));
+        let row = &thread_rows(vec![bare("1"), bare("2"), bare("3"), said("4", "Run the tests")], Status::Idle, None, false)[0];
+        assert_eq!((row.label.as_str(), row.count.as_deref(), row.opened.as_deref()), ("Ran 4 commands", None, None));
+        assert_eq!(laid(&thread_rows(vec![item(ItemKind::Brief, "b", 1_000, "Check it."), call("c", 2_000, "Bash · `ls`"), agent("a", 3_000, "Done.")], Status::Idle, None, false))[1], "Turn turn:c “Worked for 2s · Ran 1 command”");
     }
 
     /// Rows say where their items are, not the items: a run's calls in order, the turn none.
     #[test]
     fn rows_point_at_their_items() {
         let items = vec![you("p", 1_000), call("c1", 2_000, "Bash · `ls`"), call("c2", 3_000, "Bash · `pwd`"), agent("a", 4_000, "Done.")];
-        let rows = thread_rows(items, Status::Idle, None);
+        let rows = thread_rows(items, Status::Idle, None, false);
         assert_eq!(rows.iter().map(|r| r.items.clone()).collect::<Vec<_>>(), [vec![0], vec![], vec![1, 2], vec![3]]);
     }
 
@@ -610,15 +677,21 @@ mod tests {
 
     #[test]
     fn what_you_need_to_see_stays_out_of_folds() {
-        // A turn with a call that failed stays open, the failed call on its own line.
-        let failed = vec![you("p", 1_000), call("c1", 2_000, "Bash · `ls`"), Item { failed: true, ..call("c2", 3_000, "Bash · `false`") }, call("c3", 4_000, "Bash · `pwd`"), agent("a", 5_000, "It failed.")];
-        assert_eq!(laid(&thread_rows(failed, Status::Idle, None)), ["Said p", "Tool c1", "Tool c2", "Tool c3", "Said a"]);
+        // A call that failed folds with the rest once its agent went on from it, which its line and
+        // the turn's say; until then it's on a line of its own.
+        let failed = |gone_on: bool| Item { failed: true, gone_on, ..call("c2", 3_000, "Bash · `false`") };
+        let went_on = vec![you("p", 1_000), call("c1", 2_000, "Bash · `ls`"), failed(true), call("c3", 4_000, "Bash · `pwd`"), agent("a", 5_000, "It failed.")];
+        assert_eq!(laid(&thread_rows(went_on.clone(), Status::Idle, None, false)), ["Said p", "Turn turn:c3 “Worked for 4s · Ran 3 commands · 1 failed”", "Tools run:c1 “Ran 3 commands · 1 failed” in turn:c3", "Said a"]);
+        assert_eq!(laid(&thread_rows([&went_on[..2], &[failed(false)]].concat(), Status::Working, None, false)), ["Said p", "Tool c1", "Tool c2"]);
+        // The error that ended a turn isn't its reply: the agent's last words are, over it.
+        let ended = vec![you("p", 1_000), call("c1", 2_000, "Bash · `ls`"), agent("a", 3_000, "Nearly there."), Item { failed: true, ..agent("e", 4_000, "API Error: 529") }];
+        assert_eq!(laid(&thread_rows(ended, Status::Idle, None, false)), ["Said p", "Turn turn:c1 “Worked for 2s · Ran 1 command”", "Tool c1 in turn:c1", "Said a", "Said e"]);
         // A page it made stays in view, the work either side folding apart, only the first from
         // the turn's start.
         let page = Item { link: Some(WebLink { url: "https://claude.ai/x".into(), title: "Plan".into(), note: None }), ..call("c3", 4_000, "Artifact · plan") };
         let made = vec![you("p", 1_000), call("c1", 2_000, "Bash · `ls`"), call("c2", 3_000, "Bash · `pwd`"), page, agent("a1", 5_000, "Writing."), agent("a2", 70_000, "Here.")];
         assert_eq!(
-            laid(&thread_rows(made, Status::Idle, None)),
+            laid(&thread_rows(made, Status::Idle, None, false)),
             ["Said p", "Turn turn:c2 “Worked for 2s · Ran 2 commands”", "Tools run:c1 “Ran 2 commands” in turn:c2", "Tool c3", "Turn turn:a1 “Worked for 1m · 1 earlier update”", "Said a1 in turn:a1", "Said a2"]
         );
         // Your answers to questions, where you gave them, start a turn of their own.
@@ -626,28 +699,28 @@ mod tests {
         let q = Item { questions: vec![asked], ..call("q", 3_000, "AskUserQuestion") };
         let answers = |id: &str, at: i64| item(ItemKind::Answers, id, at, "");
         let answered = vec![you("p", 1_000), agent("a1", 2_000, "Asking."), q.clone(), answers("r", 3_500), call("c1", 4_000, "Bash · `ls`"), agent("a2", 9_000, "Done.")];
-        assert_eq!(laid(&thread_rows(answered, Status::Idle, None)), ["Said p", "Said a1", "Tool q", "Said r", "Turn turn:c1 “Worked for 6s · Ran 1 command”", "Tool c1 in turn:c1", "Said a2"]);
+        assert_eq!(laid(&thread_rows(answered, Status::Idle, None, false)), ["Said p", "Said a1", "Tool q", "Said r", "Turn turn:c1 “Worked for 6s · Ran 1 command”", "Tool c1 in turn:c1", "Said a2"]);
         // A reply with nothing before it, and a turn with no reply, stay as they are.
-        assert_eq!(laid(&thread_rows(vec![you("p", 1), agent("a", 2, "Hi.")], Status::Idle, None)), ["Said p", "Said a"]);
-        assert_eq!(laid(&thread_rows(vec![you("p", 1), call("c1", 2, "Bash · ls"), call("c2", 3, "Bash · ls")], Status::Idle, None)), ["Said p", "Tools run:c1 “Ran 2 commands”"]);
+        assert_eq!(laid(&thread_rows(vec![you("p", 1), agent("a", 2, "Hi.")], Status::Idle, None, false)), ["Said p", "Said a"]);
+        assert_eq!(laid(&thread_rows(vec![you("p", 1), call("c1", 2, "Bash · ls"), call("c2", 3, "Bash · ls")], Status::Idle, None, false)), ["Said p", "Tools run:c1 “Ran 2 commands”"]);
         // A call made beside the question before you answered is the turn before the answer, as
         // the Mac's answers row is where the call's result is: by where, not when, so a call of the
         // same time, or answers that don't say when, stay where they came.
         let beside = vec![you("p", 1_000), agent("a1", 2_000, "Asking."), q.clone(), call("c1", 5_000, "Bash · `ls`"), answers("r", 5_000), agent("a2", 9_000, "Done.")];
-        assert_eq!(laid(&thread_rows(beside, Status::Idle, None)), ["Said p", "Said a1", "Tool q", "Tool c1", "Said r", "Said a2"]);
+        assert_eq!(laid(&thread_rows(beside, Status::Idle, None, false)), ["Said p", "Said a1", "Tool q", "Tool c1", "Said r", "Said a2"]);
         let undated = vec![you("p", 1_000), q.clone(), call("c1", 3_500, "Bash · `ls`"), answers("r", 0), agent("a2", 9_000, "Done.")];
-        assert_eq!(laid(&thread_rows(undated, Status::Idle, None)), ["Said p", "Tool q", "Tool c1", "Said r", "Said a2"]);
+        assert_eq!(laid(&thread_rows(undated, Status::Idle, None, false)), ["Said p", "Tool q", "Tool c1", "Said r", "Said a2"]);
         // A run doesn't cross the answer: the call before it is the turn before, the one after the
         // turn after.
         let across = vec![you("p", 1_000), agent("a1", 2_000, "Asking."), q.clone(), call("A", 4_000, "Bash · `ls`"), answers("r", 5_000), call("B", 6_000, "Bash · `pwd`"), agent("a2", 9_000, "Done.")];
-        assert_eq!(laid(&thread_rows(across, Status::Idle, None)), ["Said p", "Said a1", "Tool q", "Tool A", "Said r", "Turn turn:B “Worked for 4s · Ran 1 command”", "Tool B in turn:B", "Said a2"]);
+        assert_eq!(laid(&thread_rows(across, Status::Idle, None, false)), ["Said p", "Said a1", "Tool q", "Tool A", "Said r", "Turn turn:B “Worked for 4s · Ran 1 command”", "Tool B in turn:B", "Said a2"]);
         // Answered an hour on, the turn after goes from the answer.
         let later = vec![you("p", 1_000), Item { at: 2_000, ..q.clone() }, answers("r", 3_602_000), call("c1", 3_603_000, "Bash · `ls`"), agent("a", 3_607_000, "Done.")];
-        assert_eq!(laid(&thread_rows(later, Status::Idle, None))[2..4], ["Said r", "Turn turn:c1 “Worked for 5s · Ran 1 command”"]);
+        assert_eq!(laid(&thread_rows(later, Status::Idle, None, false))[2..4], ["Said r", "Turn turn:c1 “Worked for 5s · Ran 1 command”"]);
         // Answers whose call is further back than what's read start their turn all the same.
         let alone = vec![answers("r", 1_000), call("c1", 2_000, "Bash · `ls`"), agent("a", 3_000, "Done.")];
-        assert_eq!(laid(&thread_rows(alone, Status::Idle, None)), ["Said r", "Turn turn:c1 “Worked for 2s · Ran 1 command”", "Tool c1 in turn:c1", "Said a"]);
+        assert_eq!(laid(&thread_rows(alone, Status::Idle, None, false)), ["Said r", "Turn turn:c1 “Worked for 2s · Ran 1 command”", "Tool c1 in turn:c1", "Said a"]);
         // Undated, a turn just worked.
-        assert_eq!(laid(&thread_rows(vec![you("p", 0), call("c1", 0, "Bash · ls"), agent("a", 0, "Done.")], Status::Idle, None)), ["Said p", "Turn turn:c1 “Worked · Ran 1 command”", "Tool c1 in turn:c1", "Said a"]);
+        assert_eq!(laid(&thread_rows(vec![you("p", 0), call("c1", 0, "Bash · ls"), agent("a", 0, "Done.")], Status::Idle, None, false)), ["Said p", "Turn turn:c1 “Worked · Ran 1 command”", "Tool c1 in turn:c1", "Said a"]);
     }
 }

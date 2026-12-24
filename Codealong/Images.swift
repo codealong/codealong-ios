@@ -141,6 +141,9 @@ final class ImageCache {
 extension EnvironmentValues {
     /// The Mac a conversation's prompts keep their images on.
     @Entry var imageMac: String?
+    /// The repo a session's conversation is about, whose PRs and commits its messages name by number
+    /// and hash (the core's refs.rs); none elsewhere, where those are only words.
+    @Entry var repoHere: RepoHere?
 }
 
 /// An image a prompt refers to, read from its Mac: a thumbnail that opens it whole.

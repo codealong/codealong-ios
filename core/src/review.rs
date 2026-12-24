@@ -31,6 +31,9 @@ pub struct ReviewBox {
     /// review asked for again (a draft's too), the agent asking your sign-off, or its approvals
     /// all being of earlier commits (`stale`) is what says it no longer stands.
     pub approved: bool,
+    /// You approved it and your review is asked for again: Approve reads Approve again, and stays
+    /// filled, as the Mac's does since 0.61 (PrBox.tsx).
+    pub again: bool,
 }
 
 /// "4 comments".
@@ -45,7 +48,8 @@ fn mine(reviews: &[PrReview]) -> Option<&PrReview> {
 }
 
 /// What asks for your review of `pr` again: Codealong's agent asking your sign-off on the commit it
-/// approves (that commit), or your review asked for again on an open PR that isn't a draft. A
+/// approves (that commit), or your review asked for again on one that's open, a draft too, as the
+/// Mac's line over its box has it since 0.61 (review.ts `reAskedWords`). A
 /// review given through its Mac, as from here, ends the ask on its Mac at once (engine.rs
 /// `approved`), so the PR it lists says so by the time the review is said to have gone.
 enum Asked<'a> {
@@ -57,7 +61,7 @@ fn asked(pr: &PrRow) -> Option<Asked<'_>> {
     if let Some(approves) = pr.agent.as_ref().filter(|a| a.kind == crate::quick::PrAgentKind::Approves).and_then(|a| a.approves.as_deref()) {
         return Some(Asked::SignOff(approves));
     }
-    (pr.review_requested && pr.open && pr.state != "draft").then_some(Asked::Again)
+    (pr.review_requested && (pr.open || pr.state == "draft")).then_some(Asked::Again)
 }
 
 /// Your standing review among `reviews`, in words. Where `pr` asks for your review again, that
@@ -92,13 +96,17 @@ fn yours(pr: &PrRow, reviews: &[PrReview]) -> Option<String> {
             None => asked,
         });
     }
-    let again = matches!(asked, Some(Asked::Again));
-    Some(match (did?, again) {
-        (Some(did), true) => format!("Your review is asked for again: you {did}"),
-        (Some(did), false) => format!("You {did}"),
-        (None, true) => "Your review is asked for again: the last was dismissed".to_string(),
-        (None, false) => "Your review was dismissed".to_string(),
-    })
+    let did = did?;
+    if matches!(asked, Some(Asked::Again)) {
+        // Who asked, and when, where its Mac says: it's why a PR you've reviewed is back.
+        let when = pr.requested_at.map(|at| format!(" {{ago:{at}}}")).unwrap_or_default();
+        let asked = match &pr.requested_by {
+            Some(who) => format!("{who} asked for your review again{when}"),
+            None => format!("Your review was asked for again{when}"),
+        };
+        return Some(format!("{asked}: {}", did.map_or_else(|| "the last was dismissed".to_string(), |did| format!("you {did}"))));
+    }
+    Some(did.map_or_else(|| "Your review was dismissed".to_string(), |did| format!("You {did}")))
 }
 
 /// The box for `pr`, with your draft review of it and its reviews as its page read them.
@@ -135,8 +143,9 @@ pub fn review_box(pr: PrRow, draft: Option<PrDraft>, reviews: Vec<PrReview>) -> 
     // An approval of earlier commits than the one it's at (`stale`, which says so when every
     // approval is) doesn't stand for it, as the Mac's goes by your approval's commit. A draft
     // asking your review is one to give too, though its words leave the ask out.
-    let approved = reviewable && mine(&reviews).is_some_and(|r| r.state == "APPROVED") && asked(&pr).is_none() && !pr.review_requested && pr.stale.is_none();
-    ReviewBox { reviewable, hint, note, yours: yours(&pr, &reviews), approved }
+    let yes = reviewable && mine(&reviews).is_some_and(|r| r.state == "APPROVED");
+    let approved = yes && asked(&pr).is_none() && !pr.review_requested && pr.stale.is_none();
+    ReviewBox { reviewable, hint, note, yours: yours(&pr, &reviews), approved, again: yes && asked(&pr).is_some() }
 }
 
 /// Whether `verdict` has something to say (`saysSomething`): what's written, or a draft with text
@@ -255,14 +264,21 @@ mod tests {
             review_box(p, None, reviews).yours
         };
         let approved = || vec![review("me", "APPROVED", Some(9), true)];
-        assert_eq!(yours("approved", true, approved()).as_deref(), Some("Your review is asked for again: you approved it {ago:9}"));
-        assert_eq!(yours("changes", true, vec![review("me", "CHANGES_REQUESTED", Some(9), true)]).as_deref(), Some("Your review is asked for again: you asked for changes {ago:9}"));
-        assert_eq!(yours("open", true, vec![review("me", "DISMISSED", Some(9), true)]).as_deref(), Some("Your review is asked for again: the last was dismissed"));
+        assert_eq!(yours("approved", true, approved()).as_deref(), Some("Your review was asked for again: you approved it {ago:9}"));
+        assert_eq!(yours("changes", true, vec![review("me", "CHANGES_REQUESTED", Some(9), true)]).as_deref(), Some("Your review was asked for again: you asked for changes {ago:9}"));
+        assert_eq!(yours("open", true, vec![review("me", "DISMISSED", Some(9), true)]).as_deref(), Some("Your review was asked for again: the last was dismissed"));
         // Not asked, or asked of no one who reviewed it, or past asking: as before.
         assert_eq!(yours("approved", false, approved()).as_deref(), Some("You approved it {ago:9}"));
         assert_eq!(yours("open", true, vec![]), None);
         assert_eq!(yours("merged", true, approved()).as_deref(), Some("You approved it {ago:9}"));
-        assert_eq!(yours("draft", true, approved()).as_deref(), Some("You approved it {ago:9}"));
+        // A draft can ask too, and its Mac says who did and when.
+        assert_eq!(yours("draft", true, approved()).as_deref(), Some("Your review was asked for again: you approved it {ago:9}"));
+        let mut p = pr("approved", false);
+        (p.review_requested, p.requested_by, p.requested_at) = (true, Some("mira".into()), Some(12));
+        let b = review_box(p.clone(), None, approved());
+        assert_eq!((b.yours.as_deref(), b.again, b.approved), (Some("mira asked for your review again {ago:12}: you approved it {ago:9}"), true, false));
+        // Another verdict of yours isn't approved again.
+        assert!(!review_box(p, None, vec![review("me", "COMMENTED", Some(9), true)]).again);
     }
 
     #[test]
@@ -281,7 +297,7 @@ mod tests {
         assert_eq!(yours(agent(PrAgentKind::Approves, Some("309811a")), vec![]).as_deref(), Some("Your sign-off is asked for: Codealong’s agent approves 309811a"));
         assert_eq!(yours(agent(PrAgentKind::Approves, Some("309811a")), vec![review("me", "DISMISSED", Some(9), true)]).as_deref(), Some("Your sign-off is asked for again: Codealong’s agent approves 309811a. Your last review was dismissed"));
         // While it re-reviews or reviews, it's your review that's asked, as before.
-        assert_eq!(yours(agent(PrAgentKind::Rereviewing, Some("1a2b3c4")), changes()).as_deref(), Some("Your review is asked for again: you asked for changes {ago:9}"));
+        assert_eq!(yours(agent(PrAgentKind::Rereviewing, Some("1a2b3c4")), changes()).as_deref(), Some("Your review was asked for again: you asked for changes {ago:9}"));
         assert_eq!(yours(agent(PrAgentKind::Reviewing, None), vec![]), None);
     }
 

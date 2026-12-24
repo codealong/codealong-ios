@@ -73,6 +73,8 @@ struct SessionView: View {
     /// the side: it opens once the Mac answers.
     @State private var linkAsked: (url: URL, fromSide: Bool)?
     @State private var items: [Item] = []
+    /// The repo it's about, for the PRs and commits its messages name (`Conversation.repoHere`).
+    @State private var repoHere: RepoHere?
     /// The conversation's rows as the core lays them out (`ConversationRows`), and the finished
     /// turns opened from their lines.
     @State private var laid = RowsMemo()
@@ -274,6 +276,7 @@ struct SessionView: View {
     /// Its side conversations, whose links are named on this session's Mac too.
     private func sideSheet(_ ask: SideAsk) -> some View {
         SideSheet(key: key, question: ask.question, reading: ask.reading, sentAt: ask.sentAt)
+            .environment(\.repoHere, repoHere)
             .environment(\.openURL, OpenURLAction { openLink($0, fromSide: true) })
     }
 
@@ -409,6 +412,7 @@ struct SessionView: View {
         // The screen follows a swipe, and what it goes to comes in beside it.
         Paged(swipe: swipe, key: key, next: onward, back: before, leaves: [.done, .archive].contains(going(doing ?? swipeDoes)), ready: opened) {
             page.environment(\.imageMac, row?.device)
+                .environment(\.repoHere, repoHere)
                 .environment(\.conversationKey, key)
                 .environment(\.pressedOutput, pressedOutput)
                 .environment(\.openURL, OpenURLAction { openLink($0) })
@@ -593,7 +597,7 @@ struct SessionView: View {
                     }
                     // The call the card below shows has no line here: the card stands in its place
                     // at the conversation's end.
-                    ConversationRows(shown: laid.rows(items, status: row?.status ?? .idle, inCard: cardLine), open: $turnsOpen) { item in
+                    ConversationRows(shown: laidOut, open: $turnsOpen) { item in
                         if item.kind == .you {
                             ItemView(item: item, putBack: canAct && !boxless ? { putBack($0) } : nil, editFrom: canAct && item.editable && row?.edits == true ? { editing = item } : nil, forkFrom: canAct ? { forking(item, $0) } : nil)
                                 .onGeometryChange(for: PromptPlace.self) { [viewTop] geo in
@@ -1577,6 +1581,11 @@ struct SessionView: View {
     /// ids, so nothing else is done to them until it's over.
     private var removingHeld: Bool { store.removals[key]?.contains(where: \.going) == true }
 
+    /// The conversation as rows, the turn before a prompt on its way from here folded.
+    private var laidOut: [Shown] {
+        laid.rows(items, status: row?.status ?? .idle, inCard: cardLine, onTheWay: outgoingShown.contains(where: \.beginsTurn))
+    }
+
     /// Messages on their way from here, but those its harness lists among what it holds, which
     /// show there once.
     private var outgoingShown: [Outgoing] {
@@ -1861,6 +1870,8 @@ struct SessionView: View {
         }
         let grew = all.last?.id != items.last?.id
         items = all
+        let here = conv.repoHere()
+        if here != repoHere { repoHere = here }
         hasOlder = conv.hasOlder()
         // Messages sent from here that the conversation has now are in it: their bubbles go.
         if let conversation { store.shown(key, conv: conversation) }
@@ -2572,12 +2583,13 @@ struct SessionView: View {
             return
         }
         // A file or folder of its files sheet, by its name there, or `<folder>/<name>` for one in a
-        // folder, as a tap opens it.
+        // folder, as a tap opens it; `<folder>?<words>` types those in the folder's filter.
         if what.hasPrefix("files:") {
             for _ in 0..<60 where shownFiles.all?.words == nil { try? await Task.sleep(for: .milliseconds(500)) }
-            let parts = what.dropFirst("files:".count).split(separator: "/", maxSplits: 1).map(String.init)
+            let filtered = what.dropFirst("files:".count).split(separator: "?", maxSplits: 1).map(String.init)
+            let parts = (filtered.first ?? "").split(separator: "/", maxSplits: 1).map(String.init)
             let folder = shownFiles.all?.bundles.flatMap(\.files).first { $0.file.kind == .folder && $0.file.name == parts.first }
-            shownFiles.open = FilesOpen(folder: folder?.file, pressed: folder == nil ? parts.first : parts.dropFirst().first)
+            shownFiles.open = FilesOpen(folder: folder?.file, pressed: folder == nil ? parts.first : parts.dropFirst().first, filter: filtered.count > 1 ? filtered[1] : "")
             return
         }
         if what.hasPrefix("label:") {
@@ -2676,14 +2688,20 @@ struct SessionView: View {
                 try? await Task.sleep(for: .milliseconds(500))
             }
             guard let cut = items.last(where: { $0.clipped != nil }) else { return }
-            let shown = laid.rows(items, status: row?.status ?? .idle, inCard: cardLine)
+            let shown = laidOut
             if let turn = shown.first(where: { $0.row.kind == .turn && $0.inner.contains { $0.items.contains { $0.id == cut.id } } }) {
                 withAnimation(.snappy) { _ = turnsOpen.insert(turn.id) }
             }
             pressedOutput = cut.id
+        // The newest run of calls opened, in its turn, and the first of its calls.
+        case "steps":
+            let rows = laidOut.flatMap { [$0] + $0.inner }
+            guard let run = rows.last(where: { $0.row.kind == .tools }) else { return }
+            if let turn = run.row.turn { withAnimation(.snappy) { _ = turnsOpen.insert(turn) } }
+            pressedOutput = run.items.first?.id
         // A tap on the newest finished turn's "Worked for …" line, which opens it.
         case "turn":
-            if let turn = laid.rows(items, status: row?.status ?? .idle, inCard: cardLine).last(where: { $0.row.kind == .turn }) {
+            if let turn = laidOut.last(where: { $0.row.kind == .turn }) {
                 withAnimation(.snappy) { _ = turnsOpen.insert(turn.id) }
             }
         default: break
@@ -4538,13 +4556,13 @@ private struct Shown: Identifiable {
 /// again only when what it's laid out from changes, not each time the page draws.
 @MainActor
 private final class RowsMemo {
-    private var from: (items: [Item], status: Status, inCard: String?)?
+    private var from: (items: [Item], status: Status, inCard: String?, onTheWay: Bool)?
     private var shown: [Shown] = []
 
-    func rows(_ items: [Item], status: Status, inCard: String?) -> [Shown] {
-        if let from, from.status == status, from.inCard == inCard, from.items == items { return shown }
-        shown = Shown.of(threadRows(items: items, status: status, inCard: inCard), in: items)
-        from = (items, status, inCard)
+    func rows(_ items: [Item], status: Status, inCard: String?, onTheWay: Bool) -> [Shown] {
+        if let from, from.status == status, from.inCard == inCard, from.onTheWay == onTheWay, from.items == items { return shown }
+        shown = Shown.of(threadRows(items: items, status: status, inCard: inCard, onTheWay: onTheWay), in: items)
+        from = (items, status, inCard, onTheWay)
         return shown
     }
 }
@@ -4683,6 +4701,8 @@ private struct ItemView: View {
                     }
                 }
             }
+        case .agent where item.failed:
+            TurnError(text: item.text)
         case .agent:
             MarkdownText(text: item.text, files: item.files)
                 .modifier(ForkMenu(item: item, fork: forkFrom))
@@ -4695,13 +4715,36 @@ private struct ItemView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
-        case .peer, .codealong:
+        case .peer, .codealong, .brief:
             if let card = item.card {
                 MessageCard(item: item, card: card, putBack: putBack)
+                    .modifier(ForkMenu(item: item, fork: item.kind == .brief ? forkFrom : nil))
             } else {
                 MarkdownText(text: item.text).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// The error that ended a turn, which its harness writes as the agent's reply (Claude Code's API
+/// errors), under the agent's own last words, as the Mac's conversation draws one since 0.61.
+private struct TurnError: View {
+    let text: String
+
+    var body: some View {
+        Label {
+            Text(inline(text))
+        } icon: {
+            Image(systemName: "exclamationmark.triangle").imageScale(.small)
+        }
+        .font(.footnote)
+        .foregroundStyle(.red)
+        .textSelection(.enabled)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.red.opacity(0.1), in: .rect(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Its turn ended on an error: \(text)")
     }
 }
 
@@ -4765,14 +4808,18 @@ struct MoreAsks: View {
 /// its first ten lines, a long one fading out until it's opened. Another session's is its line
 /// alone: its sender, FYI where it was sent as one, and as much of the message as fits, which
 /// opens to the whole where the line doesn't say all of it, or the message has a link that works
-/// only there. A tap on the head opens and closes it, as the chevron does; one on a link goes
-/// where the link goes. One the session took back shows whole, saying so, and can go back in the
+/// only there. The prompt its session was started with, where you didn't write it, is one too
+/// (briefs.rs): whose it is over its first lines, or, for a review of a PR, the PR and the files
+/// Codealong gave with it. A tap on the head opens and closes it, as the chevron does; one on a link
+/// goes where the link goes. One the session took back shows whole, saying so, and can go back in the
 /// box, as a prompt of yours it took back can.
 private struct MessageCard: View {
     let text: String
     let at: Int64
     var taken = false
     let card: Card
+    /// It's the prompt its session was started with, which reads as it was written.
+    var brief = false
     var putBack: ((String) -> Void)?
     /// What the head says in place of when: a held message's state, and what can be done to it.
     var side: AnyView?
@@ -4786,19 +4833,20 @@ private struct MessageCard: View {
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
 
     init(item: Item, card: Card, putBack: ((String) -> Void)?) {
-        self.init(text: item.text, at: item.at, taken: item.withdrawn, card: card, putBack: putBack)
+        self.init(text: item.text, at: item.at, taken: item.withdrawn, card: card, brief: item.kind == .brief, putBack: putBack)
     }
 
-    init(text: String, at: Int64, taken: Bool = false, card: Card, putBack: ((String) -> Void)? = nil, side: AnyView? = nil) {
+    init(text: String, at: Int64, taken: Bool = false, card: Card, brief: Bool = false, putBack: ((String) -> Void)? = nil, side: AnyView? = nil) {
         self.text = text
         self.at = at
         self.taken = taken
         self.card = card
+        self.brief = brief
         self.putBack = putBack
         self.side = side
     }
 
-    private var cut: CGFloat { lineHeight * 10 }
+    private var cut: CGFloat { lineHeight * CGFloat(card.firstLines) }
     /// There's more to show than it does closed: for another session's, more than its line says,
     /// a link that works only in the message, or a line the head's width cuts. Once open, it
     /// closes again.
@@ -4814,6 +4862,11 @@ private struct MessageCard: View {
             head
             if open || !card.headOnly {
                 message
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+            } else if let start = card.start {
+                MarkdownText(text: start)
+                    .font(.subheadline)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 10)
             }
@@ -4839,7 +4892,7 @@ private struct MessageCard: View {
         HStack(spacing: 8) {
             Image(systemName: card.icon.symbol)
                 .foregroundStyle(.tertiary)
-                .accessibilityLabel(card.icon == .peer ? "Another session sent this" : "Codealong sent this by itself")
+                .accessibilityLabel(brief ? card.start == nil ? "Another session started this one, and wrote this" : "Codealong started this session, and wrote this" : card.icon == .peer ? "Another session sent this" : "Codealong sent this by itself")
             if let line = card.line {
                 // Its line has no text to select, so the message is copied from its menu, as the
                 // Mac's Copy message.
@@ -4909,7 +4962,7 @@ private struct MessageCard: View {
 
     /// The message, whole, or cut to its first lines and fading out while it's closed.
     private var message: some View {
-        MarkdownText(text: text)
+        MarkdownText(text: text, written: brief)
             .fixedSize(horizontal: false, vertical: true)
             // The size is read off the main actor, so it gets the cut as a value.
             .onGeometryChange(for: Bool.self) { [cut = cut] in $0.size.height > cut + 1 } action: { long = $0 }
@@ -5198,10 +5251,12 @@ struct PromptText: View {
     }
 }
 
-/// A run of tool calls between what was said as one quiet line that says what they did ("Edited 2
-/// files and ran 3 commands", the core's words), with an icon for what they mostly did, that opens
-/// to them, as the Mac's thread draws one since 2026-11-23 (SessionThread.tsx `ToolRunView`,
-/// compact). The call the session is running, or waits on you for, shows under it on its own.
+/// A run of tool calls between what was said as one quiet line that says what they did, with an icon
+/// for what they mostly did, that opens to them, as the Mac's thread draws one (ThreadRows.tsx
+/// `CompactRunHead`): in the agent's own words for them where it has them ("Find the callers · Read
+/// a.rs and b.rs · Run the tests"), with how many failed and how many there are at its end, else in
+/// plain ones ("Edited 2 files and ran 3 commands"). The words are the core's. The call the session
+/// is running, or waits on you for, shows under it on its own.
 private struct ToolRun: View {
     let row: ThreadRow
     /// Its calls, in order.
@@ -5214,9 +5269,13 @@ private struct ToolRun: View {
             Button {
                 withAnimation(.snappy) { open.toggle() }
             } label: {
-                HStack(spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: icon).imageScale(.small).frame(width: 16)
-                    Text(row.label).lineLimit(1)
+                    // Its calls' own words take a second line: one on a phone says only the first.
+                    Text(words).lineLimit(row.count == nil ? 1 : 2).multilineTextAlignment(.leading)
+                    if !open, let count = row.count {
+                        Text(count).monospacedDigit().fixedSize()
+                    }
                     Image(systemName: open ? "chevron.down" : "chevron.right").imageScale(.small)
                     Spacer(minLength: 0)
                 }
@@ -5225,7 +5284,7 @@ private struct ToolRun: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(row.label)
+            .accessibilityLabel([String(words.characters), open ? nil : row.count].compactMap { $0 }.joined(separator: ", "))
             .accessibilityValue(open ? "Open" : "Folded")
             if open {
                 VStack(alignment: .leading, spacing: 8) {
@@ -5245,6 +5304,12 @@ private struct ToolRun: View {
         }
     }
 
+    /// What its calls did; open, only how many there are, since they say what they did under it.
+    private var words: AttributedString {
+        if open, let opened = row.opened { return AttributedString(opened) }
+        return MarkdownText.label(inlineMarkdown(text: row.label))
+    }
+
     /// The Mac's icons for what a run mostly did (turnFolds.ts `summaryIcon`).
     private var icon: String {
         switch row.icon {
@@ -5258,7 +5323,9 @@ private struct ToolRun: View {
     }
 }
 
-/// A tool call as one quiet line, red when it failed, that opens to what went in and came out. A
+/// A tool call as one quiet line that opens to what went in and came out: a command by what its
+/// agent said it's for, where it did, with the command after it, or in its place what went wrong
+/// (the core's `CallLine`). One that failed starts with a cross, and ends on what it exited with. A
 /// call that asked you questions says so and opens to them, with what you picked. The call the
 /// card below shows has none while it does (`cardLine`). A page on the web it made or opened (an
 /// artifact Claude Code published) is a link under it, and the files it handed you show there, or in
@@ -5282,12 +5349,21 @@ private struct ToolLine: View {
             Button {
                 withAnimation(.snappy) { open.toggle() }
             } label: {
-                Text(label)
-                    .font(.caption)
-                    .foregroundStyle(item.failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                    .lineLimit(open ? nil : 1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if item.failed {
+                        Image(systemName: "xmark").imageScale(.small).fontWeight(.semibold).foregroundStyle(.red)
+                    }
+                    Text(label)
+                        .lineLimit(open ? nil : 1)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if item.failed, let code = item.line?.code {
+                        Text(verbatim: "exit \(code)").monospacedDigit().foregroundStyle(.tertiary).fixedSize()
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(item.failed ? "Failed: \(String(label.characters))" : String(label.characters))
@@ -5325,10 +5401,30 @@ private struct ToolLine: View {
     /// else the first question with its bold and code, its links only words, since the line is a
     /// button.
     private var label: AttributedString {
-        guard let first = item.questions.first else { return inline(item.text) }
+        guard let first = item.questions.first else { return callLabel }
         let headers = item.questions.compactMap(\.header)
         let named = headers.count == item.questions.count ? headers.joined(separator: ", ") : first.question
         return AttributedString("Asks you · ") + MarkdownText.label(markdownLineMarked(text: named))
+    }
+
+    /// Any other's: what it says it's for, and, quieter, the command, which the block under it has
+    /// once it's open, or what went wrong.
+    private var callLabel: AttributedString {
+        guard let line = item.line else { return inline(item.text) }
+        var words = MarkdownText.label(inlineMarkdown(text: line.words))
+        var rest: AttributedString?
+        if let wrong = line.wrong {
+            rest = AttributedString(wrong)
+            rest?.foregroundColor = .red
+        } else if let command = line.command, !(open && line.about) {
+            rest = AttributedString(command)
+            if line.about { rest?.foregroundColor = Color(.tertiaryLabel) }
+        }
+        if var rest {
+            rest.inlinePresentationIntent = .code
+            words += AttributedString(line.about ? "  " : " ") + rest
+        }
+        return words
     }
 }
 
@@ -5659,6 +5755,8 @@ struct Kept: Sendable {
     var pending: Pending?
     /// How a message gets there, as its Mac said then.
     var way: Way?
+    /// The repo it's about.
+    var repo: RepoHere?
 }
 
 /// What a session's reply box says before you write: why it can't take a reply, what one does to
@@ -5741,6 +5839,7 @@ struct SessionGlance: View {
 
     var body: some View {
         glance.environment(\.imageMac, row?.device)
+            .environment(\.repoHere, kept.repo)
             .environment(\.conversationKey, key)
     }
 
@@ -5748,7 +5847,7 @@ struct SessionGlance: View {
     private var glance: some View {
         // The call the card below shows has no line, as on its screen (`cardLine`).
         let cardLine = kept.pending.flatMap { p in kept.items.last.flatMap { cardShows(last: $0, pending: p) ? $0.id : nil } }
-        let entries = laid.rows(kept.items, status: row?.status ?? .idle, inCard: cardLine)
+        let entries = laid.rows(kept.items, status: row?.status ?? .idle, inCard: cardLine, onTheWay: (store.outgoing[key] ?? []).contains(where: \.beginsTurn))
         // Its newest at the foot, what doesn't fit going off the top: laid over a screen's worth of
         // nothing, so it's a screen high however long the conversation is (a frame that fills the
         // screen grows to fit what's in it, and pushed the screen beside it down).

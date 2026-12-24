@@ -1244,14 +1244,15 @@ private struct ReviewBoxView: View {
     }
 
     /// Request changes and Comment, then Approve at the far end, filled until your approval stands,
-    /// when it reads Approved. Where only a comment goes, Comment is at the end, filled.
+    /// when it reads Approved, or Approve again while your review is asked for again. Where only a
+    /// comment goes, Comment is at the end, filled.
     private func verdicts(_ box: ReviewBox, short: Bool) -> some View {
         HStack(spacing: 8) {
             if box.reviewable {
                 button(.requestChanges, short: short, filled: false)
                 button(.comment, short: short, filled: false)
                 Spacer(minLength: 0)
-                button(.approve, short: false, filled: !box.approved, approved: box.approved)
+                button(.approve, short: false, filled: !box.approved, approved: box.approved, again: box.again)
             } else {
                 Spacer(minLength: 0)
                 button(.comment, short: false, filled: true)
@@ -1265,9 +1266,9 @@ private struct ReviewBoxView: View {
     /// with little room the others are only their icons. One with nothing to say yet still reads as
     /// a button, its tap asking for the words (`tapped`).
     @ViewBuilder
-    private func button(_ verdict: PrVerdict, short: Bool, filled: Bool, approved: Bool = false) -> some View {
+    private func button(_ verdict: PrVerdict, short: Bool, filled: Bool, approved: Bool = false, again: Bool = false) -> some View {
         let (label, icon): (String, String) = switch verdict {
-        case .approve: (approved && sending != .approve ? "Approved" : "Approve", "checkmark")
+        case .approve: (sending == .approve ? "Approve" : approved ? "Approved" : again ? "Approve again" : "Approve", "checkmark")
         case .comment: ("Comment", "text.bubble")
         case .requestChanges: ("Request changes", "exclamationmark.bubble")
         }

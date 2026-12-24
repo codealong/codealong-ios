@@ -18,11 +18,14 @@ struct MarkdownText: View {
     var files: [SentFile] = []
     /// How many cards it's in (`DirectiveCard`).
     var cards = 0
+    /// Its blocks, where the core has read them already (a review's comment).
+    var read: [MdPart]?
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 20
+    @Environment(\.repoHere) private var here
 
     var body: some View {
         VStack(alignment: .leading, spacing: written ? lineHeight : 8) {
-            ForEach(Array(MarkdownCache.parts(text, written: written, files: files).enumerated()), id: \.offset) { _, part in
+            ForEach(Array((read ?? MarkdownCache.parts(text, written: written, files: files, here: here)).enumerated()), id: \.offset) { _, part in
                 block(part.block, depth: Int(part.depth))
                     .padding(.leading, CGFloat(part.depth) * 18)
             }
@@ -35,9 +38,12 @@ struct MarkdownText: View {
     private func block(_ block: MdBlock, depth: Int) -> some View {
         switch block {
         case .heading(let level, let s):
+            // With more room over it than between paragraphs, so it stands apart from words in bold,
+            // which lead a paragraph as often, and heads what's under it.
             Text(Self.inline(s))
-                .font(level == 1 ? .title3.weight(.semibold) : level == 2 ? .headline : .subheadline.weight(.semibold))
-                .padding(.top, 4)
+                .font(level == 1 ? .title2.weight(.semibold) : level == 2 ? .title3.weight(.semibold) : .headline)
+                .padding(.top, 8)
+                .accessibilityAddTraits(.isHeader)
         case .paragraph(let s):
             Text(Self.inline(s))
         case .list(let ordered, let start, let items):
@@ -75,6 +81,8 @@ struct MarkdownText: View {
             DirectiveCard(kind: kind, label: label, fields: fields, versions: versions, written: written, files: files, cards: cards)
         case .comment(let title, let place, let text):
             CodeCommentCard(title: title, place: place, text: text)
+        case .review(let verdict, let count, let comments):
+            ReviewCard(verdict: verdict, count: count, comments: comments, files: files, cards: cards)
         case .step(let icon, let text, let detail):
             StepLine(icon: icon, text: text, detail: detail)
         }
@@ -90,7 +98,19 @@ struct MarkdownText: View {
 
     static func inline(_ s: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: s, options: options)) ?? AttributedString(s)
+        guard var words = try? AttributedString(markdown: s, options: options) else { return AttributedString(s) }
+        // A commit by its hash is quieter than a link its writer made, as the Mac draws one: a reply
+        // can name one a line.
+        for run in words.runs where run.link?.host() == "github.com" && run.link?.path().contains("/commit/") == true && isHash(words[run.range].characters) {
+            words[run.range].foregroundColor = .secondary
+            words[run.range].underlineStyle = .init(pattern: .dot)
+        }
+        return words
+    }
+
+    /// The link's words are the hash alone, as the core writes one it made.
+    private static func isHash(_ words: AttributedString.CharacterView) -> Bool {
+        words.count >= 7 && words.allSatisfy(\.isHexDigit)
     }
 }
 
@@ -140,27 +160,42 @@ private enum MarkdownCache {
     private static var read: [String: [MdPart]] = [:]
     private static var withFiles: [String: [MdPart]] = [:]
     private static var prompts: [String: [MdPart]] = [:]
+    /// The repos they were read in, by the number that starts their keys: another's PRs and commits
+    /// are others, and a page slid in beside this one can be about another.
+    private static var repos: [RepoHere?] = []
 
-    static func parts(_ text: String, written: Bool, files: [SentFile] = []) -> [MdPart] {
+    static func parts(_ text: String, written: Bool, files: [SentFile] = [], here: RepoHere?) -> [MdPart] {
+        let repo = repos.firstIndex(of: here) ?? {
+            // A Mac's PRs change as the day goes, so what was read by the ones before goes in time.
+            if repos.count >= 8 {
+                repos.removeAll()
+                read.removeAll()
+                withFiles.removeAll()
+                prompts.removeAll()
+            }
+            repos.append(here)
+            return repos.count - 1
+        }()
+        let place = "\(repo)\0\(text)"
         if written {
-            if let parts = prompts[text] { return parts }
-            let parts = promptMarkdown(text: text)
+            if let parts = prompts[place] { return parts }
+            let parts = promptMarkdown(text: text, here: here)
             if prompts.count > 400 { prompts.removeAll() }
-            prompts[text] = parts
+            prompts[place] = parts
             return parts
         }
         if !files.isEmpty {
-            let key = "\(files.map { "\($0.cursor):\($0.n):\($0.index):\($0.path)" }.joined(separator: "\n"))\0\(text)"
+            let key = "\(files.map { "\($0.cursor):\($0.n):\($0.index):\($0.path)" }.joined(separator: "\n"))\0\(place)"
             if let parts = withFiles[key] { return parts }
-            let parts = markdownWithFiles(text: text, files: files)
+            let parts = markdownWithFiles(text: text, files: files, here: here)
             if withFiles.count > 400 { withFiles.removeAll() }
             withFiles[key] = parts
             return parts
         }
-        if let parts = read[text] { return parts }
-        let parts = markdown(text: text)
+        if let parts = read[place] { return parts }
+        let parts = markdownWithFiles(text: text, files: [], here: here)
         if read.count > 400 { read.removeAll() }
-        read[text] = parts
+        read[place] = parts
         return parts
     }
 }

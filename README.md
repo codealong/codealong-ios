@@ -145,9 +145,14 @@ in the box), your prompts with their images
 and their Markdown drawn too (kept as you typed them), the commands that ran and
 what they printed (the whole of it read from the Mac when you open one it cut to its start and
 end, up to a megabyte), and the questions an agent asked with what you picked. Calls in a row are one
-line that says what they did ("Edited 2 files and ran 3 commands"), and each finished turn's work
-folds into one "Worked for 2m · Ran 19 commands" line above the reply that ended it, as the Mac
-draws them by default: a tap opens either, and a turn still going, one where a call failed, and a
+line that says what they did, in the agent's own words where it has them ("Find the callers · Read
+a.rs and b.rs · Run the tests", from a Mac of 0.61 or later, for a harness whose agents say what each
+command is for, as Claude Code's do) and in plain ones elsewhere ("Edited 2 files and ran 3
+commands"). Each finished turn's work folds into one "Worked for 2m · Ran 19 commands · 1 failed"
+line above the reply that ended it, as the Mac draws them by default. A tap opens either, each call
+with its command after what it was for, or what went wrong and the code it exited with. A call that
+failed is on a line of its own until the agent goes on from it, the error that ended a turn shows as
+one under the agent's last words, and a turn still going, one that ended without a reply, and a
 call that made a page, handed you files (pictures up to 20 MB show in place, and a tap opens them
 or a film, recording, PDF or text file in Quick Look, read from its Mac and cached here;
 local file links written in an agent's reply open the same way, and a picture a reply shows from
@@ -159,21 +164,33 @@ or asked you questions stay in view.
 What an agent puts in front of you (`codealong present`, or its harness's own way) shows in the
 place of the call that did it, under what it said of it: pictures in place, and films, documents and
 folders a line each. On a Mac of 0.60 or later a folder says what it holds and opens to it, its
-pictures side by side and its own folders a tap further in, and *Files* in the session's menu lists
+pictures side by side and its own folders a tap further in, *Filter this folder* narrows it to the
+names with every word you type (`-word` leaves out those with it) and, on a Mac of 0.61 or later,
+finds what's in its folders too, and *Files* in the session's menu lists
 all it showed you, the latest first. What macOS protects on that Mac (a file in its Downloads, say)
 says so and waits until you say to show it, since macOS may ask about it on that Mac's screen.
 
 A local HTML file opens in its own preview so the page's controls work. While the page is open,
 the phone asks its Mac for the pictures, movies, audio, scripts and stylesheets the page names
-in its folder and subfolders, and for images and fonts in those stylesheets. Movies load as
+in its folder and subfolders, or a folder up (`../theme/base.css`, a Mac of 0.61 or later, inside the
+session's worktree or the folder it showed you), and for images and fonts in those stylesheets. Movies load as
 you play or seek. The preview stays on that page. It blocks web requests, files elsewhere
 and JavaScript that uses `eval` or `new Function`.
 The Mac checks references in HTML up to 8 MB and in up to 16 stylesheets of 1 MB each.
 Files named only by JavaScript aren't shared. An older Mac needs an update to send the assets.
 Share sends the HTML file itself.
 
-What Codealong sent a session by itself (a PR's news, a helper's, a schedule's run, a review
-handed back) is a card that says it in a line ("ana requested changes on #397", "Main CI · new
+The PRs and commits a message in a session names without a link, by number (`#1075`, or `infra #574`
+for another repo's) and by hash, are links too, where the session's repo is on GitHub and a Mac's
+PRs say the number can be one: a PR this phone lists opens its page here. A review an agent wrote for
+Codealong is a card of its verdict and each comment under its file and line, rather than the JSON it's
+written in.
+
+The prompt a session was started with is a card where you didn't write it: another session's agent's
+says whose brief it is over its first lines, and Codealong's, for its review of a PR, says which PR
+and names the files it gave with it. A tap opens it to the whole, and it isn't pinned at the top as a
+prompt of yours is. What Codealong sent a session by itself (a PR's news, a helper's, a schedule's
+run, a review handed back) is a card that says it in a line ("ana requested changes on #397", "Main CI · new
 output", "2 reviews: #7, #8", the PR and each helper it names a link), and a tap opens it to
 the whole message;
 another session's message is a card on one line: who sent it, as a link to that session (one its

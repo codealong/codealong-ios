@@ -533,7 +533,7 @@ mod tests {
             "Fixed :codex-annotation{index=\"2\" id=\"a1\"} as asked.",
         ]
         .join("\n");
-        let read: Vec<MdBlock> = markdown_with_files(reply.clone(), vec![]).into_iter().map(|p| p.block).collect();
+        let read: Vec<MdBlock> = markdown_with_files(reply.clone(), vec![], None).into_iter().map(|p| p.block).collect();
         assert_eq!(
             read,
             [
@@ -572,7 +572,7 @@ mod tests {
         // A picture in its prompt is the prompt's, though the reply shows it too.
         let picture = crate::SentFile { path: "/tmp/chart.png".into(), name: "chart.png".into(), folder: "/tmp".into(), kind: crate::FileKind::Picture, cursor: 5, n: 1, index: 0, shown: true, entry: String::new(), changed: 0, asked: false };
         let both = "![chart](/tmp/chart.png) :codex-followup[Review]{prompt=\"Look at ![chart](/tmp/chart.png)\"}";
-        let read = markdown_with_files(both.into(), vec![picture]);
+        let read = markdown_with_files(both.into(), vec![picture], None);
         assert!(matches!(&read[..], [a, b] if matches!(a.block, MdBlock::Picture { .. }) && matches!(&b.block, MdBlock::Paragraph { text } if text.starts_with("[Review](codealong://followup/Look"))), "{read:?}");
         // With no prompt, or on a line, it's its words.
         assert_eq!(inline(":codex-followup[Go on]{}"), "Go on");
@@ -584,7 +584,7 @@ mod tests {
         let cited = "See :codex-file-citation{path=\"/Users/me/out/report.pdf\" purpose=\"output\"}.";
         assert_eq!(inline(cited), "See `report.pdf`.");
         let file = crate::SentFile { path: "/Users/me/out/report.pdf".into(), name: "report.pdf".into(), folder: "~/out".into(), kind: crate::FileKind::Other, cursor: 5, n: 1, index: 0, shown: false, entry: String::new(), changed: 0, asked: false };
-        assert_eq!(markdown_with_files(cited.into(), vec![file])[0].block, para("See [report.pdf](codealong://sent/5/1/0)."));
+        assert_eq!(markdown_with_files(cited.into(), vec![file], None)[0].block, para("See [report.pdf](codealong://sent/5/1/0)."));
     }
 
     #[test]

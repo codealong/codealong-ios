@@ -113,7 +113,7 @@ private final class PageLoader: NSObject, WKURLSchemeHandler, WKNavigationDelega
     init(page: FilePreview.Page, failed: @escaping (String) -> Void) {
         self.page = page
         self.failed = failed
-        document = URL(string: "\(Self.scheme)://\(page.id.uuidString.lowercased())/index.html")!
+        document = URL(string: "\(Self.scheme)://\(page.id.uuidString.lowercased())\(htmlPagePath())")!
     }
 
     private func isDocument(_ url: URL) -> Bool {
@@ -170,7 +170,7 @@ private final class PageLoader: NSObject, WKURLSchemeHandler, WKNavigationDelega
         guard let assets = page.assets else {
             throw CoreError.Failed(message: "Codealong couldn't open the conversation on the Mac to load this page's files.")
         }
-        let name = String(url.path(percentEncoded: false).dropFirst())
+        guard let name = htmlAssetName(path: url.path(percentEncoded: false)) else { throw URLError(.unsupportedURL) }
         let range = task.request.value(forHTTPHeaderField: "Range")
         var sent: UInt64 = 0
         while true {

@@ -154,3 +154,78 @@ private extension StepKind {
         }
     }
 }
+
+/// A review an agent wrote for Codealong, as the Mac's conversation draws it (Markdown.tsx `Review`):
+/// its verdict and how many comments it has along the top, then each comment under the file and line
+/// it's about, rather than the JSON it was asked for.
+struct ReviewCard: View {
+    let verdict: ReviewVerdict?
+    let count: String
+    let comments: [ReviewComment]
+    var files: [SentFile] = []
+    var cards = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if let verdict {
+                    Label(verdict.words, systemImage: verdict.symbol)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(verdict.color)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(verdict.color.opacity(0.14), in: .capsule)
+                }
+                Text(count).font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .accessibilityElement(children: .combine)
+            ForEach(Array(comments.enumerated()), id: \.offset) { _, comment in
+                Divider()
+                VStack(alignment: .leading, spacing: 5) {
+                    // The folders give way first: the file's name and the line are what it's about.
+                    Text("\(Text(comment.dir).foregroundStyle(.tertiary))\(comment.name)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .textSelection(.enabled)
+                    MarkdownText(text: "", files: files, cards: cards, read: comment.says)
+                        .font(.subheadline)
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 9)
+                .padding(.bottom, 11)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: .rect(cornerRadius: 12))
+    }
+}
+
+private extension ReviewVerdict {
+    var words: String {
+        switch self {
+        case .approve: "Approve"
+        case .comment: "Comment"
+        case .requestChanges: "Request changes"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .approve: "checkmark"
+        case .comment: "text.bubble"
+        case .requestChanges: "plus.forwardslash.minus"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .approve: .green
+        case .comment: .secondary
+        case .requestChanges: .red
+        }
+    }
+}

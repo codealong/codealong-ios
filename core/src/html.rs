@@ -32,6 +32,27 @@ fn asset_request(key: &str, page: &SentFile, name: &str, from: u64) -> Result<pa
     Ok(params::SentFile { asset: name.into(), from, ..page.request(key) })
 }
 
+/// Where a page is served in its preview, one level below the root, so what it names a folder up
+/// (`../theme/base.css`) keeps that step: a browser resolves it before it asks (the Mac's
+/// filepage.rs, sentfile/html.rs `asset_name`, since 0.61).
+#[uniffi::export]
+pub fn html_page_path() -> String {
+    format!("/{PAGE}index.html")
+}
+
+const PAGE: &str = ".page/";
+
+/// What the page names the file its preview asks for at `path`, for its Mac, which says whether the
+/// page does name it and may use it: one beside the page or under it by its way there, one a folder
+/// up with the step put back. None for a way that would go further up. A Mac from before 0.61
+/// refuses one a folder up.
+#[uniffi::export]
+pub fn html_asset_name(path: String) -> Option<String> {
+    let path = path.strip_prefix('/')?;
+    let (step, name) = path.strip_prefix(PAGE).map_or(("../", path), |name| ("", name));
+    (!name.is_empty() && !name.split('/').any(|part| part == "..")).then(|| format!("{step}{name}"))
+}
+
 /// One piece of the requested range. Its response headers describe the whole range,
 /// even when more reads will follow. Both ends are byte offsets, the end exclusive.
 #[derive(uniffi::Record, Debug)]
@@ -139,6 +160,18 @@ mod tests {
         assert_eq!((asked.path.as_str(), asked.entry.as_str(), asked.asset.as_str(), asked.file), ("/tmp/atlas", "site/index.html", "a.css", u32::MAX));
         assert!(ask("").is_err());
         assert!(ask(&"a".repeat(2049)).is_err());
+    }
+
+    /// What a page names a folder up keeps that step, though the browser resolves it.
+    #[test]
+    fn an_asset_a_folder_up_is_asked_for_as_the_page_names_it() {
+        let name = |path: &str| html_asset_name(path.into());
+        assert_eq!(html_page_path(), "/.page/index.html");
+        assert_eq!(name("/.page/css/a b.css").as_deref(), Some("css/a b.css"));
+        assert_eq!(name("/theme/base.css").as_deref(), Some("../theme/base.css"));
+        for path in ["/.page/", "/", "", "/.page/../secret", "/theme/../../x"] {
+            assert_eq!(name(path), None, "{path}");
+        }
     }
 
     #[test]

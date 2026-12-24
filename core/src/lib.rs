@@ -26,6 +26,7 @@ const _CHECKOUT: Option<&str> = option_env!("CODEALONG_IOS_CHECKOUT");
 mod github;
 mod archive;
 mod bots;
+mod briefs;
 mod directives;
 mod done_after;
 mod files;
@@ -41,13 +42,16 @@ mod prs;
 mod lists;
 mod queue;
 mod quick;
+mod refs;
 mod returned;
 mod review;
+mod review_reply;
 mod run;
 mod session_prs;
 mod signin;
 mod snooze;
 mod sounds;
+mod steps;
 mod terminals;
 mod todos;
 mod turns;
@@ -3279,6 +3283,9 @@ pub enum ItemKind {
     Peer,
     /// What Codealong sent the session by itself: a review handed back, a PR's news.
     Codealong,
+    /// The prompt the session was started with, where you didn't write it (briefs.rs), though its
+    /// record has it as yours: its `card` says whose it is.
+    Brief,
     /// Your answers to the questions a call asked, where you gave them (the call's result, which
     /// the Mac's conversation shows as a message of yours, its answers row), though the call is
     /// further back than what's been read: `Item::answers` says them.
@@ -3305,7 +3312,14 @@ pub struct Item {
     /// (Claude Code's `!`), whose `output` is what it printed.
     pub input: Option<String>,
     pub output: Option<String>,
+    /// A call that failed; on a reply of the agent's, the error that ended its turn, which its
+    /// harness writes as one (from Macs of 0.61 or later).
     pub failed: bool,
+    /// On a tool call, what its line says (steps.rs).
+    pub line: Option<steps::CallLine>,
+    /// The agent went on from it: it said or ran something once it had what came of it, in its turn
+    /// (`gone_on`). A call that failed is on a line of its own until then.
+    pub gone_on: bool,
     /// A tool call's result is in, or it says what came of it itself: one that isn't is what the
     /// session runs, or waits on you for, at the conversation's end. Always for what isn't a call.
     pub done: bool,
@@ -3534,8 +3548,14 @@ pub struct Card {
     /// (`codealong://session/<key>`, the key as the session's Mac writes it). Another session's
     /// is its sender's name alone.
     pub title: String,
-    /// It shows its head alone until it's opened, not the message's first lines under it.
+    /// It shows its head alone until it's opened, with `start` under it where it has one, not the
+    /// message's first lines.
     pub head_only: bool,
+    /// What shows under its head until it's opened, in the message's place, as Markdown: the PR
+    /// Codealong asks a review of, and the files it gave with it.
+    pub start: Option<String>,
+    /// How many of the message's lines show under its head until it's opened, where they do.
+    pub first_lines: u8,
     /// Another session's message on a line, after its sender, as it reads laid out (md.rs
     /// `one_line`): what its head shows of it until it's opened. None for Codealong's.
     pub line: Option<String>,
@@ -3549,6 +3569,9 @@ pub struct Card {
     /// False from Macs before 2026-12-04.
     pub fyi: bool,
 }
+
+/// The lines of a message's start a card shows, but for a brief's (`briefs::card`).
+const FIRST_LINES: u8 = 10;
 
 /// What a card's icon shows: what Codealong's message is about, or that another session sent it.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -3592,15 +3615,15 @@ impl Card {
     /// the message's first lines. One that names only the schedule it came from says its name.
     fn codealong(glance: Option<&codealong_peer::glance::Glance>, named: Named) -> Card {
         match glance.filter(|g| g.pr.is_some() || g.schedule.is_some() || !g.parts.is_empty()) {
-            Some(g) => Card { icon: CardIcon::of(g.about), title: glance_title(g, named), head_only: true, line: None, whole: false, links: false, fyi: false },
-            None => Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, line: None, whole: false, links: false, fyi: false },
+            Some(g) => Card { icon: CardIcon::of(g.about), title: glance_title(g, named), head_only: true, start: None, first_lines: FIRST_LINES, line: None, whole: false, links: false, fyi: false },
+            None => Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, start: None, first_lines: FIRST_LINES, line: None, whole: false, links: false, fyi: false },
         }
     }
 
     /// Another session's message, `text`, on one line (the Mac's MessageCard.tsx `PeerCard`).
     fn peer(text: &str, from: Sender, at: i64, fyi: bool, named: Named) -> Card {
         let (line, links) = md::one_line(text);
-        Card { icon: CardIcon::Peer, title: peer_title(from, at, named), head_only: true, whole: line == text.trim() && !md::keeps_entity(&line), line: Some(line), links, fyi }
+        Card { icon: CardIcon::Peer, title: peer_title(from, at, named), head_only: true, start: None, first_lines: FIRST_LINES, whole: line == text.trim() && !md::keeps_entity(&line), line: Some(line), links, fyi }
     }
 }
 
@@ -4868,9 +4891,9 @@ struct Thread {
     /// Pages read back looking for the prompt behind the oldest shown, by the place each was asked
     /// for: scrolling up takes them from here instead of asking the Mac again.
     read_back: std::collections::HashMap<u64, api::Page>,
-    /// The prompt found behind the oldest read, for the place it was looked for from and whether
-    /// it was looked for as an orchestrator's (`look_back`), which the feed may say only later.
-    behind: Option<(Option<u64>, bool, Option<Item>)>,
+    /// The prompt found behind the oldest read, for the place it was looked for from and whose the
+    /// session's first prompt was taken to be then (`look_back`), which the feed may say only later.
+    behind: Option<(Option<u64>, briefs::Opened, Option<Item>)>,
     /// When its Mac was last read.
     read_at: Option<std::time::Instant>,
 }
@@ -4927,6 +4950,7 @@ impl Thread {
         }
         // The calls read, for the questions answers answer.
         let calls: std::collections::HashMap<&str, &api::Item> = self.items.iter().filter(|i| i.kind == "tool").filter_map(|i| Some((i.id.as_deref()?, i))).collect();
+        let went_on = gone_on(&self.items);
         // Anything above what's been read may be the agent's.
         let mut answered = self.before.is_some();
         // When the last item that said when came: one that doesn't say goes by it, as the Mac's
@@ -4967,6 +4991,8 @@ impl Thread {
                     input: i.input.clone(),
                     output: printed.output.clone(),
                     failed,
+                    line: (kind == ItemKind::Tool).then(|| steps::call_line(&i.text, i.about.as_deref(), i.input.as_deref(), printed.output.as_deref(), failed)),
+                    gone_on: went_on.contains(&(i.cursor, i.n)),
                     done,
                     result_at: result.map_or(0, |r| r.at),
                     withdrawn: i.withdrawn,
@@ -4985,6 +5011,35 @@ impl Thread {
             })
             .collect()
     }
+}
+
+/// The calls among `items` their agent went on from, by their place (turnFolds.ts `gotPast`): it
+/// said or ran something once it had what came of them, in their turn, as it did after nearly every
+/// one that failed. One its turn stops at, or that the turn under way is still at, isn't, nor is
+/// one of several run together that it hadn't gone on from, which goes by where its result is.
+fn gone_on(items: &[api::Item]) -> std::collections::HashSet<(u64, u32)> {
+    let mut past = std::collections::HashSet::new();
+    // Whether it went on after each call's result, by the call's id, where that's an item of its own.
+    let mut after: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
+    let mut more = false;
+    for i in items.iter().rev() {
+        match i.kind.as_str() {
+            "result" if !i.answers.is_empty() => more = false,
+            "result" => {
+                if let Some(id) = i.id.as_deref() {
+                    after.insert(id, more);
+                }
+            }
+            "agent" | "tool" => {
+                if i.id.as_deref().and_then(|id| after.get(id).copied()).unwrap_or(more) {
+                    past.insert((i.cursor, i.n));
+                }
+                more = true;
+            }
+            _ => more = false,
+        }
+    }
+    past
 }
 
 /// How a message sent from here went, as its Mac said.
@@ -5033,6 +5088,8 @@ impl Item {
             input: None,
             output: None,
             failed: false,
+            line: None,
+            gone_on: false,
             done: true,
             result_at: 0,
             withdrawn: false,
@@ -5146,19 +5203,17 @@ fn item_id(i: &api::Item) -> String {
     format!("{}:{}", i.cursor, i.n)
 }
 
-/// Reads back from `at` a page at a time, through `read`, for your latest prompt there. For an
-/// orchestrator (`orchestrating`), not the session's very first prompt where a schedule's run
-/// started it: Codealong sent that, and its run folds away where it found nothing
-/// (`fold_quiet_runs`), so pinned it would sit over a line it can't be found in (the Mac's
-/// SessionThread.tsx, since 2026-11-29). The first page is the one with none before it, as the
-/// fold has it; a page a Mac's pager stopped at that prompt, short of the record's header lines,
-/// still has one, on the Mac too.
-fn look_back(mut at: Option<u64>, orchestrating: bool, mut read: impl FnMut(u64) -> Result<api::Page, CoreError>) -> Result<Option<Item>, CoreError> {
+/// Reads back from `at` a page at a time, through `read`, for your latest prompt there. Not the
+/// session's very first prompt where it isn't yours (`opened`): a schedule's to an orchestrator,
+/// whose run folds away where it found nothing (`fold_quiet_runs`), so pinned it would sit over a
+/// line it can't be found in (the Mac's SessionThread.tsx, since 2026-11-29), or a brief. The first
+/// page is the one with none before it, as the fold has it; a page a Mac's pager stopped at that
+/// prompt, short of the record's header lines, still has one, on the Mac too.
+fn look_back(mut at: Option<u64>, opened: &briefs::Opened, mut read: impl FnMut(u64) -> Result<api::Page, CoreError>) -> Result<Option<Item>, CoreError> {
     for _ in 0..LOOK_BACK {
         let Some(cursor) = at else { return Ok(None) };
         let page = read(cursor)?;
-        let opens = orchestrating && page.before.is_none() && page.items.first().is_some_and(|i| i.kind == "you" && from_schedule(&i.text));
-        if let Some(found) = prompt_in(&page, opens) {
+        if let Some(found) = prompt_in(&page, opened) {
             return Ok(Some(found));
         }
         at = page.before;
@@ -5166,16 +5221,17 @@ fn look_back(mut at: Option<u64>, orchestrating: bool, mut read: impl FnMut(u64)
     Ok(None)
 }
 
-/// What `prompt_before` found before from `before`, looked for as an orchestrator's or not
-/// (`fold`); None where it hasn't looked from there that way.
-fn looked_for(behind: &Option<(Option<u64>, bool, Option<Item>)>, before: Option<u64>, fold: bool) -> Option<Option<Item>> {
-    behind.as_ref().filter(|(from, was, _)| *from == before && *was == fold).map(|(_, _, found)| found.clone())
+/// What `prompt_before` found before from `before`, looked for in a session opened as `opened`;
+/// None where it hasn't looked from there that way.
+fn looked_for(behind: &Option<(Option<u64>, briefs::Opened, Option<Item>)>, before: Option<u64>, opened: &briefs::Opened) -> Option<Option<Item>> {
+    behind.as_ref().filter(|(from, was, _)| *from == before && was == opened).map(|(_, _, found)| found.clone())
 }
 
-/// The latest of your prompts in a page; not its first item where that `opens` the session, a
-/// schedule's prompt to an orchestrator (`look_back`).
-fn prompt_in(page: &api::Page, opens: bool) -> Option<Item> {
-    page.items.iter().enumerate().rev().find(|(n, i)| i.kind == "you" && !(opens && *n == 0)).map(|(_, i)| Item {
+/// The latest of your prompts in a page; not the one that opened the session where it isn't yours
+/// (`look_back`).
+fn prompt_in(page: &api::Page, opened: &briefs::Opened) -> Option<Item> {
+    let theirs = opened.place(&page.items, page.before.is_none());
+    page.items.iter().enumerate().rev().find(|(n, i)| i.kind == "you" && theirs != Some(*n)).map(|(_, i)| Item {
         id: item_id(i),
         call: None,
         at: i.at,
@@ -5187,6 +5243,8 @@ fn prompt_in(page: &api::Page, opens: bool) -> Option<Item> {
         input: i.input.clone(),
         output: None,
         failed: false,
+        line: None,
+        gone_on: false,
         done: true,
         result_at: 0,
         withdrawn: i.withdrawn,
@@ -5266,6 +5324,8 @@ fn fold_quiet_runs(items: Vec<Item>, from_start: bool) -> Vec<Item> {
                     input: None,
                     output: None,
                     failed: false,
+                    line: None,
+                    gone_on: false,
                     done: true,
                     result_at: 0,
                     withdrawn: false,
@@ -5295,6 +5355,14 @@ impl Conversation {
         self.client.with_feeds(|feeds| {
             feeds.iter().filter(|(d, _)| d.short == self.device || d.key == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).any(|s| s.key == self.key && s.orchestrator.is_some())
         })
+    }
+
+    /// Whose its first prompt is, where it isn't one of yours, as its Mac's feed says of it now.
+    fn opened(&self) -> briefs::Opened {
+        self.client.with_feeds(|feeds| {
+            feeds.iter().filter(|(d, _)| d.short == self.device || d.key == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).find(|s| s.key == self.key).map(|s| briefs::Opened { orchestrator: s.orchestrator.is_some(), by: briefs::By::of(s) })
+        })
+        .unwrap_or_default()
     }
 
     /// Where its Mac opens a copy from a message and its harness makes one (`forks::session_fork`),
@@ -5348,6 +5416,12 @@ impl Conversation {
     /// nothing folded (`fold`).
     fn shown(&self, st: &Thread, fold: bool) -> Vec<Item> {
         let mut items = st.shown(&self.named());
+        // The prompt it was started with, where you didn't write it.
+        if let Some((by, i)) = self.opened().by.zip(st.before.is_none().then(|| briefs::opening(&st.items)).flatten().map(|at| &st.items[at])) {
+            if let (Some(card), Some(item)) = (briefs::card(&by, i, &self.named()), items.iter_mut().find(|x| x.id == item_id(i))) {
+                (item.kind, item.card, item.editable) = (ItemKind::Brief, Some(card), false);
+            }
+        }
         // The pictures its replies show, where its Mac answers for them.
         if self.shows_pictures() {
             let replies: std::collections::HashMap<String, &api::Item> = st.items.iter().filter(|i| i.kind == "agent").map(|i| (item_id(i), i)).collect();
@@ -5438,13 +5512,13 @@ impl Conversation {
     /// long turn can write more than a page, and what you asked stays pinned over its reply. Reads
     /// back a page at a time, keeping the pages for scrolling up, and gives up after `LOOK_BACK`.
     pub fn prompt_before(&self) -> Result<Option<Item>, CoreError> {
-        let fold = self.orchestrating();
+        let opened = self.opened();
         let before = self.st.lock().unwrap_or_else(|e| e.into_inner()).before;
         // Looked for from here before, as the same kind of session: what was found then.
-        if let Some(found) = looked_for(&self.st.lock().unwrap_or_else(|e| e.into_inner()).behind, before, fold) {
+        if let Some(found) = looked_for(&self.st.lock().unwrap_or_else(|e| e.into_inner()).behind, before, &opened) {
             return Ok(found);
         }
-        let found = look_back(before, fold, |at| {
+        let found = look_back(before, &opened, |at| {
             let kept = self.st.lock().unwrap_or_else(|e| e.into_inner()).read_back.get(&at).cloned();
             let page = match kept {
                 Some(page) => page,
@@ -5453,7 +5527,7 @@ impl Conversation {
             self.st.lock().unwrap_or_else(|e| e.into_inner()).read_back.insert(at, page.clone());
             Ok(page)
         })?;
-        self.st.lock().unwrap_or_else(|e| e.into_inner()).behind = Some((before, fold, found.clone()));
+        self.st.lock().unwrap_or_else(|e| e.into_inner()).behind = Some((before, opened, found.clone()));
         Ok(found)
     }
 
@@ -6176,7 +6250,7 @@ mod tests {
     }
 
     fn item(kind: &str, cursor: u64, id: Option<&str>, output: Option<&str>) -> api::Item {
-        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, output: output.map(String::from), output_clipped: false, failed: false, fork_after_turn: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, earlier: false, cursor, n: 0 }
+        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, about: None, output: output.map(String::from), output_clipped: false, failed: false, fork_after_turn: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, earlier: false, cursor, n: 0 }
     }
 
     /// A PR's card says `#<number>` in its first happening, each happening short, as the Mac's
@@ -6316,14 +6390,14 @@ mod tests {
         assert_eq!(shown(api::Item { glance: Some(helper), ..item("codealong", 1, None, None) }).unwrap().icon, CardIcon::Helper);
         // One from a Mac before the line is Codealong's by its first lines, as is one whose line
         // says nothing.
-        let first_lines = Some(Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, line: None, whole: false, links: false, fyi: false });
+        let first_lines = Some(Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, start: None, first_lines: FIRST_LINES, line: None, whole: false, links: false, fyi: false });
         assert_eq!(shown(item("codealong", 1, None, None)), first_lines);
         let empty: Glance = serde_json::from_value(serde_json::json!({ "about": "helper", "line": "ended its turn" })).unwrap();
         assert_eq!(shown(api::Item { glance: Some(empty), ..item("codealong", 1, None, None) }), first_lines);
         // Another session's names its sender, as a link where the message said which session,
         // then the message on its line.
         let from = |from: Option<&str>, key: Option<&str>| shown(api::Item { from: from.map(String::from), from_key: key.map(String::from), ..item("peer", 1, None, None) }).unwrap();
-        assert_eq!(from(Some("Review the parser"), Some("@4f2a:claude:work:k2")), Card { icon: CardIcon::Peer, title: "[Review the parser](codealong://session/@4f2a:claude:work:k2)".into(), head_only: true, line: Some("peer 1".into()), whole: true, links: false, fyi: false });
+        assert_eq!(from(Some("Review the parser"), Some("@4f2a:claude:work:k2")), Card { icon: CardIcon::Peer, title: "[Review the parser](codealong://session/@4f2a:claude:work:k2)".into(), head_only: true, start: None, first_lines: FIRST_LINES, line: Some("peer 1".into()), whole: true, links: false, fyi: false });
         assert_eq!(from(Some("Review the parser"), None).title, "Review the parser");
         assert_eq!(from(None, Some("claude:work:k2")).title, "[Another session](codealong://session/claude:work:k2)");
         assert_eq!(from(None, None).title, "Another session");
@@ -7339,7 +7413,7 @@ mod tests {
 
     #[test]
     fn an_orchestrators_runs_that_found_nothing_fold_into_a_line() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, line: None, gone_on: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
         let first = "Look over the sessions.\n\nThis comes from the schedule \u{201c}Orchestrator\u{201d}: its 8:00 run.";
         let items = vec![
             // The run that started it, from the start of the conversation: nothing found.
@@ -7457,7 +7531,7 @@ mod tests {
 
     #[test]
     fn a_message_sent_shows_once_the_record_has_a_prompt_after_it() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, line: None, gone_on: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
         let items = vec![said(ItemKind::You, 1_000, "old"), said(ItemKind::Agent, 9_000, "reply"), said(ItemKind::You, 10_000, "first"), said(ItemKind::Note, 12_000, "From another session: second")];
         // A message from Codealong comes as another session's: whole from Macs since 2026-10-14,
         // as a note of its first line from those before.
@@ -7481,7 +7555,7 @@ mod tests {
     /// `inRecord`). Which it is goes by the text as its Mac's build records it, however it went.
     #[test]
     fn codealongs_own_message_sent_now_is_found_as_codealongs() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, line: None, gone_on: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
         let news = "On your PR #7: ken approved it.";
         let ours = |id: &str, at: i64, first: &str| SentAt { id: id.into(), at, text: format!("{first}\n{news}") };
         let items = vec![said(ItemKind::Agent, 5_000, "reply"), said(ItemKind::Codealong, 10_500, news)];
@@ -7637,6 +7711,45 @@ mod tests {
         s.limit.clone().unwrap()
     }
 
+    /// Whose a session's first prompt is: yours, or an orchestrator's schedule's.
+    fn yours() -> briefs::Opened {
+        briefs::Opened::default()
+    }
+    fn watching() -> briefs::Opened {
+        briefs::Opened { orchestrator: true, by: None }
+    }
+
+    /// The calls an agent went on from, by where their results are.
+    #[test]
+    fn a_call_is_gone_on_from_once_its_agent_says_or_runs_more() {
+        let went = |items: &[api::Item]| {
+            let past = gone_on(items);
+            items.iter().filter(|i| i.kind == "tool").map(|i| past.contains(&(i.cursor, i.n))).collect::<Vec<_>>()
+        };
+        let (a, ra, b, rb) = (item("tool", 1, Some("a"), None), item("result", 2, Some("a"), Some("x")), item("tool", 3, Some("b"), None), item("result", 4, Some("b"), Some("x")));
+        // One after another: the last isn't until something comes of it.
+        assert_eq!(went(&[a.clone(), ra.clone(), b.clone(), rb.clone()]), [true, false]);
+        assert_eq!(went(&[a.clone(), ra.clone(), b.clone(), rb.clone(), item("agent", 5, None, None)]), [true, true]);
+        // Run together, neither is until the agent goes on once it has both.
+        let (ra2, b2) = (item("result", 3, Some("a"), Some("x")), item("tool", 2, Some("b"), None));
+        assert_eq!(went(&[a.clone(), b2.clone(), ra2.clone(), rb.clone()]), [false, false]);
+        // A prompt of yours ends its turn: what comes after isn't going on from it.
+        assert_eq!(went(&[a.clone(), ra.clone(), item("you", 6, None, None), item("agent", 7, None, None)]), [false]);
+        // One with its output in itself goes by what's after it.
+        assert_eq!(went(&[item("tool", 1, None, Some("ok")), item("tool", 2, None, Some("ok"))]), [true, false]);
+    }
+
+    /// A brief isn't one of your prompts, so it isn't pinned.
+    #[test]
+    fn a_brief_isnt_pinned() {
+        let page = api::Page { items: vec![item("you", 1, None, None), item("agent", 2, None, None)], before: None, after: 3 };
+        let started = briefs::Opened { orchestrator: false, by: Some(briefs::By::Session("claude:claude:boss".into())) };
+        assert_eq!(prompt_in(&page, &started), None);
+        assert_eq!(prompt_in(&page, &yours()).map(|f| f.id), Some("1:0".into()));
+        // Read from partway, it's not the session's start.
+        assert!(prompt_in(&api::Page { before: Some(1), ..page }, &started).is_some());
+    }
+
     #[test]
     fn the_prompt_behind_a_long_turn_is_read_back_for() {
         // Pages of a turn longer than one, each ending where the one before it was asked for.
@@ -7647,7 +7760,7 @@ mod tests {
         ]
         .into();
         let mut asked = vec![];
-        let found = look_back(Some(40), false, |at| {
+        let found = look_back(Some(40), &yours(), |at| {
             asked.push(at);
             Ok(pages[&at].clone())
         })
@@ -7657,10 +7770,10 @@ mod tests {
         assert_eq!((found.id.as_str(), found.kind), ("20:0", ItemKind::You));
         assert_eq!(asked, [40, 30]);
         // At the session's start there's nothing to read back.
-        assert!(look_back(None, false, |_| unreachable!()).unwrap().is_none());
+        assert!(look_back(None, &yours(), |_| unreachable!()).unwrap().is_none());
         // It gives up rather than read a whole long session back.
         let mut reads = 0;
-        let none = look_back(Some(1000), false, |at| {
+        let none = look_back(Some(1000), &yours(), |at| {
             reads += 1;
             Ok(api::Page { items: vec![item("agent", at, None, None)], before: Some(at - 1), after: at })
         });
@@ -7675,29 +7788,29 @@ mod tests {
         let pages: std::collections::HashMap<u64, api::Page> = [(10, api::Page { items: vec![item("codealong", 5, None, None), item("agent", 6, None, None)], before: Some(3), after: 10 }), (3, first.clone())].into();
         let read = |at: u64| Ok(pages[&at].clone());
         // An orchestrator's quiet runs fold, its opening prompt with them: nothing to pin.
-        assert!(look_back(Some(10), true, read).unwrap().is_none());
+        assert!(look_back(Some(10), &watching(), read).unwrap().is_none());
         // Any other session's first prompt is yours to pin, a schedule's or not.
-        assert_eq!(look_back(Some(10), false, read).unwrap().map(|f| f.id), Some("1:0".into()));
+        assert_eq!(look_back(Some(10), &yours(), read).unwrap().map(|f| f.id), Some("1:0".into()));
         // A prompt of yours after it is pinned, and the same words further on are a prompt too.
         let later = api::Page { items: vec![opening.clone(), item("you", 2, None, None)], before: None, after: 3 };
-        assert_eq!(look_back(Some(3), true, |_| Ok(later.clone())).unwrap().map(|f| f.id), Some("2:0".into()));
+        assert_eq!(look_back(Some(3), &watching(), |_| Ok(later.clone())).unwrap().map(|f| f.id), Some("2:0".into()));
         let further = api::Page { items: vec![item("agent", 1, None, None), opening.clone()], before: None, after: 3 };
-        assert!(look_back(Some(3), true, |_| Ok(further.clone())).unwrap().is_some());
+        assert!(look_back(Some(3), &watching(), |_| Ok(further.clone())).unwrap().is_some());
         // Read from partway, a schedule's words at the top of the page aren't the session's start.
         let partway = api::Page { before: Some(1), ..first.clone() };
         let pages: std::collections::HashMap<u64, api::Page> = [(3, partway), (1, api::Page { items: vec![item("agent", 0, None, None)], before: None, after: 1 })].into();
-        assert_eq!(look_back(Some(3), true, |at| Ok(pages[&at].clone())).unwrap().map(|f| f.id), Some("1:0".into()));
+        assert_eq!(look_back(Some(3), &watching(), |at| Ok(pages[&at].clone())).unwrap().map(|f| f.id), Some("1:0".into()));
     }
 
     #[test]
     fn a_prompt_found_behind_is_kept_for_the_kind_of_session_it_was_looked_for_as() {
-        let prompt = prompt_in(&api::Page { items: vec![item("you", 1, None, None)], before: None, after: 2 }, false);
-        let found = Some((Some(10), false, prompt));
-        assert!(looked_for(&found, Some(10), false).is_some_and(|f| f.is_some()));
+        let prompt = prompt_in(&api::Page { items: vec![item("you", 1, None, None)], before: None, after: 2 }, &yours());
+        let found = Some((Some(10), yours(), prompt));
+        assert!(looked_for(&found, Some(10), &yours()).is_some_and(|f| f.is_some()));
         // The feed said only later that it's an orchestrator's: looked for again.
-        assert_eq!(looked_for(&found, Some(10), true), None);
-        assert_eq!(looked_for(&found, Some(9), false), None);
-        assert_eq!(looked_for(&None, Some(10), false), None);
+        assert_eq!(looked_for(&found, Some(10), &watching()), None);
+        assert_eq!(looked_for(&found, Some(9), &yours()), None);
+        assert_eq!(looked_for(&None, Some(10), &yours()), None);
     }
 }
 

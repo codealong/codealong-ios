@@ -45,6 +45,8 @@ struct FilesOpen: Identifiable {
     var folder: SentFile?
     /// The name of one to open once it's up, for a test (`PRESS=files:<name>`).
     var pressed: String?
+    /// What to type in the filter of the folder it opens on, for a test (`PRESS=files:<folder>?<words>`).
+    var filter = ""
 }
 
 /// A file macOS protects, waiting for you to say to show it (`FileLook.protected`).
@@ -140,7 +142,7 @@ struct FilesSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .navigationDestination(for: SentFile.self) { folder in
-                FolderPage(folder: folder, pressed: pressed) { path.append($0) }
+                FolderPage(folder: folder, pressed: pressed, filter: folder == start.folder ? start.filter : "") { path.append($0) }
             }
         }
         .environment(\.conversationKey, key)
@@ -165,7 +167,9 @@ struct FilesSheet: View {
 }
 
 /// What's in a folder a session showed you, or in one under it: its pictures side by side, then a
-/// line each for the rest. One macOS protects says so first, and shows once you say to.
+/// line each for the rest, under a filter that goes through what's in its folders too, as the Mac's
+/// preview has had one since 0.61 (FolderView.tsx; the core's `filter_folder`). One macOS protects
+/// says so first, and shows once you say to.
 private struct FolderPage: View {
     let pressed: String?
     let into: (SentFile) -> Void
@@ -175,12 +179,17 @@ private struct FolderPage: View {
     @State private var tries = 0
     /// Its pictures that are on the phone, to swipe between.
     @State private var here: [SentFile: URL] = [:]
+    @State private var filter: String
+    /// All that's under it, asked for once a word is typed, or why its Mac couldn't say.
+    @State private var tree: FolderTree?
+    @State private var noTree: String?
     @Environment(Store.self) private var store
     @Environment(\.conversationKey) private var key
     @Environment(\.imageMac) private var mac
 
-    init(folder: SentFile, pressed: String?, into: @escaping (SentFile) -> Void) {
+    init(folder: SentFile, pressed: String?, filter: String = "", into: @escaping (SentFile) -> Void) {
         _folder = State(initialValue: folder)
+        _filter = State(initialValue: filter)
         self.pressed = pressed
         self.into = into
     }
@@ -201,8 +210,15 @@ private struct FolderPage: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+            } else if let look, look.filters {
+                listed(look, found: filter.allSatisfy(\.isWhitespace) ? nil : filterFolder(look: look, tree: tree, why: noTree, text: filter))
+                    .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter this folder")
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    // Once a word is typed, and again once its Mac connects, where it hadn't.
+                    .task(id: "\(looksFurther(look: look, text: filter)) \(online)") { await readTree(look) }
             } else if let look {
-                listed(look)
+                listed(look, found: nil)
             } else if let why {
                 ContentUnavailableView {
                     Label("Couldn’t show it", systemImage: "exclamationmark.triangle")
@@ -222,34 +238,68 @@ private struct FolderPage: View {
         .task(id: "\(folder.asked) \(tries) \(online)") { await read() }
     }
 
-    private func listed(_ look: FolderLook) -> some View {
-        let pictures = look.entries.filter { $0.file.kind == .picture && $0.protected == nil }
-        let lines = look.entries.filter { $0.file.kind != .picture || $0.protected != nil }
+    /// What's in it, or what its filter `found`.
+    private func listed(_ look: FolderLook, found: FolderFound?) -> some View {
+        let entries = found?.here ?? look.entries
+        let pictures = entries.filter { $0.file.kind == .picture && $0.protected == nil }
+        let lines = entries.filter { $0.file.kind != .picture || $0.protected != nil }
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(look.folder.what).font(.footnote).foregroundStyle(.secondary)
+                if let nothing = found?.nothing {
+                    Text(nothing).font(.subheadline).foregroundStyle(.secondary)
+                } else if found == nil {
+                    Text(look.folder.what).font(.footnote).foregroundStyle(.secondary)
+                }
                 if !pictures.isEmpty {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 10, alignment: .top)], alignment: .leading, spacing: 12) {
                         ForEach(pictures, id: \.file) { picture in
-                            FileTile(look: picture, pressed: pressed == picture.file.name, between: pictures.compactMap { here[$0.file] }) { here[picture.file] = $0 }
+                            FileTile(look: picture, pressed: pressed == picture.file.name, marked: found?.words ?? [], between: pictures.compactMap { here[$0.file] }) { here[picture.file] = $0 }
                         }
                     }
                 }
                 if !lines.isEmpty {
                     LazyVStack(spacing: 0) {
                         ForEach(lines, id: \.file) { line in
-                            FileRow(look: line, pressed: pressed == line.file.name, into: into)
+                            FileRow(look: line, pressed: pressed == line.file.name, marked: found?.words ?? [], into: into)
                                 .padding(.vertical, 8)
                             if line.file != lines.last?.file { Divider().padding(.leading, 52) }
                         }
                     }
                 }
-                if look.more {
+                if let further = found?.further, !further.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("In its folders").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+                        LazyVStack(spacing: 0) {
+                            ForEach(further, id: \.look.file) { one in
+                                FileRow(look: one.look, pressed: pressed == one.look.file.name, marked: found?.words ?? [], way: one.way, into: into)
+                                    .padding(.vertical, 8)
+                                if one.look.file != further.last?.look.file { Divider().padding(.leading, 52) }
+                            }
+                        }
+                    }
+                }
+                ForEach(found?.notes ?? [], id: \.self) { note in
+                    Text(note).font(.footnote).foregroundStyle(.secondary)
+                }
+                if look.more, found == nil {
                     Text("It holds more than its Mac lists.").font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// All that's under it, for its filter, once it goes that far.
+    private func readTree(_ look: FolderLook) async {
+        guard tree == nil, looksFurther(look: look, text: filter), let key, let conversation = store.conversation(key) else { return }
+        noTree = nil
+        let folder = folder
+        do {
+            let said = try await Task.detached { try conversation.folderTree(file: folder) }.value
+            if !Task.isCancelled { tree = said }
+        } catch {
+            if !Task.isCancelled { noTree = words(error) }
         }
     }
 
@@ -273,8 +323,16 @@ private struct FileRow: View {
     let look: FileLook
     /// A test pressed it (`FilesOpen.pressed`).
     var pressed = false
+    /// The words a filter found it by, marked in its name.
+    var marked: [String] = []
+    /// The folders it's in, for one a filter found further in: only its name is known there, so its
+    /// Mac says what it is as it's opened.
+    var way: String?
     let into: (SentFile) -> Void
     @State private var opens = FileOpens()
+    @State private var looking = false
+    @Environment(Store.self) private var store
+    @Environment(\.conversationKey) private var key
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -282,8 +340,8 @@ private struct FileRow: View {
                 HStack(spacing: 12) {
                     FileThumb(look: look).frame(width: 40, height: 40)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(look.file.name).font(.subheadline).lineLimit(1).truncationMode(.middle)
-                        Text(look.what).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(Marked.text(look.file.name, words: marked)).font(.subheadline).lineLimit(1).truncationMode(.middle)
+                        Text(way.map { "\($0) · \(look.what)" } ?? look.what).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer(minLength: 0)
                     FileComing(opens: opens, file: look.file)
@@ -294,7 +352,7 @@ private struct FileRow: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(opens.opening)
+            .disabled(opens.opening || looking)
             .opacity(look.gone ? 0.6 : 1)
             .accessibilityElement(children: .combine)
             .accessibilityHint(look.file.kind == .folder ? "Shows what’s in it" : "Opens it")
@@ -307,7 +365,24 @@ private struct FileRow: View {
     }
 
     private func tapped() {
-        if look.file.kind == .folder { into(look.file) } else { opens.tapped(look) }
+        if look.file.kind == .folder { return into(look.file) }
+        guard way != nil else { return opens.tapped(look) }
+        looking = true
+        opens.why = nil
+        Task {
+            defer { looking = false }
+            guard let conversation = key.flatMap({ store.conversation($0) }) else { return }
+            let file = look.file
+            do {
+                if let now = try await Task.detached(operation: { try conversation.look(file: file) }).value, !now.gone {
+                    opens.tapped(now)
+                } else {
+                    opens.why = "It isn’t there any more."
+                }
+            } catch {
+                opens.why = words(error)
+            }
+        }
     }
 }
 
@@ -315,6 +390,8 @@ private struct FileRow: View {
 private struct FileTile: View {
     let look: FileLook
     var pressed = false
+    /// The words a filter found it by, marked in its name.
+    var marked: [String] = []
     /// The folder's pictures on the phone, for a swipe from this one to go through.
     let between: [URL]
     /// It's on the phone.
@@ -327,7 +404,7 @@ private struct FileTile: View {
                 FileThumb(look: look, came: came)
                     .frame(maxWidth: .infinity)
                     .frame(height: 104)
-                Text(look.file.name).font(.caption2).lineLimit(1).truncationMode(.middle)
+                Text(Marked.text(look.file.name, words: marked)).font(.caption2).lineLimit(1).truncationMode(.middle)
                 Text(opens.why ?? look.what).font(.caption2).foregroundStyle(.secondary).lineLimit(opens.why == nil ? 1 : 4)
             }
             .contentShape(.rect)
