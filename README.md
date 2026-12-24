@@ -496,8 +496,8 @@ the best your phone has: *Settings › Accessibility › Read & Speak › Voices
 **On the lock screen.** What waits in *Queue* at a glance on the lock screen, in the Dynamic Island,
 and wherever iOS shows the phone's Live Activities besides (an Apple Watch, CarPlay): how many need
 you, how many reviews wait, whose turn is yours and how many are working, over the first three by
-emblem and name and how long each has waited. A tap opens *Queue*. It starts when you open the app
-and never sounds. It changes while the app is connected, and after that says when it was last so.
+emblem and name and how long each has waited. A tap opens *Queue*; a prompt you'd begun is kept above
+the list, with *Go on*. It starts when you open the app and never sounds. It changes while the app is connected, and after that says when it was last so.
 *Show on the lock screen* in the Macs sheet turns it off.
 
 **Widgets and controls.** The same on the Home Screen, in StandBy and among the lock screen's

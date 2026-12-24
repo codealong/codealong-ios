@@ -561,6 +561,8 @@ struct QuickView: View {
                 Button("Go on") { withAnimation(.snappy) { takeUp(begun) } }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Go on with your prompt")
+                    // One still loading is for this prompt, or for the box this takes.
+                    .disabled(loadingPhotos > 0)
             }
             .font(.footnote)
             .listRowSeparator(.hidden)

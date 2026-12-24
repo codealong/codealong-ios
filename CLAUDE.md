@@ -89,11 +89,16 @@ the core whenever `core/` isn't what it was last built from).
 - The share sheet (`Share/`) connects to the Macs by itself, as this phone: a core of its own over
   copies of the app's links and feeds (`Shared/ShareKit.swift`) and the device key, in an App Group
   the widgets aren't in (`Shared/AppGroup.swift`). A Mac keeps one connection from a phone, the
-  newest, so the app lets go of its own while the share sheet has one (`Store.lend`). What it sends
+  newest, so the app lets go of its own while the share sheet has one (`Store.lend`). It goes by the
+  dated claim the share sheet keeps in that App Group (`ShareKit.isClaimed`), never by the order of
+  what they tell each other: suspended, the app hears it all at once and in any order. What it sends
   is words, never a command (`plain_message`).
 - Going through Queue hands-free (`HandsFree`, `Voice`) goes by the core's `spoken.rs`: what's said
   of a turn, and what your words come to. It keeps the app connected behind a locked screen
-  (`Store.goingHandsFree`), on the audio it plays and hears.
+  (`Store.goingHandsFree`), on the audio it plays and hears. A reply goes only to the turn that was
+  read out: `Store.spoken` reads the session as it comes to it, and `Store.reply` checks again.
+- What the lock screen shows is good for 90 seconds and told again while a Mac is connected
+  (`LiveStatus.standsFor`), so iOS says "As of" by itself when it ends the app.
 - iOS can start the app in the background (a Focus with its filter, `QueueFocus`), before the phone
   is first unlocked too: nothing made then may take what it can't read for what isn't there
   (`DeviceKey.loadOrCreate`).
