@@ -14,6 +14,8 @@ final class SessionSearch {
     /// The index was made afresh since the app started: what's in it from before may be gone.
     private var fresh = false
     private var gathering: Task<Void, Never>?
+    /// Something changed since what's being indexed was read.
+    private var again = false
 
     private struct Entry: Equatable {
         var title: String
@@ -22,12 +24,18 @@ final class SessionSearch {
     }
 
     func changed(_ read: @escaping @MainActor () -> [SessionRow]?) {
-        guard gathering == nil, CSSearchableIndex.isIndexingAvailable() else { return }
+        guard CSSearchableIndex.isIndexingAvailable() else { return }
+        again = true
+        guard gathering == nil else { return }
+        // One at a time: another begun while iOS is slow to clear the index would clear what the
+        // first had just put there.
         gathering = Task { [weak self] in
-            try? await Task.sleep(for: Self.gather)
-            guard let self, !Task.isCancelled else { return }
-            gathering = nil
-            if let rows = read() { await index(rows) }
+            while let self, again {
+                try? await Task.sleep(for: Self.gather)
+                again = false
+                if let rows = read() { await index(rows) }
+            }
+            self?.gathering = nil
         }
     }
 

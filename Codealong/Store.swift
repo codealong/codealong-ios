@@ -193,8 +193,10 @@ final class Store {
         guard let self, let core else { return nil }
         if devices.isEmpty { return .unlinked }
         let glance = core.glance(projects: focus, handled: handled)
-        return connected && devices.contains(where: \.online) ? .live(glance) : .saved(glance)
+        return connected && hearsAMac ? .live(glance) : .saved(glance)
     }, picture: { [weak self] in await self?.image(mac: $0, path: $1) }))
+    /// A Mac is connected and sends its feed: one that forgot this phone sends none.
+    private var hearsAMac: Bool { devices.contains { $0.online && $0.linkedBack } }
     /// Your sessions in the phone's own search.
     @ObservationIgnored private let sessionSearch = SessionSearch()
     /// The projects the Focus on now narrows Queue to (`QueueFocus`); none for all of them.
@@ -206,6 +208,8 @@ final class Store {
     /// The share sheet has the connection to the Macs for now, by which time of its saying so
     /// (`lend`).
     @ObservationIgnored private var lent: UUID?
+    /// Letting go of the Macs for the share sheet, until it's been told.
+    @ObservationIgnored private var lending: Task<Void, Never>?
     /// Going through Queue hands-free, which goes on behind a locked screen: the app stays
     /// connected for as long as it does.
     @ObservationIgnored var goingHandsFree = false {
@@ -491,39 +495,44 @@ final class Store {
         leaving?.cancel()
         leaving = nil
         connected = false
-        let online = devices.contains(where: \.online)
+        // When it was, whenever iOS next lets the app say so.
+        let (online, at) = (hearsAMac, Date.now)
         let stopped = inTurn { core.stop() }
-        let left = Task { await liveStatus.leave(online: online) }
+        let left = Task { await liveStatus.leave(online: online, at: at) }
         let time = backgroundTime
         guard !timeIsUp, time != .invalid else { return }
         Task {
             await stopped.value
             await handToShareSheet().value
             await left.value
+            // Told only that much later, it would wait for the app in vain.
+            await lending?.value
             // Handed back meanwhile, any it has now is for another time behind.
             if backgroundTime == time { endBackgroundTime() }
         }
     }
 
     /// The share sheet is about to connect, as this phone: this lets go of the Macs first, hands it
-    /// their links and feeds as they are now, and says so. Behind it for good, it has stopped;
-    /// still in front, or going hands-free, it's back once the share sheet says it's done, or
-    /// hasn't said for a while that it's still there (`ShareKit.lease`).
+    /// their links and feeds as they are now, and says so. It's back, in front or going hands-free,
+    /// or as it next is, once the share sheet says it's done, or hasn't said for a while that it's
+    /// still there (`ShareKit.lease`).
     private func lend() {
         ShareKit.say(.hearing)
         let borrowed = lent != nil
         let mine = UUID()
-        if connected, borrowed || inFront || goingHandsFree {
-            lent = mine
-            if !borrowed, let core { _ = inTurn { core.stop() } }
-        } else if connected {
-            stop(timeIsUp: false)
+        lent = mine
+        if connected, !borrowed {
+            if inFront || goingHandsFree, let core { _ = inTurn { core.stop() } } else { stop(timeIsUp: false) }
         }
         let stopped = lifecycle
-        Task {
+        let lending = Task {
             await stopped?.value
             await handToShareSheet().value
             ShareKit.say(.letGo)
+        }
+        self.lending = lending
+        Task {
+            await lending.value
             try? await Task.sleep(for: ShareKit.lease)
             // Said again meanwhile, or for another share, it's that one's to end.
             if lent == mine { takeBack() }
@@ -817,8 +826,9 @@ final class Store {
         // Last, with nothing waited for after it.
         guard waitsAsRead(row) else { return (.not("It has moved on since I read it out, so I haven't sent that."), nil) }
         guard !Task.isCancelled else { return not("I stopped.") }
-        // Behind another it would go whenever that did, to whatever the session says by then.
-        guard (outgoing[row.key] ?? []).allSatisfy({ if case .sent = $0.state { true } else { false } }) else { return not("Another message to it is still on its way.") }
+        // Behind another it would go whenever that did, to whatever the session says by then: one its
+        // Mac hasn't answered for can have left the list already, as the session has it.
+        guard !pumping.contains(row.key), (outgoing[row.key] ?? []).allSatisfy({ if case .sent = $0.state { true } else { false } }) else { return not("Another message to it is still on its way.") }
         guard !lookOnly else { return (.sent, nil) }
         let rules = ReplyRules(row: self.row(row.key) ?? row, way: way, choices: offered, resumePlace: nil)
         let how: Outgoing.How = if rules.resuming, let place = rules.resumeAt { .resume(place: place.id, model: nil, effort: nil) } else { .send(now: false) }

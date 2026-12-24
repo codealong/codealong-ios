@@ -13,7 +13,11 @@ struct AttachMenu<Mark: View>: View {
     var body: some View {
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
             Menu {
-                Button("Take Photo", systemImage: "camera") { taking = true }
+                Button("Take Photo", systemImage: "camera") {
+                    // The keyboard would stay up over the camera, with its buttons behind it.
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    taking = true
+                }
                 Button("Photo Library", systemImage: "photo.on.rectangle", action: library)
             } label: {
                 mark

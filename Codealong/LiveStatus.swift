@@ -149,17 +149,20 @@ final class LiveStatus {
         state.rows = Array(glance.rows.prefix(GlanceAttributes.rows))
         // Let go, it says so itself.
         let content = ActivityContent(state: state, staleDate: state.letGo ? nil : .now + Self.standsFor)
-        if state.letGo { stopRenewing() } else { renew() }
+        if state.letGo { stopRenewing() }
         if let one = up.first, !source.inFront() || Date.now.timeIntervalSince(one.attributes.started) < Self.replaceAfter {
             // A little early, or a renewal a moment short of due would wait for the next.
             let due = toldAt.map { Date.now.timeIntervalSince($0) > Self.standsFor / 3 } ?? true
             guard !same(state, shown) || (due && !state.letGo) else { return }
             (shown, toldAt) = (state, .now)
+            if !state.letGo { renew() }
             send { await Self.update(content) }
             return
         }
-        guard source.inFront(), ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        // None up, and none to be had now: there's nothing to keep telling iOS.
+        guard source.inFront(), ActivityAuthorizationInfo().areActivitiesEnabled else { return stopRenewing() }
         (shown, toldAt) = (state, .now)
+        if !state.letGo { renew() }
         let pictures = Set(glance.rows.compactMap(\.picture))
         send {
             await Self.endAll()
@@ -169,15 +172,15 @@ final class LiveStatus {
         }
     }
 
-    /// The Macs are about to be let go: what's up says from when it is, until the app is back. Done
-    /// once iOS has it. With one still connected (`online`), that's now.
-    func leave(online: Bool) async {
+    /// The Macs were let go at `at`: what's up says from when it is, until the app is back. Done
+    /// once iOS has it. With one still connected then (`online`), that's when.
+    func leave(online: Bool, at: Date) async {
         gathering?.cancel()
         gathering = nil
         askedAt = [:]
         stopRenewing()
         if online, var kept {
-            kept.at = .now
+            kept.at = at
             KeptGlance.write(kept)
             widgetsBehind = true
         }
@@ -186,7 +189,7 @@ final class LiveStatus {
         // Back, it's told anew even if nothing changed, so it no longer says from when it was.
         shown = nil
         state.letGo = true
-        if online { state.at = .now } else if let kept { state.at = kept.at }
+        if online { state.at = at } else if let kept { state.at = kept.at }
         let content = ActivityContent(state: state, staleDate: nil)
         send { await Self.update(content) }
         await sending?.value

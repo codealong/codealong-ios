@@ -11,8 +11,12 @@ struct QuickView: View {
     @State private var showingMacs = false
     /// Going through Queue hands-free, over everything.
     @State private var handsFree = false
-    /// A prompt begun as Queue was asked for from outside the app (`showQueue`).
-    @State private var setAside: Begun?
+    /// Prompts begun as Queue was asked for from outside the app (`showQueue`), the last one last.
+    @State private var setAside: [Begun] = []
+    /// One taken up again whose project the list is just going back to, for where it starts.
+    @State private var takenUp: Begun?
+    /// When Queue was last asked for from outside the app.
+    @State private var queueShown = Date.distantPast
     /// The Mac whose accounts the Macs sheet opens to (`OPEN=macs:<short>`), for a check of them.
     @State private var macsOpening: String?
     /// Pick a time… in a row's Snooze menu, asking for the time.
@@ -96,6 +100,14 @@ struct QuickView: View {
         let text: String
         let photos: [AttachedImage]
         let project: String
+        /// Where it was to start: the worktree or the repo picked, on this Mac.
+        let device: String?
+        let worktree: String?
+        let repo: (project: String, repo: String)?
+        /// The improving of Codealong it was for.
+        let improving: UUID?
+
+        var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     enum Page: String, CaseIterable {
@@ -228,7 +240,12 @@ struct QuickView: View {
                 if id != nil, let target = store.improving?.target { takeUpImprove(target) } else { composer.pick(worktree: nil) }
             }
             .task(id: query) { await searchSaid() }
-            .onChange(of: typing) { _, now in if now { takeUpBegun() } }
+            .onChange(of: typing) { _, now in
+                guard now else { return }
+                // iOS gives the box its cursor back as Control Center or a question over the app
+                // goes: that's not you going back to it, and Queue is what was asked for.
+                if Date.now.timeIntervalSince(queueShown) < 1 { typing = false } else { takeUpBegun() }
+            }
             .task(id: "\(query)\u{1}\(startProject)\u{1}\(routeDevice ?? "")") { await suggest() }
             .onAppear {
                 // Text typed for a test at launch (`QUERY=<text> scripts/run.sh`), the cursor in
@@ -243,7 +260,12 @@ struct QuickView: View {
             // A worktree picked in one project isn't where the next project's work goes. Improving
             // Codealong, it starts in Codealong's whichever the list shows.
             .onChange(of: project) { _, _ in
-                if store.improving == nil { composer.pick(worktree: nil) }
+                if let begun = takenUp {
+                    takenUp = nil
+                    pickAgain(begun)
+                } else if store.improving == nil {
+                    composer.pick(worktree: nil)
+                }
             }
             .sensoryFeedback(.selection, trigger: project)
             .sensoryFeedback(.selection, trigger: page)
@@ -348,7 +370,7 @@ struct QuickView: View {
                     .accessibilityHint("They go with the session you start")
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    let placeholder = store.improving == nil ? (setAside == nil ? "Search or prompt…" : "Go on with your prompt…") : "Describe how to improve Codealong…"
+                    let placeholder = store.improving == nil ? (setAside.isEmpty ? "Search or prompt…" : "Go on with your prompt…") : "Describe how to improve Codealong…"
                     ZStack(alignment: .topLeading) {
                         if text.isEmpty {
                             Text(placeholder)
@@ -1551,6 +1573,7 @@ struct QuickView: View {
             store.post(row.key, title: row.title, text: prompt, how: .send(now: false))
             // Words written meanwhile didn't go, so they stay.
             if query == asked { text = "" }
+            setAside.removeAll { $0.query == asked }
             photos = []
             leaveImproving(improving)
             store.dealtWith(row.key)
@@ -1584,6 +1607,7 @@ struct QuickView: View {
             started += 1
             // Words written meanwhile didn't go, so they stay.
             if query == asked { text = "" }
+            setAside.removeAll { $0.query == asked }
             photos = []
             typing = false
             leaveImproving(improving)
@@ -1716,20 +1740,34 @@ struct QuickView: View {
     /// (`takeUpBegun`).
     private func showQueue() {
         store.queueAsked = false
+        queueShown = .now
         (path, showingMacs, typing, page) = ([], false, false, .queue)
         if !query.isEmpty || !photos.isEmpty {
-            setAside = Begun(text: text, photos: photos, project: project)
+            setAside.append(Begun(text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id))
             (text, photos) = ("", [])
         }
         project = ""
         if store.handsFreeAsked { (store.handsFreeAsked, handsFree) = (false, true) }
     }
 
-    /// The prompt set aside for Queue, with its photos and its project, once the box is yours again.
+    /// The last prompt set aside for Queue, with its photos, its project and where it was to
+    /// start, once the box is yours again. Improving Codealong, only one that's for that.
     private func takeUpBegun() {
-        guard let begun = setAside, text.isEmpty, photos.isEmpty, store.improving == nil else { return }
-        setAside = nil
-        (text, photos, project) = (begun.text, begun.photos, begun.project)
+        let improving = store.improving?.id
+        guard text.isEmpty, photos.isEmpty, let last = setAside.lastIndex(where: { improving == nil || $0.improving == improving }) else { return }
+        let begun = setAside.remove(at: last)
+        (text, photos) = (begun.text, begun.photos)
+        if project == begun.project {
+            pickAgain(begun)
+        } else {
+            (takenUp, project) = (begun, begun.project)
+        }
+    }
+
+    /// Where the prompt taken up was to start, while that's still the Mac picked.
+    private func pickAgain(_ begun: Begun) {
+        guard begun.improving == store.improving?.id, begun.device == composer.device else { return }
+        (composer.worktreeID, composer.repo) = (begun.worktree, begun.repo)
     }
 
     private func openListed() {
