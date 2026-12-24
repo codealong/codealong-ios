@@ -79,7 +79,7 @@ struct GlanceLine: View {
             } else if row.state == .review {
                 Image(systemName: "arrow.triangle.pull")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Lesser())
                     .frame(width: 20, height: 20)
                     .accessibilityLabel("PR")
             }
@@ -91,7 +91,7 @@ struct GlanceLine: View {
             Text(.durationOffset(to: row.since), format: .units(allowed: [.days, .hours, .minutes], width: .narrow, maximumUnitCount: 1, fractionalPart: .hide(rounded: .down)))
                 .font(.footnote)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Lesser())
                 .lineLimit(1)
                 .multilineTextAlignment(.trailing)
                 .frame(width: time, alignment: .trailing)
@@ -139,8 +139,22 @@ struct AsOf: View {
     var body: some View {
         Text(Self.words(at))
             .font(font)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Lesser())
     }
+}
+
+/// What's said beside the rest: gray as ever, and brighter on glass, where what's behind it would
+/// take it away.
+struct Lesser: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> AnyShapeStyle {
+        guard environment.onGlass else { return AnyShapeStyle(.secondary) }
+        return AnyShapeStyle((environment.colorScheme == .dark ? Color.white : .black).opacity(0.78))
+    }
+}
+
+extension EnvironmentValues {
+    /// Drawn on the lock screen's glass (`OnGlass`).
+    @Entry var onGlass = false
 }
 
 struct Lamp: View {

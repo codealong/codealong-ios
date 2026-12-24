@@ -80,6 +80,7 @@ private struct ActivityView: View {
             LockScreen(glance: glance, stale: stale, rows: GlanceAttributes.rows)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .modifier(OnGlass())
         }
     }
 }
@@ -134,6 +135,32 @@ private struct Small: View {
             } else if let first = glance.rows.first {
                 Text(first.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
+        }
+    }
+}
+
+/// iOS's own glass, with your wallpaper through it: iOS lays it under a card whose background lets
+/// some through, and near black (or white) under one that has none of its own. (`glassEffect` in a
+/// Live Activity leaves the card blank.) It's shaded, and the lesser words on it are stronger
+/// (`Lesser`), to read over any wallpaper.
+private struct OnGlass: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    /// Filling the screen in StandBy, where iOS's own blends into the phone.
+    @Environment(\.isActivityFullscreen) private var fullscreen
+
+    func body(content: Content) -> some View {
+        // By the scheme it's drawn in, not a color that goes by it: iOS 27 can take such a tint
+        // for the light one while what's on it is drawn for the dark.
+        let (ink, shade): (Color, Color) = scheme == .dark ? (.white, .black) : (.black, .white)
+        if solid || fullscreen {
+            content
+        } else {
+            content
+                .environment(\.onGlass, true)
+                .activityBackgroundTint(shade.opacity(0.45))
+                // What iOS puts on it itself: whether to allow it, and the button that clears it.
+                .activitySystemActionForegroundColor(ink)
         }
     }
 }

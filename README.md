@@ -499,7 +499,8 @@ line coming toward you: the one *Queue* opens on first and largest, the rest beh
 under *Queue*'s own headings (moved to the top, needs you, reviews, your turn), and a light further
 back for each that's working, with how many there are of each. One that comes to need you moves up the
 line. The first three are under it by name, with how long each has waited. A tap opens *Queue*; a
-prompt you'd begun is kept above the list, with *Go on*. It starts when you open the app and never
+prompt you'd begun is kept above the list, with *Go on*. It's on glass, your wallpaper showing
+through, unless you've turned on Reduce Transparency. It starts when you open the app and never
 sounds. It changes while the app is connected, and after that says when it was last so.
 *Show on the lock screen* in the Macs sheet turns it off.
 

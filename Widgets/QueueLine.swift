@@ -68,7 +68,7 @@ struct QueueLine: View {
                 .monospacedDigit()
                 .foregroundStyle(color)
                 .contentTransition(.numericText(value: Double(count)))
-            Text(words).font(.system(size: size, weight: .medium)).foregroundStyle(.secondary)
+            Text(words).font(.system(size: size, weight: .medium)).foregroundStyle(Lesser())
         }
         .lineLimit(1)
         .fixedSize()
