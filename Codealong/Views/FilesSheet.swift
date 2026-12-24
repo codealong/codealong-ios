@@ -338,7 +338,7 @@ private struct FileRow: View {
         VStack(alignment: .leading, spacing: 4) {
             Button(action: tapped) {
                 HStack(spacing: 12) {
-                    FileThumb(look: look).frame(width: 40, height: 40)
+                    FileThumb(look: look, known: way == nil).frame(width: 40, height: 40)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(Marked.text(look.file.name, words: marked)).font(.subheadline).lineLimit(1).truncationMode(.middle)
                         Text(way.map { "\($0) · \(look.what)" } ?? look.what).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -498,6 +498,9 @@ private extension View {
 /// until you open it, one that's gone, or one too big to read only for this.
 struct FileThumb: View {
     let look: FileLook
+    /// Its Mac has said when it last changed. One a filter found further in is only a name so far:
+    /// its picture could be from before the last change, so it's its icon until it's opened.
+    var known = true
     var came: (URL) -> Void = { _ in }
     @State private var image: UIImage?
     @Environment(Store.self) private var store
@@ -507,7 +510,7 @@ struct FileThumb: View {
     /// The biggest picture read only for its thumbnail, as the Mac's.
     private static let most: UInt64 = 12_000_000
 
-    private var shows: Bool { look.file.kind == .picture && !look.gone && look.protected == nil && look.size <= Self.most }
+    private var shows: Bool { known && look.file.kind == .picture && !look.gone && look.protected == nil && look.size <= Self.most }
 
     var body: some View {
         let edge = RoundedRectangle(cornerRadius: 8)

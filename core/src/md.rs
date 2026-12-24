@@ -1541,10 +1541,17 @@ const LINE_MAX: usize = 400;
 /// could show; and whether it has a link (a page or a session), which works only in the message
 /// itself, drawn whole.
 pub(crate) fn one_line(text: &str) -> (String, bool) {
+    one_line_in(text, None)
+}
+
+/// `one_line`, of a message in a conversation about the repo `here`, whose PRs and commits it names
+/// are links too.
+pub(crate) fn one_line_in(text: &str, here: Option<&RepoHere>) -> (String, bool) {
+    let by = Settle { here, ..Settle::default() };
     let mut words = Vec::new();
     let mut links = false;
     for (_, b) in parts(text) {
-        block_words(b, &mut words, &mut links, 0);
+        block_words(b, &mut words, &mut links, 0, by);
     }
     let line = words.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= LINE_MAX {
@@ -1635,23 +1642,23 @@ fn without_marker(line: &str) -> &str {
 }
 
 /// A block's words as it reads (`one_line`), each slide's in turn, `cards` deep in cards.
-fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool, cards: u8) {
+fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool, cards: u8, by: Settle) {
     match b {
-        MdBlock::Heading { text, .. } | MdBlock::Paragraph { text } | MdBlock::Quote { text } => words.push(plain(&inline(&text), links)),
-        MdBlock::List { items, .. } => words.extend(items.iter().map(|i| plain(&inline(i), links))),
-        MdBlock::Table { head, rows, .. } => words.extend(head.iter().chain(rows.iter().flatten()).map(|c| plain(&inline(c), links))),
+        MdBlock::Heading { text, .. } | MdBlock::Paragraph { text } | MdBlock::Quote { text } => words.push(plain(&inline_with(&text, by), links)),
+        MdBlock::List { items, .. } => words.extend(items.iter().map(|i| plain(&inline_with(i, by), links))),
+        MdBlock::Table { head, rows, .. } => words.extend(head.iter().chain(rows.iter().flatten()).map(|c| plain(&inline_with(c, by), links))),
         MdBlock::Code { text, .. } => words.push(text),
         MdBlock::Rule => {}
         MdBlock::Picture { alt, .. } => words.push(alt),
         // As it's drawn (directives.ts `plainDirectives`): a card's top, then the version it
         // shows first.
-        MdBlock::Step { text, detail, .. } => words.extend([plain(&inline(&text), links)].into_iter().chain(detail)),
-        MdBlock::Comment { title, place, text } => words.extend([plain(&inline(&title), links)].into_iter().chain(place).chain(text.map(|t| plain(&inline(&t), links)))),
+        MdBlock::Step { text, detail, .. } => words.extend([plain(&inline_with(&text, by), links)].into_iter().chain(detail)),
+        MdBlock::Comment { title, place, text } => words.extend([plain(&inline_with(&title, by), links)].into_iter().chain(place).chain(text.map(|t| plain(&inline_with(&t, by), links)))),
         MdBlock::Review { comments, .. } => {
             for c in comments {
                 words.push(c.place());
                 for p in c.says {
-                    block_words(p.block, words, links, cards);
+                    block_words(p.block, words, links, cards, by);
                 }
             }
         }
@@ -1662,13 +1669,13 @@ fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool, cards: u8)
             }
             words.extend(fields.into_iter().flat_map(|f| [f.name, f.value]));
             for b in card_blocks(&versions, cards) {
-                block_words(b, words, links, cards + 1);
+                block_words(b, words, links, cards + 1, by);
             }
         }
         MdBlock::Carousel { slides } => {
             for slide in slides {
                 for (_, b) in parts(&slide) {
-                    block_words(b, words, links, cards);
+                    block_words(b, words, links, cards, by);
                 }
             }
         }

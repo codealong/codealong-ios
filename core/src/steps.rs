@@ -144,10 +144,16 @@ fn labelled(text: &str) -> (&str, Option<&str>) {
     text.split_once(" \u{b7} ").map_or((text, None), |(tool, rest)| (tool, Some(rest)))
 }
 
-/// Whether what went into a call is a shell command: the Mac's windows are told so
-/// (`TranscriptItem::shell`), which the feed doesn't carry, so it goes by its tool.
-fn runs_command(text: &str) -> bool {
-    action_of(text) == Action::Command
+/// Whether what went into a call, `input`, is a shell command. The Mac's windows are told so
+/// (`TranscriptItem::shell`), which the feed doesn't carry, so it goes by its tool and its label: a
+/// command's has its start (`cargo test --work…`, with a `'` for a backtick), where an MCP tool with
+/// "terminal" in its name has the tool's own, and its arguments are JSON.
+fn runs_command(text: &str, input: Option<&str>) -> bool {
+    let Some(input) = input.filter(|_| action_of(text) == Action::Command) else { return false };
+    let named = labelled(text).1.map(|n| n.trim().trim_matches('`').trim_end_matches('…')).unwrap_or_default();
+    let line = |s: &str| s.replace('`', "'").split_whitespace().collect::<Vec<_>>().join(" ");
+    let arguments = input.trim_start().starts_with('{') && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(input).is_ok();
+    !named.is_empty() && !arguments && line(input).contains(&line(named))
 }
 
 /// What a call's line shows, from its label, what it says it's for, what went in and what came out
@@ -159,7 +165,7 @@ pub(crate) fn call_line(text: &str, about: Option<&str>, input: Option<&str>, ou
         return CallLine { words: about.to_string(), command: command.filter(|_| wrong.is_none()), wrong, code, about: true };
     }
     let (tool, named) = labelled(text);
-    if let (true, Some(command)) = (runs_command(text), command) {
+    if let (true, Some(command)) = (runs_command(text, input), command) {
         return CallLine { words: format!("{tool} \u{b7}"), command: Some(command), wrong: None, code, about: false };
     }
     let words = match named {
@@ -197,7 +203,7 @@ fn listed(names: &[&str]) -> String {
 /// says how many it ran instead (turns.rs `summarize`).
 pub(crate) fn phrases_of(calls: &[&Item]) -> Vec<String> {
     let says = |c: &Item| c.line.as_ref().is_some_and(|l| l.about);
-    let commands = calls.iter().filter(|c| says(c) || (runs_command(&c.text) && c.input.is_some())).count();
+    let commands = calls.iter().filter(|c| says(c) || runs_command(&c.text, c.input.as_deref())).count();
     if calls.iter().filter(|c| says(c)).count() * 2 < commands {
         return Vec::new();
     }
@@ -290,6 +296,13 @@ mod tests {
         // One that doesn't say, from past its setup.
         let bare = line("Bash \u{b7} `cd app && cargo…`", None, Some("cd app && cargo test"), None, false);
         assert_eq!((bare.words.as_str(), bare.command.as_deref(), bare.about), ("Bash \u{b7}", Some("cargo test"), false));
+        // A tool that only has "terminal" in its name keeps its own, as does a command given as
+        // arguments.
+        for (text, input) in [("terminal \u{b7} `list_tabs`", "{}"), ("run_command \u{b7} `ls`", "{\"CommandLine\": \"ls\"}"), ("terminal \u{b7} list_tabs", "main")] {
+            let tool = line(text, None, Some(input), None, false);
+            assert_eq!((tool.words.as_str(), tool.command), (text, None));
+        }
+        assert!(runs_command("Bash \u{b7} `echo 'hi' && cargo te…`", Some("echo `hi` &&\n  cargo test")));
         assert_eq!(line("Read \u{b7} `main.rs`", None, Some("/a/main.rs"), None, false).words, "Read `main.rs`");
         assert_eq!(line("Grep \u{b7} `x`", None, Some("x"), None, false), CallLine { words: "Grep \u{b7} `x`".into(), command: None, wrong: None, code: None, about: false });
     }

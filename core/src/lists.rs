@@ -669,7 +669,7 @@ mod tests {
         // Changes asked for, but their reviewer was asked to look again since: theirs to do.
         let mut rereview = open(7, true);
         rereview.state = "changes".into();
-        rereview.turn = Some(crate::quick::PrTurn { kind: "rereview-asked".into(), words: String::new(), yours: false, says: String::new() });
+        rereview.turn = Some(crate::quick::PrTurn { kind: "rereview-asked".into(), words: String::new(), yours: false, says: String::new(), who: String::new(), since: None });
         let mut behind = open(8, true);
         behind.merge = "behind".into();
         let mut draft = open(9, true);

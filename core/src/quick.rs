@@ -536,6 +536,9 @@ pub struct PrTurn {
     pub yours: bool,
     /// What it means, in a sentence, its time as `{ago:<ms>}`.
     pub says: String,
+    /// Whose doing it is, the first of them, and since when, where its Mac says.
+    pub who: String,
+    pub since: Option<i64>,
 }
 
 /// What a PR's card says of whose move it is, from the `turn` its Mac sends: none for a kind a later
@@ -554,7 +557,7 @@ fn turn_line(t: &codealong_peer::pr::Turn) -> Option<PrTurn> {
         TurnKind::Assigned => ("assigned", "Assigned", true, format!("{who} assigned you{ago} after your last review: your move. It waits on your review until you give one, as a request for it would.")),
         TurnKind::Other => return None,
     };
-    Some(PrTurn { kind: kind.into(), words: words.into(), yours, says })
+    Some(PrTurn { kind: kind.into(), words: words.into(), yours, says, who: t.who.clone(), since: t.since })
 }
 
 /// Where Codealong's agent stands on a PR that waits on your review (`PrAgent::kind`).
@@ -1823,7 +1826,7 @@ pub(crate) mod tests {
         assert_eq!(with(&|p| p.agent = Some(PrAgent { kind: PrAgentKind::Rereviewing, words: "Agent re-reviewing".into(), ..agent.clone() })).0, K::AgentReviewing);
         assert_eq!(with(&|p| p.agent = Some(PrAgent { kind: PrAgentKind::Reviewing, words: "Agent reviewing".into(), ..agent.clone() })).0, K::AgentReviewing);
         assert_eq!(with(&|p| p.state = "draft".into()), (K::Draft, "Draft".into(), PrMark::Draft));
-        let turn = PrTurn { kind: "reply-needed".into(), words: "Reply needed".into(), yours: true, says: String::new() };
+        let turn = PrTurn { kind: "reply-needed".into(), words: "Reply needed".into(), yours: true, says: String::new(), who: String::new(), since: None };
         assert_eq!(with(&|p| { p.turn = Some(turn.clone()); p.state = "changes".into() }).0, K::Turn { turn: "reply-needed".into(), yours: true });
         assert_eq!(with(&|p| p.state = "changes".into()).1, "Changes asked for");
         assert_eq!(with(&|p| { p.merge = "conflicts".into(); p.pending = 1 }).0, K::Conflicts);

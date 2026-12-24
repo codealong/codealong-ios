@@ -685,6 +685,7 @@ struct SessionView: View {
                 if phase == .interacting {
                     scroll.settling = false
                     scroll.backToEnd = false
+                    scroll.grew += 1
                     outcomes.letGo()
                 }
                 if scroll.still, let waiting = scroll.waiting { show(waiting) }
@@ -1802,9 +1803,22 @@ struct SessionView: View {
         // its Mac answered; a card; the keyboard): the newest stays in view rather than going under
         // it. However little it grew: at the end is within a few lines of it, and a line said
         // would hide the conversation's last. By the mark at its end, as new items keep it there:
-        // the position already says the end, so asking it for the end again changed nothing.
-        if was.atEnd && place.bottom > was.bottom + 0.5 && scroll.hold == .none {
+        // the position already says the end, so asking it for the end again changed nothing. It can
+        // be said in two: first that it's no longer at the end, with nothing scrolled nor added,
+        // then how far what's over the box grew, which left a short reply under a line that came up
+        // as its turn ended. Asked for in between, the end is where it was, so it's asked for again
+        // once that's in, unless you've taken it from there or gone to a prompt.
+        let covered = !place.atEnd && place.offset == was.offset && place.height == was.height
+        if was.atEnd && (covered || place.bottom > was.bottom + 0.5) && scroll.hold == .none {
             withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) }
+            scroll.grew += 1
+            let (grew, trip) = (scroll.grew, scroll.trip)
+            Task {
+                try? await Task.sleep(for: .milliseconds(350))
+                if scroll.grew == grew, scroll.trip == trip, scroll.still, scroll.hold == .none {
+                    withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) }
+                }
+            }
         }
         // A page went in above: what's in view moves down with it, so it holds still. At the end,
         // or in a conversation shorter than the screen, the scroll view has done it already. By the
@@ -4370,6 +4384,9 @@ private struct SuggestedRepliesView: View {
     /// The bars came in and moved it off the newest: it's going back, and no page is read above
     /// until it's there.
     var backToEnd = false
+    /// Counts the times what's over the box grew with the newest in view, and the times you took it
+    /// from there: it goes to the newest again once it's still only where neither came since.
+    var grew = 0
     /// Counts the places it's been sent to, a prompt or the newest: a prompt being read back to
     /// goes there only if it's still the last one asked for.
     var trip = 0
@@ -4703,6 +4720,7 @@ private struct ItemView: View {
             }
         case .agent where item.failed:
             TurnError(text: item.text)
+                .modifier(ForkMenu(item: item, fork: forkFrom))
         case .agent:
             MarkdownText(text: item.text, files: item.files)
                 .modifier(ForkMenu(item: item, fork: forkFrom))
@@ -4829,6 +4847,8 @@ private struct MessageCard: View {
     /// How wide another session's line is whole, and how wide the head lets it be.
     @State private var lineWidth: CGFloat = 0
     @State private var lineRoom: CGFloat = 0
+    /// A PR or a commit it names is a link in the message too.
+    @Environment(\.repoHere) private var here
     /// A line of the message's text, which it's cut to ten of.
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
 
@@ -4852,7 +4872,7 @@ private struct MessageCard: View {
     /// closes again.
     private var opens: Bool {
         guard !taken else { return false }
-        if card.line != nil { return opened || !card.whole || card.links || lineWidth > lineRoom + 1 }
+        if card.line != nil { return opened || !card.whole || card.links || lineWidth > lineRoom + 1 || here.map { namesInRepo(text: text, here: $0) } == true }
         return card.headOnly || long
     }
     private var open: Bool { opened || taken }
@@ -4962,16 +4982,19 @@ private struct MessageCard: View {
 
     /// The message, whole, or cut to its first lines and fading out while it's closed.
     private var message: some View {
-        MarkdownText(text: text, written: brief)
-            .fixedSize(horizontal: false, vertical: true)
-            // The size is read off the main actor, so it gets the cut as a value.
-            .onGeometryChange(for: Bool.self) { [cut = cut] in $0.size.height > cut + 1 } action: { long = $0 }
-            .frame(maxHeight: open || card.headOnly ? nil : cut, alignment: .top)
-            .clipped()
-            .mask {
-                let fades = long && !open && !card.headOnly
-                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: fades ? 0.8 : 1), .init(color: .black.opacity(fades ? 0 : 1), location: 1)], startPoint: .top, endPoint: .bottom)
-            }
+        Group {
+            // A brief is drawn as the prompt it was, its images with it.
+            if brief { PromptText(text: text, side: .leading) } else { MarkdownText(text: text) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        // The size is read off the main actor, so it gets the cut as a value.
+        .onGeometryChange(for: Bool.self) { [cut = cut] in $0.size.height > cut + 1 } action: { long = $0 }
+        .frame(maxHeight: open || card.headOnly ? nil : cut, alignment: .top)
+        .clipped()
+        .mask {
+            let fades = long && !open && !card.headOnly
+            LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: fades ? 0.8 : 1), .init(color: .black.opacity(fades ? 0 : 1), location: 1)], startPoint: .top, endPoint: .bottom)
+        }
     }
 
     private func toggle() {
@@ -5229,18 +5252,20 @@ private struct UnheldView: View {
 /// Codealong kept for it shown above its words (read from its Mac), and the files named.
 struct PromptText: View {
     let text: String
+    /// On the side of its bubble, or for a brief, which isn't yours, on its card's.
+    var side: HorizontalAlignment = .trailing
     @Environment(\.imageMac) private var mac
 
     var body: some View {
         let parts = promptParts(text: text)
         let images = mac == nil ? [] : parts.compactMap { $0.kind == .image ? $0.url : nil }
-        VStack(alignment: .trailing, spacing: 8) {
+        VStack(alignment: side, spacing: 8) {
             // One big; more three to a row, small enough for the narrowest phone's bubble.
             if let mac, !images.isEmpty {
-                let side: CGFloat = images.count == 1 ? 180 : 72
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 6), count: min(images.count, 3)), alignment: .trailing, spacing: 6) {
+                let size: CGFloat = images.count == 1 ? 180 : 72
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(size), spacing: 6), count: min(images.count, 3)), alignment: side, spacing: 6) {
                     ForEach(Array(images.enumerated()), id: \.offset) { _, path in
-                        KeptImage(mac: mac, path: path, side: side)
+                        KeptImage(mac: mac, path: path, side: size)
                     }
                 }
             }

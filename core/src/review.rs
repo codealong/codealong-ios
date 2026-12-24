@@ -31,8 +31,9 @@ pub struct ReviewBox {
     /// review asked for again (a draft's too), the agent asking your sign-off, or its approvals
     /// all being of earlier commits (`stale`) is what says it no longer stands.
     pub approved: bool,
-    /// You approved it and your review is asked for again: Approve reads Approve again, and stays
-    /// filled, as the Mac's does since 0.61 (PrBox.tsx).
+    /// You approved the commit it's at, as far as the phone's told (`stale`), and your review is
+    /// asked for again: Approve reads Approve again, and stays filled, as the Mac's does since 0.61
+    /// (PrBox.tsx).
     pub again: bool,
 }
 
@@ -62,6 +63,27 @@ fn asked(pr: &PrRow) -> Option<Asked<'_>> {
         return Some(Asked::SignOff(approves));
     }
     (pr.review_requested && (pr.open || pr.state == "draft")).then_some(Asked::Again)
+}
+
+/// Why a PR you've reviewed is back, and when, where its Mac says (review.ts `reAskedWords`): its
+/// author replied, unless you've been asked since; you were assigned to it; or your review was asked
+/// for, again unless that was before the one you gave at `given`.
+fn asked_again(pr: &PrRow, given: Option<i64>) -> String {
+    let when = |at: Option<i64>| at.map(|at| format!(" {{ago:{at}}}")).unwrap_or_default();
+    if let Some(t) = &pr.turn {
+        let at = t.since.or(pr.requested_at);
+        let asked_since = pr.requested_at.zip(t.since).is_some_and(|(asked, replied)| asked > replied);
+        match t.kind.as_str() {
+            "author-replied" if !asked_since => return format!("{} replied{}", t.who, when(at)),
+            "assigned" => return format!("{} assigned you{}", t.who, when(at)),
+            _ => {}
+        }
+    }
+    let again = if pr.requested_at.zip(given).is_none_or(|(asked, given)| asked >= given) { " again" } else { "" };
+    match &pr.requested_by {
+        Some(who) => format!("{who} asked for your review{again}{}", when(pr.requested_at)),
+        None => format!("Your review was asked for{again}{}", when(pr.requested_at)),
+    }
 }
 
 /// Your standing review among `reviews`, in words. Where `pr` asks for your review again, that
@@ -98,12 +120,7 @@ fn yours(pr: &PrRow, reviews: &[PrReview]) -> Option<String> {
     }
     let did = did?;
     if matches!(asked, Some(Asked::Again)) {
-        // Who asked, and when, where its Mac says: it's why a PR you've reviewed is back.
-        let when = pr.requested_at.map(|at| format!(" {{ago:{at}}}")).unwrap_or_default();
-        let asked = match &pr.requested_by {
-            Some(who) => format!("{who} asked for your review again{when}"),
-            None => format!("Your review was asked for again{when}"),
-        };
+        let asked = asked_again(pr, mine(reviews).and_then(|r| r.at));
         return Some(format!("{asked}: {}", did.map_or_else(|| "the last was dismissed".to_string(), |did| format!("you {did}"))));
     }
     Some(did.map_or_else(|| "Your review was dismissed".to_string(), |did| format!("You {did}")))
@@ -145,7 +162,7 @@ pub fn review_box(pr: PrRow, draft: Option<PrDraft>, reviews: Vec<PrReview>) -> 
     // asking your review is one to give too, though its words leave the ask out.
     let yes = reviewable && mine(&reviews).is_some_and(|r| r.state == "APPROVED");
     let approved = yes && asked(&pr).is_none() && !pr.review_requested && pr.stale.is_none();
-    ReviewBox { reviewable, hint, note, yours: yours(&pr, &reviews), approved, again: yes && asked(&pr).is_some() }
+    ReviewBox { reviewable, hint, note, yours: yours(&pr, &reviews), approved, again: yes && asked(&pr).is_some() && pr.stale.is_none() }
 }
 
 /// Whether `verdict` has something to say (`saysSomething`): what's written, or a draft with text
@@ -277,6 +294,22 @@ mod tests {
         (p.review_requested, p.requested_by, p.requested_at) = (true, Some("mira".into()), Some(12));
         let b = review_box(p.clone(), None, approved());
         assert_eq!((b.yours.as_deref(), b.again, b.approved), (Some("mira asked for your review again {ago:12}: you approved it {ago:9}"), true, false));
+        // Asked for before the review you gave, it isn't again; assigned or replied to, it says so,
+        // unless you've been asked since (review.test.ts).
+        let says = |f: &dyn Fn(&mut PrRow)| {
+            let mut p = p.clone();
+            f(&mut p);
+            review_box(p, None, approved()).yours.unwrap()
+        };
+        let turn = |kind: &str, since: Option<i64>| Some(crate::quick::PrTurn { kind: kind.into(), words: String::new(), yours: true, says: String::new(), who: "ana".into(), since });
+        assert_eq!(says(&|p| p.requested_at = Some(5)), "mira asked for your review {ago:5}: you approved it {ago:9}");
+        assert_eq!(says(&|p| p.turn = turn("assigned", Some(11))), "ana assigned you {ago:11}: you approved it {ago:9}");
+        assert_eq!(says(&|p| p.turn = turn("author-replied", Some(14))), "ana replied {ago:14}: you approved it {ago:9}");
+        assert_eq!(says(&|p| p.turn = turn("author-replied", Some(11))), "mira asked for your review again {ago:12}: you approved it {ago:9}");
+        // An approval from before the latest commits is one still to give.
+        let mut old = p.clone();
+        old.stale = Some("me approved 1a2b3c4, before the latest commits".into());
+        assert!(!review_box(old, None, approved()).again);
         // Another verdict of yours isn't approved again.
         assert!(!review_box(p, None, vec![review("me", "COMMENTED", Some(9), true)]).again);
     }

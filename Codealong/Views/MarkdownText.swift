@@ -101,16 +101,12 @@ struct MarkdownText: View {
         guard var words = try? AttributedString(markdown: s, options: options) else { return AttributedString(s) }
         // A commit by its hash is quieter than a link its writer made, as the Mac draws one: a reply
         // can name one a line.
-        for run in words.runs where run.link?.host() == "github.com" && run.link?.path().contains("/commit/") == true && isHash(words[run.range].characters) {
+        for run in words.runs {
+            guard let link = run.link, namesCommit(words: String(words[run.range].characters), url: link.absoluteString) else { continue }
             words[run.range].foregroundColor = .secondary
             words[run.range].underlineStyle = .init(pattern: .dot)
         }
         return words
-    }
-
-    /// The link's words are the hash alone, as the core writes one it made.
-    private static func isHash(_ words: AttributedString.CharacterView) -> Bool {
-        words.count >= 7 && words.allSatisfy(\.isHexDigit)
     }
 }
 

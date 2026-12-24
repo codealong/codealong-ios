@@ -136,6 +136,20 @@ impl RepoHere {
     }
 }
 
+/// Whether a link, by its words and where it goes, is one to a commit its writer only named by its
+/// hash (`RepoHere::commit`), which is drawn quieter than one they made.
+#[uniffi::export]
+pub fn names_commit(words: String, url: String) -> bool {
+    is_hash(&words) && url.strip_prefix("https://github.com/").and_then(|u| u.strip_suffix(words.as_str())).is_some_and(|u| u.ends_with("/commit/"))
+}
+
+/// Whether a message names a PR or a commit in the repo it's about, `here`, that's a link in it once
+/// it's drawn whole: a card that says it on a line opens to it, however short.
+#[uniffi::export]
+pub fn names_in_repo(text: String, here: RepoHere) -> bool {
+    crate::md::one_line_in(&text, Some(&here)).1
+}
+
 /// The repos of every PR the Macs list, by the names their addresses have now.
 fn known(feeds: &Feeds) -> Vec<KnownRepo> {
     let mut repos: Vec<KnownRepo> = Vec::new();
@@ -197,6 +211,23 @@ pub(crate) mod tests {
         for s in ["defaced", "1234567", "abc123", "0123456789abcd", "732E960"] {
             assert_eq!(at(s, None), None, "{s}");
         }
+    }
+
+    /// Only a link whose words are a hash, to that commit, is drawn as one its writer only named.
+    #[test]
+    fn a_commit_named_is_told_from_a_link_written() {
+        let is = |words: &str, url: &str| names_commit(words.into(), url.into());
+        assert!(is("732e96062", &here().commit("732e96062")));
+        for (words, url) in [("1234567", "https://github.com/acme/web/commit/1234567"), ("DEADBEE1", "https://github.com/acme/web/commit/DEADBEE1"), ("732e96062", "https://github.com/acme/web/commit/1e6f0a7"), ("732e96062", "https://example.com/commit/732e96062"), ("the fix", "https://github.com/acme/web/commit/732e96062")] {
+            assert!(!is(words, url), "{words} {url}");
+        }
+    }
+
+    /// A short message from another session that fits its card's line still opens to a PR it names.
+    #[test]
+    fn a_message_that_names_a_pr_has_a_link_to_open_to() {
+        assert!(names_in_repo("Merged #1075".into(), here()) && names_in_repo("`732e96062` is up".into(), here()));
+        assert!(!names_in_repo("Step #2 is done".into(), here()));
     }
 
     #[test]

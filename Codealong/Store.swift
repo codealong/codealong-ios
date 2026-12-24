@@ -1346,7 +1346,12 @@ final class Store {
     /// session. One that doesn't go is back in the session's box with why, with any after it.
     func post(_ key: String, title: String, text: String, how: Outgoing.How) {
         // A message to a session that isn't taking a turn starts one, as the Mac's `sendAhead` says.
-        let starts = if case .send = how { row(key).map { !$0.midTurn } ?? false } else { false }
+        // Going on with one that isn't running does too.
+        let starts = switch how {
+        case .send: row(key).map { !$0.midTurn } ?? false
+        case .resume: true
+        case .steer: false
+        }
         outgoing[key, default: []].append(Outgoing(id: UUID().uuidString, text: text, at: .now, how: how, state: .queued, starts: starts))
         sendNotes[key] = nil
         pump(key, title: title)
