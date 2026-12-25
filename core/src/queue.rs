@@ -54,6 +54,7 @@ impl Waits {
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct QueueOrder {
     /// The kinds, the first first. One that isn't there comes last: another Mac has it in its own.
+    /// Several go as the default order has them.
     pub kinds: Vec<Waits>,
     /// Within a kind that goes by its wait, the latest to wait goes first, not the one that has
     /// waited longest (`[queue] newest_first`). A Mac from before 0.63 has the longest first.
@@ -107,6 +108,15 @@ pub struct QueuePlace {
     pub finished: bool,
     /// A review whose repo puts its reviews first (`PrRow::review_first`).
     pub first: bool,
+}
+
+/// One you went on from on the way to the page shown (queue.ts `Passed`): when it had begun to wait
+/// then, and when you went.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct QueuePassed {
+    pub key: String,
+    pub since: i64,
+    pub at: i64,
 }
 
 /// A heading and its rows in the store's swipe queue. Only the positions cross back to Swift,
@@ -170,20 +180,29 @@ fn by_place(order: &QueueOrder, a: &QueuePlace, b: &QueuePlace) -> Ordering {
 /// it. One moved there before, which you went past, comes round as any you went on from does, so
 /// going from one moved to the top to another never comes back round to the first. The latest first,
 /// one that came to wait since you came to `key` goes in there too: it would come round last of all
-/// otherwise.
+/// otherwise. Gone on to, it stands ahead of the ones you went on from to get there, so those
+/// (`passed`, the first gone on from first) come after everything else, in that order, until each
+/// waits on you anew or is moved to the top.
 #[uniffi::export]
-pub fn left_after(places: Vec<QueuePlace>, key: String, handled: HashMap<String, i64>, was: Option<QueuePlace>, came: Option<i64>, order: QueueOrder) -> Vec<String> {
+pub fn left_after(places: Vec<QueuePlace>, key: String, handled: HashMap<String, i64>, was: Option<QueuePlace>, came: Option<i64>, order: QueueOrder, passed: Vec<QueuePassed>) -> Vec<String> {
     let mut places = places;
     places.sort_by(|a, b| by_place(&order, a, b));
     let from = places.iter().find(|p| p.key == key).cloned().or(was.filter(|w| w.key == key));
     let at = from.map_or(0, |f| places.iter().position(|p| by_place(&order, p, &f) == Ordering::Greater).unwrap_or(places.len()));
     let after = places.split_off(at);
     let fresh = |p: &QueuePlace| came.is_some_and(|c| p.raised.as_ref().is_some_and(|r| r.at > c) || (order.newest(p) && p.since > c));
-    let (mut ahead, passed): (Vec<QueuePlace>, Vec<QueuePlace>) = places.into_iter().partition(fresh);
+    let (mut ahead, before): (Vec<QueuePlace>, Vec<QueuePlace>) = places.into_iter().partition(fresh);
     // In the queue's order: one an agent moved up still waits behind one you moved there.
     ahead.extend(after);
     ahead.sort_by(|a, b| by_place(&order, a, b));
-    ahead.into_iter().chain(passed).filter(|p| p.key != key && handled.get(&p.key).is_none_or(|dealt| p.since > *dealt)).map(|p| p.key).collect()
+    // When you went on from one, among those you did, however often: none for the rest, which lead.
+    let turn = |p: &QueuePlace| {
+        let at = passed.iter().rposition(|x| x.key == p.key).filter(|_| order.newest_first)?;
+        (p.since <= passed[at].since && p.raised.as_ref().is_none_or(|r| r.at <= passed[at].at)).then_some(at)
+    };
+    let mut left: Vec<QueuePlace> = ahead.into_iter().chain(before).filter(|p| p.key != key && handled.get(&p.key).is_none_or(|dealt| p.since > *dealt)).collect();
+    left.sort_by_key(turn);
+    left.into_iter().map(|p| p.key).collect()
 }
 
 #[cfg(test)]
@@ -191,7 +210,7 @@ mod tests {
     use super::*;
 
     fn left_after(places: Vec<QueuePlace>, key: String, handled: HashMap<String, i64>, was: Option<QueuePlace>, came: Option<i64>) -> Vec<String> {
-        super::left_after(places, key, handled, was, came, QueueOrder::default())
+        super::left_after(places, key, handled, was, came, QueueOrder::default(), vec![])
     }
 
     fn place(key: &str, waits: Waits, since: i64) -> QueuePlace {
@@ -329,7 +348,7 @@ mod tests {
     #[test]
     fn goes_by_the_order_a_mac_has_in_its_settings() {
         let places = vec![place("needs", Waits::Needs, 50), place("review", Waits::Reviews, 40), place("merge", Waits::Merges, 30), place("due", Waits::Due, 20), place("turn", Waits::Unread, 10)];
-        let by = |order: QueueOrder, places: &[QueuePlace]| super::left_after(places.to_vec(), String::new(), none(), None, None, order);
+        let by = |order: QueueOrder, places: &[QueuePlace]| super::left_after(places.to_vec(), String::new(), none(), None, None, order, vec![]);
         assert_eq!(by(QueueOrder::default(), &places), ["needs", "review", "merge", "due", "turn"]);
         // Todos ready to start, and a kind this build doesn't know, are passed over.
         let yours = QueueOrder::of(&settings(&["needs", "a-kind-to-come", "reviews", "unread", "merges", "due", "ready"]));
@@ -340,6 +359,8 @@ mod tests {
         // Those kinds each stay together.
         let two = [place("merge", Waits::Merges, 1), place("due", Waits::Due, 2), place("merge2", Waits::Merges, 3), place("needs", Waits::Needs, 9)];
         assert_eq!(by(QueueOrder::of(&settings(&["unread", "needs"])), &two), ["needs", "merge", "merge2", "due"]);
+        let sessions_only = QueueOrder::of(&settings(&["unread", "needs"]));
+        assert_eq!(by(QueueOrder { newest_first: true, ..sessions_only }, &two), ["needs", "merge2", "merge", "due"]);
         // A repo that puts its reviews first has them ahead of all of it, but for what you moved up.
         let mut first = places;
         first.push(QueuePlace { first: true, ..place("first", Waits::Reviews, 99) });
@@ -360,18 +381,18 @@ mod tests {
         places.push(QueuePlace { finished: true, ..place("F", Waits::Unread, 90) });
         places.push(QueuePlace { first: true, ..place("first", Waits::Reviews, 1) });
         places.push(raised("up", Waits::Unread, 1, 7, false));
-        let by = |order: QueueOrder| super::left_after(places.clone(), String::new(), none(), None, None, order);
+        let by = |order: QueueOrder| super::left_after(places.clone(), String::new(), none(), None, None, order, vec![]);
         assert_eq!(by(stack()), ["up", "first", "B", "A", "R2", "R1", "M2", "M1", "T1", "T2", "D", "C", "F"]);
         assert_eq!(by(QueueOrder::default()), ["up", "first", "A", "B", "R1", "R2", "M1", "M2", "T1", "T2", "C", "D", "F"]);
         // A key settles a tie the same way.
-        assert_eq!(super::left_after(vec![place("C2", Waits::Unread, 30), place("C", Waits::Unread, 30)], String::new(), none(), None, None, stack()), ["C", "C2"]);
+        assert_eq!(super::left_after(vec![place("C2", Waits::Unread, 30), place("C", Waits::Unread, 30)], String::new(), none(), None, None, stack(), vec![]), ["C", "C2"]);
     }
 
     #[test]
     fn the_latest_first_goes_next_to_one_that_came_to_wait_since_you_came_and_round_to_one_you_went_past() {
         let mut places = vec![place("A", Waits::Needs, 10), place("C", Waits::Unread, 30), place("D", Waits::Unread, 40)];
         places.push(place("N", Waits::Unread, 150));
-        let on_c = |order: QueueOrder, handled: HashMap<String, i64>, came: i64| super::left_after(places.clone(), "C".into(), handled, None, Some(came), order);
+        let on_c = |order: QueueOrder, handled: HashMap<String, i64>, came: i64| super::left_after(places.clone(), "C".into(), handled, None, Some(came), order, vec![]);
         // On C since 100, gone on to from D: N comes to wait, so it's next, and D still comes round.
         assert_eq!(on_c(stack(), none(), 100), ["N", "A", "D"]);
         // It was there as you came to C, and you went past it.
@@ -383,7 +404,29 @@ mod tests {
         assert_eq!(on_c(stack(), HashMap::from([("N".to_string(), 150)]), 100), ["A", "D"]);
         // A todo come due since goes by its day, so it comes round as it did.
         let due = vec![place("A", Waits::Needs, 10), place("C", Waits::Unread, 30), place("T", Waits::Due, 150)];
-        assert_eq!(super::left_after(due, "C".into(), none(), None, Some(100), stack()), ["A", "T"]);
+        assert_eq!(super::left_after(due, "C".into(), none(), None, Some(100), stack(), vec![]), ["A", "T"]);
+    }
+
+    #[test]
+    fn the_latest_first_doesnt_come_back_to_one_you_went_past_for_what_came_since() {
+        // On mid, gone on to from top, New comes: it's next, then on past mid to old, and round to
+        // the ones gone on from, the first of them first.
+        let turn = |key: &str, since: i64| place(key, Waits::Unread, since);
+        let went = |key: &str, since: i64, at: i64| QueuePassed { key: key.into(), since, at };
+        let now = vec![turn("old", 10), turn("mid", 20), turn("top", 30), turn("New", 150)];
+        let from = |places: Vec<QueuePlace>, key: &str, came: i64, order: QueueOrder, passed: Vec<QueuePassed>| super::left_after(places, key.into(), none(), None, Some(came), order, passed);
+        assert_eq!(from(now.clone(), "mid", 110, stack(), vec![went("top", 30, 100)]), ["New", "old", "top"]);
+        let past = vec![went("top", 30, 100), went("mid", 20, 160)];
+        assert_eq!(from(now.clone(), "New", 160, stack(), past.clone()), ["old", "top", "mid"]);
+        // Gone on from again, it's the last to come round.
+        assert_eq!(from(now.clone(), "New", 160, stack(), [past.clone(), vec![went("top", 30, 170)]].concat()), ["old", "mid", "top"]);
+        // One that waits on you anew, or is moved to the top, isn't one you went past.
+        let anew = vec![turn("old", 10), turn("mid", 170), turn("top", 30), turn("New", 150)];
+        assert_eq!(from(anew, "New", 160, stack(), past.clone()), ["mid", "old", "top"]);
+        let up = vec![turn("old", 10), raised("mid", Waits::Unread, 20, 170, false), turn("top", 30), turn("New", 150)];
+        assert_eq!(from(up, "New", 160, stack(), past.clone()), ["mid", "old", "top"]);
+        // The longest first, what comes joins the end, so the order alone says where you've been.
+        assert_eq!(from(now, "New", 160, QueueOrder::default(), past), ["old", "mid", "top"]);
     }
 
     #[test]

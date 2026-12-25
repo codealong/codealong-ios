@@ -154,7 +154,7 @@ fn glance_of(queue: &[SessionRow], rows: &[SessionRow], prs: &[PrRow], due: &[Du
     }
     let mut out = SessionsGlance::default();
     let places = waiting.values().map(|(place, _)| place.clone()).collect();
-    let waiting: Vec<_> = left_after(places, String::new(), handled, None, None, order).iter().filter_map(|key| waiting.remove(key)).collect();
+    let waiting: Vec<_> = left_after(places, String::new(), handled, None, None, order, vec![]).iter().filter_map(|key| waiting.remove(key)).collect();
     out.line = line_of(&waiting);
     for (_, row) in waiting {
         *match row.state {

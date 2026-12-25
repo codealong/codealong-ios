@@ -3007,7 +3007,7 @@ struct SessionView: View {
     /// Left without a reply while it needs you, this one comes round again after the rest.
     private func moveOn(to next: Onward, outcome: Outcome? = nil, speed: CGFloat = 0, seen: Bool = true, leftAtEnd: Bool = true) {
         guard swipe.to == nil else { return }
-        if next.key != key { store.trail.append(key) }
+        if next.key != key { store.goneOn(from: key) }
         if next == .end { leftAtEnd ? store.goingToEnd(from: key) : store.backAtEnd(key) }
         store.outcome = outcome ?? saidOn
         slide(to: next.key, back: false, speed: speed, seen: seen)

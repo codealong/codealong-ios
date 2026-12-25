@@ -1719,14 +1719,14 @@ pub(crate) mod tests {
                 finished: r.waits_finished,
             })
             .collect();
-        assert_eq!(listed.into_iter().flat_map(|(_, keys)| keys).collect::<Vec<_>>(), crate::queue::left_after(places.clone(), String::new(), HashMap::new(), None, None, Default::default()));
+        assert_eq!(listed.into_iter().flat_map(|(_, keys)| keys).collect::<Vec<_>>(), crate::queue::left_after(places.clone(), String::new(), HashMap::new(), None, None, Default::default(), vec![]));
         // The latest first where the Mac's queue goes that way, and still as the queue goes.
         let mut held = Working::default();
         held.newest_first = true;
         let listed = keys(&quick_list_served(&rows, &[], "", "", &[], &[], false, NOW, None, &held));
         assert_eq!(listed, [(QuickGroup::NeedsYou, vec!["asks".to_string(), "asked".into()]), (QuickGroup::YourTurn, vec!["just-ended".into(), "ended".into(), "finished".into()])]);
         let order = crate::queue::QueueOrder { newest_first: true, ..Default::default() };
-        assert_eq!(listed.into_iter().flat_map(|(_, keys)| keys).collect::<Vec<_>>(), crate::queue::left_after(places, String::new(), HashMap::new(), None, None, order));
+        assert_eq!(listed.into_iter().flat_map(|(_, keys)| keys).collect::<Vec<_>>(), crate::queue::left_after(places, String::new(), HashMap::new(), None, None, order, vec![]));
     }
 
     #[test]

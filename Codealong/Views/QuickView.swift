@@ -243,7 +243,7 @@ struct QuickView: View {
             .onChange(of: path, initial: true) { _, now in
                 // Back at the list, swiping back starts again from the next session opened.
                 if now.isEmpty {
-                    store.trail.removeAll()
+                    store.backAtList()
                     coveredSessions = nil
                 } else if page == .sessions, query.isEmpty, coveredSessions == nil {
                     coveredSessions = content

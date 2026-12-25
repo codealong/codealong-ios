@@ -379,7 +379,7 @@ struct PrView: View {
     /// Left without a review while it waits on one, this one comes round again after the rest.
     private func moveOn(to next: Onward, outcome: Outcome? = nil, speed: CGFloat = 0) {
         guard swipe.to == nil else { return }
-        if next.key != page { store.trail.append(page) }
+        if next.key != page { store.goneOn(from: page) }
         if next == .end { store.goingToEnd(from: page) }
         store.outcome = outcome ?? saidOn
         slide(to: next.key, back: false, speed: speed)

@@ -74,7 +74,10 @@ final class Store {
     private var endedFrom: (key: String, stamp: Int64)?
     /// The sessions and PRs you went on from to the one shown, by their keys in the list's path,
     /// the latest last: swiping back goes to them in turn. Back at the list it starts again.
-    var trail: [String] = []
+    private(set) var trail: [String] = []
+    /// When each on the trail had begun to wait as you went on from it, and when that was, by key:
+    /// the most recent first, those come round after everything else (the core's `leftAfter`).
+    @ObservationIgnored private var passed: [String: QueuePassed] = [:]
     /// What you've written to each session and not sent, by key: kept as you go from one to
     /// another, and where a message that didn't go comes back. A PR's review is here too, under
     /// its key after `PrView.prefix`.
@@ -710,7 +713,7 @@ final class Store {
         }
         let all = waitingNow(project: project)
         let byKey = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
-        return leftAfter(places: all.map(\.place), key: key, handled: handled, was: was, came: key == showing ? came : nil, order: queueOrder).compactMap { byKey[$0] }
+        return leftAfter(places: all.map(\.place), key: key, handled: handled, was: was, came: key == showing ? came : nil, order: queueOrder, passed: trail.compactMap { passed[$0] }).compactMap { byKey[$0] }
     }
 
     /// What Queue lists, in its order: what a swipe goes along (`queue`), and the todos that are
@@ -721,7 +724,7 @@ final class Store {
         guard testQueue == nil else { return rows }
         let todos = due.filter { inQueue($0.project, project, true) }.map { (place: $0.place, row: QuickRow.todo(todo: $0)) }
         let byKey = Dictionary((rows + todos).map { ($0.place.key, $0) }, uniquingKeysWith: { first, _ in first })
-        return leftAfter(places: (rows + todos).map(\.place), key: "", handled: handled, was: nil, came: nil, order: queueOrder).compactMap { byKey[$0] }
+        return leftAfter(places: (rows + todos).map(\.place), key: "", handled: handled, was: nil, came: nil, order: queueOrder, passed: []).compactMap { byKey[$0] }
     }
 
     /// Keeps where the page shown stands while it waits on you (`was`).
@@ -1083,6 +1086,18 @@ final class Store {
             if let w = waiting(k) ?? others[k].map(Waiting.session) { return w }
         }
         return nil
+    }
+
+    /// Going on from the page `key`, by a swipe or a pick of what waits, to another.
+    func goneOn(from key: String) {
+        trail.append(key)
+        passed[key] = waiting(key).map { QueuePassed(key: key, since: $0.since, at: Int64(Date.now.timeIntervalSince1970 * 1000)) }
+    }
+
+    /// Back at the list, which swiping starts again from.
+    func backAtList() {
+        trail.removeAll()
+        passed.removeAll()
     }
 
     /// Back to the session you went on from: it and what was gone on to from it come off the trail.
