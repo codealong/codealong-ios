@@ -345,7 +345,7 @@ mod tests {
         let due = |id: &str, title: &str, project: &str| DueTodo { id: id.into(), title: title.into(), project: project.into(), due: Some("2026-10-03".into()), since: 40 };
         let mac = |name: &str, due: Vec<DueTodo>| Replica {
             lanes: vec![Lane { repo_slug: Some("northwind/app".into()), ..Lane::new("/src/app", name, "app") }],
-            device: DeviceInfo { queue: Some(QueueSettings { order: vec!["due".into()], due }), ..Default::default() },
+            device: DeviceInfo { queue: Some(QueueSettings { order: vec!["due".into()], due, ..Default::default() }), ..Default::default() },
             ..Default::default()
         };
         // Each Mac has its own ID for one they share and its own name for the project, and one ID

@@ -23,7 +23,7 @@ final class Store {
     /// The todos that are due, where a Mac's queue has them.
     private(set) var due: [DueRow] = []
     /// The order Queue goes by: a Mac's Settings › Queue.
-    private var queueOrder = QueueOrder(kinds: [])
+    private var queueOrder = QueueOrder(kinds: [], newestFirst: false)
     /// What was last read of each PR's page, by its key: a page opens with it, and one a swipe
     /// slides in is drawn from it.
     private(set) var prDetails: [String: PrDetail] = [:]

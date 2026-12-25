@@ -42,6 +42,12 @@ impl Waits {
     pub(crate) fn waits_on(self, queue: Option<&QueueSettings>) -> bool {
         matches!(self, Waits::Needs | Waits::Unread) || queue.is_none_or(|q| q.order.iter().any(|k| k == self.name()))
     }
+
+    /// It goes by how long it has waited (queue.ts `BY_WAIT`), which `QueueOrder::newest_first`
+    /// turns round: a todo that's due goes by its day.
+    fn by_wait(self) -> bool {
+        self != Waits::Due
+    }
 }
 
 /// How the queue goes through what waits on you: a Mac's Settings › Queue.
@@ -49,17 +55,26 @@ impl Waits {
 pub struct QueueOrder {
     /// The kinds, the first first. One that isn't there comes last: another Mac has it in its own.
     pub kinds: Vec<Waits>,
+    /// Within a kind that goes by its wait, the latest to wait goes first, not the one that has
+    /// waited longest (`[queue] newest_first`). A Mac from before 0.63 has the longest first.
+    pub newest_first: bool,
 }
 
 impl Default for QueueOrder {
     fn default() -> Self {
-        QueueOrder { kinds: Waits::ALL.to_vec() }
+        QueueOrder { kinds: Waits::ALL.to_vec(), newest_first: false }
     }
 }
 
 impl QueueOrder {
     fn of(settings: &QueueSettings) -> Self {
-        QueueOrder { kinds: settings.order.iter().filter_map(|k| Waits::ALL.into_iter().find(|w| w.name() == k)).collect() }
+        let kinds = settings.order.iter().filter_map(|k| Waits::ALL.into_iter().find(|w| w.name() == k)).collect();
+        QueueOrder { kinds, newest_first: settings.newest_first }
+    }
+
+    /// `place` goes ahead of those of its kind that have waited longer (queue.ts `Place.newest`).
+    fn newest(&self, place: &QueuePlace) -> bool {
+        self.newest_first && place.waits.by_wait()
     }
 
     /// Where something comes by what it waits as, a review whose repo puts reviews first ahead of
@@ -136,10 +151,13 @@ pub fn queue_sections(places: Vec<QueuePlace>) -> Vec<QueueSection> {
 /// with the finished turns that are only yours to read after the ones that want something, so
 /// one that comes to wait, or comes back after you answered it, joins the end of its kind and
 /// never goes ahead of the ones that have waited longer, unless it's moved to the top. Its wait
-/// isn't moved for that: what's been dealt with goes by it. The list by what needs you goes the
-/// same way (`inbox_order`); the others have orders of their own, which this doesn't follow.
+/// isn't moved for that: what's been dealt with goes by it. With `QueueOrder::newest_first` each
+/// kind is a stack instead, the latest to wait first, and everything else as above. The list by
+/// what needs you goes the same way (`inbox_order_by`); the others have orders of their own, which
+/// this doesn't follow.
 fn by_place(order: &QueueOrder, a: &QueuePlace, b: &QueuePlace) -> Ordering {
-    raised_order(a.raised.as_ref(), b.raised.as_ref()).then_with(|| (order.rank(a), a.finished, a.since, &a.key).cmp(&(order.rank(b), b.finished, b.since, &b.key)))
+    let wait = |p: &QueuePlace| if order.newest(p) { -p.since } else { p.since };
+    raised_order(a.raised.as_ref(), b.raised.as_ref()).then_with(|| (order.rank(a), a.finished, wait(a), &a.key).cmp(&(order.rank(b), b.finished, wait(b), &b.key)))
 }
 
 /// The keys of what's left after `key`, the next first (queue.ts `leftAfter`): those after it in
@@ -150,7 +168,9 @@ fn by_place(order: &QueueOrder, a: &QueuePlace, b: &QueuePlace) -> Ordering {
 /// in); one that never waited goes from the top. One moved to the top since you came to `key`
 /// (`came`) goes in among those after it, though it's ahead of where you are: you haven't passed
 /// it. One moved there before, which you went past, comes round as any you went on from does, so
-/// going from one moved to the top to another never comes back round to the first.
+/// going from one moved to the top to another never comes back round to the first. The latest first,
+/// one that came to wait since you came to `key` goes in there too: it would come round last of all
+/// otherwise.
 #[uniffi::export]
 pub fn left_after(places: Vec<QueuePlace>, key: String, handled: HashMap<String, i64>, was: Option<QueuePlace>, came: Option<i64>, order: QueueOrder) -> Vec<String> {
     let mut places = places;
@@ -158,7 +178,7 @@ pub fn left_after(places: Vec<QueuePlace>, key: String, handled: HashMap<String,
     let from = places.iter().find(|p| p.key == key).cloned().or(was.filter(|w| w.key == key));
     let at = from.map_or(0, |f| places.iter().position(|p| by_place(&order, p, &f) == Ordering::Greater).unwrap_or(places.len()));
     let after = places.split_off(at);
-    let fresh = |p: &QueuePlace| came.is_some_and(|c| p.raised.as_ref().is_some_and(|r| r.at > c));
+    let fresh = |p: &QueuePlace| came.is_some_and(|c| p.raised.as_ref().is_some_and(|r| r.at > c) || (order.newest(p) && p.since > c));
     let (mut ahead, passed): (Vec<QueuePlace>, Vec<QueuePlace>) = places.into_iter().partition(fresh);
     // In the queue's order: one an agent moved up still waits behind one you moved there.
     ahead.extend(after);
@@ -325,6 +345,45 @@ mod tests {
         first.push(QueuePlace { first: true, ..place("first", Waits::Reviews, 99) });
         first.push(raised("up", Waits::Unread, 5, 7, false));
         assert_eq!(by(yours, &first), ["up", "first", "needs", "review", "turn", "merge", "due"]);
+    }
+
+    fn stack() -> QueueOrder {
+        QueueOrder::of(&QueueSettings { newest_first: true, ..settings(&["needs", "reviews", "merges", "due", "unread"]) })
+    }
+
+    #[test]
+    fn goes_to_the_latest_first_within_a_kind_when_the_mac_does() {
+        // As the Mac's tests have it: the kinds, what was moved up, the finished turns and the todos
+        // that are due stay where they were.
+        let mut places = waiting();
+        places.extend([place("R1", Waits::Reviews, 5), place("R2", Waits::Reviews, 6), place("M1", Waits::Merges, 1), place("M2", Waits::Merges, 2), place("T1", Waits::Due, 1), place("T2", Waits::Due, 2)]);
+        places.push(QueuePlace { finished: true, ..place("F", Waits::Unread, 90) });
+        places.push(QueuePlace { first: true, ..place("first", Waits::Reviews, 1) });
+        places.push(raised("up", Waits::Unread, 1, 7, false));
+        let by = |order: QueueOrder| super::left_after(places.clone(), String::new(), none(), None, None, order);
+        assert_eq!(by(stack()), ["up", "first", "B", "A", "R2", "R1", "M2", "M1", "T1", "T2", "D", "C", "F"]);
+        assert_eq!(by(QueueOrder::default()), ["up", "first", "A", "B", "R1", "R2", "M1", "M2", "T1", "T2", "C", "D", "F"]);
+        // A key settles a tie the same way.
+        assert_eq!(super::left_after(vec![place("C2", Waits::Unread, 30), place("C", Waits::Unread, 30)], String::new(), none(), None, None, stack()), ["C", "C2"]);
+    }
+
+    #[test]
+    fn the_latest_first_goes_next_to_one_that_came_to_wait_since_you_came_and_round_to_one_you_went_past() {
+        let mut places = vec![place("A", Waits::Needs, 10), place("C", Waits::Unread, 30), place("D", Waits::Unread, 40)];
+        places.push(place("N", Waits::Unread, 150));
+        let on_c = |order: QueueOrder, handled: HashMap<String, i64>, came: i64| super::left_after(places.clone(), "C".into(), handled, None, Some(came), order);
+        // On C since 100, gone on to from D: N comes to wait, so it's next, and D still comes round.
+        assert_eq!(on_c(stack(), none(), 100), ["N", "A", "D"]);
+        // It was there as you came to C, and you went past it.
+        assert_eq!(on_c(stack(), none(), 200), ["A", "N", "D"]);
+        // The longest first, it joins the end.
+        assert_eq!(on_c(QueueOrder::default(), none(), 100), ["D", "N", "A"]);
+        // One you answered whose turn ended again since is the latest; one still as you left it isn't.
+        assert_eq!(on_c(stack(), HashMap::from([("N".to_string(), 40)]), 100), ["N", "A", "D"]);
+        assert_eq!(on_c(stack(), HashMap::from([("N".to_string(), 150)]), 100), ["A", "D"]);
+        // A todo come due since goes by its day, so it comes round as it did.
+        let due = vec![place("A", Waits::Needs, 10), place("C", Waits::Unread, 30), place("T", Waits::Due, 150)];
+        assert_eq!(super::left_after(due, "C".into(), none(), None, Some(100), stack()), ["A", "T"]);
     }
 
     #[test]

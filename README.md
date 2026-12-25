@@ -49,9 +49,12 @@ the same order you swipe through them. A helper with a question has its own row 
 waits, you see how many sessions are working. Switch to *Sessions* to see them.
 
 What's in it, and in what order, is your Mac's to say: *Settings › Queue* there. A kind you untick
-goes from here too, from the lock screen and from the widgets. With several Macs, each says what of
-its own is in, and the first you linked says the order. A Mac older than 0.63 doesn't say: its PRs
-to merge and its todos aren't listed, and the rest is in the usual order.
+goes from here too, from the lock screen and from the widgets. *Order* there says whether each kind
+goes the longest wait first or the most recent first, and so it does here: the most recent first,
+what comes to wait while you're on another is next. *Sessions* by *Needs you first* goes the same
+way. With several Macs, each says what of its own is in, and the first you linked says the order. A
+Mac older than 0.63 doesn't say: its PRs to merge and its todos aren't listed, and the rest is in
+the usual order.
 
 **Search from any page.** Typing in the box finds sessions, by what
 was said in them too, and PRs; the Done ones (marked done, with what was made for them still kept
@@ -260,7 +263,7 @@ here, on a Mac of 0.42 or later (`/login` in its box signs in nothing from the p
 
 **Work through what's waiting.** Sessions that need you, PRs waiting on your review or ready to
 merge and finished turns come one after another, in the Mac's order: the ones moved to the top
-first, then each kind the longest waiting first (a todo that's due opens from the list instead), and the ones you go on from come round again after the rest. While something else waits on you, a bar over the
+first, then each kind the longest waiting first, or the most recent first if you picked that there (a todo that's due opens from the list instead), and the ones you go on from come round again after the rest. While something else waits on you, a bar over the
 reply box says how many more do, which comes next, and what swiping left does to the session you're reading: marks it
 seen and goes on, or marks it done where its Mac says its work is finished (a PR of its merged, a
 todo of its done, its own status line) and it only waits for you to read it. Opening one doesn't
@@ -436,7 +439,7 @@ page or the session's (a Mac of 0.60 or later, with remote control on, as a chan
 A turn its own agent marked seen says so rather than waiting on you.
 
 **Review and merge PRs.** *Queue* lists PRs waiting on your review under *Review requested*,
-longest waiting first, and yours that GitHub would merge now under *Ready to merge*. The menu at the
+longest waiting first unless your Mac has it the other way, and yours that GitHub would merge now under *Ready to merge*. The menu at the
 top counts the ones waiting on your review. A session on a PR ends the line that
 says where it is with its number, its
 icon and a mark for where it stands (checks passed or failing, approved, your move), with how many

@@ -25,7 +25,7 @@ says-its-checkout = []
 [dependencies]
 # The main repo's crate, pinned to a commit in its origin/main; move the pin to take a newer one
 # (CLAUDE.md, "The main repo is the source of the protocol").
-codealong-peer = { git = "https://github.com/codealong/codealong.git", rev = "eb48f6340f66d52bc8b7da399ae27ca977ad563b" }
+codealong-peer = { git = "https://github.com/codealong/codealong.git", rev = "d13dec04fca0ad01540fa4044b5b71a704427fa7" }
 iroh = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

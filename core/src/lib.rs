@@ -3266,6 +3266,12 @@ fn section(status: Status, snoozed_until: Option<i64>, held: bool) -> InboxSecti
 /// prompt. When a row under Working began can move while it stays there: the list holds its place
 /// (`Working`).
 fn inbox_order(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
+    inbox_order_by(a, b, false)
+}
+
+/// The inbox's order (`inbox_order`), with Needs you and Your turn the latest first where the queue
+/// goes that way (`QueueOrder::newest_first`), as the Mac's Sessions has them then.
+pub(crate) fn inbox_order_by(a: &SessionRow, b: &SessionRow, newest_first: bool) -> std::cmp::Ordering {
     let since = status_at;
     let rank = |s: &SessionRow| s.section as u8;
     rank(a)
@@ -3273,6 +3279,7 @@ fn inbox_order(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
         .then_with(|| raised_order(a.raised.as_ref(), b.raised.as_ref()))
         .then_with(|| a.waits_finished.cmp(&b.waits_finished))
         .then_with(|| match a.section {
+            InboxSection::NeedsYou | InboxSection::YourTurn if newest_first => since(b).cmp(&since(a)),
             InboxSection::NeedsYou | InboxSection::YourTurn | InboxSection::Working => since(a).cmp(&since(b)),
             InboxSection::Snoozed => a.snoozed_until.cmp(&b.snoozed_until),
             InboxSection::Recent => b.last_prompt_at.cmp(&a.last_prompt_at).then(b.last_activity.cmp(&a.last_activity)),

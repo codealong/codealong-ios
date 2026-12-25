@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use crate::{inbox_order, raised_order, InboxSection, SessionRow};
+use crate::{inbox_order, inbox_order_by, raised_order, InboxSection, SessionRow};
 
 /// A child in the list, with the same actions as a session on its own. The list is flat so
 /// SwiftUI can give each helper its own row, even a helper of a helper.
@@ -33,13 +33,19 @@ pub(crate) fn last_activity(row: &SessionRow) -> i64 {
 /// Which session gives this family its place. A raised question goes first, then what needs
 /// you, your turns, and work in progress. An old Mac can still call a helper's own report unread.
 pub(crate) fn lead(row: &SessionRow) -> &SessionRow {
+    lead_by(row, false)
+}
+
+/// `lead`, by the latest of what waits rather than the longest wait with `newest_first`, as the
+/// list then goes. Either is under the same heading.
+pub(crate) fn lead_by(row: &SessionRow, newest_first: bool) -> &SessionRow {
     fn raised(r: &SessionRow) -> Option<&crate::Raised> {
         r.raised.as_ref().filter(|_| matches!(r.section, InboxSection::NeedsYou | InboxSection::YourTurn))
     }
     // Only something that waits on you can bring a snoozed session back up.
     let promotes = |h: &&SessionRow| active(h) && (row.section != InboxSection::Snoozed || h.section != InboxSection::Working);
     visible(row).skip(1).filter(promotes).fold(row, |best, h| {
-        if !active(best) || raised_order(raised(h), raised(best)).then_with(|| inbox_order(h, best)).is_lt() { h } else { best }
+        if !active(best) || raised_order(raised(h), raised(best)).then_with(|| inbox_order_by(h, best, newest_first)).is_lt() { h } else { best }
     })
 }
 

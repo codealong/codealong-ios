@@ -7,7 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use crate::{helpers, inbox_order, raised_order, status_at, InboxSection, SessionRow};
+use crate::{helpers, inbox_order_by, raised_order, status_at, InboxSection, SessionRow};
 
 /// When each row under Working came there, by its key, as the list last had it: under each
 /// project, and under all of them (empty). A family can be under Working in one and not in
@@ -17,6 +17,8 @@ pub(crate) struct Working {
     held: HashMap<String, HashMap<String, i64>>,
     /// The project the list is narrowed to, whose places `order` and `at` go by.
     project: String,
+    /// What waits on you is listed the latest first, as the queue goes (`QueueOrder::newest_first`).
+    pub(crate) newest_first: bool,
 }
 
 impl Working {
@@ -53,11 +55,11 @@ impl Working {
         self.held.get(&self.project).and_then(|h| h.get(&row.key)).copied().unwrap_or_else(|| status_at(lead))
     }
 
-    /// The inbox's order (`inbox_order`) of two rows, each with the session of its family it goes
-    /// by (`helpers::lead`), those under Working by when they came there.
+    /// The inbox's order (`inbox_order_by`) of two rows, each with the session of its family it goes
+    /// by (`helpers::lead_by`), those under Working by when they came there.
     pub(crate) fn order(&self, (a, a_lead): (&SessionRow, &SessionRow), (b, b_lead): (&SessionRow, &SessionRow)) -> Ordering {
         if a_lead.section != InboxSection::Working || b_lead.section != InboxSection::Working {
-            return inbox_order(a_lead, b_lead);
+            return inbox_order_by(a_lead, b_lead, self.newest_first);
         }
         raised_order(a_lead.raised.as_ref(), b_lead.raised.as_ref()).then_with(|| self.at(a, a_lead).cmp(&self.at(b, b_lead))).then_with(|| a.key.cmp(&b.key))
     }

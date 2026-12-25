@@ -827,7 +827,7 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
         let pinned = crate::lists::pinned_of(&rows);
         // Rank the whole family before putting Working away. The row that needs you might
         // be several levels down, even under an old session or a snoozed pin.
-        let mut attention: Vec<_> = rows.iter().copied().map(|r| (r, crate::helpers::lead(r)))
+        let mut attention: Vec<_> = rows.iter().copied().map(|r| (r, crate::helpers::lead_by(r, held.newest_first)))
             .filter(|(_, lead)| crate::helpers::active(lead)).collect();
         attention.sort_by(|a, b| held.order(*a, *b));
         let working = attention.iter().filter(|(_, lead)| lead.section == InboxSection::Working).count() as u32;
@@ -1482,6 +1482,7 @@ impl Core {
             // A search lists none under Working: what's kept stands till the list is back.
             if !searching {
                 held.listed(&rows, &project, now);
+                held.newest_first = crate::queue::queue_order(feeds).newest_first;
             }
             quick_list_served(&rows, &prs, &project, &query, &said, &ranked, archived, now, served, &held)
         })
@@ -1707,7 +1708,7 @@ pub(crate) mod tests {
         ];
         let listed = keys(&quick_list(&rows, &[], "", "", &[], &[], false, NOW));
         assert_eq!(listed, [(QuickGroup::NeedsYou, vec!["asked".to_string(), "asks".into()]), (QuickGroup::YourTurn, vec!["ended".into(), "just-ended".into(), "finished".into()])]);
-        let places = rows
+        let places: Vec<_> = rows
             .iter()
             .map(|r| crate::queue::QueuePlace {
                 first: false,
@@ -1718,7 +1719,30 @@ pub(crate) mod tests {
                 finished: r.waits_finished,
             })
             .collect();
-        assert_eq!(listed.into_iter().flat_map(|(_, keys)| keys).collect::<Vec<_>>(), crate::queue::left_after(places, String::new(), HashMap::new(), None, None, Default::default()));
+        assert_eq!(listed.into_iter().flat_map(|(_, keys)| keys).collect::<Vec<_>>(), crate::queue::left_after(places.clone(), String::new(), HashMap::new(), None, None, Default::default()));
+        // The latest first where the Mac's queue goes that way, and still as the queue goes.
+        let mut held = Working::default();
+        held.newest_first = true;
+        let listed = keys(&quick_list_served(&rows, &[], "", "", &[], &[], false, NOW, None, &held));
+        assert_eq!(listed, [(QuickGroup::NeedsYou, vec!["asks".to_string(), "asked".into()]), (QuickGroup::YourTurn, vec!["just-ended".into(), "ended".into(), "finished".into()])]);
+        let order = crate::queue::QueueOrder { newest_first: true, ..Default::default() };
+        assert_eq!(listed.into_iter().flat_map(|(_, keys)| keys).collect::<Vec<_>>(), crate::queue::left_after(places, String::new(), HashMap::new(), None, None, order));
+    }
+
+    #[test]
+    fn a_family_goes_by_its_latest_question_the_latest_first_and_what_works_stays_the_longest_first() {
+        let hour = 3600 * 1000;
+        let asks = |key: &str, hours: i64| SessionRow { helper_of: Some("boss".into()), unattended: true, ..row(key, key, Status::Needs, NOW - hours * hour) };
+        let rows = vec![row("boss", "boss", Status::Idle, NOW - 9 * hour), asks("first", 5), asks("last", 1), row("asked", "asked", Status::Needs, NOW - 3 * hour)];
+        let by = |rows: &[SessionRow], newest_first: bool| {
+            let mut held = Working::default();
+            held.newest_first = newest_first;
+            keys(&quick_list_served(rows, &[], "", "", &[], &[], false, NOW, None, &held))
+        };
+        assert_eq!(by(&rows, false), [(QuickGroup::NeedsYou, vec!["boss".to_string(), "asked".into()])]);
+        assert_eq!(by(&rows, true), [(QuickGroup::NeedsYou, vec!["boss".to_string(), "asked".into()])]);
+        let working = [row("long", "long", Status::Working, NOW - 3 * hour), row("short", "short", Status::Working, NOW - hour)];
+        assert_eq!(by(&working, true), [(QuickGroup::Working, vec!["long".to_string(), "short".into()])]);
     }
 
     #[test]
