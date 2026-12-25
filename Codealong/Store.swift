@@ -195,7 +195,7 @@ final class Store {
         guard let self, let core else { return nil }
         if devices.isEmpty { return .unlinked }
         let glance = core.glance(projects: focus, handled: handled)
-        return connected && hearsAMac ? .live(glance) : .saved(glance)
+        return connected && hearsAMac ? .live(glance) : .saved(glance, heard: devices.compactMap(\.lastSeen).max().map(Date.init(ms:)))
     }, picture: { [weak self] in await self?.image(mac: $0, path: $1) }))
     /// A Mac is connected and has sent its feed since: one that forgot this phone sends none.
     private var hearsAMac: Bool { devices.contains { $0.current && $0.linkedBack } }
@@ -488,18 +488,37 @@ final class Store {
         }
         // Open in front, it's connected and shows how things are by itself.
         guard let core, !inFront else { return await liveStatus.now() }
-        leaving?.cancel()
-        leaving = nil
-        let started = connect(core)
-        leave()
-        _ = await started.value
-        // iOS may have suspended the app before it heard that the Macs were let go, and what they
-        // said then isn't an answer.
-        refresh()
         await liveStatus.refresh { [self] in
             let until = ContinuousClock.now + Self.awaitAnswer
-            while connected, !hearsAMac, .now < until { try? await Task.sleep(for: .milliseconds(200)) }
-            return connected && hearsAMac
+            // Whether there's more waiting to do: not once the time's up, or iOS wants it over.
+            let wait = { () async -> Bool in
+                guard .now < until else { return false }
+                return (try? await Task.sleep(for: .milliseconds(200))) != nil
+            }
+            var begun = false
+            while true {
+                // The share sheet has the connection to the Macs, and is soon done with it.
+                while ShareKit.isClaimed, !inFront { guard await wait() else { return false } }
+                // Opened meanwhile, it's connecting already.
+                if !inFront, !begun || !connected {
+                    begun = true
+                    // iOS may have suspended the app before it heard that the Macs were let go, or
+                    // while it was letting them go: what they said then isn't an answer.
+                    refresh()
+                    leaving?.cancel()
+                    leaving = nil
+                    let started = connect(core)
+                    // Time of its own: what's left of the last may be handed back any moment (`stop`).
+                    endBackgroundTime()
+                    leave()
+                    _ = await started.value
+                    refresh()
+                }
+                while connected, !hearsAMac { guard await wait() else { return false } }
+                if connected { return true }
+                // Let go of meanwhile, for the share sheet: again once that's done.
+                guard await wait() else { return false }
+            }
         }
     }
 

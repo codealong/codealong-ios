@@ -40,8 +40,8 @@ final class LiveStatus {
     enum Read {
         /// As they are now: a Mac is connected.
         case live(SessionsGlance)
-        /// As the Macs last sent them.
-        case saved(SessionsGlance)
+        /// As the Macs last sent them, and when one was last heard, as the core saved it.
+        case saved(SessionsGlance, heard: Date?)
         /// No Mac is linked: there's nothing of yours to show.
         case unlinked
     }
@@ -95,10 +95,17 @@ final class LiveStatus {
             keep(glance)
             if Self.on { show(glance) } else { end() }
             bring(read)
-        case .saved(let read):
+        case .saved(let read, let heard):
+            // Nothing any Mac said was ever saved, so there's nothing to show in place of what's up.
+            guard let heard else {
+                if !Self.on { end() }
+                break
+            }
             var glance = glance(read)
             pictures = Set(Self.emblems(read).compactMap { Self.picture($0.emblem) })
-            (glance.at, glance.letGo, glance.refreshing) = (kept?.at ?? KeptGlance.read()?.at ?? .now, true, refreshing)
+            // Where iOS ended the app before the core saved what the Macs last said, this is from
+            // before what's up now: it goes by its own time then, never by a later one.
+            (glance.at, glance.letGo, glance.refreshing) = (min(kept?.at ?? KeptGlance.read()?.at ?? heard, heard), true, refreshing)
             keep(glance)
             if Self.on { show(glance) } else { end() }
         }
@@ -180,7 +187,7 @@ final class LiveStatus {
         var state = glance
         state.rows = Array(glance.rows.prefix(GlanceAttributes.rows))
         // Let go, it says so itself.
-        let content = ActivityContent(state: state, staleDate: state.refreshing != nil ? .now + Self.asksFor : state.letGo ? nil : .now + Self.standsFor)
+        let content = ActivityContent(state: state, staleDate: Self.staleDate(state))
         if state.letGo { stopRenewing() }
         let mayStart = source.inFront() || answered
         if let one = up.first, !mayStart || Date.now.timeIntervalSince(one.attributes.started) < Self.replaceAfter {
@@ -211,12 +218,18 @@ final class LiveStatus {
         }
     }
 
+    /// When what's shown is out of date, should the app not say so first: never, for what says so
+    /// itself.
+    private static func staleDate(_ state: QueueGlance) -> Date? {
+        state.refreshing != nil ? .now + asksFor : state.letGo ? nil : .now + standsFor
+    }
+
     /// The Macs were let go at `at`: what's up says from when it is, until the app is back. Done
     /// once iOS has it. With one still connected then (`online`), that's when.
     func leave(online: Bool, at: Date) async {
         gathering?.cancel()
         gathering = nil
-        (askedAt, refreshing) = ([:], nil)
+        askedAt = [:]
         stopRenewing()
         if online, kept != nil {
             kept?.at = at
@@ -227,9 +240,10 @@ final class LiveStatus {
         guard var state = shown else { return }
         // Back, it's told anew even if nothing changed, so it no longer says from when it was.
         shown = nil
-        (state.letGo, state.refreshing) = (true, nil)
+        // Let go for the share sheet, Refresh goes on asking once that's done.
+        (state.letGo, state.refreshing) = (true, refreshing)
         if online { state.at = at } else if let kept { state.at = kept.at }
-        let content = ActivityContent(state: state, staleDate: nil)
+        let content = ActivityContent(state: state, staleDate: Self.staleDate(state))
         send { await Self.update(content) }
         await sending?.value
     }

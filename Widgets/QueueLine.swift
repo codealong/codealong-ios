@@ -63,9 +63,18 @@ struct QueueLine: View {
         switch stands {
         case .now: if glance.working > 0 { said(glance.working, words, .blue, laid.type).accessibilityHidden(true) }
         case .before: Again(at: glance.at, words: words, type: laid.type)
-        case .asking, .noAnswer: Text(words).font(.system(size: laid.type, weight: .medium)).foregroundStyle(Lesser())
+        case .asking, .noAnswer:
+            Group {
+                if words.isEmpty { Image(systemName: Self.noAnswer) } else { Text(words) }
+            }
+            .font(.system(size: laid.type, weight: .medium))
+            .foregroundStyle(Lesser())
+            .accessibilityLabel(stands == .asking ? "Asking your Macs" : "No Mac answered")
         }
     }
+
+    /// Says no Mac answered where there's no room for words.
+    private static let noAnswer = "wifi.slash"
 
     /// Its words, fewer where there's less room. The arrow beside a time says as much as "As of".
     private func tailWords(_ tail: Laid.Tail) -> String {
@@ -84,7 +93,7 @@ struct QueueLine: View {
         return switch stands {
         case .now: glance.working > 0 ? Laid.width(glance.working, words, type) : 0
         case .before: Laid.width(words, type) + Again.beside(type)
-        case .asking, .noAnswer: Laid.width(words, type)
+        case .asking, .noAnswer: words.isEmpty ? type * 1.5 : Laid.width(words, type)
         }
     }
 
