@@ -570,7 +570,7 @@ mod tests {
             assert_eq!(follow_up_prompt(other.into()), None, "{other}");
         }
         // A picture in its prompt is the prompt's, though the reply shows it too.
-        let picture = crate::SentFile { path: "/tmp/chart.png".into(), name: "chart.png".into(), folder: "/tmp".into(), kind: crate::FileKind::Picture, cursor: 5, n: 1, index: 0, shown: true, entry: String::new(), changed: 0, asked: false };
+        let picture = crate::SentFile { path: "/tmp/chart.png".into(), name: "chart.png".into(), folder: "/tmp".into(), kind: crate::FileKind::Picture, cursor: 5, n: 1, index: 0, shown: true, entry: String::new(), written: String::new(), changed: 0, asked: false };
         let both = "![chart](/tmp/chart.png) :codex-followup[Review]{prompt=\"Look at ![chart](/tmp/chart.png)\"}";
         let read = markdown_with_files(both.into(), vec![picture], None);
         assert!(matches!(&read[..], [a, b] if matches!(a.block, MdBlock::Picture { .. }) && matches!(&b.block, MdBlock::Paragraph { text } if text.starts_with("[Review](codealong://followup/Look"))), "{read:?}");
@@ -583,7 +583,7 @@ mod tests {
     fn a_cited_file_is_its_name_and_opens_where_its_mac_hands_it_over() {
         let cited = "See :codex-file-citation{path=\"/Users/me/out/report.pdf\" purpose=\"output\"}.";
         assert_eq!(inline(cited), "See `report.pdf`.");
-        let file = crate::SentFile { path: "/Users/me/out/report.pdf".into(), name: "report.pdf".into(), folder: "~/out".into(), kind: crate::FileKind::Other, cursor: 5, n: 1, index: 0, shown: false, entry: String::new(), changed: 0, asked: false };
+        let file = crate::SentFile { path: "/Users/me/out/report.pdf".into(), name: "report.pdf".into(), folder: "~/out".into(), kind: crate::FileKind::Other, cursor: 5, n: 1, index: 0, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false };
         assert_eq!(markdown_with_files(cited.into(), vec![file], None)[0].block, para("See [report.pdf](codealong://sent/5/1/0)."));
     }
 

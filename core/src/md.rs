@@ -17,6 +17,7 @@
 //! (refs.rs).
 
 use crate::directives::{self, CardField, CardKind, CardVersion, StepKind};
+use crate::named;
 use crate::refs::{self, RepoHere};
 use crate::review_reply::{self, ReviewComment, ReviewVerdict};
 use crate::run::{code_run, fence_lang, CodeRun};
@@ -156,11 +157,11 @@ fn with_pictures(text: &str, by: Settle) -> Vec<MdBlock> {
     if files.iter().any(|f| f.kind == crate::FileKind::Picture) {
         let mut from = 0;
         let directives = directives::spans(text);
-        for (at, len, alt, path) in pictures_at(text) {
+        for (at, len, alt, path) in pictures_at(text, picture_named) {
             if directives.iter().any(|d| d.contains(&at)) {
                 continue;
             }
-            let Some(file) = files.iter().find(|f| f.kind == crate::FileKind::Picture && f.path == path) else { continue };
+            let Some(file) = files.iter().find(|f| f.kind == crate::FileKind::Picture && (f.path == path || f.written == path)) else { continue };
             if text[..at].ends_with('[') {
                 continue;
             }
@@ -1013,12 +1014,40 @@ pub struct SideLink {
 /// `markdown_with_files`, which opens the file from its Mac via `session-sent-file`.
 const SENT_LINK: &str = "codealong://sent/";
 
-/// Which file in the shown conversation a `codealong://sent/<cursor>/<n>/<index>` link names.
+/// Which file in the shown conversation a `codealong://sent/<cursor>/<n>/<index>` link names, and the
+/// line of it the reply points at (`?line=42`).
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct SentLink {
     pub cursor: u64,
     pub n: u32,
     pub index: u32,
+    pub line: Option<u32>,
+}
+
+/// The link to `file` in the shown conversation, for a test to open it as a tap on it does.
+#[uniffi::export]
+pub fn sent_link_to(file: crate::SentFile) -> String {
+    link_to(&file, "")
+}
+
+/// The link to `file`, at the line that what names it (`raw`, as it's written) points at.
+fn link_to(file: &crate::SentFile, raw: &str) -> String {
+    let line = line_named(raw).map(|line| format!("?line={line}")).unwrap_or_default();
+    format!("{SENT_LINK}{}/{}/{}{line}", file.cursor, file.n, file.index)
+}
+
+/// The line a path points at, the first of several: `src/pay.rs:42`, `:42:7`, `#L42`, `#L12-L20`.
+fn line_named(raw: &str) -> Option<u32> {
+    let raw = raw.trim();
+    let raw = raw.strip_prefix('<').and_then(|s| s.strip_suffix('>')).unwrap_or(raw);
+    let line = match raw.split_once('#') {
+        Some((_, frag)) if is_line_anchor(frag) => frag.trim_start_matches(['L', 'l']).split('-').next()?,
+        _ => {
+            let path = raw.split(['#', '?']).next()?;
+            path.strip_prefix(strip_line_suffix(path, is_windows_abs(path)))?.strip_prefix(':')?.split(':').next()?
+        }
+    };
+    line.parse().ok().filter(|line| *line > 0)
 }
 
 /// What a `codealong://sent/…` link names; None for any other link.
@@ -1026,11 +1055,13 @@ pub struct SentLink {
 pub fn sent_link(url: String) -> Option<SentLink> {
     let url = url.trim();
     let head = url.get(..SENT_LINK.len()).filter(|h| h.eq_ignore_ascii_case(SENT_LINK))?;
-    let mut parts = url[head.len()..].trim_end_matches('/').split('/');
+    let (at, query) = url[head.len()..].split_once('?').unwrap_or((&url[head.len()..], ""));
+    let line = query.split('&').find_map(|kv| kv.strip_prefix("line=")).and_then(|l| l.parse().ok());
+    let mut parts = at.trim_end_matches('/').split('/');
     let cursor = parts.next()?.parse::<u64>().ok()?;
     let n = parts.next()?.parse::<u32>().ok()?;
     let index = parts.next()?.parse::<u32>().ok()?;
-    parts.next().is_none().then_some(SentLink { cursor, n, index })
+    parts.next().is_none().then_some(SentLink { cursor, n, index, line })
 }
 
 /// What a link to a side conversation names; None for any other link.
@@ -1215,7 +1246,7 @@ fn close_after_title(s: &str) -> Option<usize> {
 
 /// Parses a bare link destination (allowing balanced `(...)` in the destination) followed by
 /// optional whitespace + quoted title + `)`. Rejects unquoted spaces and unbalanced `(`.
-fn parse_bare_dest(s: &str) -> Option<(&str, usize)> {
+pub(crate) fn parse_bare_dest(s: &str) -> Option<(&str, usize)> {
     let b = s.as_bytes();
     let mut depth = 0usize;
     let mut i = 0;
@@ -1269,7 +1300,7 @@ fn is_line_anchor(frag: &str) -> bool {
     }
 }
 
-fn strip_line_suffix(path: &str, win: bool) -> &str {
+pub(crate) fn strip_line_suffix(path: &str, win: bool) -> &str {
     let min_prefix = if win { 3 } else { 1 };
     let Some((head, tail)) = path.rsplit_once(':') else { return path };
     if head.len() < min_prefix || tail.is_empty() || !tail.bytes().all(|c| c.is_ascii_digit()) {
@@ -1289,7 +1320,7 @@ fn is_windows_abs(s: &str) -> bool {
 }
 
 /// Normalizes a local file link target so it can be matched against `SentFile::path` from the Mac.
-fn normalize_local_target(raw: &str) -> Option<String> {
+pub(crate) fn normalize_local_target(raw: &str) -> Option<String> {
     let t = raw.trim();
     if t.is_empty() || t.len() > 2048 || t.contains('\n') {
         return None;
@@ -1365,6 +1396,42 @@ fn match_sent_file<'a>(target: &str, files: &'a [crate::SentFile]) -> Option<&'a
     matches.next().is_none().then_some(first)
 }
 
+/// The file among `files` that a path written as code or from a folder names, once its Mac has said
+/// it's there (named.rs).
+fn named_file<'a>(written: Option<String>, files: &'a [crate::SentFile]) -> Option<&'a crate::SentFile> {
+    let written = written.filter(|w| !w.is_empty())?;
+    files.iter().find(|f| f.written == written)
+}
+
+/// Where the links in a line point, as written: not its pictures, nor what's in code.
+pub(crate) fn link_targets(line: &str) -> Vec<&str> {
+    let b = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' {
+            i += 1 + line[i + 1..].chars().next().map_or(0, char::len_utf8);
+            continue;
+        }
+        if b[i] == b'`' {
+            let ticks = b[i..].iter().take_while(|&&c| c == b'`').count();
+            i = past_code_span(line, i + ticks, ticks);
+            continue;
+        }
+        if let Some((_, _, len)) = line[i..].strip_prefix('!').and_then(|picture| link_at(picture, true)) {
+            i += 1 + len;
+            continue;
+        }
+        if let Some((_, target, len)) = link_at(&line[i..], false) {
+            out.push(target);
+            i += len;
+            continue;
+        }
+        i += line[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    out
+}
+
 /// A word's character, as JavaScript's `\w` has it, which the Mac's patterns go by.
 /// The local pictures a reply shows (`![alt](/full/path.png)`, `![alt](</a path.png>)`,
 /// `![alt](file:///…)`), each a full path, in first-appearance order without duplicates, as its
@@ -1375,7 +1442,7 @@ fn match_sent_file<'a>(target: &str, files: &'a [crate::SentFile]) -> Option<&'a
 pub(crate) fn shown_pictures(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut keep = |line: &str| {
-        for (.., path) in pictures_at(line) {
+        for (.., path) in pictures_at(line, picture_path) {
             if !out.contains(&path) {
                 out.push(path);
             }
@@ -1409,9 +1476,15 @@ pub(crate) fn shown_pictures(text: &str) -> Vec<String> {
     out
 }
 
-/// The local pictures in Markdown outside its code spans, as its Mac reads them (`shown_pictures`):
-/// where each starts, how long it's written, what it's called and its full path.
-fn pictures_at(text: &str) -> Vec<(usize, usize, &str, String)> {
+/// A picture's target as `picture_path` reads it, or written from a folder (`img/plan.png`).
+fn picture_named(raw: &str) -> Option<String> {
+    picture_path(raw).or_else(|| named::from_a_folder(without_title(raw.trim())).filter(|p| crate::FileKind::of(p.rsplit('/').next().unwrap_or(p)) == crate::FileKind::Picture))
+}
+
+/// The local pictures in Markdown outside its code spans, `path` reading each one's path off its
+/// target (`picture_path`, as its Mac reads them): where each starts, how long it's written, what
+/// it's called and its path.
+fn pictures_at(text: &str, path: fn(&str) -> Option<String>) -> Vec<(usize, usize, &str, String)> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -1427,7 +1500,7 @@ fn pictures_at(text: &str) -> Vec<(usize, usize, &str, String)> {
                 let after = &label[close + 1..];
                 if let Some(target) = after.strip_prefix('(').and_then(|t| t.find(')').filter(|&end| end > 0).map(|end| &t[..end])) {
                     let len = 2 + close + 1 + 1 + target.len() + 1;
-                    if let Some(path) = picture_path(target) {
+                    if let Some(path) = path(target) {
                         out.push((i, len, &label[..close], path));
                     }
                     i += len;
@@ -1479,7 +1552,7 @@ fn picture_path(raw: &str) -> Option<String> {
 }
 
 /// A target without the quoted title after it (`/a.png "Before"`).
-fn without_title(s: &str) -> &str {
+pub(crate) fn without_title(s: &str) -> &str {
     for quote in ['"', '\''] {
         if let Some(open) = s.strip_suffix(quote).and_then(|t| t.rfind(quote)) {
             let head = &s[..open];
@@ -1833,6 +1906,8 @@ fn inline_as(text: &str, links: bool, by: Settle) -> String {
                     out.push_str(&format!("[{}]({SESSION_LINK}{code})", &rest[..end + 2]));
                 } else if let Some(bot) = bot_named_by(code).filter(|_| links) {
                     out.push_str(&format!("[{}]({BOT_LINK}{bot})", &rest[..end + 2]));
+                } else if let Some(f) = links.then(|| named_file(named::in_code(code), files)).flatten() {
+                    out.push_str(&format!("[{}]({})", &rest[..end + 2], link_to(f, code)));
                 } else if let Some(here) = by.here.filter(|_| links && refs::is_hash(code)) {
                     out.push_str(&format!("[{}]({})", &rest[..end + 2], here.commit(code)));
                 } else {
@@ -1866,8 +1941,8 @@ fn inline_as(text: &str, links: bool, by: Settle) -> String {
                     // A session or bot an agent names, as the codealong skill has it written:
                     // `[its title](codealong://session/<key>)`, `[its name](codealong://bot/<slug>)`.
                     out.push_str(&format!("[{}]({target})", inline_as(words, false, by)));
-                } else if let Some(f) = links.then(|| match_sent_file(target, files)).flatten() {
-                    out.push_str(&format!("[{}]({SENT_LINK}{}/{}/{})", inline_as(words, false, by), f.cursor, f.n, f.index));
+                } else if let Some(f) = links.then(|| match_sent_file(target, files).or_else(|| named_file(named::from_a_folder(target), files))).flatten() {
+                    out.push_str(&format!("[{}]({})", inline_as(words, false, by), link_to(f, target)));
                 } else {
                     out.push_str(&inline_as(words, links, by));
                 }
@@ -1915,7 +1990,7 @@ fn inline_as(text: &str, links: bool, by: Settle) -> String {
                 directives::Inline::File(path) => {
                     let name = path.rsplit('/').next().unwrap_or_default();
                     match match_sent_file(&path, files).filter(|_| links) {
-                        Some(f) => out.push_str(&format!("[{}]({SENT_LINK}{}/{}/{})", escaped(name), f.cursor, f.n, f.index)),
+                        Some(f) => out.push_str(&format!("[{}]({})", escaped(name), link_to(f, &path))),
                         None => out.push_str(&directives::code(name)),
                     }
                 }
@@ -2250,6 +2325,32 @@ mod tests {
     }
 
     #[test]
+    /// What a reply names that its Mac has said is there opens on a tap where it's written: as code,
+    /// or as a link or a picture from a folder; what isn't there reads as it did.
+    fn a_reply_links_to_the_files_it_names_once_they_are_there() {
+        let named = |written: &str, path: &str, index: u32| crate::SentFile { index, cursor: 40, n: 1, shown: true, written: written.into(), ..crate::SentFile::of(path) };
+        let files = vec![
+            named("src/pay.rs", "/w/shop/src/pay.rs", 0),
+            named("~/notes.md", "/Users/me/notes.md", 1),
+            named("docs/plan b.md", "/w/shop/docs/plan b.md", 2),
+            named("img/hero.png", "/w/shop/img/hero.png", 3),
+            named("out/", "/w/shop/out/", 4),
+        ];
+        let says = |md: &str| markdown_with_files(md.into(), files.clone(), None).into_iter().map(|p| p.block).collect::<Vec<_>>();
+        assert_eq!(says("In `src/pay.rs:42`, as `~/notes.md` and [the plan](docs/plan%20b.md#L4) say; `src/gone.rs` and `out/` too."), [para(
+            "In [`src/pay.rs:42`](codealong://sent/40/1/0?line=42), as [`~/notes.md`](codealong://sent/40/1/1) and [the plan](codealong://sent/40/1/2?line=4) say; `src/gone.rs` and [`out/`](codealong://sent/40/1/4) too."
+        )]);
+        assert_eq!(says("Now: ![Hero](./img/hero.png \"Hero\") and ![gone](img/gone.png)."), [
+            para("Now:"),
+            MdBlock::Picture { file: files[3].clone(), alt: "Hero".into() },
+            para("and *gone*."),
+        ]);
+        assert_eq!(says("[see `src/pay.rs`](https://example.com)"), [para("[see `src/pay.rs`](https://example.com)")], "no link inside another");
+        assert_eq!(markdown("In `src/pay.rs`.".into())[0].block, para("In `src/pay.rs`."));
+        assert_eq!(link_targets("[a](/tmp/a.md) ![b](/tmp/b.png) `[c](/tmp/c)` \\[d](/tmp/d) [e](<my notes/e.md> \"E\")"), ["/tmp/a.md", "my notes/e.md"]);
+    }
+
+    #[test]
     /// A paragraph is cut around the pictures its Mac answers for, each a block in its place with
     /// what it's called; one its Mac doesn't (no `shown` file: a Mac from before 0.53), or one in a
     /// link, stays as its words.
@@ -2318,21 +2419,21 @@ mod tests {
         let zip = "/Users/me/Library/Application Support/Codealong/files/northwind/datasets.zip";
         let guide = "/Users/me/guides/setup.md";
         let files = vec![
-            crate::SentFile { path: brief.into(), name: "brief (final).pdf".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 0, shown: false, entry: String::new(), changed: 0, asked: false },
-            crate::SentFile { path: zip.into(), name: "datasets.zip".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 1, shown: false, entry: String::new(), changed: 0, asked: false },
-            crate::SentFile { path: guide.into(), name: "setup.md".into(), folder: "~/guides".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 2, shown: false, entry: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: brief.into(), name: "brief (final).pdf".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 0, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: zip.into(), name: "datasets.zip".into(), folder: "~/Library/Application Support/Codealong/files/northwind".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 1, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: guide.into(), name: "setup.md".into(), folder: "~/guides".into(), kind: crate::FileKind::Other, cursor: 500, n: 0, index: 2, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false },
         ];
         let src = format!(
             "**[View comparison](<{brief}>)**\n[Download](<{zip}> \"ZIP\")\n[Notes](file:///Users/me/Library/Application%20Support/Codealong/files/northwind/brief%20(final).pdf#L1)\n[Guide](~/guides/setup.md)\n[Other](/Users/me/not-sent.pdf)"
         );
         // With `files`, matching local links rewrite to `codealong://sent/<cursor>/<n>/<index>`.
-        let parts = markdown_with_files(src.clone(), files, None);
+        let parts = markdown_with_files(src.clone(), files.clone(), None);
         assert_eq!(
             parts,
             vec![MdPart {
                 depth: 0,
                 block: MdBlock::Paragraph {
-                    text: "**[View comparison](codealong://sent/500/0/0)** [Download](codealong://sent/500/0/1) [Notes](codealong://sent/500/0/0) [Guide](codealong://sent/500/0/2) Other".into(),
+                    text: "**[View comparison](codealong://sent/500/0/0)** [Download](codealong://sent/500/0/1) [Notes](codealong://sent/500/0/0?line=1) [Guide](codealong://sent/500/0/2) Other".into(),
                 },
             }]
         );
@@ -2342,7 +2443,12 @@ mod tests {
             vec![MdPart { depth: 0, block: MdBlock::Paragraph { text: "**View comparison** Download Notes Guide Other".into() } }]
         );
         // `sent_link` parses `codealong://sent/<cursor>/<n>/<index>` and rejects everything else.
-        assert_eq!(sent_link("codealong://sent/500/0/1".into()), Some(SentLink { cursor: 500, n: 0, index: 1 }));
+        assert_eq!(sent_link("codealong://sent/500/0/1".into()), Some(SentLink { cursor: 500, n: 0, index: 1, line: None }));
+        assert_eq!(sent_link("codealong://sent/500/0/1?line=42".into()), Some(SentLink { cursor: 500, n: 0, index: 1, line: Some(42) }));
+        for (raw, line) in [("src/pay.rs:42", Some(42)), ("/w/pay.rs:42:7", Some(42)), ("docs/plan%20b.md#L4", Some(4)), ("</w/a b.md#L12-L20>", Some(12)), ("docs/plan.md#rooms", None), ("a.md:0", None), ("a.md", None), ("C:/w/a.md", None)] {
+            assert_eq!(line_named(raw), line, "{raw}");
+        }
+        assert_eq!(sent_link_to(files[1].clone()), "codealong://sent/500/0/1");
         assert_eq!(sent_link("codealong://sent/500/0".into()), None);
         assert_eq!(sent_link("codealong://session/claude:work:k".into()), None);
     }
@@ -2355,11 +2461,11 @@ mod tests {
         let root_doc = "/root/docs/spec.md";
         let src_file = "/Users/me/app/src/main.rs";
         let files = vec![
-            crate::SentFile { path: jp.into(), name: "日本.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 0, shown: false, entry: String::new(), changed: 0, asked: false },
-            crate::SentFile { path: accented.into(), name: "aé.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 1, shown: false, entry: String::new(), changed: 0, asked: false },
-            crate::SentFile { path: pct.into(), name: "100%.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 2, shown: false, entry: String::new(), changed: 0, asked: false },
-            crate::SentFile { path: root_doc.into(), name: "spec.md".into(), folder: "/root/docs".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 3, shown: false, entry: String::new(), changed: 0, asked: false },
-            crate::SentFile { path: src_file.into(), name: "main.rs".into(), folder: "~/app/src".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 4, shown: false, entry: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: jp.into(), name: "日本.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 0, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: accented.into(), name: "aé.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 1, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: pct.into(), name: "100%.pdf".into(), folder: "/tmp".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 2, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: root_doc.into(), name: "spec.md".into(), folder: "/root/docs".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 3, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: src_file.into(), name: "main.rs".into(), folder: "~/app/src".into(), kind: crate::FileKind::Other, cursor: 10, n: 0, index: 4, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false },
         ];
         // Non-ASCII targets (both matched and unmatched), stray `%`, titles with `)`, `/root` home,
         // `:line:col` suffixes, and unbalanced `(` inside titles or destinations must never panic.
@@ -2399,7 +2505,7 @@ mod tests {
                     block: MdBlock::Table {
                         align: vec![MdAlign::Plain, MdAlign::Plain],
                         head: vec!["File".into(), "Link".into()],
-                        rows: vec![vec!["Code".into(), "[main.rs](codealong://sent/10/0/4)".into()]],
+                        rows: vec![vec!["Code".into(), "[main.rs](codealong://sent/10/0/4?line=12)".into()]],
                     },
                 },
             ]
@@ -2423,8 +2529,8 @@ mod tests {
         let app_readme = "/Users/me/projects/app/README.md";
         let home_readme = "/Users/me/README.md";
         let files = vec![
-            crate::SentFile { path: app_readme.into(), name: "README.md".into(), folder: "~/projects/app".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 0, shown: false, entry: String::new(), changed: 0, asked: false },
-            crate::SentFile { path: home_readme.into(), name: "README.md".into(), folder: "~".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 1, shown: false, entry: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: app_readme.into(), name: "README.md".into(), folder: "~/projects/app".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 0, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false },
+            crate::SentFile { path: home_readme.into(), name: "README.md".into(), folder: "~".into(), kind: crate::FileKind::Other, cursor: 20, n: 0, index: 1, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false },
         ];
         assert_eq!(
             inline_with("[App](/Users/me/projects/app/README.md) and [Home](~/README.md)", Settle { files: &files, ..Settle::default() }),

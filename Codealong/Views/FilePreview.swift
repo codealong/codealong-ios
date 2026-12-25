@@ -4,14 +4,16 @@ import UniformTypeIdentifiers
 import WebKit
 
 /// File cards and links in a reply open the same preview. Quick Look plays a movie on
-/// its own, but doesn't run an HTML page's controls or ask the Mac for what it embeds.
+/// its own, but doesn't run an HTML page's controls or ask the Mac for what it embeds, and
+/// shows most source files as nothing but their size (`TextFile`).
 @MainActor
 @Observable
 final class FilePreview {
     fileprivate var quickLook: URL?
     fileprivate var page: Page?
     fileprivate var between: [URL] = []
-    var url: URL? { page?.url ?? quickLook }
+    fileprivate var text: TextFile?
+    var url: URL? { page?.url ?? text?.url ?? quickLook }
 
     fileprivate struct Page: Identifiable {
         let id = UUID()
@@ -19,11 +21,14 @@ final class FilePreview {
         let assets: HtmlAssets?
     }
 
-    func open(_ url: URL, file: SentFile, key: String, store: Store, pictures: [URL] = []) {
+    /// Opens `file`, which is at `url` here; a text at `line`, where what named it points at one.
+    func open(_ url: URL, file: SentFile, at line: UInt32? = nil, key: String, store: Store, pictures: [URL] = []) {
         guard self.url == nil, store.sentFiles.open == nil else { return }
         store.sentFiles.preview = self
         if file.kind == .html {
             page = Page(url: url, assets: store.conversation(key)?.htmlAssets(file: file))
+        } else if let text = TextFile(url, at: line) {
+            self.text = text
         } else {
             between = pictures.contains(url) ? pictures : [url]
             quickLook = url
@@ -38,6 +43,7 @@ extension View {
             .fullScreenCover(item: $preview.page) { page in
                 HtmlPreview(page: page)
             }
+            .fullScreenCover(item: $preview.text) { TextPreview(file: $0) }
     }
 }
 

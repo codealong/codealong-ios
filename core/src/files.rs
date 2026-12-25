@@ -9,7 +9,7 @@
 
 use codealong_peer::api::{self, params, FileAt, FolderHolds};
 
-use crate::{builds_since, older_mac, Conversation, CoreError, FileKind, SentFile, ACT_WAIT};
+use crate::{builds_since, named, older_mac, Conversation, CoreError, FileKind, SentFile, ACT_WAIT};
 
 /// The first build that lists what its sessions presented and what's in a folder
 /// (`proto::SESSION_FILES`).
@@ -359,7 +359,7 @@ fn inside(at: &SentFile, name: &str, index: u32) -> SentFile {
 
 /// How its Mac is asked about a file: by the item that names it, and its path as that says it.
 fn at(file: &SentFile) -> FileAt {
-    FileAt { cursor: file.cursor, n: file.n, path: file.path.clone(), entry: file.entry.clone(), asset: String::new() }
+    FileAt { cursor: file.cursor, n: file.n, path: file.named().to_string(), entry: file.entry.clone(), asset: String::new() }
 }
 
 /// A bundle's files as the phone asks for them, each by its place among them, as its Mac counts
@@ -420,6 +420,30 @@ impl Conversation {
         let Some(mac) = self.files_mac() else { return Ok(None) };
         let said: Vec<Option<api::FileEntry>> = self.ask_files(api::SESSION_FILE_STAT, params::FileStat { key: self.key.clone(), files: vec![at(&file)] })?;
         Ok(said.into_iter().next().flatten().map(|e| look(file, &e, &mac)))
+    }
+
+    /// Asks its Mac which of the files its replies name are there (named.rs), the newest named first,
+    /// and says whether more of them are than were: what's read of it (`kept`) links to them then.
+    /// Each is asked about once, and one that wasn't there again a while later. A Mac before 0.60,
+    /// which can't say, isn't asked.
+    pub fn find_named(&self) -> bool {
+        if self.files_mac().is_none() {
+            return false;
+        }
+        named::look_up(
+            &self.looks,
+            || {
+                // In the order `shown` takes them.
+                let st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+                let mut looks = self.looks.lock().unwrap_or_else(|e| e.into_inner());
+                let replies = || st.items.iter().rev().filter(|i| i.kind == "agent");
+                for i in replies() {
+                    looks.read((i.cursor, i.n), i.text.len(), || named::names_in(&i.text));
+                }
+                looks.due(replies().map(|i| (i.cursor, i.n)), std::time::Instant::now())
+            },
+            |files| self.ask_files(api::SESSION_FILE_STAT, params::FileStat { key: self.key.clone(), files }).ok(),
+        )
     }
 
     /// What's in a folder it showed you, or in one under it (`file`). One macOS protects says only

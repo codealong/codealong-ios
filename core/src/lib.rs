@@ -39,6 +39,7 @@ mod limits;
 mod live;
 mod md;
 mod merge;
+mod named;
 mod prs;
 mod lists;
 mod queue;
@@ -2037,7 +2038,7 @@ impl Core {
             if let Some(s) = kept::load(&saved, &key, continues.as_deref(), &mac) {
                 thread = Thread { loaded: true, items: s.items, before: s.before, after: s.after, ..Thread::default() };
             }
-            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone(), put_back: self.put_back.clone(), sides_read: Mutex::new(Vec::new()), wholes: self.wholes.clone(), writing: Mutex::default() })
+            Arc::new(Conversation { client: self.client.clone(), device: device.to_string(), key: own.to_string(), st: Mutex::new(thread), saved, remote: key.clone(), continues: continues.clone(), mac: mac.clone(), watched: self.watched.clone(), commands: self.commands.clone(), archive: self.archive.clone(), nudge: self.nudge.clone(), put_back: self.put_back.clone(), sides_read: Mutex::new(Vec::new()), wholes: self.wholes.clone(), writing: Mutex::default(), looks: Mutex::default() })
         }))
     }
 
@@ -3981,11 +3982,14 @@ pub struct SentFile {
     pub cursor: u64,
     pub n: u32,
     pub index: u32,
-    /// A picture the reply shows (`![alt](/full/path.png)`) rather than a file it handed you or
-    /// linked: its Mac is asked for it by its path, which only a Mac of 0.53 or later answers
-    /// (`proto::SENT_PICTURES`). Its `index` is past the item's other files, for it to be told
-    /// apart from them here.
+    /// A picture the reply shows (`![alt](/full/path.png)`), or a file it only names (named.rs),
+    /// rather than one it handed you or linked: its Mac is asked for it by its path, which only a Mac
+    /// of 0.53 or later answers (`proto::SENT_PICTURES`). Its `index` is past the item's other
+    /// files, for it to be told apart from them here.
     pub shown: bool,
+    /// Its path as the reply writes it (`drafts/rooms.json`, `~/notes.md`), where that's how its Mac
+    /// is asked for it: a file it only names, once its Mac has said it's there. Empty for the rest.
+    pub written: String,
     /// Inside the folder at `path`, which its session named: the way there from it, by which its
     /// Mac is asked for it (`api::params::SentFile::entry`); `index` is its place in its folder.
     /// Empty for the rest.
@@ -4058,7 +4062,7 @@ impl SentFile {
         let bare = path.trim_end_matches('/');
         let (folder, name) = bare.rsplit_once('/').unwrap_or(("", bare));
         let kind = if bare.len() < path.len() { FileKind::Folder } else { FileKind::of(name) };
-        SentFile { path: path.to_string(), name: name.to_string(), folder: home_as_tilde(folder), kind, cursor: 0, n: 0, index: 0, shown: false, entry: String::new(), changed: 0, asked: false }
+        SentFile { path: path.to_string(), name: name.to_string(), folder: home_as_tilde(folder), kind, cursor: 0, n: 0, index: 0, shown: false, entry: String::new(), written: String::new(), changed: 0, asked: false }
     }
 
     /// How its Mac is asked for it in the conversation `key`: by its place among its item's files,
@@ -4071,11 +4075,16 @@ impl SentFile {
             cursor: self.cursor,
             n: self.n,
             file: if by_path { u32::MAX } else { self.index },
-            path: if by_path { self.path.clone() } else { String::new() },
+            path: if by_path { self.named().to_string() } else { String::new() },
             entry: self.entry.clone(),
             asked: self.asked,
             ..Default::default()
         }
+    }
+
+    /// The path its Mac knows it by: as its item writes it, where that's said, else its full path.
+    fn named(&self) -> &str {
+        if self.written.is_empty() { &self.path } else { &self.written }
     }
 
     /// The pictures an agent's reply `i` shows from its Mac (`md::shown_pictures`) that aren't
@@ -4882,6 +4891,8 @@ pub struct Conversation {
     wholes: Arc<Wholes>,
     /// The reply it's writing as last shown, and what left it (`live`).
     writing: Mutex<live::LiveReply>,
+    /// The files its replies name, and which of them are there (`find_named`).
+    looks: Mutex<named::Looks>,
 }
 
 #[derive(Default)]
@@ -5430,6 +5441,16 @@ impl Conversation {
             for item in items.iter_mut().filter(|i| i.kind == ItemKind::Agent) {
                 if let Some(i) = replies.get(&item.id) {
                     SentFile::shown_in(i, &mut item.files);
+                }
+            }
+        }
+        // What its replies name that its Mac has said is there (`find_named`).
+        {
+            let looks = self.looks.lock().unwrap_or_else(|e| e.into_inner());
+            let places: std::collections::HashMap<String, (u64, u32)> = st.items.iter().filter(|i| i.kind == "agent").map(|i| (item_id(i), (i.cursor, i.n))).collect();
+            for item in items.iter_mut().filter(|i| i.kind == ItemKind::Agent) {
+                if let Some(place) = places.get(&item.id) {
+                    looks.found(*place, &mut item.files);
                 }
             }
         }

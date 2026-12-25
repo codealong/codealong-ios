@@ -14,7 +14,71 @@ use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
 use crate::session_prs::{OpenPrs, SessionPr, SessionPrs};
-use crate::{answer_lines, here_key, md, older_mac, AnswerLine, ChoicePreview, Core, CoreError, Emblem, Feeds, InboxSection, Mark, Question, SessionRow, Status};
+use crate::{answer_lines, here_key, md, named, older_mac, AnswerLine, ChoicePreview, Core, CoreError, Emblem, Feeds, InboxSection, Mark, Question, SentFile, SessionRow, Status};
+
+/// The first build that finds the files in what its bots said by when they said it
+/// (`proto::BOT_SAID`): one from before looks for them in a session's record, which hasn't got them,
+/// so its bots' pictures are only named, as they were.
+const BOT_SAID_SINCE: (u32, u32, u32) = (0, 62, 0);
+
+/// What a request about a bot (its key here) names it by where a session's key goes, for the files in
+/// what it said (botConversation.ts `botAddress`).
+#[uniffi::export]
+pub fn bot_address(bot: String) -> String {
+    split_remote(&bot).map(|(short, id)| remote_key(short, &format!("bot:{id}"))).unwrap_or(bot)
+}
+
+/// How the files in what a bot said are found: whether its Mac finds them (`BOT_SAID_SINCE`), and
+/// which of the paths it names its Mac has said are there (`BotTalk::find_named`).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SaidFiles<'a> {
+    finds: bool,
+    looks: Option<&'a named::Looks>,
+}
+
+impl SaidFiles<'_> {
+    /// Of a Mac on the build `app`.
+    fn on(app: &str) -> SaidFiles<'static> {
+        SaidFiles { finds: crate::builds_since(app, BOT_SAID_SINCE), looks: None }
+    }
+
+    /// The pictures and files in what a bot said at `at` in its session `session`: `texts`, each on its
+    /// own, as its Mac reads them, so a fence left open in an ask's words doesn't take in its question.
+    /// None of what it said on another Mac before it moved to this one: this one hasn't the files, and
+    /// that one hasn't the bot (the Mac's BotWords.tsx).
+    fn of<'t>(&self, session: &str, at: i64, texts: impl IntoIterator<Item = &'t str>) -> Vec<SentFile> {
+        if !self.finds || !said_here(session) {
+            return Vec::new();
+        }
+        let (cursor, n) = said_at(at);
+        let mut files: Vec<SentFile> = Vec::new();
+        for path in texts.into_iter().flat_map(md::shown_pictures) {
+            if !files.iter().any(|f| f.path == path) {
+                files.push(SentFile { cursor, n, index: files.len() as u32, shown: true, ..SentFile::of(&path) });
+            }
+        }
+        if let Some(looks) = self.looks {
+            looks.found((cursor, n), &mut files);
+        }
+        files
+    }
+}
+
+/// Where a file in what a bot said at `at` is asked for (`api::BOT_SAID`).
+fn said_at(at: i64) -> (u64, u32) {
+    (u64::try_from(at).unwrap_or_default(), api::BOT_SAID)
+}
+
+/// Whether a bot said something on the Mac it's on now, by the session that said it.
+fn said_here(session: &str) -> bool {
+    !session.is_empty() && split_remote(session).is_none()
+}
+
+/// What an ask says that its files are found in: its words, and its questions.
+fn ask_texts(a: &BotAsk) -> impl Iterator<Item = &str> {
+    let questions = a.questions.iter().map(|q| q.question.as_str());
+    std::iter::once(a.text.as_str()).chain(questions).chain(a.questions.is_empty().then_some(a.question.as_str()))
+}
 
 /// A bot on one of your Macs, as the list's faces and its page show it.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -183,6 +247,8 @@ pub struct BotAskView {
     /// The PR one of its choices merges when you pick it (`AskMerge`), which is that choice, left
     /// out of its question's: only where it asks one question, as the Mac's tray shows it.
     pub merge: Option<BotMerge>,
+    /// The pictures and files its words and questions show and name, for them to show and link to.
+    pub files: Vec<SentFile>,
 }
 
 /// The choice of a bot's ask that merges a PR when you pick it (`bots::AskMerge`, Macs from 0.55),
@@ -281,7 +347,7 @@ pub struct BotAskRef {
 
 /// Every bot's asks still open on the Macs, by their bots' keys and their own.
 pub(crate) fn open_ask_refs(feeds: &Feeds) -> Vec<BotAskRef> {
-    feeds.iter().flat_map(|(d, r)| r.bots.iter().flat_map(move |b| open_asks(b).into_iter().map(move |a| BotAskRef { bot: remote_key(&d.short, &b.id), ask: a.key }))).collect()
+    feeds.iter().flat_map(|(d, r)| r.bots.iter().flat_map(move |b| open_asks(b, SaidFiles::default()).into_iter().map(move |a| BotAskRef { bot: remote_key(&d.short, &b.id), ask: a.key }))).collect()
 }
 
 /// What answering an ask came to: where it went, in a sentence, and what you answered as its Mac
@@ -301,7 +367,7 @@ pub struct BotPick {
 
 /// An ask as the phone shows it, its questions as its Mac normalized them, or for an ask from
 /// before it did, the one its words and choices make.
-fn ask_view(a: &BotAsk) -> BotAskView {
+fn ask_view(a: &BotAsk, files: SaidFiles) -> BotAskView {
     let questions: Vec<BotAskQuestion> = if a.questions.is_empty() {
         vec![BotAskQuestion { question: a.question.clone(), header: None, options: a.choices.iter().map(|c| BotChoice { label: c.clone(), description: None, preview: None, recommended: false }).collect(), multi_select: false }]
     } else {
@@ -323,6 +389,7 @@ fn ask_view(a: &BotAsk) -> BotAskView {
     };
     BotAskView {
         merge: merge.map(merge_view),
+        files: files.of(&a.session, a.at, ask_texts(a)),
         key: a.target_key(),
         at: a.at,
         title: Some(a.title.trim().to_string()).filter(|t| !t.is_empty()),
@@ -335,8 +402,13 @@ fn ask_view(a: &BotAsk) -> BotAskView {
 
 /// A card's asks still open, the oldest first: all of them from a Mac that sends them all
 /// (`BotCard::asks`), else its one (`BotCard::ask`).
-fn open_asks(b: &BotCard) -> Vec<BotAskView> {
-    if b.asks.is_empty() { b.ask.iter().map(ask_view).collect() } else { b.asks.iter().map(ask_view).collect() }
+fn open_asks(b: &BotCard, files: SaidFiles) -> Vec<BotAskView> {
+    asks_of(b).iter().map(|a| ask_view(a, files)).collect()
+}
+
+/// The same, as its Mac sends them.
+fn asks_of(b: &BotCard) -> &[BotAsk] {
+    if b.asks.is_empty() { b.ask.as_slice() } else { &b.asks }
 }
 
 /// What your answer says as words alone (`params::BotAnswer::text`), for a Mac from before asks
@@ -384,7 +456,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 face: face(b),
                 status: b.status.as_ref().map(|s| s.line.clone()).filter(|l| !l.trim().is_empty()),
                 status_at: b.status.as_ref().filter(|s| !s.line.trim().is_empty()).map(|s| s.at),
-                asks: open_asks(b),
+                asks: open_asks(b, SaidFiles::on(&d.app)),
                 stands,
                 badge: badge(standing, row),
                 standing,
@@ -612,11 +684,11 @@ pub struct BotAskOver {
 
 /// `Core::session_bot_ask`: the open question of the bot `bot` (its id) on the Mac of session
 /// `page`, read from its card alone.
-pub(crate) fn ask_over(feeds: &Feeds, page: &str, bot: &str) -> Option<BotAskOver> {
+pub(crate) fn ask_over(feeds: &Feeds, page: &str, bot: &str, looks: Option<&named::Looks>) -> Option<BotAskOver> {
     let (short, _) = split_remote(page)?;
     let (d, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
     let card = replica.bots.iter().find(|b| b.id == bot)?;
-    let asks = open_asks(card);
+    let asks = open_asks(card, SaidFiles { looks, ..SaidFiles::on(&d.app) });
     if asks.is_empty() {
         return None;
     }
@@ -659,6 +731,8 @@ pub enum BotLineKind {
         /// The session its turn was in, by its key here: its page shows the whole turn. None for a
         /// post.
         session: Option<String>,
+        /// The pictures and files its words show and name, for them to show and link to.
+        files: Vec<SentFile>,
     },
     /// Turns in a row that said nothing to you, as one line, open to a line each.
     Quiet {
@@ -703,6 +777,8 @@ pub struct BotUpdate {
     pub at: i64,
     /// The session its turn was in, by its key here: its page shows the whole turn.
     pub session: Option<String>,
+    /// The pictures and files its words show and name.
+    pub files: Vec<SentFile>,
 }
 
 /// A command you ran in a terminal for a bot's session, as its Mac reads it back from the words
@@ -787,7 +863,7 @@ fn is_quiet(e: &BotEntry) -> bool {
 /// going, by its number and its key there: a turn of that number opens it, as a copy that was
 /// moved or resumed goes on as the same session under another key (BotConversation.tsx
 /// `current`).
-pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, &str)>) -> Vec<BotLine> {
+pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, &str)>, files: SaidFiles) -> Vec<BotLine> {
     let mut entries = logged.to_vec();
     entries.sort_by_key(|e| e.at);
     let entries = &entries[..];
@@ -825,7 +901,7 @@ pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, 
                 count: if n == 1 { "1 update".into() } else { format!("{n} updates") },
                 latest: last.text.trim().lines().next().unwrap_or_default().to_string(),
                 at: last.at,
-                updates: updates.iter().map(|e| BotUpdate { text: e.text.clone(), at: e.at, session: here(e) }).collect(),
+                updates: updates.iter().map(|e| BotUpdate { text: e.text.clone(), at: e.at, session: here(e), files: files.of(&e.session, e.at, [e.text.as_str()]) }).collect(),
             },
         });
         updates.clear();
@@ -863,7 +939,7 @@ pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, 
                 let asked = if state == BotAskState::Open { Vec::new() } else { ask.questions.iter().map(|q| crate::question_with(q, picked, false)).collect() };
                 let merged = ask.merge.as_ref().filter(|m| state == BotAskState::Answered && picked.is_some_and(|p| p.values().flatten().any(|l| *l == m.option))).map(|m| if m.queue { "Queued" } else { "Merged" }.to_string());
                 let merge_said = by.filter(|_| merged.is_some()).map(|b| b.text.trim().to_string()).filter(|t| !t.is_empty());
-                BotLineKind::Ask { ask: ask_view(&ask), state, asked, dismissed, merged, merge_said }
+                BotLineKind::Ask { ask: ask_view(&ask, files), state, asked, dismissed, merged, merge_said }
             }
             BotEntryKind::Dismiss => continue,
             BotEntryKind::You => {
@@ -881,6 +957,7 @@ pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, 
                     cause: Some(e.cause.clone()).filter(|c| e.kind == BotEntryKind::Turn && !c.trim().is_empty()),
                     failed: e.failed.then(|| if e.kind == BotEntryKind::Turn { "This turn ended in an error." } else { "Its turn ended in an error before it was done." }.to_string()),
                     session: if post { None } else { here(e) },
+                    files: files.of(&e.session, e.at, [e.text.as_str()]),
                 }
             }
         };
@@ -1067,6 +1144,8 @@ pub struct BotTalk {
     /// Its id there.
     id: String,
     shown: Mutex<Shown>,
+    /// The files what it said names, and which of them are there (`find_named`).
+    looks: Mutex<named::Looks>,
 }
 
 #[uniffi::export]
@@ -1097,12 +1176,14 @@ impl BotTalk {
     pub fn lines(&self) -> BotLines {
         let read = self.shown.lock().unwrap_or_else(|e| e.into_inner()).shown();
         let entries = read.as_ref().map(|r| r.entries.as_slice()).unwrap_or_default();
+        let looks = self.looks.lock().unwrap_or_else(|e| e.into_inner());
+        let files = SaidFiles { looks: Some(&looks), ..SaidFiles::on(&self.build()) };
         let (asks, working) = self.client.with_feeds(|feeds| {
             let Some((d, card)) = feeds.iter().find(|(d, _)| d.short == self.device).and_then(|(d, r)| Some((d, r.bots.iter().find(|b| b.id == self.id)?))) else {
                 return (Vec::new(), None);
             };
             let read_keys: Vec<String> = entries.iter().filter_map(BotAsk::from_entry).map(|a| a.target_key()).collect();
-            let asks: Vec<BotAskView> = if read.is_some() { open_asks(card).into_iter().filter(|a| !read_keys.contains(&a.key)).collect() } else { Vec::new() };
+            let asks: Vec<BotAskView> = if read.is_some() { open_asks(card, files).into_iter().filter(|a| !read_keys.contains(&a.key)).collect() } else { Vec::new() };
             let working = card.session.as_deref().filter(|k| !k.is_empty()).and_then(|session| {
                 let key = remote_key(&d.short, session);
                 // Every session's row: a bot's can be in a worktree the list leaves out.
@@ -1115,7 +1196,38 @@ impl BotTalk {
             let card = feeds.iter().find(|(d, _)| d.short == self.device)?.1.bots.iter().find(|b| b.id == self.id)?;
             Some((card.n, card.session.clone().or_else(|| card.kept.clone())?))
         });
-        BotLines { loaded: read.is_some(), earlier: read.as_ref().is_some_and(|r| r.start > 0), lines: bot_lines(entries, &self.device, current.as_ref().map(|(n, k)| (*n, k.as_str()))), asks, working }
+        BotLines { loaded: read.is_some(), earlier: read.as_ref().is_some_and(|r| r.start > 0), lines: bot_lines(entries, &self.device, current.as_ref().map(|(n, k)| (*n, k.as_str())), files), asks, working }
+    }
+
+    /// Asks its Mac which of the files it names, in what's read of its conversation and in its open
+    /// asks, are there, as a session's page asks of its replies (`Conversation::find_named`), and says
+    /// whether more of them are than were: `lines` links to them then. A Mac before 0.62, which looks
+    /// for them where they aren't, isn't asked.
+    pub fn find_named(&self) -> bool {
+        if !SaidFiles::on(&self.build()).finds {
+            return false;
+        }
+        let read = self.shown.lock().unwrap_or_else(|e| e.into_inner()).shown().map(|r| r.entries).unwrap_or_default();
+        let (asks, home) = self.client.with_feeds(|feeds| {
+            let replica = feeds.iter().find(|(d, _)| d.short == self.device).map(|(_, r)| r);
+            let asks: Vec<BotAsk> = replica.and_then(|r| r.bots.iter().find(|b| b.id == self.id)).map(|b| asks_of(b).to_vec()).unwrap_or_default();
+            (asks, replica.and_then(|r| r.lanes.iter().find_map(|l| named::home_of(&l.path))).map(str::to_string))
+        });
+        let said = said_with_files(&read, &asks);
+        named::look_up(
+            &self.looks,
+            || {
+                let mut looks = self.looks.lock().unwrap_or_else(|e| e.into_inner());
+                for (at, texts) in &said {
+                    looks.read(said_at(*at), texts.iter().map(|t| t.len()).sum(), || named_by_a_bot(texts, home.as_deref()));
+                }
+                looks.due(said.iter().map(|(at, _)| said_at(*at)), std::time::Instant::now())
+            },
+            |files| {
+                let asked = serde_json::to_value(params::FileStat { key: format!("bot:{}", self.id), files }).ok()?;
+                serde_json::from_value(self.client.ask(&self.device, api::SESSION_FILE_STAT, asked, crate::ACT_WAIT).ok()?).ok()
+            },
+        )
     }
 
     /// Writes `text` to it, as yours: its session gets it once it can, or a session starts for it.
@@ -1182,7 +1294,47 @@ fn dismissed_here(key: &str, at: i64) -> BotEntry {
     BotEntry { kind: BotEntryKind::Dismiss, at, reply_to: Some(key.into()), ..BotEntry::default() }
 }
 
+/// What a bot said that its files are found in, by when it said it, the newest first: what's read of
+/// its conversation (`read`) that it said on the Mac it's on, and its open `asks`. Two things said in
+/// one millisecond are asked about together, as its Mac finds them.
+fn said_with_files(read: &[BotEntry], asks: &[BotAsk]) -> Vec<(i64, Vec<String>)> {
+    let mut said: std::collections::BTreeMap<i64, Vec<String>> = Default::default();
+    let mut add = |session: &str, at: i64, texts: Vec<String>| {
+        if said_here(session) {
+            let all = said.entry(at).or_default();
+            all.extend(texts.into_iter().filter(|t| !t.is_empty()).filter(|t| !all.contains(t)).collect::<Vec<_>>());
+        }
+    };
+    for e in read.iter().filter(|e| !matches!(e.kind, BotEntryKind::You | BotEntryKind::Dismiss | BotEntryKind::TookOver)) {
+        match BotAsk::from_entry(e) {
+            Some(a) => add(&e.session, e.at, ask_texts(&a).map(str::to_string).collect()),
+            None => add(&e.session, e.at, vec![e.text.clone()]),
+        }
+    }
+    for a in asks {
+        add(&a.session, a.at, ask_texts(a).map(str::to_string).collect());
+    }
+    said.into_iter().rev().filter(|(_, texts)| !texts.is_empty()).collect()
+}
+
+/// The files a bot's words name (`texts`, each on its own): those they link by a full path, which a
+/// session's Mac says itself and nobody says of a bot's, and those they only name.
+fn named_by_a_bot(texts: &[String], home: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for path in texts.iter().flat_map(|t| named::linked_in(t, home).into_iter().chain(named::names_in(t))) {
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
 impl BotTalk {
+    /// The build its Mac is on, as it last said.
+    fn build(&self) -> String {
+        self.client.with_feeds(|feeds| feeds.iter().find(|(d, _)| d.short == self.device).map(|(d, _)| d.app.clone())).unwrap_or_default()
+    }
+
     /// What was written here, at the end of what's read, until its last page is read again: a read
     /// asked for before, answering after, is behind it and goes.
     fn wrote(&self, entry: BotEntry) {
@@ -1273,7 +1425,9 @@ impl Core {
     /// (`BotOf::current`), as the Mac shows a bot's question over its session's box alone, found by
     /// the bot's id as the Mac finds it, whichever key the session has now. None without one.
     pub fn session_bot_ask(&self, page: String, bot: String) -> Option<BotAskOver> {
-        self.client.with_feeds(|feeds| ask_over(feeds, &page, &bot))
+        let talk = split_remote(&page).and_then(|(short, _)| self.bot_talks.lock().unwrap_or_else(|e| e.into_inner()).get(&remote_key(short, &bot)).cloned());
+        let looks = talk.as_ref().map(|t| t.looks.lock().unwrap_or_else(|e| e.into_inner()));
+        self.client.with_feeds(|feeds| ask_over(feeds, &page, &bot, looks.as_deref()))
     }
 
     /// Every bot's asks still open, by their bots' keys and their own: what you've begun to answer
@@ -1296,7 +1450,7 @@ impl Core {
     pub fn bot_talk(&self, key: String) -> Result<std::sync::Arc<BotTalk>, CoreError> {
         let (device, id) = split_remote(&key).ok_or_else(|| CoreError::Failed("That isn't a bot on one of your Macs.".into()))?;
         let mut talks = self.bot_talks.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(talks.entry(key.clone()).or_insert_with(|| std::sync::Arc::new(BotTalk { client: self.client.clone(), device: device.to_string(), id: id.to_string(), shown: Mutex::default() })).clone())
+        Ok(talks.entry(key.clone()).or_insert_with(|| std::sync::Arc::new(BotTalk { client: self.client.clone(), device: device.to_string(), id: id.to_string(), shown: Mutex::default(), looks: Mutex::default() })).clone())
     }
 }
 
@@ -1323,6 +1477,52 @@ mod tests {
             .collect()
     }
 
+    /// What a bot shows and names is asked for by the bot and when it said it, as its Mac finds it
+    /// (the main repo's actions/bots.rs `said_at`), of a Mac that does, and only what it said there.
+    #[test]
+    fn what_a_bot_shows_is_asked_for_by_when_it_said_it() {
+        let q = |question: &str| api::Question { question: question.into(), header: None, options: Vec::new(), multi_select: false, form: None };
+        let here = |kind, at, text: &str| BotEntry { session: "claude:atlas:s1".into(), ..entry(kind, at, text) };
+        let entries = [
+            here(BotEntryKind::Post, 10, "The first cut: ![Old](/tmp/kestrel/old.png), as in `notes/plan.md`"),
+            // The fence left open in its words doesn't take in its question.
+            BotEntry { id: "ask-1".into(), questions: vec![q("Which one? ![Both](/tmp/kestrel/both.png)")], ..here(BotEntryKind::Ask, 20, "Two looks: ![Hero](/tmp/kestrel/hero.png)\n```\n![no](/tmp/kestrel/fenced.png)") },
+            BotEntry { session: "@m2:claude:atlas:s0".into(), ..entry(BotEntryKind::Reply, 40, "There: ![Then](/tmp/kestrel/elsewhere.png)") },
+            here(BotEntryKind::You, 50, "Like ![this](/tmp/kestrel/yours.png)"),
+        ];
+        let files = |files: SaidFiles| {
+            bot_lines(&entries, "m1", None, files)
+                .into_iter()
+                .map(|l| match l.kind {
+                    BotLineKind::Said { files, .. } => files,
+                    BotLineKind::Ask { ask, .. } => ask.files,
+                    _ => Vec::new(),
+                })
+                .map(|files| files.into_iter().map(|f| (f.cursor, f.n, f.index, f.request("bot:b-1").path)).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        let at = |at: u64, index: u32, path: &str| (at, api::BOT_SAID, index, path.to_string());
+        let shown = [vec![at(10, 0, "/tmp/kestrel/old.png")], vec![at(20, 0, "/tmp/kestrel/hero.png"), at(20, 1, "/tmp/kestrel/both.png")], vec![], vec![]];
+        assert_eq!(files(SaidFiles::on("0.62.0")), shown);
+        assert_eq!(files(SaidFiles::on("0.61.1")).concat(), [], "one from before looks in a session's record");
+
+        // What it names besides, once its Mac has said it's there.
+        let said = said_with_files(&entries, &[BotAsk { at: 60, question: "Go on with `out/a.md`?".into(), session: "claude:atlas:s1".into(), ..Default::default() }]);
+        assert_eq!(said.iter().map(|(at, texts)| (*at, texts.len())).collect::<Vec<_>>(), [(60, 1), (20, 2), (10, 1)], "the newest first, and what it said here alone");
+        assert_eq!(named_by_a_bot(&["[Report](~/kestrel/report.pdf) and `notes/plan.md`".into(), "`notes/plan.md`".into()], Some("/Users/me")), ["/Users/me/kestrel/report.pdf", "notes/plan.md"]);
+        let looks = Mutex::new(named::Looks::default());
+        let due = || {
+            let mut looks = looks.lock().unwrap();
+            looks.read(said_at(10), 1, || named_by_a_bot(&said[2].1, None));
+            looks.due([said_at(10)], std::time::Instant::now())
+        };
+        let there = |files: Vec<api::FileAt>| Some(files.iter().map(|f| Some(api::FileEntry { path: format!("/w/shop/{}", f.path), kind: api::FileKind::File, ..Default::default() })).collect());
+        assert!(named::look_up(&looks, due, there));
+        let looks = looks.into_inner().unwrap();
+        assert_eq!(files(SaidFiles { looks: Some(&looks), ..SaidFiles::on("0.62.0") })[0], [at(10, 0, "/tmp/kestrel/old.png"), at(10, 1, "notes/plan.md")]);
+        assert_eq!(bot_address("@m1:b-1".into()), "@m1:bot:b-1");
+    }
+
     /// An ask whose answer or dismissal names it is closed by it, though that sorts before it, as
     /// it can for a bot whose entries were written on two Macs' clocks.
     #[test]
@@ -1330,11 +1530,11 @@ mod tests {
         let ask = BotEntry { kind: BotEntryKind::Ask, at: 10, id: "ask-a".into(), text: "Ship it?".into(), choices: vec!["Yes".into(), "No".into()], ..BotEntry::default() };
         let key = BotAsk::from_entry(&ask).unwrap().target_key();
         let dismissed = BotEntry { kind: BotEntryKind::Dismiss, at: 8, reply_to: Some(key.clone()), ..BotEntry::default() };
-        let lines = bot_lines(&[ask.clone(), dismissed], "m1", None);
+        let lines = bot_lines(&[ask.clone(), dismissed], "m1", None, SaidFiles::default());
         let BotLineKind::Ask { state, .. } = &lines.iter().find(|l| matches!(l.kind, BotLineKind::Ask { .. })).unwrap().kind else { panic!() };
         assert_eq!(*state, BotAskState::Dismissed);
         let answered = BotEntry { kind: BotEntryKind::You, at: 9, text: "Yes".into(), reply_to: Some(key), ..BotEntry::default() };
-        let lines = bot_lines(&[ask, answered], "m1", None);
+        let lines = bot_lines(&[ask, answered], "m1", None, SaidFiles::default());
         let BotLineKind::Ask { state, .. } = &lines.iter().find(|l| matches!(l.kind, BotLineKind::Ask { .. })).unwrap().kind else { panic!() };
         assert_eq!(*state, BotAskState::Answered);
 
@@ -1344,7 +1544,7 @@ mod tests {
         let key = BotAsk::from_entry(&asked).unwrap().target_key();
         let picks = [("Ship today?", "Yes"), ("Which channel?", "Beta")].map(|(q, a)| (q.to_string(), vec![a.to_string()])).into_iter().collect();
         let answer = BotEntry { kind: BotEntryKind::You, at: 19, text: "- Channel: Beta\n- Ship: Yes".into(), reply_to: Some(key), answers: picks, ..BotEntry::default() };
-        let lines = bot_lines(&[asked, answer], "m1", None);
+        let lines = bot_lines(&[asked, answer], "m1", None, SaidFiles::default());
         let BotLineKind::You { answers, .. } = &lines.iter().find(|l| matches!(l.kind, BotLineKind::You { .. })).unwrap().kind else { panic!() };
         let said: Vec<(Option<&str>, &str)> = answers.iter().map(|a| (a.header.as_deref(), a.answer.as_str())).collect();
         assert_eq!(said, [(Some("Channel"), "Beta"), (Some("Ship"), "Yes")]);
@@ -1370,7 +1570,7 @@ mod tests {
         ];
         let mut logged = entries.clone();
         logged.swap(2, 3);
-        let lines = bot_lines(&logged, "m1", None);
+        let lines = bot_lines(&logged, "m1", None, SaidFiles::default());
         assert_eq!(kinds(&lines), ["you", "updates", "you", "said", "updates", "said", "quiet"]);
         let BotLineKind::Updates { count, latest, at, updates } = &lines[1].kind else { panic!() };
         assert_eq!((count.as_str(), latest.as_str(), *at), ("2 updates", "**Unit tests** pass.", 4));
@@ -1398,7 +1598,7 @@ mod tests {
             BotEntry { kind: BotEntryKind::Post, at: 9, text: "PR #7 waits on you.".into(), about: vec!["claude:atlas:s2".into(), "t-0a1b2c3d4".into(), "https://github.com/acme/web/pull/7".into()], from: Some(1), ..BotEntry::default() },
             BotEntry { kind: BotEntryKind::TookOver, at: 10, n: 3, ..BotEntry::default() },
         ];
-        let lines = bot_lines(&entries, "m1", None);
+        let lines = bot_lines(&entries, "m1", None, SaidFiles::default());
         assert_eq!(kinds(&lines), ["you", "said", "quiet", "said", "said", "took-over"]);
         let BotLineKind::Said { worked, session, cause, failed, .. } = &lines[1].kind else { panic!() };
         assert_eq!((*worked, session.as_deref(), cause, failed), (Some(1), Some("@m1:claude:atlas:s1"), &None, &None));
@@ -1416,7 +1616,7 @@ mod tests {
         let BotLineKind::TookOver { text, .. } = &lines[5].kind else { panic!() };
         assert_eq!(text, "Session 3 took over");
         // One quiet turn alone says what woke it, or that something did.
-        let BotLineKind::Quiet { count, what, .. } = &bot_lines(&[turn(1, "")], "m1", None)[0].kind else { panic!() };
+        let BotLineKind::Quiet { count, what, .. } = &bot_lines(&[turn(1, "")], "m1", None, SaidFiles::default())[0].kind else { panic!() };
         assert_eq!((count.as_str(), what.as_str()), ("1 quiet turn", "Something else"));
     }
 
@@ -1426,7 +1626,7 @@ mod tests {
     fn a_command_you_ran_for_a_bots_session_shows_what_it_printed() {
         let report = "[Codealong \u{b7} user ran in terminal \u{b7} exit 1]\n\n```\nnpm test\n```";
         let sent = |ran: serde_json::Value| serde_json::from_value::<BotEntry>(serde_json::json!({ "kind": "you", "at": 4, "text": report, "ran": ran })).unwrap();
-        let ran = |e: BotEntry| match bot_lines(&[e], "m1", None).pop().unwrap().kind {
+        let ran = |e: BotEntry| match bot_lines(&[e], "m1", None, SaidFiles::default()).pop().unwrap().kind {
             BotLineKind::You { ran, .. } => ran,
             _ => panic!(),
         };
@@ -1470,7 +1670,7 @@ mod tests {
     fn a_question_takes_what_you_wrote_next_or_gives_way_to_the_next() {
         let ask = |at: i64, q: &str| BotEntry { kind: BotEntryKind::Ask, at, text: q.into(), choices: vec!["Now".into(), "Later".into()], ..BotEntry::default() };
         let entries = vec![ask(1, "Rotate the key?"), ask(2, "Rotate it today?"), BotEntry { kind: BotEntryKind::Turn, at: 3, ..BotEntry::default() }, entry(BotEntryKind::You, 4, "Now"), ask(5, "Merge it?")];
-        let lines = bot_lines(&entries, "m1", None);
+        let lines = bot_lines(&entries, "m1", None, SaidFiles::default());
         assert_eq!(kinds(&lines), ["ask", "ask", "quiet", "you", "ask"]);
         // Answered in words alone, it picked nothing: what you wrote is its own row.
         assert_eq!(ask_states(&lines), [(BotAskState::Superseded, None, None), (BotAskState::Answered, None, None), (BotAskState::Open, None, None)]);
@@ -1497,7 +1697,7 @@ mod tests {
         let q = |text: &str| api::Question { question: text.into(), header: None, options: ["Merge now", "Wait"].map(|l| api::Choice { label: l.into(), description: Some("Squash and merge northwind/web#12".into()), recommended: false, preview: None }).to_vec(), multi_select: false, form: None };
         let merge = AskMerge { option: "Merge now".into(), repo: "northwind/web".into(), number: 12, title: "Add teams".into(), head: "1a2b3c4d5e6f".into(), method: Some(Method::Squash), ..AskMerge::default() };
         let ask = |qs: Vec<api::Question>, m: Option<AskMerge>| BotEntry { kind: BotEntryKind::Ask, at: 8, id: "ask-1".into(), questions: qs, merge: m, ..BotEntry::default() };
-        let view = ask_view(&BotAsk::from_entry(&ask(vec![q("Merge #12?")], Some(merge.clone()))).unwrap());
+        let view = ask_view(&BotAsk::from_entry(&ask(vec![q("Merge #12?")], Some(merge.clone()))).unwrap(), SaidFiles::default());
         assert_eq!(view.questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Wait"]);
         let m = view.merge.expect("its merge");
         assert_eq!((m.option.as_str(), m.title.as_str(), m.what.as_str()), ("Merge now", "Add teams", "northwind/web#12 at 1a2b3c4 \u{b7} Squash and merge"));
@@ -1509,11 +1709,11 @@ mod tests {
         assert_eq!((q2.title.as_str(), q2.what.as_str()), ("#12", "northwind/web#12 at 1a2b3c4 \u{b7} Through its merge queue"));
         assert_eq!(q2.terms, "At your click, under your GitHub sign-in, if it\u{2019}s at that commit, no review needed here, and its required checks passed; the queue runs them again.");
         // Asking more than one question, it isn't set apart, as the Mac's tray has it.
-        let two = ask_view(&BotAsk::from_entry(&ask(vec![q("Merge #12?"), q("And #13?")], Some(merge.clone()))).unwrap());
+        let two = ask_view(&BotAsk::from_entry(&ask(vec![q("Merge #12?"), q("And #13?")], Some(merge.clone()))).unwrap(), SaidFiles::default());
         assert!(two.merge.is_none() && two.questions[0].options.len() == 2);
         // Answered by its click it says so on its line; answered otherwise, it doesn't.
         let you = |picked: &str| BotEntry { kind: BotEntryKind::You, at: 9, text: "Merged #12 as 9f8e7d6.".into(), reply_to: Some("ask-1".into()), answers: [("Merge #12?".to_string(), vec![picked.to_string()])].into(), ..BotEntry::default() };
-        let merged = |m: AskMerge, picked: &str| match &bot_lines(&[ask(vec![q("Merge #12?")], Some(m)), you(picked)], "m1", None)[0].kind {
+        let merged = |m: AskMerge, picked: &str| match &bot_lines(&[ask(vec![q("Merge #12?")], Some(m)), you(picked)], "m1", None, SaidFiles::default())[0].kind {
             BotLineKind::Ask { merged, merge_said, .. } => (merged.clone(), merge_said.clone()),
             _ => panic!(),
         };
@@ -1553,7 +1753,7 @@ mod tests {
             dismiss(9, "ask-d", "", "claude:atlas:s1"),
             ask(10, "ask-e", "", vec![q("Deploy?", &["Yes"])]),
         ];
-        let lines = bot_lines(&entries, "m1", None);
+        let lines = bot_lines(&entries, "m1", None, SaidFiles::default());
         assert_eq!(kinds(&lines), ["ask", "ask", "you", "you", "ask", "you", "ask", "ask"]);
         assert_eq!(
             ask_states(&lines),
@@ -1570,7 +1770,7 @@ mod tests {
         let BotLineKind::Ask { ask: first, .. } = &lines[0].kind else { panic!() };
         assert_eq!((first.key.as_str(), first.title.as_deref(), first.headline.as_str(), first.questions.len()), ("ask-a", Some("Release"), "Release", 2));
         // Two asks in one millisecond are two rows.
-        let twins = bot_lines(&[ask(1, "ask-x", "", vec![q("One?", &[])]), ask(1, "ask-y", "", vec![q("Two?", &[])]), ask(1, "", "", vec![])], "m1", None);
+        let twins = bot_lines(&[ask(1, "ask-x", "", vec![q("One?", &[])]), ask(1, "ask-y", "", vec![q("Two?", &[])]), ask(1, "", "", vec![])], "m1", None, SaidFiles::default());
         assert_eq!(twins.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["ask:ask-x", "ask:ask-y", "ask:at:1"]);
         assert!(first.questions[0].options[0].recommended);
         assert!(!first.questions[0].options[1].recommended);
@@ -1592,10 +1792,10 @@ mod tests {
         let ask = BotEntry { kind: BotEntryKind::Ask, at: 1, id: "ask-d".into(), questions: vec![days], ..BotEntry::default() };
         let picks: std::collections::BTreeMap<String, Vec<String>> = [("Which days?".to_string(), vec!["before lunch, Mon".to_string()])].into_iter().collect();
         let answered = BotEntry { kind: BotEntryKind::You, at: 2, reply_to: Some("ask-d".into()), answers: picks, ..BotEntry::default() };
-        let BotLineKind::Ask { asked, .. } = &bot_lines(&[ask, answered], "m1", None)[0].kind else { panic!() };
+        let BotLineKind::Ask { asked, .. } = &bot_lines(&[ask, answered], "m1", None, SaidFiles::default())[0].kind else { panic!() };
         assert_eq!((asked[0].picked.clone(), asked[0].own.clone()), (Vec::<String>::new(), vec!["before lunch, Mon".to_string()]));
         let further = BotEntry { kind: BotEntryKind::You, at: 5, text: "- When?: Today".into(), reply_to: Some("ask-gone".into()), answers: [("When?".to_string(), vec!["Today".to_string()])].into_iter().collect(), ..BotEntry::default() };
-        assert_eq!(yours(&bot_lines(&[further], "m1", None)), ["When?: Today"]);
+        assert_eq!(yours(&bot_lines(&[further], "m1", None, SaidFiles::default())), ["When?: Today"]);
     }
 
     #[test]
@@ -1615,7 +1815,7 @@ mod tests {
         let ask = |at: i64, id: &str| BotEntry { kind: BotEntryKind::Ask, at, id: id.into(), text: "Rotate the key?".into(), ..BotEntry::default() };
         let asked = vec![ask(1, ""), ask(2, "ask-b")];
         let mut shown = Shown { read: Some(BotConversation { entries: asked.clone(), start: 0 }), ..Shown::default() };
-        let states = |shown: &Shown| ask_states(&bot_lines(&shown.shown().unwrap().entries, "m1", None));
+        let states = |shown: &Shown| ask_states(&bot_lines(&shown.shown().unwrap().entries, "m1", None, SaidFiles::default()));
         assert_eq!(states(&shown), [(BotAskState::Open, None, None), (BotAskState::Open, None, None)]);
         // Two in one millisecond are two.
         shown.wrote(dismissed_here("ask-b", 30));
@@ -1954,11 +2154,11 @@ mod tests {
     #[test]
     fn a_turn_of_its_session_now_opens_it_under_its_key_now() {
         let turn = |n: u32, key: &str| BotEntry { kind: BotEntryKind::Reply, at: n as i64, text: "Done.".into(), session: key.into(), n, ..BotEntry::default() };
-        let lines = bot_lines(&[turn(1, "claude:atlas:first"), turn(2, "claude:atlas:old")], "m1", Some((2, "claude:atlas:moved")));
+        let lines = bot_lines(&[turn(1, "claude:atlas:first"), turn(2, "claude:atlas:old")], "m1", Some((2, "claude:atlas:moved")), SaidFiles::default());
         let sessions: Vec<Option<String>> = lines.iter().map(|l| match &l.kind { BotLineKind::Said { session, .. } => session.clone(), _ => None }).collect();
         assert_eq!(sessions, [Some("@m1:claude:atlas:first".into()), Some("@m1:claude:atlas:moved".into())]);
         // One from before its bot moved to this Mac opens on the Mac it was on.
-        let lines = bot_lines(&[turn(1, "@m2:claude:atlas:first")], "m1", Some((2, "claude:atlas:now")));
+        let lines = bot_lines(&[turn(1, "@m2:claude:atlas:first")], "m1", Some((2, "claude:atlas:now")), SaidFiles::default());
         let BotLineKind::Said { session, .. } = &lines[0].kind else { panic!() };
         assert_eq!(session.as_deref(), Some("@m2:claude:atlas:first"));
         let card = BotCard { id: "b-1".into(), name: "Watch".into(), past: vec![codealong_peer::api::BotPast { key: "@m2:claude:atlas:first".into(), n: 1, from: 1, to: 2, ended: BotEnded::Done }], ..BotCard::default() };
@@ -1976,18 +2176,18 @@ mod tests {
         let one = Replica { bots: vec![asks, BotCard { id: "b-2".into(), name: "Quiet".into(), ..BotCard::default() }], ..Replica::default() };
         let other = Replica::default();
         let feeds = [(device("m1", "Studio"), &one), (device("m2", "Air"), &other)];
-        let over = ask_over(&feeds, "@m1:claude:atlas:moved", "b-1").unwrap();
+        let over = ask_over(&feeds, "@m1:claude:atlas:moved", "b-1", None).unwrap();
         assert_eq!((over.key.as_str(), over.name.as_str(), over.device.as_str()), ("@m1:b-1", "Watch", "key-m1"));
         assert_eq!((over.asks[0].at, over.asks[0].headline.as_str(), over.asks[0].questions[0].options.len()), (7, "Merge it?", 2));
         // All its open asks, the oldest first, from a Mac that sends them all.
         let two = Replica { bots: vec![BotCard { id: "b-3".into(), asks: vec![BotAsk { id: "ask-1".into(), at: 1, question: "One?".into(), ..BotAsk::default() }, BotAsk { id: "ask-2".into(), at: 2, question: "Two?".into(), ..BotAsk::default() }], ask: Some(BotAsk { id: "ask-1".into(), at: 1, question: "One?".into(), ..BotAsk::default() }), ..BotCard::default() }], ..Replica::default() };
         let both = [(device("m1", "Studio"), &two)];
-        assert_eq!(ask_over(&both, "@m1:k", "b-3").unwrap().asks.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(), ["ask-1", "ask-2"]);
+        assert_eq!(ask_over(&both, "@m1:k", "b-3", None).unwrap().asks.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(), ["ask-1", "ask-2"]);
         assert_eq!(bot_rows(&both, &[])[0].stands, "Asks you 2 things");
         assert_eq!(open_ask_refs(&both), [BotAskRef { bot: "@m1:b-3".into(), ask: "ask-1".into() }, BotAskRef { bot: "@m1:b-3".into(), ask: "ask-2".into() }]);
-        assert_eq!(ask_over(&feeds, "@m1:claude:atlas:s", "b-2"), None);
-        assert_eq!(ask_over(&feeds, "@m2:claude:atlas:s", "b-1"), None);
-        assert_eq!(ask_over(&feeds, "not-a-key", "b-1"), None);
+        assert_eq!(ask_over(&feeds, "@m1:claude:atlas:s", "b-2", None), None);
+        assert_eq!(ask_over(&feeds, "@m2:claude:atlas:s", "b-1", None), None);
+        assert_eq!(ask_over(&feeds, "not-a-key", "b-1", None), None);
     }
 
     /// Its face says what its session's row draws (bots.ts `botBadge`), its question to you and its

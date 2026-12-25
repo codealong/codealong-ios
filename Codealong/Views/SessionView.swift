@@ -228,15 +228,8 @@ struct SessionView: View {
     @State private var picked: [PhotosPickerItem] = []
     /// Photos picked or pasted and still being read: the reply waits for them.
     @State private var loadingPhotos = 0
-    /// A linked local file currently being fetched from its Mac (tagged by attempt id so a second
-    /// tap or cancellation never races with an earlier task's cleanup), its task, and the preview it opens.
-    @State private var openingFile: (id: UUID, file: SentFile)?
-    @State private var openingFileTask: Task<Void, Never>?
-    @State private var preview = FilePreview()
-    /// The files it showed you, and the sheet that lists them.
-    @State private var shownFiles = ShownFiles()
-    /// A linked file macOS protects, asked about before it's read.
-    @State private var asksToShow: AsksToShow?
+    /// The files its words link to, as a tap opens them, and those it showed you.
+    @State private var files = FileLinks()
     /// The send button's size, which a line of the reply box matches; it grows with the text size.
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
     /// Reads the page before once you're this close to the top, so it's usually in before you
@@ -368,44 +361,13 @@ struct SessionView: View {
     /// Downloads a file an agent linked in its reply (`codealong://sent/…`) from its Mac and opens
     /// it here, showing live progress while it transfers.
     private func openLinkedFile(_ ref: SentLink) {
-        guard let file = items.lazy.flatMap(\.files).first(where: { $0.cursor == ref.cursor && $0.n == ref.n && $0.index == ref.index }) else {
+        // In what it said, or in what its bot asks you over its box.
+        let named = items.lazy.flatMap(\.files).first(where: ref.names) ?? botAsk?.asks.lazy.flatMap(\.files).first(where: ref.names)
+        guard let file = named else {
             store.notice = "That file is no longer in the conversation."
             return
         }
-        openFile(file)
-    }
-
-    private func openFile(_ file: SentFile) {
-        if openingFile?.file == file { return }
-        openingFileTask?.cancel()
-        let attempt = UUID()
-        openingFile = (attempt, file)
-        openingFileTask = Task {
-            defer {
-                if openingFile?.id == attempt { openingFile = nil }
-            }
-            // A Mac that can say what it is does first: a folder opens to what's in it, and one macOS
-            // protects waits for you to say to show it.
-            if !file.asked, let look = await shownFiles.looked(file, conversation) {
-                guard !Task.isCancelled, openingFile?.id == attempt else { return }
-                if look.file.kind == .folder {
-                    shownFiles.open = FilesOpen(folder: look.file)
-                    return
-                }
-                if let protected = look.protected {
-                    asksToShow = AsksToShow(file: file, why: protected) { openFile($0) }
-                    return
-                }
-            }
-            do {
-                let url = try await store.sentFile(key, file, on: row?.device, asked: true)
-                guard !Task.isCancelled, openingFile?.id == attempt else { return }
-                preview.open(url, file: file, key: key, store: store)
-            } catch is CancellationError {
-            } catch {
-                if !Task.isCancelled && openingFile?.id == attempt { store.notice = words(error) }
-            }
-        }
+        files.open(file, at: ref.line, of: key, on: row?.device, store: store)
     }
 
     var body: some View {
@@ -416,12 +378,7 @@ struct SessionView: View {
                 .environment(\.conversationKey, key)
                 .environment(\.pressedOutput, pressedOutput)
                 .environment(\.openURL, OpenURLAction { openLink($0) })
-                .modifier(FilesShown(files: shownFiles, asks: $asksToShow, key: key, mac: row?.device, reads: opened && online ? conversation : nil, moved: row?.lastActivity ?? 0))
-                .filePreview(preview)
-                .onDisappear {
-                    openingFileTask?.cancel()
-                    openingFile = nil
-                }
+                .modifier(OpensFiles(links: files, key: key, mac: row?.device, reads: opened && online ? conversation : nil, moved: row?.lastActivity ?? 0))
         }
         // What's next is in the menu and a swipe away; on a keyboard, ⌘] as on the Mac.
         .background {
@@ -530,6 +487,7 @@ struct SessionView: View {
             let ask = stillOpen(listed)
             if ask != botAsk { botAsk = ask }
         }
+        .task(id: "\(botAsk?.asks.map(\.key) ?? []) \(online)") { await findNamedInAsk() }
         // A reply being written comes as a change the core reports.
         .onChange(of: store.tick) { _, _ in
             openAsked()
@@ -737,18 +695,15 @@ struct SessionView: View {
                         .padding(.top, 4)
                         .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                    if let opening = openingFile {
-                        FileDownloadPill(file: opening.file, key: key) {
-                            openingFileTask?.cancel()
-                            openingFile = nil
-                        }
+                    if let opening = files.opening {
+                        FileDownloadPill(file: opening.file, key: key) { files.cancel() }
                         .padding(.horizontal)
                         .padding(.top, 6)
                         .transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
                 .animation(.snappy, value: pinned)
-                .animation(.snappy, value: openingFile?.id)
+                .animation(.snappy, value: files.opening?.id)
             }
             // Over the foot of the conversation, above the box, while you read back up it.
             .overlay(alignment: .bottom) {
@@ -805,8 +760,8 @@ struct SessionView: View {
             Button("Terminal", systemImage: "terminal") { terminalShown = TerminalShown() }
         }
         // What it showed you, as the Mac's header has it on a chip.
-        if let words = shownFiles.all?.words {
-            Button { shownFiles.open = FilesOpen() } label: {
+        if let words = files.shown.all?.words {
+            Button { files.shown.open = FilesOpen() } label: {
                 Label("Files", systemImage: "paperclip")
                 Text(words)
             }
@@ -1709,6 +1664,23 @@ struct SessionView: View {
         }
         await readPending()
         await learnCommands()
+        await findNamed()
+    }
+
+    /// Links to the files its replies name, as code or from its folder, that its Mac says are there
+    /// (the core's `find_named`): asked whenever it's read, each once, and one that wasn't there again
+    /// a while later.
+    private func findNamed() async {
+        guard online, let conv = conversation else { return }
+        if await Task.detached(operation: { conv.findNamed() }).value, conv === conversation { show(conv.kept()) }
+    }
+
+    /// Links to those its bot's question over the box names, too (`BotTalk.findNamed`).
+    private func findNamedInAsk() async {
+        guard let over = botAsk, let talk = store.botTalk(over.key) else { return }
+        if await Task.detached(operation: { talk.findNamed() }).value, let now = botAsk {
+            botAsk = stillOpen(row?.bot.flatMap { store.sessionBotAsk(key, bot: $0.id) }) ?? now
+        }
     }
 
     /// Which commands its Mac's shell takes, for Run on the blocks with no language, where it can
@@ -1849,6 +1821,7 @@ struct SessionView: View {
         show(all)
         // Still near the top, or too short to scroll up at all: the page before that too.
         readOlderIfNear()
+        await findNamed()
     }
 
     /// Shows the conversation as the core has it now. A page that went in above waits for the
@@ -2572,6 +2545,15 @@ struct SessionView: View {
             return
         }
         // A link opened as a tap on it in the conversation opens it.
+        // A file its words name, by its path as they write it, once its Mac has said it's there.
+        if what.hasPrefix("opens:") {
+            let asked = what.dropFirst("opens:".count).split(separator: ":", maxSplits: 1).map(String.init)
+            let path = asked.first ?? ""
+            let named = { items.last { $0.files.contains { $0.written == path || $0.path == path } }?.files.first { $0.written == path || $0.path == path } }
+            for _ in 0..<30 where named() == nil { try? await Task.sleep(for: .milliseconds(500)) }
+            if let file = named(), let url = URL(string: sentLinkTo(file: file) + (asked.count > 1 ? "?line=\(asked[1])" : "")) { _ = openLink(url) }
+            return
+        }
         if what.hasPrefix("link:") {
             if let url = URL(string: String(what.dropFirst("link:".count))) { _ = openLink(url) }
             return
@@ -2593,11 +2575,11 @@ struct SessionView: View {
         // A file or folder of its files sheet, by its name there, or `<folder>/<name>` for one in a
         // folder, as a tap opens it; `<folder>?<words>` types those in the folder's filter.
         if what.hasPrefix("files:") {
-            for _ in 0..<60 where shownFiles.all?.words == nil { try? await Task.sleep(for: .milliseconds(500)) }
+            for _ in 0..<60 where files.shown.all?.words == nil { try? await Task.sleep(for: .milliseconds(500)) }
             let filtered = what.dropFirst("files:".count).split(separator: "?", maxSplits: 1).map(String.init)
             let parts = (filtered.first ?? "").split(separator: "/", maxSplits: 1).map(String.init)
-            let folder = shownFiles.all?.bundles.flatMap(\.files).first { $0.file.kind == .folder && $0.file.name == parts.first }
-            shownFiles.open = FilesOpen(folder: folder?.file, pressed: folder == nil ? parts.first : parts.dropFirst().first, filter: filtered.count > 1 ? filtered[1] : "")
+            let folder = files.shown.all?.bundles.flatMap(\.files).first { $0.file.kind == .folder && $0.file.name == parts.first }
+            files.shown.open = FilesOpen(folder: folder?.file, pressed: folder == nil ? parts.first : parts.dropFirst().first, filter: filtered.count > 1 ? filtered[1] : "")
             return
         }
         if what.hasPrefix("label:") {
@@ -2675,8 +2657,8 @@ struct SessionView: View {
             if row?.background != nil { background = BackgroundShown(showFirst: true) }
         // Files in its menu, once its Mac has said what it showed you.
         case "files":
-            for _ in 0..<60 where shownFiles.all?.words == nil { try? await Task.sleep(for: .milliseconds(500)) }
-            if shownFiles.all?.words != nil { shownFiles.open = FilesOpen() }
+            for _ in 0..<60 where files.shown.all?.words == nil { try? await Task.sleep(for: .milliseconds(500)) }
+            if files.shown.all?.words != nil { files.shown.open = FilesOpen() }
         // The menu's Started by, which opens the bot that started it.
         case "startedby":
             if let by = row?.startedBy { follow(BotView.prefix + by.bot) }
@@ -4457,42 +4439,6 @@ private struct ToNewest: View {
     }
 }
 
-/// Shown while a linked file is being read from its Mac to open in Quick Look, with live progress
-/// and a button to cancel. Reads `store.sentFiles.come` inside its own body so each 1 MB chunk
-/// redraws only the pill rather than the whole conversation.
-private struct FileDownloadPill: View {
-    let file: SentFile
-    let key: String
-    let cancel: () -> Void
-    @Environment(Store.self) private var store
-
-    var body: some View {
-        let progress = store.sentFiles.come[SentFiles.place(file, of: key)]
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.mini)
-            Text(file.name)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            if let progress {
-                Text(progress, format: .percent.precision(.fractionLength(0)))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            Button(action: cancel) {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Cancel download")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .glassEffect(.regular.interactive(), in: .capsule)
-    }
-}
-
 /// Your prompt behind what's in view, two lines of it over the top of the conversation; a tap
 /// brings the whole of it up.
 private struct PinnedPrompt: View {
@@ -5479,6 +5425,8 @@ struct ChoicePreviewView: View {
 /// the Mac's QuestionList.tsx lays them out. Answered, only what you picked looks as it previewed.
 struct AskedList: View {
     let questions: [Question]
+    /// The pictures and files a bot's questions show and name.
+    var files: [SentFile] = []
 
     var body: some View {
         let answered = questions.contains(where: \.answered)
@@ -5489,7 +5437,7 @@ struct AskedList: View {
                     if let header = q.header {
                         Text(header).font(.caption.weight(.semibold))
                     }
-                    MarkdownText(text: q.question).font(.caption)
+                    MarkdownText(text: q.question, files: files).font(.caption)
                     ForEach(Array(q.options.enumerated()), id: \.offset) { i, o in
                         let picked = q.picked.contains(o.label)
                         HStack(alignment: .firstTextBaseline, spacing: 6) {

@@ -99,7 +99,9 @@ where another of its sessions took over), its
 asks to you (several can be open at once, each with one question or more: its choices as
 buttons, the one it recommends marked, and a box for an answer of your own, one tap answering a
 single question, several answered together, or *Dismiss*, which closes it and tells the bot quietly
-to drop it, as the Mac's does). A choice that merges a PR (a Mac of 0.55 or later) is set apart
+to drop it, as the Mac's does). The pictures it shows you, in what it says and in what it asks, show
+in their places, and the files it links or names open on a tap, read from its Mac (0.62 or later).
+A choice that merges a PR (a Mac of 0.55 or later) is set apart
 from the rest, as the Mac's tray has it: the bot's label for it, the PR, the commit and how it
 merges, and the terms it merges on; only your click in Codealong on the bot's Mac merges it, so here
 it says so in place of a button, or that the PR merged, closed or moved on since the bot asked. One
@@ -158,7 +160,9 @@ or a film, recording, PDF or text file in Quick Look, read from its Mac and cach
 local file links written in an agent's reply open the same way, and a picture a reply shows from
 its Mac, `![chart](/tmp/chart.png)`, in a paragraph, a list or a slide, shows in its place with what it's
 called under it, read from a Mac of 0.53 or later; an older one leaves its words, unless the reply
-links the file too)
+links the file too; and a file or folder a reply only names, as code or from the folder its session
+works in, `` `src/pay.rs:42` `` or `[the plan](docs/plan.md)`, opens on a tap as it is now, once a Mac
+of 0.60 or later has said it's there)
 or asked you questions stay in view.
 
 What an agent puts in front of you (`codealong present`, or its harness's own way) shows in the

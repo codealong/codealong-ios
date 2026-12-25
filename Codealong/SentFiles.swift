@@ -63,7 +63,8 @@ final class SentFiles {
         // Its place in its folder changes as files are added there.
         let index = file.entry.isEmpty ? file.index : 0
         var said = "\(key) \(file.cursor) \(file.n) \(index) \(file.name)"
-        if !file.entry.isEmpty || file.changed != 0 { said += " \(file.path) \(file.entry) \(file.changed)" }
+        // One a reply only names has its place among those found so far, which another can take.
+        if !file.entry.isEmpty || !file.written.isEmpty || file.changed != 0 { said += " \(file.path) \(file.entry) \(file.changed)" }
         return SHA256.hash(data: Data(said.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 

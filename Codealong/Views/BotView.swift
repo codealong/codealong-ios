@@ -53,13 +53,23 @@ struct BotView: View {
     @State private var session: (key: String, conversation: Conversation)?
     /// Which commands its Mac's shell takes, for Run on a block with no language.
     @State private var commands: UInt32 = 0
+    /// The files what it said links to, as a tap opens them.
+    @State private var files = FileLinks()
     /// Photos picked to go with what you write, and how many are still being read.
     @State private var picking = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var loadingPhotos = 0
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
 
+    /// Whether the end of the conversation shows, and how tall all of it is.
+    private struct End: Equatable {
+        let shown: Bool
+        let height: CGFloat
+    }
+
     private var page: String { Self.prefix + key }
+    /// What its files are asked for by.
+    private var address: String { botAddress(bot: key) }
     private var macOnline: Bool { store.devices.first { $0.key == bot?.device }?.online == true }
     /// Why nothing can be written to it from here now, if it can't: what it says in place of the
     /// box's words, as a session's box does.
@@ -100,7 +110,15 @@ struct BotView: View {
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .scrollDismissesKeyboard(.immediately)
-            .onScrollGeometryChange(for: Bool.self) { $0.atEnd } action: { _, now in atBottom = now }
+            // A picture takes its room once it comes, after the page was placed: at the end, the page
+            // stays there, as the Mac's does since 0.62.
+            .onScrollGeometryChange(for: End.self) { End(shown: $0.atEnd, height: $0.contentSize.height) } action: { was, now in
+                if was.shown, !now.shown, was.height != now.height {
+                    proxy.scrollTo("end", anchor: .bottom)
+                } else {
+                    atBottom = now.shown
+                }
+            }
             // What's added comes into view while you're at the end, as the Mac's does.
             .onChange(of: lines?.lines.last?.id) { _, _ in
                 if atBottom { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
@@ -128,6 +146,19 @@ struct BotView: View {
         .environment(\.runPlace, runPlace)
         // A queued message's images are read from its Mac, as a session's are.
         .environment(\.imageMac, bot?.device)
+        // The pictures and files in what it said are asked for by the bot, whose session's record
+        // hasn't got them.
+        .environment(\.conversationKey, address)
+        .overlay(alignment: .top) {
+            if let opening = files.opening {
+                FileDownloadPill(file: opening.file, key: address) { files.cancel() }
+                    .padding(.horizontal)
+                    .padding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: files.opening?.id)
+        .modifier(OpensFiles(links: files, key: address, mac: bot?.device))
         .navigationTitle(called ?? "Bot")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -159,6 +190,7 @@ struct BotView: View {
     /// scripts/run.sh`, with `OPEN=bot:<slug>`): acts split by `;`, `send:<words>` writes those to
     /// it as the box does, `answer:<words>` answers its open question with them as a choice's
     /// button does, `dismiss` dismisses it as its Dismiss does, `earlier` reads the page before,
+    /// `opens:<path>` opens a file it named, by its path as it wrote it, as a tap on it does,
     /// `rename`, `fresh`, `pause` and `resume` do what its menu does, `past` opens its closed asks' lines,
     /// and `wait:<seconds>` waits.
     private func pressForTest() async {
@@ -187,6 +219,11 @@ struct BotView: View {
                 renaming = Renaming(ask)
             } else if act == "earlier" {
                 await readEarlier()
+            } else if act.hasPrefix("opens:") {
+                let path = String(act.dropFirst("opens:".count))
+                let named = { saidFiles.last { $0.written == path || $0.path == path } }
+                for _ in 0..<30 where named() == nil { try? await Task.sleep(for: .milliseconds(500)) }
+                if let file = named(), let url = URL(string: sentLinkTo(file: file)) { _ = openLink(url) }
             } else if act == "past" {
                 pastOpen = true
             } else if act == "updates" {
@@ -438,6 +475,14 @@ struct BotView: View {
             }
             return .handled
         }
+        if let linked = sentLink(url: url.absoluteString) {
+            if let file = saidFiles.first(where: linked.names) {
+                files.open(file, at: linked.line, of: address, on: mac, store: store)
+            } else {
+                store.notice = "That file is no longer in the conversation."
+            }
+            return .handled
+        }
         guard url.scheme?.lowercased() == "codealong" else { return .systemAction }
         // Only its Mac's, which names them as the link does, kept after that Mac is unlinked: the
         // core then names nothing but a link written with its own Mac (`link_mac`).
@@ -466,6 +511,12 @@ struct BotView: View {
         return .handled
     }
 
+    /// The files in what's read of its conversation, and in its asks further back.
+    private var saidFiles: [SentFile] {
+        guard let lines else { return [] }
+        return lines.lines.flatMap(\.files) + lines.asks.flatMap(\.files)
+    }
+
     private var macName: String {
         store.devices.first { $0.key == mac }.map { Names.short($0.name) } ?? "its Mac"
     }
@@ -483,6 +534,13 @@ struct BotView: View {
         }
         lines = talk.lines()
         await learnCommands()
+        await findNamed()
+    }
+
+    /// Links to the files what it said names that its Mac says are there, as a session's page does.
+    private func findNamed() async {
+        guard macOnline, let talk else { return }
+        if await Task.detached(operation: { talk.findNamed() }).value { lines = talk.lines() }
     }
 
     /// Its session's row, listed or not: a bot's session can be in a worktree the list leaves out.
@@ -565,6 +623,7 @@ struct BotView: View {
             problem = words(error)
         }
         lines = talk.lines()
+        await findNamed()
     }
 
     /// Writes what's in the box to it: the box empties as it goes, and what you wrote comes back
@@ -791,12 +850,12 @@ private struct BotLineView: View {
                     .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 16))
                     .textSelection(.enabled)
             }
-        case .said(let text, let about, let at, let worked, let cause, let failed, let session):
+        case .said(let text, let about, let at, let worked, let cause, let failed, let session, let files):
             VStack(alignment: .leading, spacing: 6) {
                 if let failed {
                     Text(failed).font(.footnote.weight(.semibold)).foregroundStyle(.red)
                 }
-                if !text.isEmpty { MarkdownText(text: text) }
+                if !text.isEmpty { MarkdownText(text: text, files: files) }
                 if !about.isEmpty { MarkdownText(text: about).font(.subheadline) }
                 HStack(spacing: 8) {
                     Ago(at: at)
@@ -861,7 +920,7 @@ private struct TookOverLine: View {
 }
 
 /// How long ago, kept up to date.
-private struct Ago: View {
+struct Ago: View {
     let at: Int64
 
     var body: some View {
@@ -955,9 +1014,9 @@ private struct PastAskLine: View {
             .accessibilityValue(open ? "Open" : "Folded")
             if open {
                 VStack(alignment: .leading, spacing: 8) {
-                    if !ask.text.isEmpty { MarkdownText(text: ask.text).font(.subheadline) }
+                    if !ask.text.isEmpty { MarkdownText(text: ask.text, files: ask.files).font(.subheadline) }
                     if !ask.about.isEmpty { MarkdownText(text: ask.about).font(.subheadline) }
-                    AskedList(questions: asked)
+                    AskedList(questions: asked, files: ask.files)
                     if let dismissed {
                         Text(dismissed).font(.caption).foregroundStyle(.secondary)
                     }
@@ -1010,7 +1069,7 @@ private struct UpdatesLine: View {
             if open {
                 ForEach(Array(updates.enumerated()), id: \.offset) { _, update in
                     VStack(alignment: .leading, spacing: 6) {
-                        MarkdownText(text: update.text)
+                        MarkdownText(text: update.text, files: update.files)
                         HStack(spacing: 8) {
                             Ago(at: update.at)
                             Spacer(minLength: 0)
@@ -1205,7 +1264,7 @@ struct AskCard: View {
                 Text(title).font(.headline)
             }
             if !ask.text.isEmpty {
-                MarkdownText(text: ask.text)
+                MarkdownText(text: ask.text, files: ask.files)
             }
             ForEach(Array(ask.questions.enumerated()), id: \.offset) { _, q in
                 question(q)
@@ -1221,7 +1280,7 @@ struct AskCard: View {
             if let header = q.header {
                 Text(header.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             }
-            MarkdownText(text: q.question)
+            MarkdownText(text: q.question, files: ask.files)
             if open {
                 // The choice that merges a PR, apart from the others, as the Mac's tray leads with it.
                 if let merge = ask.merge {
@@ -1451,5 +1510,17 @@ private struct WorkingLine: View {
         }
         .font(.subheadline)
         .foregroundStyle(.secondary)
+    }
+}
+
+private extension BotLine {
+    /// The pictures and files in what this line says.
+    var files: [SentFile] {
+        switch kind {
+        case .said(_, _, _, _, _, _, _, let files): files
+        case .ask(let ask, _, _, _, _, _): ask.files
+        case .updates(_, _, _, let updates): updates.flatMap(\.files)
+        case .you, .quiet, .tookOver: []
+        }
     }
 }
