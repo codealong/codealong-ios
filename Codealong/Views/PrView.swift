@@ -498,9 +498,13 @@ private struct PrHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(pr.title).font(.title3.weight(.semibold))
-            Text([pr.slug.isEmpty ? pr.repo : pr.slug, "#\(pr.number)", pr.author.map { "by \($0)" }].compactMap { $0 }.joined(separator: " · "))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            // When it last moved leads it, and its author is named only when that isn't you, as the
+            // Mac's page has them since 0.62.
+            TimelineView(.everyMinute) { context in
+                Text([Ago.words(pr.updatedAt, now: context.date), pr.slug.isEmpty ? pr.repo : pr.slug, "#\(pr.number)", pr.mine ? nil : pr.author.map { "by \($0)" }].compactMap { $0 }.joined(separator: " · "))
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
             if let head = pr.branch {
                 Text(pr.base.map { "\(head) → \($0)" } ?? head)
                     .font(.caption.monospaced())
