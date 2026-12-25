@@ -136,6 +136,11 @@ struct AsOf: View {
         "As of \(Calendar.current.isDateInToday(at) ? at.formatted(date: .omitted, time: .shortened) : at.formatted(.dateTime.weekday().hour().minute()))"
     }
 
+    /// The time alone, or once that isn't today, the day.
+    static func time(_ at: Date) -> String {
+        Calendar.current.isDateInToday(at) ? at.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute()) : at.formatted(.dateTime.weekday())
+    }
+
     var body: some View {
         Text(Self.words(at))
             .font(font)

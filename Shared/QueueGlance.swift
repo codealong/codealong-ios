@@ -21,6 +21,11 @@ struct QueueGlance: Codable, Hashable {
     /// stale date says it too, for an app iOS ended before it could (`LiveStatus.standsFor`), but
     /// a while later.
     var letGo = false
+    /// Refresh was pressed (`RefreshGlance`), and no Mac has said how things are yet. None from a
+    /// build before it.
+    var refreshing: Refreshing?
+
+    enum Refreshing: String, Codable { case asking, noAnswer }
 
     /// How many wait in Queue.
     var waiting: Int { needs + reviews + turns }

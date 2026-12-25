@@ -14,18 +14,19 @@ struct CodealongWidgets: WidgetBundle {
 
 /// Your sessions on the lock screen and in the Dynamic Island, and where iOS shows the phone's
 /// Live Activities besides (the Watch, CarPlay): what waits in Queue in a line (`QueueLine`), and
-/// what works behind it, over the first few by name. A tap opens Queue.
+/// what works behind it, over the first few by name. A tap opens Queue, and once it's as things
+/// were a while ago, there's a button that asks the Macs again (`RefreshGlance`).
 struct GlanceActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: GlanceAttributes.self) { context in
-            ActivityView(glance: context.state, stale: context.isStale || context.state.letGo)
+            ActivityView(glance: context.state, stands: Stands(context))
                 .widgetURL(Links.queue)
         } dynamicIsland: { context in
             let lead = context.state.lead
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
                     // The camera takes a row's height from it.
-                    LockScreen(glance: context.state, stale: context.isStale || context.state.letGo, rows: 2)
+                    LockScreen(glance: context.state, stands: Stands(context), rows: 2)
                         // In from its corners, which are rounder than the lock screen's.
                         .padding(.horizontal, 10)
                 }
@@ -55,6 +56,25 @@ struct GlanceActivity: Widget {
     }
 }
 
+/// How what's shown stands: as things are, or as they were, and then how asking the Macs goes.
+enum Stands: Equatable {
+    case now, before, asking, noAnswer
+
+    init(_ context: ActivityViewContext<GlanceAttributes>) {
+        // Out of date while it asks, the app was ended before it could say how that went.
+        self = switch context.state.refreshing {
+        case .asking where !context.isStale: .asking
+        case .noAnswer where !context.isStale: .noAnswer
+        default: context.isStale || context.state.letGo ? .before : .now
+        }
+    }
+}
+
+/// Run in the app alone (LiveStatus.swift has its own), where iOS runs `RefreshGlance`.
+enum GlanceRefresher {
+    @MainActor static func run() async {}
+}
+
 private struct LeadCount: View {
     let glance: QueueGlance
 
@@ -70,14 +90,14 @@ private struct LeadCount: View {
 
 private struct ActivityView: View {
     let glance: QueueGlance
-    let stale: Bool
+    let stands: Stands
     @Environment(\.activityFamily) private var family
 
     var body: some View {
         if family == .small {
-            Small(glance: glance, stale: stale).padding(10)
+            Small(glance: glance, stands: stands)
         } else {
-            LockScreen(glance: glance, stale: stale, rows: GlanceAttributes.rows)
+            LockScreen(glance: glance, stands: stands, rows: GlanceAttributes.rows)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .modifier(OnGlass())
@@ -87,8 +107,7 @@ private struct ActivityView: View {
 
 private struct LockScreen: View {
     let glance: QueueGlance
-    /// No Mac has said anything since: it's how things stood then, and says when.
-    let stale: Bool
+    let stands: Stands
     /// How many it names, at the usual size of text.
     let rows: Int
     @Environment(\.dynamicTypeSize) private var type
@@ -99,7 +118,7 @@ private struct LockScreen: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let line = glance.line {
-                QueueLine(glance: glance, groups: line, stale: stale)
+                QueueLine(glance: glance, groups: line, stands: stands)
             } else {
                 // One started by a build before the line.
                 Counts(glance: glance)
@@ -108,33 +127,35 @@ private struct LockScreen: View {
                 VStack(spacing: 6) { ForEach(glance.rows.prefix(fit)) { GlanceLine(row: $0) } }
             }
             // The line says it itself.
-            if stale, glance.line == nil { AsOf(at: glance.at) }
+            if stands != .now, glance.line == nil { AsOf(at: glance.at) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// On the Watch and in CarPlay: how much waits, and what's first.
-private struct Small: View {
+/// On the Watch and in CarPlay: the line alone, closer together.
+struct Small: View {
     let glance: QueueGlance
-    let stale: Bool
+    let stands: Stands
 
     var body: some View {
-        let lead = glance.lead
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text("\(lead.count)")
-                    .font(.system(.title2, design: .rounded, weight: .bold))
-                    .monospacedDigit()
-                    .foregroundStyle(lead.color)
-                Text(lead.words).font(.footnote.weight(.medium))
-                Spacer(minLength: 0)
+        if let line = glance.line {
+            QueueLine(glance: glance, groups: line, stands: stands, size: .wrist).padding(.horizontal, 12)
+        } else {
+            // One started by a build before the line.
+            let lead = glance.lead
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("\(lead.count)")
+                        .font(.system(.title2, design: .rounded, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(lead.color)
+                    Text(lead.words).font(.footnote.weight(.medium))
+                }
+                if stands != .now { AsOf(at: glance.at) }
             }
-            if stale {
-                AsOf(at: glance.at)
-            } else if let first = glance.rows.first {
-                Text(first.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
         }
     }
 }

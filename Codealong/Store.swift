@@ -183,6 +183,8 @@ final class Store {
     @ObservationIgnored private var backgroundTime = UIBackgroundTaskIdentifier.invalid
     /// How long it stays connected in the background: within the half minute or so iOS gives.
     private static let stayConnected: Duration = .seconds(20)
+    /// How long Refresh waits for a Mac to answer (`refreshBehind`), within that.
+    private static let awaitAnswer: Duration = .seconds(12)
     /// The app is open in front: sounds play only then, not while it stays connected behind
     /// another app.
     @ObservationIgnored private var inFront = false
@@ -195,8 +197,8 @@ final class Store {
         let glance = core.glance(projects: focus, handled: handled)
         return connected && hearsAMac ? .live(glance) : .saved(glance)
     }, picture: { [weak self] in await self?.image(mac: $0, path: $1) }))
-    /// A Mac is connected and sends its feed: one that forgot this phone sends none.
-    private var hearsAMac: Bool { devices.contains { $0.online && $0.linkedBack } }
+    /// A Mac is connected and has sent its feed since: one that forgot this phone sends none.
+    private var hearsAMac: Bool { devices.contains { $0.current && $0.linkedBack } }
     /// Your sessions in the phone's own search.
     @ObservationIgnored private let sessionSearch = SessionSearch()
     /// The projects the Focus on now narrows Queue to (`QueueFocus`); none for all of them.
@@ -430,26 +432,12 @@ final class Store {
         }
         guard let core else { return }
         inFront = true
-        connected = true
-        Self.sayWeekStart()
         // Back before the stop it was waiting to make: it's still connected.
         leaving?.cancel()
         leaving = nil
         endBackgroundTime()
         Task { await QueueFocus.catchUp() }
-        // With the connection lent, it's back once that ends (`takeBack`): lent while the app
-        // wasn't running too, and over if it ended while iOS had the app suspended.
-        if !ShareKit.isClaimed { self.lent = nil } else if self.lent == nil { lend() }
-        let lent = self.lent != nil
-        let started = inTurn { () -> String? in
-            if lent { return nil }
-            do {
-                try core.start()
-                return nil
-            } catch {
-                return words(error)
-            }
-        }
+        let started = connect(core)
         Task {
             if let why = await started.value { problem = why }
             // A link code handed to the app when it's launched for a test links it at once, and a
@@ -468,6 +456,50 @@ final class Store {
                 try? await Task.sleep(for: .seconds(8))
                 improveCodealong()
             }
+        }
+    }
+
+    /// Connects to the Macs, or finds it's connected already. Why it couldn't, once it's tried.
+    private func connect(_ core: Core) -> Task<String?, Never> {
+        connected = true
+        Self.sayWeekStart()
+        // With the connection lent, it's back once that ends (`takeBack`): lent while the app
+        // wasn't running too, and over if it ended while iOS had the app suspended.
+        if !ShareKit.isClaimed { self.lent = nil } else if self.lent == nil { lend() }
+        let lent = self.lent != nil
+        return inTurn {
+            if lent { return nil }
+            do {
+                try core.start()
+                return nil
+            } catch {
+                return words(error)
+            }
+        }
+    }
+
+    /// Refresh, on the lock screen or the Watch (`RefreshGlance`): iOS runs the app behind for it.
+    /// It connects, shows how things are once a Mac says, and stays connected as long as it does
+    /// after you leave it, which it says it was up to.
+    func refreshBehind() async {
+        if core == nil {
+            makeCore()
+            refresh()
+        }
+        // Open in front, it's connected and shows how things are by itself.
+        guard let core, !inFront else { return await liveStatus.now() }
+        leaving?.cancel()
+        leaving = nil
+        let started = connect(core)
+        leave()
+        _ = await started.value
+        // iOS may have suspended the app before it heard that the Macs were let go, and what they
+        // said then isn't an answer.
+        refresh()
+        await liveStatus.refresh { [self] in
+            let until = ContinuousClock.now + Self.awaitAnswer
+            while connected, !hearsAMac, .now < until { try? await Task.sleep(for: .milliseconds(200)) }
+            return connected && hearsAMac
         }
     }
 

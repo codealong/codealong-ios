@@ -8,24 +8,25 @@ import WidgetKit
 struct QueueLine: View {
     let glance: QueueGlance
     let groups: [QueueGlance.Group]
-    /// It says when it was so, in place of how many work, which their lights still show.
-    let stale: Bool
+    /// As things were, it says when, in place of how many work, which their lights still show.
+    let stands: Stands
+    var size = LineSize.card
     @ScaledMetric(relativeTo: .caption2) private var caption: CGFloat = 11
     /// The Always On display, where nothing glows.
     @Environment(\.isLuminanceReduced) private var dimmed
 
     /// The size of its words: any larger leaves no room for them side by side.
-    private var type: CGFloat { min(caption, 13) }
+    private var type: CGFloat { min(size == .wrist ? caption + 1 : caption, 13) }
 
     /// How far down the line runs: the middle of the largest.
-    private static let middle = Laid.front / 2
+    private var middle: CGFloat { size.front / 2 }
 
     var body: some View {
-        let height = Laid.front + 3 + ceil(Laid.font(type).lineHeight)
+        let under = size.front + 3
         GeometryReader { room in
-            let laid = Laid.fitting(groups, in: room.size.width, type: type, working: glance.working, tail: tail)
+            let laid = Laid.fitting(groups, in: room.size.width, size: size, type: type, working: glance.working, nothing: nothing, tail: tailWidth)
             ZStack(alignment: .topLeading) {
-                Track(laid: laid, working: glance.working, middle: Self.middle)
+                Track(laid: laid, working: glance.working, middle: middle)
                 ForEach(Array(laid.marks.enumerated()), id: \.element.id) { i, mark in
                     Group {
                         switch mark.shows {
@@ -33,32 +34,58 @@ struct QueueLine: View {
                         case .more(let n): LineMore(count: n, color: mark.color, size: mark.size)
                         }
                     }
-                    .position(x: mark.x, y: Self.middle)
+                    .position(x: mark.x, y: middle)
                     // Each in front of the one behind it, and all of the line.
                     .zIndex(Double(laid.marks.count - i))
                     // They come up the line from behind, and leave where they stood.
                     .transition(.asymmetric(insertion: .offset(x: 40).combined(with: .opacity), removal: .scale(scale: 0.5).combined(with: .opacity)))
                 }
-                ForEach(laid.words) { said($0.count, $0.words, $0.color, laid.type).offset(x: $0.x, y: Laid.front + 3) }
+                ForEach(laid.words) { said($0.count, $0.words, $0.color, laid.type).offset(x: $0.x, y: under) }
                 if groups.isEmpty {
-                    Text("Nothing waits on you").font(.system(size: laid.type + 1, weight: .semibold)).offset(y: Laid.front + 3)
+                    Text(nothing).font(.system(size: laid.type + 1, weight: .semibold)).offset(y: under)
                 }
-                Group {
-                    if stale {
-                        AsOf(at: glance.at, font: .system(size: laid.type, weight: .medium))
-                    } else if glance.working > 0 {
-                        said(glance.working, "working", .blue, laid.type)
-                    }
-                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spoken)
+            tail(laid)
                 .lineLimit(1)
                 .fixedSize()
-                .frame(width: room.size.width, alignment: .trailing)
-                .offset(y: Laid.front + 3)
-            }
+                .frame(width: room.size.width, height: under + Laid.height(laid.type), alignment: .bottomTrailing)
         }
-        .frame(height: height)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken)
+        .frame(height: under + Laid.height(type))
+    }
+
+    private var nothing: String { size == .wrist ? "Nothing waits" : "Nothing waits on you" }
+
+    /// What goes at its end: how many work, or when it was so and Refresh.
+    @ViewBuilder private func tail(_ laid: Laid) -> some View {
+        let words = tailWords(laid.tail)
+        switch stands {
+        case .now: if glance.working > 0 { said(glance.working, words, .blue, laid.type).accessibilityHidden(true) }
+        case .before: Again(at: glance.at, words: words, type: laid.type)
+        case .asking, .noAnswer: Text(words).font(.system(size: laid.type, weight: .medium)).foregroundStyle(Lesser())
+        }
+    }
+
+    /// Its words, fewer where there's less room. The arrow beside a time says as much as "As of".
+    private func tailWords(_ tail: Laid.Tail) -> String {
+        let whole = tail == .whole && size == .card
+        return switch stands {
+        case .now: tail == .whole || size == .card ? "working" : ""
+        case .before: whole ? AsOf.words(glance.at) : tail == .least ? "" : AsOf.time(glance.at)
+        case .asking: whole ? "Asking your Macs…" : tail == .least ? "…" : "Asking…"
+        case .noAnswer: whole ? "No Mac answered" : tail == .least ? "" : "No answer"
+        }
+    }
+
+    /// How wide that is, in letters of a size, for the line to leave room.
+    private func tailWidth(_ tail: Laid.Tail, _ type: CGFloat) -> CGFloat {
+        let words = tailWords(tail)
+        return switch stands {
+        case .now: glance.working > 0 ? Laid.width(glance.working, words, type) : 0
+        case .before: Laid.width(words, type) + Again.beside(type)
+        case .asking, .noAnswer: Laid.width(words, type)
+        }
     }
 
     private func said(_ count: Int, _ words: String, _ color: Color, _ size: CGFloat) -> some View {
@@ -68,23 +95,68 @@ struct QueueLine: View {
                 .monospacedDigit()
                 .foregroundStyle(color)
                 .contentTransition(.numericText(value: Double(count)))
-            Text(words).font(.system(size: size, weight: .medium)).foregroundStyle(Lesser())
+            if !words.isEmpty { Text(words).font(.system(size: size, weight: .medium)).foregroundStyle(Lesser()) }
         }
         .lineLimit(1)
         .fixedSize()
     }
 
-    /// The widest of what goes at its end, for the line to leave room.
-    private var tail: String {
-        stale ? AsOf.words(glance.at) : glance.working > 0 ? "\(glance.working) working" : ""
-    }
-
     private var spoken: String {
         var says = groups.isEmpty ? ["Nothing waits on you"] : groups.map { "\($0.count) \($0.words)" }
         if glance.working > 0 { says.append("\(glance.working) working") }
-        if stale { says.append(AsOf.words(glance.at)) }
         return says.joined(separator: ", ")
     }
+}
+
+/// When it was so, and a press that asks the Macs again (`RefreshGlance`): over the lights above it
+/// too, for a finger to find.
+private struct Again: View {
+    let at: Date
+    let words: String
+    let type: CGFloat
+
+    private static let gap: CGFloat = 3, side: CGFloat = 7
+
+    /// How much wider it is than its words.
+    static func beside(_ type: CGFloat) -> CGFloat { type + gap + 2 * side }
+
+    var body: some View {
+        Button(intent: RefreshGlance()) {
+            HStack(spacing: Self.gap) {
+                if !words.isEmpty { Text(words).font(.system(size: type, weight: .medium)) }
+                Image(systemName: "arrow.clockwise").font(.system(size: type - 1, weight: .bold)).frame(width: type)
+            }
+            .foregroundStyle(Lesser())
+            .padding(.horizontal, Self.side)
+            .background { Capsule().fill(.primary.opacity(0.14)).padding(.vertical, -3) }
+            .padding(.top, 28)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Refresh")
+        .accessibilityValue(AsOf.words(at))
+    }
+}
+
+/// How large the line is: on the phone, and on the Watch, where there's half the room.
+struct LineSize: Equatable {
+    /// The first of them.
+    let front: CGFloat
+    /// The rest that need you, or were moved to the top, and any others: how large, and how far
+    /// apart where there's room.
+    let near: (size: CGFloat, apart: CGFloat), far: (size: CGFloat, apart: CGFloat)
+    /// Between one kind and the next, and how far one may go behind the other where there's no room.
+    let gap: CGFloat, behind: CGFloat
+    /// The fewest drawn of a kind that has more. With two, the second says how many more; the
+    /// count under them does too.
+    let least: Int
+    /// The least the lights are given.
+    let lights: CGFloat
+
+    static let card = LineSize(front: 36, near: (31, 39), far: (26, 31), gap: 9, behind: 0, least: 2, lights: 54)
+    static let wrist = LineSize(front: 34, near: (27, 33), far: (24, 28), gap: 5, behind: 9, least: 1, lights: 26)
+
+    static func == (a: LineSize, b: LineSize) -> Bool { a.front == b.front }
 }
 
 /// One in the line: its emblem in a ring of the color of what it waits as.
@@ -207,12 +279,13 @@ private struct Laid {
         let x: CGFloat
     }
 
-    /// The first of them, and how far apart a count is from its word.
-    static let front: CGFloat = 36
+    /// How far apart a count is from its word.
     static let space: CGFloat = 3
-    private static let gap: CGFloat = 9
-    /// The least the lights are given.
-    private static let lights: CGFloat = 54
+
+    /// Which of the kinds are named, and not only counted.
+    enum Named { case all, first, none }
+    /// How much of what goes at the end is said.
+    enum Tail { case whole, short, least }
 
     private(set) var marks: [Mark] = []
     private(set) var words: [Words] = []
@@ -220,51 +293,69 @@ private struct Laid {
     private(set) var end: CGFloat = 0
     private var wordsEnd: CGFloat = 0
     let type: CGFloat
+    private(set) var tail = Tail.whole
 
     static func font(_ size: CGFloat) -> UIFont { .systemFont(ofSize: size + 1, weight: .bold) }
+    static func height(_ type: CGFloat) -> CGFloat { ceil(font(type).lineHeight) }
 
-    static func fitting(_ groups: [QueueGlance.Group], in room: CGFloat, type: CGFloat, working: Int, tail: String) -> Laid {
+    static func fitting(_ groups: [QueueGlance.Group], in room: CGFloat, size: LineSize, type: CGFloat, working: Int, nothing: String, tail: (Tail, CGFloat) -> CGFloat) -> Laid {
         var last = Laid(type: type)
-        // The words get smaller only once nothing else is left to give, and then, in the narrowest
-        // of places, there's only how many.
-        for (size, named) in stride(from: type, to: 8.5, by: -0.7).map({ ($0, true) }) + [(type, false)] {
+        for (type, named, end) in ways(size, type) {
+            let ending = tail(end, type)
             var places = groups.map(\.first.count)
             while true {
                 for close in stride(from: 0.0, through: 1, by: 0.125) {
-                    last = Laid(groups, places: places, named: named, type: size, close: close)
-                    if last.end + (working > 0 ? lights : 0) <= room, last.wordsEnd + width(tail, size) <= room { return last }
+                    last = Laid(groups, places: places, named: named, size: size, type: type, close: close)
+                    last.tail = end
+                    if groups.isEmpty { last.wordsEnd = width(nothing, type) + size.gap }
+                    if last.end + (working > 0 ? size.lights : 0) <= room, last.wordsEnd + ending <= room { return last }
                 }
-                // One fewer of the kind that has the most, the last of them first. Of a kind with
-                // more than one, one is always drawn, beside how many more.
-                guard let most = places.max(), most > 2, let at = places.lastIndex(of: most) else { break }
+                // One fewer of the kind that has the most, the last of them first.
+                guard let most = places.max(), most > size.least, let at = places.lastIndex(of: most) else { break }
                 places[at] -= 1
             }
         }
         return last
     }
 
-    private static func width(_ words: String, _ type: CGFloat) -> CGFloat {
+    /// The words get smaller only once nothing else is left to give, and then, in the narrowest of
+    /// places, there's only how many. The Watch is one to begin with: there the first kind keeps
+    /// its name, rather than all of them in letters too small to read at the wrist.
+    private static func ways(_ size: LineSize, _ type: CGFloat) -> [(CGFloat, Named, Tail)] {
+        if size == .wrist {
+            return [(type, .all, .whole), (type, .first, .short), (type - 1, .first, .short), (type, .none, .short), (type - 1, .none, .short), (type - 2, .none, .short), (type, .none, .least), (type - 2, .none, .least)]
+        }
+        let smaller = Array(stride(from: type, to: 8.5, by: -0.7))
+        return smaller.map { ($0, .all, .whole) } + smaller.map { ($0, .all, .short) } + [(type, .none, .whole)]
+    }
+
+    /// How wide a count and its word are, or the count alone.
+    static func width(_ count: Int, _ words: String, _ type: CGFloat) -> CGFloat {
+        width(words.isEmpty ? "\(count)" : "\(count) \(words)", type)
+    }
+
+    static func width(_ words: String, _ type: CGFloat) -> CGFloat {
         ceil((words as NSString).size(withAttributes: [.font: font(type)]).width)
     }
 
     private init(type: CGFloat) { self.type = type }
 
-    private init(_ groups: [QueueGlance.Group], places: [Int], named: Bool, type: CGFloat, close: Double) {
+    private init(_ groups: [QueueGlance.Group], places: [Int], named: Named, size: LineSize, type: CGFloat, close: Double) {
         self.type = type
         for (group, places) in zip(groups, places) where places > 0 {
             let start = max(end, wordsEnd)
-            let drawn = group.count > places ? places - 1 : places
-            let (size, apart): (CGFloat, CGFloat) = group.kind == .top || group.kind == .needs ? (31, 39) : (26, 31)
+            let drawn = group.count > places && places > 1 ? places - 1 : places
+            let (side, apart) = group.kind == .top || group.kind == .needs ? size.near : size.far
             for i in 0 ..< places {
-                let mine = marks.isEmpty ? Self.front : size
-                let x = i == 0 ? start + mine / 2 : marks[marks.count - 1].x + (marks[marks.count - 1].size - size) / 2 + apart * (1 - 0.42 * close) + (i == drawn ? 7 * close : 0)
+                let mine = marks.isEmpty ? size.front : side
+                let x = i == 0 ? start + mine / 2 : marks[marks.count - 1].x + (marks[marks.count - 1].size - side) / 2 + apart * (1 - 0.42 * close) + (i == drawn ? 7 * close : 0)
                 let color = group.color ?? group.first[min(i, group.first.count - 1)].state.color
                 marks.append(i < drawn ? Mark(id: group.first[i].id, shows: .bead(group.first[i]), color: color, size: mine, x: x) : Mark(id: "more \(group.kind.rawValue)", shows: .more(group.count - drawn), color: color, size: mine, x: x))
-                end = x + mine / 2 + Self.gap
+                end = x + mine / 2 + size.gap - size.behind * close
             }
-            let name = named ? group.words : ""
+            let name = named == .all || (named == .first && words.isEmpty) ? group.words : ""
             words.append(Words(id: group.kind.rawValue, count: group.count, words: name, color: group.color ?? .primary, track: group.color ?? group.first[0].state.color, x: start + 1))
-            wordsEnd = start + 1 + Self.width("\(group.count) \(name)", type) + Self.gap
+            wordsEnd = start + 1 + Self.width(group.count, name, type) + size.gap
         }
     }
 }

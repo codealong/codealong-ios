@@ -151,6 +151,9 @@ pub struct DeviceRow {
     pub last_seen: Option<i64>,
     /// It still has this phone on its list.
     pub linked_back: bool,
+    /// It's connected and has sent its feed since (`fed_since_connected`): what's shown of it is how
+    /// things are, not how they were.
+    pub current: bool,
     /// Its first scan hasn't finished.
     pub loading: bool,
     pub sessions: u32,
@@ -2236,6 +2239,7 @@ impl Core {
                     remote_control: d.remote_control,
                     last_seen: d.last_seen,
                     linked_back: d.linked_back,
+                    current: fed_since_connected(d),
                     loading: d.loading,
                     sessions: all.iter().filter(|s| s.device == d.key && in_inbox(s, now) && !s.unattended).count() as u32,
                     load: machine_load(replica.device.load.as_ref(), fed_since_connected(d)),

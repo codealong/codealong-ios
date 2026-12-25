@@ -21,6 +21,10 @@ final class LiveStatus {
     /// up as out of date once that's over.
     private static let standsFor: TimeInterval = 90
     private static let renewEvery: Duration = .seconds(40)
+    /// How long it says no Mac answered, before it's back to when things were so.
+    private static let saysNoAnswer: Duration = .seconds(4)
+    /// It says it's asking, or that none answered, no longer than this: iOS may end the app first.
+    private static let asksFor: TimeInterval = 30
     /// A picture its Mac didn't send is asked for again no sooner than this.
     private static let askAgainAfter: TimeInterval = 30
 
@@ -51,6 +55,12 @@ final class LiveStatus {
     /// When what's up was last told to iOS, and what tells it again while nothing changes.
     private var toldAt: Date?
     private var renewing: Task<Void, Never>?
+    /// How Refresh goes, until a Mac answers.
+    private var refreshing: QueueGlance.Refreshing?
+    /// A Mac answered Refresh: iOS lets what its button runs start a Live Activity from behind.
+    private var answered = false
+    /// The pictures of what's shown, there or on their way.
+    private var pictures: Set<String> = []
     /// When each picture not there yet was asked for.
     private var askedAt: [String: Date] = [:]
     private var gathering: Task<Void, Never>?
@@ -81,16 +91,34 @@ final class LiveStatus {
         case .unlinked: clear()
         case .live(let read):
             let glance = glance(read)
+            pictures = Set(Self.emblems(read).compactMap { Self.picture($0.emblem) })
             keep(glance)
             if Self.on { show(glance) } else { end() }
             bring(read)
         case .saved(let read):
             var glance = glance(read)
-            (glance.at, glance.letGo) = (kept?.at ?? KeptGlance.read()?.at ?? .now, true)
+            pictures = Set(Self.emblems(read).compactMap { Self.picture($0.emblem) })
+            (glance.at, glance.letGo, glance.refreshing) = (kept?.at ?? KeptGlance.read()?.at ?? .now, true, refreshing)
             keep(glance)
             if Self.on { show(glance) } else { end() }
         }
         await sending?.value
+    }
+
+    /// Refresh was pressed: says it's asking until `hear` has a Mac's word for how things are, then
+    /// shows them, or for a moment that none answered.
+    func refresh(_ hear: () async -> Bool) async {
+        guard refreshing != .asking else { return }
+        refreshing = .asking
+        await now()
+        answered = await hear()
+        refreshing = answered ? nil : .noAnswer
+        await now()
+        guard !answered else { return answered = false }
+        try? await Task.sleep(for: Self.saysNoAnswer)
+        guard refreshing == .noAnswer else { return }
+        refreshing = nil
+        await now()
     }
 
     /// The last Mac was unlinked: nothing of what it had stays outside the app.
@@ -129,9 +157,10 @@ final class LiveStatus {
     }
 
     private func keep(_ glance: QueueGlance) {
-        // The widgets have no line, and iOS draws them only so often: a change there isn't theirs.
+        // The widgets have no line and no Refresh, and iOS draws them only so often: a change there
+        // isn't theirs.
         var glance = glance
-        glance.line = nil
+        (glance.line, glance.refreshing) = (nil, nil)
         // Its time is the last a Mac stood by it, so it's written even when nothing else changed;
         // iOS is asked to draw it only when something did, and not while the app covers it.
         KeptGlance.write(glance)
@@ -151,9 +180,10 @@ final class LiveStatus {
         var state = glance
         state.rows = Array(glance.rows.prefix(GlanceAttributes.rows))
         // Let go, it says so itself.
-        let content = ActivityContent(state: state, staleDate: state.letGo ? nil : .now + Self.standsFor)
+        let content = ActivityContent(state: state, staleDate: state.refreshing != nil ? .now + Self.asksFor : state.letGo ? nil : .now + Self.standsFor)
         if state.letGo { stopRenewing() }
-        if let one = up.first, !source.inFront() || Date.now.timeIntervalSince(one.attributes.started) < Self.replaceAfter {
+        let mayStart = source.inFront() || answered
+        if let one = up.first, !mayStart || Date.now.timeIntervalSince(one.attributes.started) < Self.replaceAfter {
             // A little early, or a renewal a moment short of due would wait for the next.
             let due = toldAt.map { Date.now.timeIntervalSince($0) > Self.standsFor / 3 } ?? true
             guard !same(state, shown) || (due && !state.letGo) else { return }
@@ -163,15 +193,21 @@ final class LiveStatus {
             return
         }
         // None up, and none to be had now: there's nothing to keep telling iOS.
-        guard source.inFront(), ActivityAuthorizationInfo().areActivitiesEnabled else { return stopRenewing() }
+        guard mayStart, ActivityAuthorizationInfo().areActivitiesEnabled else { return stopRenewing() }
         (shown, toldAt) = (state, .now)
         if !state.letGo { renew() }
-        let pictures = Set(glance.rows.compactMap(\.picture) + (glance.line ?? []).flatMap(\.first).compactMap(\.picture))
-        send {
-            await Self.endAll()
+        let behind = !source.inFront()
+        send { [pictures] in
+            // Where iOS won't have another, the one there is stays.
+            guard let new = try? Activity.request(attributes: GlanceAttributes(started: .now), content: content) else { return await Self.update(content) }
+            await Self.endAll(but: new.id)
             // Nothing up shows the ones from before any more.
             GlancePictures.keepOnly(pictures)
-            _ = try? Activity.request(attributes: GlanceAttributes(started: .now), content: content)
+            // One started from behind the lock screen, iOS 27 shades for the light and writes on for
+            // the dark until it's next told.
+            guard behind else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+            await new.update(content)
         }
     }
 
@@ -180,7 +216,7 @@ final class LiveStatus {
     func leave(online: Bool, at: Date) async {
         gathering?.cancel()
         gathering = nil
-        askedAt = [:]
+        (askedAt, refreshing) = ([:], nil)
         stopRenewing()
         if online, kept != nil {
             kept?.at = at
@@ -191,7 +227,7 @@ final class LiveStatus {
         guard var state = shown else { return }
         // Back, it's told anew even if nothing changed, so it no longer says from when it was.
         shown = nil
-        state.letGo = true
+        (state.letGo, state.refreshing) = (true, nil)
         if online { state.at = at } else if let kept { state.at = kept.at }
         let content = ActivityContent(state: state, staleDate: nil)
         send { await Self.update(content) }
@@ -207,7 +243,7 @@ final class LiveStatus {
 
     /// Reads the pictures it shows without, and shows it again with each that comes.
     private func bring(_ read: SessionsGlance) {
-        for (device, emblem) in read.rows.map({ ($0.device, $0.emblem) }) + read.line.flatMap(\.first).map({ ($0.device, $0.emblem) }) {
+        for (device, emblem) in Self.emblems(read) {
             guard let path = emblem?.picture, let name = Self.picture(emblem), !GlancePictures.has(name) else { continue }
             if let asked = askedAt[name], Date.now.timeIntervalSince(asked) < Self.askAgainAfter { continue }
             askedAt[name] = .now
@@ -224,8 +260,8 @@ final class LiveStatus {
         for one in Activity<GlanceAttributes>.activities { await one.update(content) }
     }
 
-    nonisolated private static func endAll() async {
-        for one in Activity<GlanceAttributes>.activities { await one.end(nil, dismissalPolicy: .immediate) }
+    nonisolated private static func endAll(but new: String? = nil) async {
+        for one in Activity<GlanceAttributes>.activities where one.id != new { await one.end(nil, dismissalPolicy: .immediate) }
     }
 
     private func send(_ work: @escaping @Sendable () async -> Void) {
@@ -253,6 +289,11 @@ final class LiveStatus {
                 })
             }
         }, at: .now)
+    }
+
+    /// The emblems of what's at a glance, each with the Mac that keeps its picture.
+    private static func emblems(_ read: SessionsGlance) -> [(device: String, emblem: Emblem?)] {
+        read.rows.map { ($0.device, $0.emblem) } + read.line.flatMap(\.first).map { ($0.device, $0.emblem) }
     }
 
     /// The file name of a session's picture, which its Mac keeps under `images/`.
@@ -285,4 +326,9 @@ final class LiveStatus {
         case .working: .working
         }
     }
+}
+
+/// What Refresh runs (`RefreshGlance`), here in the app.
+enum GlanceRefresher {
+    @MainActor static func run() async { await Store.shared.refreshBehind() }
 }

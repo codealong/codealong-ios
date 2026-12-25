@@ -497,15 +497,17 @@ from it, as a swipe marks it. What needs your eyes (a call to allow, a plan, a l
 names and leaves in Queue. Your voice becomes words on this phone and is sent nowhere. The voice is
 the best your phone has: *Settings › Accessibility › Read & Speak › Voices* downloads better ones.
 
-**On the lock screen.** What waits in *Queue* at a glance on the lock screen, in the Dynamic Island,
-and wherever iOS shows the phone's Live Activities besides (an Apple Watch, CarPlay). It's drawn as a
+**On the lock screen and your Watch.** What waits in *Queue* at a glance on the lock screen, in the
+Dynamic Island, at the top of an Apple Watch's Smart Stack, and in CarPlay. It's drawn as a
 line coming toward you: the one *Queue* opens on first and largest, the rest behind it by emblem
 under *Queue*'s own headings (moved to the top, needs you, reviews, your turn), and a light further
 back for each that's working, with how many there are of each. One that comes to need you moves up the
 line. The first three are under it by name, with how long each has waited. A tap opens *Queue*; a
 prompt you'd begun is kept above the list, with *Go on*. It's on glass, your wallpaper showing
 through, unless you've turned on Reduce Transparency. It starts when you open the app and never
-sounds. It changes while the app is connected, and after that says when it was last so.
+sounds. It changes while the app is connected, and after that says when it was last so, with an arrow
+beside the time: press it, on the phone or the Watch, and your Macs are asked again without the app
+opening. The Watch needs no app of its own for this, only the iPhone in reach.
 *Show on the lock screen* in the Macs sheet turns it off.
 
 **Widgets and controls.** The same on the Home Screen, in StandBy and among the lock screen's
@@ -624,7 +626,8 @@ on the Mac can send and answer for that agent (see the Mac app's
 
 **Will it notify me when an agent needs me?**
 While the app is open, with a sound: a pop when a session needs you, a tink when its turn ends.
-With it closed, not yet: the lock screen shows how your sessions stood when it was last connected.
+With it closed, not yet: the lock screen shows how your sessions stood when it was last connected,
+and a press on the time there asks your Macs again.
 
 **What if my Mac runs an older version of Codealong?**
 The phone works with Macs on older and newer builds. A Mac that doesn't know a request yet says
