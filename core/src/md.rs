@@ -1383,7 +1383,7 @@ fn match_sent_file<'a>(target: &str, files: &'a [crate::SentFile]) -> Option<&'a
         return None;
     }
     let norm = normalize_local_target(target)?;
-    if let Some(exact) = files.iter().find(|f| f.path == norm) {
+    if let Some(exact) = files.iter().find(|f| f.path == norm || f.written == norm) {
         return Some(exact);
     }
     let rest = norm.strip_prefix("~/")?;
@@ -1391,7 +1391,8 @@ fn match_sent_file<'a>(target: &str, files: &'a [crate::SentFile]) -> Option<&'a
         return Some(home);
     }
     // Non-standard home directory: fall back to suffix matching only when it identifies a single file.
-    let mut matches = files.iter().filter(|f| suffix_matches(&f.path, rest));
+    // Not one the reply only names (named.rs): `README.md` of its worktree isn't the one under home.
+    let mut matches = files.iter().filter(|f| f.written.is_empty() && suffix_matches(&f.path, rest));
     let first = matches.next()?;
     matches.next().is_none().then_some(first)
 }
@@ -2345,6 +2346,9 @@ mod tests {
             MdBlock::Picture { file: files[3].clone(), alt: "Hero".into() },
             para("and *gone*."),
         ]);
+        // One under home isn't the project's own of that name, and a folder opens linked by its path.
+        let two = vec![named("README.md", "/w/shop/README.md", 0), named("/tmp/build", "/tmp/build/", 1)];
+        assert_eq!(markdown_with_files("[Home](~/README.md), `README.md`, [Build](/tmp/build)".into(), two, None)[0].block, para("Home, [`README.md`](codealong://sent/40/1/0), [Build](codealong://sent/40/1/1)"));
         assert_eq!(says("[see `src/pay.rs`](https://example.com)"), [para("[see `src/pay.rs`](https://example.com)")], "no link inside another");
         assert_eq!(markdown("In `src/pay.rs`.".into())[0].block, para("In `src/pay.rs`."));
         assert_eq!(link_targets("[a](/tmp/a.md) ![b](/tmp/b.png) `[c](/tmp/c)` \\[d](/tmp/d) [e](<my notes/e.md> \"E\")"), ["/tmp/a.md", "my notes/e.md"]);

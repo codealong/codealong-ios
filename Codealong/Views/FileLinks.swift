@@ -9,7 +9,7 @@ import SwiftUI
 final class FileLinks {
     /// One being read from its Mac to open, by the tap that asked for it, so a second tap or a
     /// cancel never races with an earlier one's end.
-    private(set) var opening: (id: UUID, file: SentFile)?
+    private(set) var opening: (id: UUID, file: SentFile, line: UInt32?)?
     /// One macOS protects, asked about before it's read.
     var asks: AsksToShow?
     let preview = FilePreview()
@@ -19,10 +19,10 @@ final class FileLinks {
 
     /// Reads `file` of the conversation `key` from its Mac, `mac`, and opens it, a text at `line`.
     func open(_ file: SentFile, at line: UInt32? = nil, of key: String, on mac: String?, store: Store) {
-        if opening?.file == file { return }
+        if let opening, opening.file.isSame(file), opening.line == line { return }
         task?.cancel()
         let attempt = UUID()
-        opening = (attempt, file)
+        opening = (attempt, file, line)
         task = Task {
             defer {
                 if opening?.id == attempt { opening = nil }
@@ -34,7 +34,10 @@ final class FileLinks {
                 guard !Task.isCancelled, opening?.id == attempt else { return }
                 // One it only names is written again as the work goes on, so it opens as it is now
                 // (`SentFile.changed`); one it handed over stays as it was first read.
-                if !file.written.isEmpty { file = look.file }
+                if !file.written.isEmpty {
+                    file = look.file
+                    opening = (attempt, file, line)
+                }
                 if look.file.kind == .folder {
                     shown.open = FilesOpen(folder: look.file)
                     return
@@ -115,6 +118,13 @@ struct FileDownloadPill: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .glassEffect(.regular.interactive(), in: .capsule)
+    }
+}
+
+private extension SentFile {
+    /// Whether it's the same file its words name, whichever version of it.
+    func isSame(_ other: SentFile) -> Bool {
+        cursor == other.cursor && n == other.n && index == other.index && entry == other.entry && asked == other.asked
     }
 }
 

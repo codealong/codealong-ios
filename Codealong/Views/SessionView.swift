@@ -1664,7 +1664,8 @@ struct SessionView: View {
         }
         await readPending()
         await learnCommands()
-        await findNamed()
+        // On its own: opening the page, and following its reply, don't wait for its Mac to look.
+        Task { await findNamed() }
     }
 
     /// Links to the files its replies name, as code or from its folder, that its Mac says are there
@@ -1677,7 +1678,7 @@ struct SessionView: View {
 
     /// Links to those its bot's question over the box names, too (`BotTalk.findNamed`).
     private func findNamedInAsk() async {
-        guard let over = botAsk, let talk = store.botTalk(over.key) else { return }
+        guard online, let over = botAsk, let talk = store.botTalk(over.key) else { return }
         if await Task.detached(operation: { talk.findNamed() }).value, let now = botAsk {
             botAsk = stillOpen(row?.bot.flatMap { store.sessionBotAsk(key, bot: $0.id) }) ?? now
         }
@@ -1821,7 +1822,7 @@ struct SessionView: View {
         show(all)
         // Still near the top, or too short to scroll up at all: the page before that too.
         readOlderIfNear()
-        await findNamed()
+        Task { await findNamed() }
     }
 
     /// Shows the conversation as the core has it now. A page that went in above waits for the

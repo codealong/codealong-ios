@@ -117,12 +117,23 @@ impl Looks {
     pub(crate) fn found(&self, (cursor, n): (u64, u32), files: &mut Vec<SentFile>) {
         for h in self.said.get(&(cursor, n)).into_iter().flat_map(|(_, heard)| heard) {
             let Some(entry) = &h.entry else { continue };
-            let index = files.len() as u32;
+            let folder = entry.kind == api::FileKind::Folder;
             // A folder ends in a slash here, by which it's told from a file (`SentFile::of`).
-            let path = if entry.kind == api::FileKind::Folder && !entry.path.ends_with('/') { format!("{}/", entry.path) } else { entry.path.clone() };
-            files.push(SentFile { cursor, n, index, shown: true, written: h.written.clone(), ..SentFile::of(&path) });
+            let path = if folder && !entry.path.ends_with('/') { format!("{}/", entry.path) } else { entry.path.clone() };
+            // Which version of it that was, as its Mac's lists say one (`FileLook`): a picture written
+            // again since is read again.
+            let changed = if folder { 0 } else { entry.changed };
+            files.push(SentFile { cursor, n, index: place_of(&h.written), shown: true, written: h.written.clone(), changed, ..SentFile::of(&path) });
         }
     }
+}
+
+/// Which of the files of what was said one asked for by its path is (`SentFile::index`), which its
+/// words' links go by: told from the path, past any place among those handed over, so it's the same
+/// as others are found, and two things a bot said in one millisecond have none in common.
+pub(crate) fn place_of(path: &str) -> u32 {
+    // FNV-1a: the same from one build to the next, as the files kept here go by it.
+    path.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)) | 1 << 31
 }
 
 /// The paths an agent's words name beside the files they link by a full path, in the order they
@@ -285,7 +296,7 @@ mod tests {
     use super::*;
 
     fn entry(path: &str, kind: api::FileKind) -> Option<FileEntry> {
-        Some(FileEntry { path: path.into(), name: path.rsplit('/').next().unwrap().into(), kind, ..Default::default() })
+        Some(FileEntry { path: path.into(), name: path.rsplit('/').next().unwrap().into(), kind, changed: 7, ..Default::default() })
     }
 
     /// As the main repo's cited.rs has it (`a_reply_names_paths_in_code_and_links_from_where_its_session_works`):
@@ -330,11 +341,15 @@ mod tests {
         // What's there is a file of what was said, by the way its Mac knows it, after those it has.
         let mut files = vec![SentFile { cursor: 10, n: 1, ..SentFile::of("/w/handed.pdf") }];
         looks.found((10, 1), &mut files);
-        assert_eq!(files.iter().map(|f| (f.index, f.written.as_str(), f.path.as_str(), f.kind)).collect::<Vec<_>>(), [
-            (0, "", "/w/handed.pdf", crate::FileKind::Other),
-            (1, "src/pay.rs", "/w/src/pay.rs", crate::FileKind::Other),
-            (2, "out/", "/w/out/", crate::FileKind::Folder),
+        assert_eq!(files.iter().map(|f| (f.index, f.written.as_str(), f.path.as_str(), f.kind, f.changed)).collect::<Vec<_>>(), [
+            (0, "", "/w/handed.pdf", crate::FileKind::Other, 0),
+            (place_of("src/pay.rs"), "src/pay.rs", "/w/src/pay.rs", crate::FileKind::Other, 7),
+            (place_of("out/"), "out/", "/w/out/", crate::FileKind::Folder, 0),
         ]);
+        let mut alone = Vec::new();
+        looks.found((10, 1), &mut alone);
+        assert_eq!(alone[0].index, files[1].index, "its place is the same whatever else is found");
+        assert!(place_of("a.png") != place_of("b.png") && place_of("") > 1 << 30);
         assert_eq!(files[1].request("k").path, "src/pay.rs");
 
         // Nothing's asked again but what wasn't there, later and later.

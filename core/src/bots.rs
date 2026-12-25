@@ -54,13 +54,21 @@ impl SaidFiles<'_> {
         let mut files: Vec<SentFile> = Vec::new();
         for path in texts.into_iter().flat_map(md::shown_pictures) {
             if !files.iter().any(|f| f.path == path) {
-                files.push(SentFile { cursor, n, index: files.len() as u32, shown: true, ..SentFile::of(&path) });
+                files.push(SentFile { cursor, n, index: named::place_of(&path), shown: true, ..SentFile::of(&path) });
             }
         }
         if let Some(looks) = self.looks {
             looks.found((cursor, n), &mut files);
         }
         files
+    }
+}
+
+impl SaidFiles<'_> {
+    /// Of the files in what a bot said at `at`, those one part of it (`text`) names.
+    fn named_in(&self, session: &str, at: i64, text: &str) -> Vec<SentFile> {
+        let names = named_by_a_bot(&[text.to_string()], None);
+        self.of(session, at, [text]).into_iter().filter(|f| f.written.is_empty() || names.contains(&f.written)).collect()
     }
 }
 
@@ -74,9 +82,10 @@ fn said_here(session: &str) -> bool {
     !session.is_empty() && split_remote(session).is_none()
 }
 
-/// What an ask says that its files are found in: its words, and its questions.
+/// What an ask says that its files are found in: its words, its questions, and what its choices say
+/// of themselves.
 fn ask_texts(a: &BotAsk) -> impl Iterator<Item = &str> {
-    let questions = a.questions.iter().map(|q| q.question.as_str());
+    let questions = a.questions.iter().flat_map(|q| std::iter::once(q.question.as_str()).chain(q.options.iter().filter_map(|o| o.description.as_deref())));
     std::iter::once(a.text.as_str()).chain(questions).chain(a.questions.is_empty().then_some(a.question.as_str()))
 }
 
@@ -336,6 +345,9 @@ pub struct BotChoice {
     pub preview: Option<ChoicePreview>,
     /// The bot recommends it.
     pub recommended: bool,
+    /// The pictures and files its description shows and names, to show under its button, whose words
+    /// can't be links.
+    pub files: Vec<SentFile>,
 }
 
 /// An ask still open, by its bot's key here and its own (`BotAskView::key`).
@@ -369,14 +381,14 @@ pub struct BotPick {
 /// before it did, the one its words and choices make.
 fn ask_view(a: &BotAsk, files: SaidFiles) -> BotAskView {
     let questions: Vec<BotAskQuestion> = if a.questions.is_empty() {
-        vec![BotAskQuestion { question: a.question.clone(), header: None, options: a.choices.iter().map(|c| BotChoice { label: c.clone(), description: None, preview: None, recommended: false }).collect(), multi_select: false }]
+        vec![BotAskQuestion { question: a.question.clone(), header: None, options: a.choices.iter().map(|c| BotChoice { label: c.clone(), description: None, preview: None, recommended: false, files: Vec::new() }).collect(), multi_select: false }]
     } else {
         a.questions
             .iter()
             .map(|q| BotAskQuestion {
                 question: q.question.clone(),
                 header: q.header.clone().filter(|h| !h.trim().is_empty()),
-                options: q.options.iter().map(|o| BotChoice { label: o.label.clone(), description: crate::choice_says(o), preview: ChoicePreview::of(o), recommended: o.recommended }).collect(),
+                options: q.options.iter().map(|o| BotChoice { label: o.label.clone(), description: crate::choice_says(o), preview: ChoicePreview::of(o), recommended: o.recommended, files: o.description.as_deref().map(|d| files.named_in(&a.session, a.at, d)).unwrap_or_default() }).collect(),
                 multi_select: q.multi_select,
             })
             .collect()
@@ -1305,7 +1317,9 @@ fn said_with_files(read: &[BotEntry], asks: &[BotAsk]) -> Vec<(i64, Vec<String>)
             all.extend(texts.into_iter().filter(|t| !t.is_empty()).filter(|t| !all.contains(t)).collect::<Vec<_>>());
         }
     };
-    for e in read.iter().filter(|e| !matches!(e.kind, BotEntryKind::You | BotEntryKind::Dismiss | BotEntryKind::TookOver)) {
+    // Not of a turn that said nothing to you, whose line has no links: its Mac would read its bot's
+    // whole conversation again for each.
+    for e in read.iter().filter(|e| !is_quiet(e) && !matches!(e.kind, BotEntryKind::You | BotEntryKind::Dismiss | BotEntryKind::TookOver)) {
         match BotAsk::from_entry(e) {
             Some(a) => add(&e.session, e.at, ask_texts(&a).map(str::to_string).collect()),
             None => add(&e.session, e.at, vec![e.text.clone()]),
@@ -1483,10 +1497,12 @@ mod tests {
     fn what_a_bot_shows_is_asked_for_by_when_it_said_it() {
         let q = |question: &str| api::Question { question: question.into(), header: None, options: Vec::new(), multi_select: false, form: None };
         let here = |kind, at, text: &str| BotEntry { session: "claude:atlas:s1".into(), ..entry(kind, at, text) };
+        let choice = |label: &str, says: &str| api::Choice { label: label.into(), description: Some(says.into()), recommended: false, preview: None };
         let entries = [
+            here(BotEntryKind::Turn, 5, "Looked in `notes/quiet.md`"),
             here(BotEntryKind::Post, 10, "The first cut: ![Old](/tmp/kestrel/old.png), as in `notes/plan.md`"),
             // The fence left open in its words doesn't take in its question.
-            BotEntry { id: "ask-1".into(), questions: vec![q("Which one? ![Both](/tmp/kestrel/both.png)")], ..here(BotEntryKind::Ask, 20, "Two looks: ![Hero](/tmp/kestrel/hero.png)\n```\n![no](/tmp/kestrel/fenced.png)") },
+            BotEntry { id: "ask-1".into(), questions: vec![api::Question { options: vec![choice("Light", "![Light](/tmp/kestrel/light.png)"), choice("Dark", "As it is")], ..q("Which one? ![Both](/tmp/kestrel/both.png)") }], ..here(BotEntryKind::Ask, 20, "Two looks: ![Hero](/tmp/kestrel/hero.png)\n```\n![no](/tmp/kestrel/fenced.png)") },
             BotEntry { session: "@m2:claude:atlas:s0".into(), ..entry(BotEntryKind::Reply, 40, "There: ![Then](/tmp/kestrel/elsewhere.png)") },
             here(BotEntryKind::You, 50, "Like ![this](/tmp/kestrel/yours.png)"),
         ];
@@ -1501,14 +1517,18 @@ mod tests {
                 .map(|files| files.into_iter().map(|f| (f.cursor, f.n, f.index, f.request("bot:b-1").path)).collect::<Vec<_>>())
                 .collect::<Vec<_>>()
         };
-        let at = |at: u64, index: u32, path: &str| (at, api::BOT_SAID, index, path.to_string());
-        let shown = [vec![at(10, 0, "/tmp/kestrel/old.png")], vec![at(20, 0, "/tmp/kestrel/hero.png"), at(20, 1, "/tmp/kestrel/both.png")], vec![], vec![]];
+        let at = |at: u64, path: &str| (at, api::BOT_SAID, named::place_of(path), path.to_string());
+        let shown = [vec![], vec![at(10, "/tmp/kestrel/old.png")], vec![at(20, "/tmp/kestrel/hero.png"), at(20, "/tmp/kestrel/both.png"), at(20, "/tmp/kestrel/light.png")], vec![], vec![]];
         assert_eq!(files(SaidFiles::on("0.62.0")), shown);
         assert_eq!(files(SaidFiles::on("0.61.1")).concat(), [], "one from before looks in a session's record");
 
+        // A choice's are its own.
+        let BotLineKind::Ask { ask, .. } = &bot_lines(&entries, "m1", None, SaidFiles::on("0.62.0"))[2].kind else { panic!() };
+        assert_eq!(ask.questions[0].options.iter().map(|o| o.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()).collect::<Vec<_>>(), [vec!["light.png"], vec![]]);
+
         // What it names besides, once its Mac has said it's there.
         let said = said_with_files(&entries, &[BotAsk { at: 60, question: "Go on with `out/a.md`?".into(), session: "claude:atlas:s1".into(), ..Default::default() }]);
-        assert_eq!(said.iter().map(|(at, texts)| (*at, texts.len())).collect::<Vec<_>>(), [(60, 1), (20, 2), (10, 1)], "the newest first, and what it said here alone");
+        assert_eq!(said.iter().map(|(at, texts)| (*at, texts.len())).collect::<Vec<_>>(), [(60, 1), (20, 4), (10, 1)], "the newest first, what it said here alone, and no turn that said nothing to you");
         assert_eq!(named_by_a_bot(&["[Report](~/kestrel/report.pdf) and `notes/plan.md`".into(), "`notes/plan.md`".into()], Some("/Users/me")), ["/Users/me/kestrel/report.pdf", "notes/plan.md"]);
         let looks = Mutex::new(named::Looks::default());
         let due = || {
@@ -1519,7 +1539,7 @@ mod tests {
         let there = |files: Vec<api::FileAt>| Some(files.iter().map(|f| Some(api::FileEntry { path: format!("/w/shop/{}", f.path), kind: api::FileKind::File, ..Default::default() })).collect());
         assert!(named::look_up(&looks, due, there));
         let looks = looks.into_inner().unwrap();
-        assert_eq!(files(SaidFiles { looks: Some(&looks), ..SaidFiles::on("0.62.0") })[0], [at(10, 0, "/tmp/kestrel/old.png"), at(10, 1, "notes/plan.md")]);
+        assert_eq!(files(SaidFiles { looks: Some(&looks), ..SaidFiles::on("0.62.0") })[1], [at(10, "/tmp/kestrel/old.png"), at(10, "notes/plan.md")]);
         assert_eq!(bot_address("@m1:b-1".into()), "@m1:bot:b-1");
     }
 

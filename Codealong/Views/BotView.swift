@@ -1397,7 +1397,7 @@ private struct FlowChoices: View {
     let pick: (String) -> Void
 
     var body: some View {
-        if choices.contains(where: { $0.description != nil || $0.preview != nil }) {
+        if choices.contains(where: { $0.description != nil || $0.preview != nil || !$0.files.isEmpty }) {
             VStack(alignment: .leading, spacing: 8) { buttons }
         } else {
             ViewThatFits(in: .horizontal) {
@@ -1428,6 +1428,9 @@ private struct FlowChoices: View {
             .accessibilityAddTraits(on ? .isSelected : [])
             if let preview = choice.preview {
                 ChoicePreviewView(preview: preview)
+            }
+            if !choice.files.isEmpty {
+                SentFilesView(files: choice.files, caption: nil)
             }
         }
     }
