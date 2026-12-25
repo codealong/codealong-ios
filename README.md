@@ -100,7 +100,7 @@ asks to you (several can be open at once, each with one question or more: its ch
 buttons, the one it recommends marked, and a box for an answer of your own, one tap answering a
 single question, several answered together, or *Dismiss*, which closes it and tells the bot quietly
 to drop it, as the Mac's does). The pictures it shows you, in what it says and in what it asks, show
-in their places, and the files it links or names open on a tap, read from its Mac (0.62 or later).
+in their places (a choice's under its button), and the files it links or names open on a tap, read from its Mac (0.62 or later).
 A choice that merges a PR (a Mac of 0.55 or later) is set apart
 from the rest, as the Mac's tray has it: the bot's label for it, the PR, the commit and how it
 merges, and the terms it merges on; only your click in Codealong on the bot's Mac merges it, so here

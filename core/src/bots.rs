@@ -34,12 +34,14 @@ pub fn bot_address(bot: String) -> String {
 pub(crate) struct SaidFiles<'a> {
     finds: bool,
     looks: Option<&'a named::Looks>,
+    /// The home folder there, where it's known, by which a link under it (`~/report.pdf`) is asked for.
+    home: Option<&'a str>,
 }
 
 impl SaidFiles<'_> {
     /// Of a Mac on the build `app`.
     fn on(app: &str) -> SaidFiles<'static> {
-        SaidFiles { finds: crate::builds_since(app, BOT_SAID_SINCE), looks: None }
+        SaidFiles { finds: crate::builds_since(app, BOT_SAID_SINCE), ..SaidFiles::default() }
     }
 
     /// The pictures and files in what a bot said at `at` in its session `session`: `texts`, each on its
@@ -67,7 +69,7 @@ impl SaidFiles<'_> {
 impl SaidFiles<'_> {
     /// Of the files in what a bot said at `at`, those one part of it (`text`) names.
     fn named_in(&self, session: &str, at: i64, text: &str) -> Vec<SentFile> {
-        let names = named_by_a_bot(&[text.to_string()], None);
+        let names = named_by_a_bot(&[text.to_string()], self.home);
         self.of(session, at, [text]).into_iter().filter(|f| f.written.is_empty() || names.contains(&f.written)).collect()
     }
 }
@@ -80,6 +82,11 @@ fn said_at(at: i64) -> (u64, u32) {
 /// Whether a bot said something on the Mac it's on now, by the session that said it.
 fn said_here(session: &str) -> bool {
     !session.is_empty() && split_remote(session).is_none()
+}
+
+/// The home folder on a Mac, by the worktrees it shares.
+fn home_on(replica: &codealong_peer::feed::Replica) -> Option<&str> {
+    replica.lanes.iter().find_map(|l| named::home_of(&l.path))
 }
 
 /// What an ask says that its files are found in: its words, its questions, and what its choices say
@@ -700,7 +707,7 @@ pub(crate) fn ask_over(feeds: &Feeds, page: &str, bot: &str, looks: Option<&name
     let (short, _) = split_remote(page)?;
     let (d, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
     let card = replica.bots.iter().find(|b| b.id == bot)?;
-    let asks = open_asks(card, SaidFiles { looks, ..SaidFiles::on(&d.app) });
+    let asks = open_asks(card, SaidFiles { looks, home: home_on(replica), ..SaidFiles::on(&d.app) });
     if asks.is_empty() {
         return None;
     }
@@ -1189,7 +1196,8 @@ impl BotTalk {
         let read = self.shown.lock().unwrap_or_else(|e| e.into_inner()).shown();
         let entries = read.as_ref().map(|r| r.entries.as_slice()).unwrap_or_default();
         let looks = self.looks.lock().unwrap_or_else(|e| e.into_inner());
-        let files = SaidFiles { looks: Some(&looks), ..SaidFiles::on(&self.build()) };
+        let home = self.home();
+        let files = SaidFiles { looks: Some(&looks), home: home.as_deref(), ..SaidFiles::on(&self.build()) };
         let (asks, working) = self.client.with_feeds(|feeds| {
             let Some((d, card)) = feeds.iter().find(|(d, _)| d.short == self.device).and_then(|(d, r)| Some((d, r.bots.iter().find(|b| b.id == self.id)?))) else {
                 return (Vec::new(), None);
@@ -1220,11 +1228,8 @@ impl BotTalk {
             return false;
         }
         let read = self.shown.lock().unwrap_or_else(|e| e.into_inner()).shown().map(|r| r.entries).unwrap_or_default();
-        let (asks, home) = self.client.with_feeds(|feeds| {
-            let replica = feeds.iter().find(|(d, _)| d.short == self.device).map(|(_, r)| r);
-            let asks: Vec<BotAsk> = replica.and_then(|r| r.bots.iter().find(|b| b.id == self.id)).map(|b| asks_of(b).to_vec()).unwrap_or_default();
-            (asks, replica.and_then(|r| r.lanes.iter().find_map(|l| named::home_of(&l.path))).map(str::to_string))
-        });
+        let asks: Vec<BotAsk> = self.client.with_feeds(|feeds| feeds.iter().find(|(d, _)| d.short == self.device)?.1.bots.iter().find(|b| b.id == self.id).map(|b| asks_of(b).to_vec())).unwrap_or_default();
+        let home = self.home();
         let said = said_with_files(&read, &asks);
         named::look_up(
             &self.looks,
@@ -1347,6 +1352,11 @@ impl BotTalk {
     /// The build its Mac is on, as it last said.
     fn build(&self) -> String {
         self.client.with_feeds(|feeds| feeds.iter().find(|(d, _)| d.short == self.device).map(|(d, _)| d.app.clone())).unwrap_or_default()
+    }
+
+    /// The home folder on its Mac, where that's known.
+    fn home(&self) -> Option<String> {
+        self.client.with_feeds(|feeds| feeds.iter().find(|(d, _)| d.short == self.device).and_then(|(_, r)| home_on(r)).map(str::to_string))
     }
 
     /// What was written here, at the end of what's read, until its last page is read again: a read
@@ -1541,6 +1551,15 @@ mod tests {
         let looks = looks.into_inner().unwrap();
         assert_eq!(files(SaidFiles { looks: Some(&looks), ..SaidFiles::on("0.62.0") })[1], [at(10, "/tmp/kestrel/old.png"), at(10, "notes/plan.md")]);
         assert_eq!(bot_address("@m1:b-1".into()), "@m1:bot:b-1");
+
+        // A choice has what it links under home, and a picture it links to as well once.
+        let says = "![Plot](/tmp/plot.png), [download](/tmp/plot.png), [report](~/report.pdf)";
+        let mut looks = named::Looks::default();
+        looks.read(said_at(70), 1, || named_by_a_bot(&[says.to_string()], Some("/Users/me")));
+        let due = looks.due([said_at(70)], std::time::Instant::now());
+        looks.hear(&due, due.iter().map(|f| Some(api::FileEntry { path: f.path.clone(), kind: api::FileKind::File, ..Default::default() })).collect());
+        let of = SaidFiles { looks: Some(&looks), home: Some("/Users/me"), ..SaidFiles::on("0.62.0") };
+        assert_eq!(of.named_in("claude:atlas:s1", 70, says).iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/tmp/plot.png", "/Users/me/report.pdf"]);
     }
 
     /// An ask whose answer or dismissal names it is closed by it, though that sorts before it, as

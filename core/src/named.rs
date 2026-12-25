@@ -106,8 +106,11 @@ impl Looks {
         for at in asked {
             let entry = said.next().flatten().filter(|e| e.kind != api::FileKind::Gone);
             let Some(h) = self.said.get_mut(&(at.cursor, at.n)).and_then(|(_, heard)| heard.iter_mut().find(|h| h.written == at.path)) else { continue };
-            found |= entry.is_some();
-            h.entry = entry;
+            // One found stays found: an answer that took longer than another asked since is behind it.
+            if entry.is_some() {
+                found = true;
+                h.entry = entry;
+            }
         }
         found
     }
@@ -123,6 +126,10 @@ impl Looks {
             // Which version of it that was, as its Mac's lists say one (`FileLook`): a picture written
             // again since is read again.
             let changed = if folder { 0 } else { entry.changed };
+            // A picture a bot shows by the path it links it by is there already.
+            if files.iter().any(|f| (f.cursor, f.n, f.index) == (cursor, n, place_of(&h.written))) {
+                continue;
+            }
             files.push(SentFile { cursor, n, index: place_of(&h.written), shown: true, written: h.written.clone(), changed, ..SentFile::of(&path) });
         }
     }
@@ -359,6 +366,13 @@ mod tests {
         assert!(!looks.hear(&again, Vec::new()), "nor was it answered");
         assert!(looks.due([(10, 1)], after(80)).is_empty());
         assert_eq!(looks.due([(10, 1)], after(90)).len(), 1);
+
+        // An answer that comes after a later one's doesn't undo what that found.
+        assert!(looks.hear(&again, vec![entry("/w/later.md", api::FileKind::File)]));
+        assert!(!looks.hear(&again, Vec::new()));
+        looks.found((10, 1), &mut alone);
+        assert!(alone.iter().any(|f| f.written == "later.md"));
+        assert_eq!(alone.len(), 3, "and each is there once");
 
         // One still being written is read again as it grows, with what's known of it kept.
         looks.read((20, 1), 9, || unreachable!("it's as it was"));

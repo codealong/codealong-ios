@@ -76,7 +76,7 @@ struct MarkdownText: View {
             // Read from its Mac and shown in its place, as a picture an agent sends you is.
             // Its own view for each picture, so a slide's in a carousel isn't the last one's.
             SentFilesView(files: [file], caption: nil, label: alt.isEmpty ? nil : alt)
-                .id("\(file.cursor) \(file.n) \(file.index)")
+                .id("\(file.cursor) \(file.n) \(file.index) \(file.changed)")
         case .card(let kind, let label, let fields, let versions):
             DirectiveCard(kind: kind, label: label, fields: fields, versions: versions, written: written, files: files, cards: cards)
         case .comment(let title, let place, let text):
@@ -181,7 +181,7 @@ private enum MarkdownCache {
             return parts
         }
         if !files.isEmpty {
-            let key = "\(files.map { "\($0.cursor):\($0.n):\($0.index):\($0.path)" }.joined(separator: "\n"))\0\(place)"
+            let key = "\(files.map { "\($0.cursor):\($0.n):\($0.index):\($0.changed):\($0.path)" }.joined(separator: "\n"))\0\(place)"
             if let parts = withFiles[key] { return parts }
             let parts = markdownWithFiles(text: text, files: files, here: here)
             if withFiles.count > 400 { withFiles.removeAll() }

@@ -5426,8 +5426,9 @@ struct ChoicePreviewView: View {
 /// the Mac's QuestionList.tsx lays them out. Answered, only what you picked looks as it previewed.
 struct AskedList: View {
     let questions: [Question]
-    /// The pictures and files a bot's questions show and name.
+    /// The pictures and files a bot's questions show and name, and its choices, with theirs.
     var files: [SentFile] = []
+    var choices: [BotAskQuestion] = []
 
     var body: some View {
         let answered = questions.contains(where: \.answered)
@@ -5451,6 +5452,9 @@ struct AskedList: View {
                         // Its links open here, where nothing is picked by a tap on it.
                         if let d = o.description {
                             Text(MarkdownText.inline(d)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let theirs = choices.first(where: { $0.question == q.question })?.options.first(where: { $0.label == o.label })?.files, !theirs.isEmpty {
+                            SentFilesView(files: theirs, caption: nil)
                         }
                         if let preview = o.preview, picked || !answered {
                             ChoicePreviewView(preview: preview)

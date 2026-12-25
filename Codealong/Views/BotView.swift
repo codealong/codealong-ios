@@ -1016,7 +1016,7 @@ private struct PastAskLine: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if !ask.text.isEmpty { MarkdownText(text: ask.text, files: ask.files).font(.subheadline) }
                     if !ask.about.isEmpty { MarkdownText(text: ask.about).font(.subheadline) }
-                    AskedList(questions: asked, files: ask.files)
+                    AskedList(questions: asked, files: ask.files, choices: ask.questions)
                     if let dismissed {
                         Text(dismissed).font(.caption).foregroundStyle(.secondary)
                     }

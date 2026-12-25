@@ -1387,21 +1387,22 @@ fn match_sent_file<'a>(target: &str, files: &'a [crate::SentFile]) -> Option<&'a
         return Some(exact);
     }
     let rest = norm.strip_prefix("~/")?;
-    if let Some(home) = files.iter().find(|f| standard_home_matches(&f.path, rest)) {
+    // A folder's path ends in a slash, which its link may leave off.
+    if let Some(home) = files.iter().find(|f| standard_home_matches(f.path.trim_end_matches('/'), rest.trim_end_matches('/'))) {
         return Some(home);
     }
     // Non-standard home directory: fall back to suffix matching only when it identifies a single file.
-    // Not one the reply only names (named.rs): `README.md` of its worktree isn't the one under home.
-    let mut matches = files.iter().filter(|f| f.written.is_empty() && suffix_matches(&f.path, rest));
+    // Not one the reply only shows or names: `README.md` of its worktree isn't the one under home.
+    let mut matches = files.iter().filter(|f| !f.shown && suffix_matches(&f.path, rest));
     let first = matches.next()?;
     matches.next().is_none().then_some(first)
 }
 
 /// The file among `files` that a path written as code or from a folder names, once its Mac has said
-/// it's there (named.rs).
+/// it's there (named.rs), or a picture its words show by that path.
 fn named_file<'a>(written: Option<String>, files: &'a [crate::SentFile]) -> Option<&'a crate::SentFile> {
     let written = written.filter(|w| !w.is_empty())?;
-    files.iter().find(|f| f.written == written)
+    files.iter().find(|f| f.written == written || (f.shown && f.path == written))
 }
 
 /// Where the links in a line point, as written: not its pictures, nor what's in code.
@@ -2348,6 +2349,8 @@ mod tests {
         ]);
         // One under home isn't the project's own of that name, and a folder opens linked by its path.
         let two = vec![named("README.md", "/w/shop/README.md", 0), named("/tmp/build", "/tmp/build/", 1)];
+        let under_home = vec![named("/Users/me/build", "/Users/me/build/", 0), crate::SentFile { index: 1, cursor: 40, n: 1, shown: true, ..crate::SentFile::of("/tmp/plot.png") }];
+        assert_eq!(markdown_with_files("[Build](~/build), [Home](~/plot.png), `/tmp/plot.png`".into(), under_home, None)[0].block, para("[Build](codealong://sent/40/1/0), Home, [`/tmp/plot.png`](codealong://sent/40/1/1)"));
         assert_eq!(markdown_with_files("[Home](~/README.md), `README.md`, [Build](/tmp/build)".into(), two, None)[0].block, para("Home, [`README.md`](codealong://sent/40/1/0), [Build](codealong://sent/40/1/1)"));
         assert_eq!(says("[see `src/pay.rs`](https://example.com)"), [para("[see `src/pay.rs`](https://example.com)")], "no link inside another");
         assert_eq!(markdown("In `src/pay.rs`.".into())[0].block, para("In `src/pay.rs`."));
