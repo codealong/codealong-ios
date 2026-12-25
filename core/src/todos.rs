@@ -54,7 +54,8 @@ pub struct DueRow {
     pub project: String,
     /// The day it's due, as `2026-10-03`.
     pub due: Option<String>,
-    /// The start of that day, since when it waits on you.
+    /// The start of that day there, since when it waits on you, a moment later for each after the
+    /// first, so the ones due on one day keep their Mac's order.
     pub since: i64,
 }
 
@@ -118,19 +119,22 @@ pub(crate) fn project_version(feeds: &Feeds) -> u64 {
     version.finish()
 }
 
-/// The todos that are due where a Mac's queue has them, once each: your Macs share their todos, so
-/// two can both have one.
+/// The todos that are due where a Mac's queue has them, once each. Your Macs share their todos, and
+/// each has an ID of its own for one (the Mac's todos/sync.rs), so one another Mac has too is known
+/// by what it says: the same words, due the same day, in the same project. It's opened on the Mac
+/// that can answer.
 pub(crate) fn due_rows(feeds: &Feeds) -> Vec<DueRow> {
     let projects = Projects::of_feeds(feeds);
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for (d, feed) in feeds {
-        for t in feed.device.queue.iter().flat_map(|q| &q.due) {
-            if !seen.insert(t.id.as_str()) {
+    let mut out: Vec<DueRow> = Vec::new();
+    let online_first = feeds.iter().filter(|(d, _)| d.online).chain(feeds.iter().filter(|(d, _)| !d.online));
+    for (d, feed) in online_first {
+        let others = out.len();
+        for (i, t) in feed.device.queue.iter().flat_map(|q| &q.due).enumerate() {
+            let project = if t.project.is_empty() { ELSEWHERE.into() } else { projects.orchestrated(&feed.lanes, &t.project) };
+            if out[..others].iter().any(|o| (&o.title, &o.due, &o.project) == (&t.title, &t.due, &project)) {
                 continue;
             }
-            let project = if t.project.is_empty() { ELSEWHERE.into() } else { projects.orchestrated(&feed.lanes, &t.project) };
-            out.push(DueRow { key: format!("todo:{}", remote_key(&d.short, &t.id)), device: d.key.clone(), device_name: d.name.clone(), id: t.id.clone(), title: t.title.clone(), project, due: t.due.clone(), since: t.since });
+            out.push(DueRow { key: format!("todo:{}", remote_key(&d.short, &t.id)), device: d.key.clone(), device_name: d.name.clone(), id: t.id.clone(), title: t.title.clone(), project, due: t.due.clone(), since: t.since + i as i64 });
         }
     }
     out
@@ -334,18 +338,30 @@ mod tests {
     }
 
     #[test]
-    fn todos_due_are_listed_once_as_each_macs_queue_has_them() {
+    fn todos_due_are_listed_once_whichever_macs_have_them() {
         use codealong_peer::feed::{DeviceInfo, DueTodo, QueueSettings};
-        let due = |id: &str, project: &str| DueTodo { id: id.into(), title: "Renew the certificate".into(), project: project.into(), due: Some("2026-10-03".into()), since: 40 };
+        let due = |id: &str, title: &str, project: &str| DueTodo { id: id.into(), title: title.into(), project: project.into(), due: Some("2026-10-03".into()), since: 40 };
         let mac = |name: &str, due: Vec<DueTodo>| Replica {
             lanes: vec![Lane { repo_slug: Some("northwind/app".into()), ..Lane::new("/src/app", name, "app") }],
             device: DeviceInfo { queue: Some(QueueSettings { order: vec!["due".into()], due }), ..Default::default() },
             ..Default::default()
         };
-        let (studio, laptop, before) = (mac("Northwind", vec![due("t-1", "Northwind"), due("t-2", "")]), mac("Atlas", vec![due("t-1", "Atlas"), due("t-3", "Atlas")]), Replica::default());
-        let rows = due_rows(&[(device("before"), &before), (device("studio"), &studio), (device("laptop"), &laptop)]);
-        // Your Macs share their todos, and each has its own name for a project.
-        assert_eq!(rows.iter().map(|r| (r.id.as_str(), r.device.as_str(), r.project.as_str())).collect::<Vec<_>>(), [("t-1", "studio", "Northwind"), ("t-2", "studio", ELSEWHERE), ("t-3", "laptop", "Northwind")]);
+        // Each Mac has its own ID for one they share and its own name for the project, and one ID
+        // can be of two that have nothing to do with each other.
+        let studio = mac("Northwind", vec![due("t-9", "Renew the certificate", "Northwind"), due("t-1", "Reply to the auditors", "")]);
+        let laptop = mac("Atlas", vec![due("t-1", "Renew the certificate", "Atlas"), due("t-3", "Renew the certificate", "")]);
+        let before = Replica::default();
+        let said = |feeds: &Feeds| due_rows(feeds).into_iter().map(|r| (r.device, r.id, r.project)).collect::<Vec<_>>();
+        let one = |device: &str, id: &str, project: &str| (device.to_string(), id.to_string(), project.to_string());
+        let all = said(&[(device("before"), &before), (device("studio"), &studio), (device("laptop"), &laptop)]);
+        assert_eq!(all, [one("studio", "t-9", "Northwind"), one("studio", "t-1", ELSEWHERE), one("laptop", "t-3", ELSEWHERE)]);
+        // With the first away, the shared one is the other's to open.
+        let away = said(&[(Device { online: false, ..device("studio") }, &studio), (device("laptop"), &laptop)]);
+        assert_eq!(away, [one("laptop", "t-1", "Northwind"), one("laptop", "t-3", ELSEWHERE), one("studio", "t-1", ELSEWHERE)]);
+        // Two a Mac has itself are two, in its order.
+        let twice = mac("Northwind", vec![due("t-1", "Call back", ""), due("t-0", "Call back", "")]);
+        let rows = due_rows(&[(device("studio"), &twice)]);
+        assert_eq!(rows.iter().map(|r| (r.id.as_str(), r.since)).collect::<Vec<_>>(), [("t-1", 40), ("t-0", 41)]);
         assert!(rows[0].key.starts_with("todo:@") && rows[0].key.ends_with(":t-1"));
     }
 

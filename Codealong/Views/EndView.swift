@@ -153,7 +153,7 @@ private struct EndMessage: View {
     var body: some View {
         ContentUnavailableView {
             Label {
-                Text(nothing ? "Nothing else waits on you" : "Something new waits on you")
+                Text(!nothing ? "Something new waits on you" : due == 0 ? "Nothing else waits on you" : due == 1 ? "A todo is due" : "\(due) todos are due")
             } icon: {
                 Image(systemName: nothing ? "checkmark.circle" : "tray.and.arrow.down")
                     .symbolEffect(.drawOn, isActive: nothing && !drawn)
@@ -167,6 +167,9 @@ private struct EndMessage: View {
                 .buttonStyle(.glass)
         }
     }
+
+    /// The todos due in Queue, which open from its list rather than on a page of their own.
+    private var due: Int { store.dueCount(project: project) }
 
     /// How many sessions are at work (the core's count, as the list's note has it), and with
     /// nothing waiting, that what does will show up here.

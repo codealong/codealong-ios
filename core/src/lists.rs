@@ -261,18 +261,16 @@ pub(crate) fn pr_sections(prs: &[PrRow], project: &str, tab: PrTab, now: i64) ->
 }
 
 /// The order PRs waiting on your review are gone through in, the longest wait first, as the Mac's
-/// queue takes them: by when your review was asked for, else when the PR last changed. One that's
-/// yours to merge waits since it last changed.
+/// queue takes them: by when your review was asked for, else when the PR last changed.
 pub(crate) fn by_wait(a: &PrRow, b: &PrRow) -> std::cmp::Ordering {
-    let since = |p: &PrRow| p.requested_at.filter(|_| p.queued != Some(crate::queue::Waits::Merges)).unwrap_or(p.updated_at);
-    (since(a), &a.key).cmp(&(since(b), &b.key))
+    (a.requested_at.unwrap_or(a.updated_at), &a.key).cmp(&(b.requested_at.unwrap_or(b.updated_at), &b.key))
 }
 
-/// The PRs in Queue, pinned or not, the longest wait first (`by_wait`): waiting on your review, or
+/// The PRs in Queue, pinned or not, the longest wait first (`PrRow::queued_since`): waiting on your review, or
 /// yours to merge, as their Macs' queues have them.
 pub(crate) fn queued_prs(prs: &[PrRow]) -> Vec<PrRow> {
     let mut out: Vec<PrRow> = prs.iter().filter(|p| p.queued.is_some()).cloned().collect();
-    out.sort_by(by_wait);
+    out.sort_by(|a, b| (a.queued_since, &a.key).cmp(&(b.queued_since, &b.key)));
     out
 }
 
@@ -573,15 +571,15 @@ mod tests {
         let mut pinned = pr(1, "open", NOW - HOUR);
         pinned.pinned = true;
         pinned.queued = Some(crate::queue::Waits::Reviews);
-        pinned.requested_at = Some(NOW - 10 * HOUR);
+        pinned.queued_since = NOW - 10 * HOUR;
         let mut asked_long_ago = pr(2, "open", NOW - HOUR);
         asked_long_ago.queued = Some(crate::queue::Waits::Reviews);
-        asked_long_ago.requested_at = Some(NOW - 48 * HOUR);
+        asked_long_ago.queued_since = NOW - 48 * HOUR;
         let mut asked_lately = pr(3, "open", NOW - 30 * HOUR);
         asked_lately.queued = Some(crate::queue::Waits::Reviews);
-        asked_lately.requested_at = Some(NOW - 2 * HOUR);
-        // With no time it was asked for, it goes by when it last changed.
-        let mut unasked = pr(4, "open", NOW - 5 * HOUR);
+        asked_lately.queued_since = NOW - 2 * HOUR;
+        let mut unasked = pr(4, "open", NOW - HOUR);
+        unasked.queued_since = NOW - 5 * HOUR;
         unasked.queued = Some(crate::queue::Waits::Reviews);
         let not_waiting = pr(5, "open", NOW - 72 * HOUR);
         let order: Vec<u64> = queued_prs(&[asked_lately, not_waiting, pinned, unasked, asked_long_ago]).iter().map(|p| p.number).collect();

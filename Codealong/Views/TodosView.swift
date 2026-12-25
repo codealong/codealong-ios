@@ -255,12 +255,13 @@ struct DueTodoSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
             }
-            .task { await read() }
+            // Again once its Mac is there: a widget can open it before it is.
+            .task(id: store.devices.first { $0.key == due.device }?.online) { await read() }
         }
     }
 
     private func read() async {
-        guard page == nil else { return }
+        if let page, page.problems.isEmpty { return }
         var answers: [String: TodoAnswer] = [:]
         do {
             try await store.readTodos(devices: [due.device], done: false, previous: [:]) { answers[$0] = $1 }

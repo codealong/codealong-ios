@@ -215,10 +215,11 @@ struct QuickView: View {
             .sheet(item: $openDue) { todo in
                 DueTodoSheet(due: todo) { path.append($0) }
             }
-            .onChange(of: store.dueAsked, initial: true) { _, key in
+            // Not over one you're writing, which it would take the place of.
+            .onChange(of: store.writingTodo ? nil : store.dueAsked, initial: true) { _, key in
                 guard let key else { return }
                 store.dueAsked = nil
-                openDue = store.due.first { $0.key == key }
+                if let todo = store.due.first(where: { $0.key == key }) { openDue = todo }
             }
             .sheet(isPresented: $showingMacs) {
                 DevicesView(opening: macsOpening)
@@ -1891,7 +1892,7 @@ extension QuickGroup {
         case .top: "Moved to top"
         case .needsYou: "Needs you"
         case .yourTurn: "Your turn"
-        case .reviews: "Review requested"
+        case .reviews, .firstReviews: "Review requested"
         case .merges: "Ready to merge"
         case .due: "Due"
         case .working: "Working"

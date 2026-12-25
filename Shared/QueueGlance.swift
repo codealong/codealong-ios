@@ -16,7 +16,7 @@ struct QueueGlance: Codable, Hashable {
     /// The first of them, in Queue's order and then the longest at work.
     var rows: [Row] = []
     /// What waits as the Live Activity draws it (`QueueLine`): Queue's headings in its order. None
-    /// in what the widgets are given, nor from a build before it.
+    /// from a build before it. The widgets are given its kinds and their counts alone.
     var line: [Group]?
     /// When a Mac last said so.
     var at: Date
@@ -55,7 +55,7 @@ struct QueueGlance: Codable, Hashable {
 
     /// One of Queue's headings: how many are under it, and the first few of them.
     struct Group: Codable, Hashable {
-        enum Kind: String, Codable { case top, needs, reviews, merges, due, turns }
+        enum Kind: String, Codable { case top, firstReviews, needs, reviews, merges, due, turns }
 
         var kind: Kind
         var count: Int

@@ -164,10 +164,11 @@ final class LiveStatus {
     }
 
     private func keep(_ glance: QueueGlance) {
-        // The widgets have no line and no Refresh, and iOS draws them only so often: a change there
-        // isn't theirs.
+        // The widgets have no Refresh, and of the line only its kinds' order; iOS draws them only so
+        // often, so any other change there isn't theirs.
         var glance = glance
-        (glance.line, glance.refreshing) = (nil, nil)
+        glance.line = glance.line?.map { .init(kind: $0.kind, count: $0.count, first: []) }
+        glance.refreshing = nil
         // Its time is the last a Mac stood by it, so it's written even when nothing else changed;
         // iOS is asked to draw it only when something did, and not while the app covers it.
         KeptGlance.write(glance)
@@ -326,6 +327,7 @@ final class LiveStatus {
         case .top: .top
         case .needsYou: .needs
         case .reviews: .reviews
+        case .firstReviews: .firstReviews
         case .merges: .merges
         case .due: .due
         case .yourTurn: .turns

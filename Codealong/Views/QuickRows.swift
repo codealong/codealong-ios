@@ -340,7 +340,7 @@ struct QuickDueRow: View {
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                 }
-                Text(Self.due(todo.since))
+                Text(Self.due(todo.due))
                     .font(.subheadline)
                     .foregroundStyle(.pink)
             }
@@ -355,9 +355,13 @@ struct QuickDueRow: View {
         [todo.project == "Elsewhere" ? nil : todo.project, store.devices.count > 1 ? Names.short(todo.deviceName) : nil].compactMap(\.self).joined(separator: " · ")
     }
 
-    /// When, from the start of its day: "Due today", "Due 3 days ago".
-    static func due(_ since: Int64) -> String {
-        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: Date(ms: since)), to: Calendar.current.startOfDay(for: .now)).day ?? 0
+    /// When, by the day it says, wherever its Mac and this phone are: "Due today", "Due 3 days ago".
+    static func due(_ day: String?) -> String {
+        let parts = (day ?? "").split(separator: "-").compactMap { Int($0) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        guard parts.count == 3, let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return "Due" }
+        let days = calendar.dateComponents([.day], from: date, to: calendar.startOfDay(for: .now)).day ?? 0
         return switch days {
         case 0: "Due today"
         case 1: "Due yesterday"

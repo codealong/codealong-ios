@@ -1,23 +1,27 @@
 import SwiftUI
 import WidgetKit
 
-/// The kinds of what's at a glance, in Queue's order, then what works.
+/// The kinds of what's at a glance, in the order Queue has them, then what works.
 struct GlanceKind: Identifiable {
     let count: Int
     let words: String
     let color: Color
+    /// Queue's heading of it; none for what works.
+    var kind: QueueGlance.Group.Kind?
 
     var id: String { words }
 
     static func all(_ g: QueueGlance) -> [GlanceKind] {
-        [
-            GlanceKind(count: g.needs, words: g.needs == 1 ? "needs you" : "need you", color: .orange),
-            GlanceKind(count: g.reviews, words: g.reviews == 1 ? "review" : "reviews", color: .mint),
-            GlanceKind(count: g.merges ?? 0, words: "to merge", color: .green),
-            GlanceKind(count: g.due ?? 0, words: "due", color: .pink),
-            GlanceKind(count: g.turns, words: "your turn", color: .turn),
+        let order = (g.line ?? []).map(\.kind)
+        let place = { (k: GlanceKind) in k.kind.map { order.firstIndex(of: $0) ?? order.count } ?? .max }
+        return [
+            GlanceKind(count: g.needs, words: g.needs == 1 ? "needs you" : "need you", color: .orange, kind: .needs),
+            GlanceKind(count: g.reviews, words: g.reviews == 1 ? "review" : "reviews", color: .mint, kind: .reviews),
+            GlanceKind(count: g.merges ?? 0, words: "to merge", color: .green, kind: .merges),
+            GlanceKind(count: g.due ?? 0, words: "due", color: .pink, kind: .due),
+            GlanceKind(count: g.turns, words: "your turn", color: .turn, kind: .turns),
             GlanceKind(count: g.working, words: "working", color: .blue),
-        ].filter { $0.count > 0 }
+        ].filter { $0.count > 0 }.enumerated().sorted { (place($0.element), $0.offset) < (place($1.element), $1.offset) }.map(\.element)
     }
 }
 
@@ -206,7 +210,7 @@ extension QueueGlance {
     /// What there's room for in a small place: how many wait in Queue, in the color of the most
     /// urgent, or how many work when none do.
     var lead: (count: Int, words: String, symbol: String, color: Color) {
-        if waiting > 0 { return (waiting, "waiting", "tray.full.fill", needs > 0 ? .orange : reviews > 0 ? .mint : turns > 0 ? .turn : (merges ?? 0) > 0 ? .green : .pink) }
+        if waiting > 0 { return (waiting, "waiting", "tray.full.fill", needs > 0 ? .orange : GlanceKind.all(self).first?.color ?? .turn) }
         return (working, "working", working > 0 ? "bolt.fill" : "tray.fill", working > 0 ? .blue : .secondary)
     }
 }

@@ -63,9 +63,11 @@ impl QueueOrder {
     }
 
     /// Where something comes by what it waits as, a review whose repo puts reviews first ahead of
-    /// them all (queue.ts `rankIn`).
+    /// them all (queue.ts `rankIn`), and the kinds only another Mac has after the rest, each by
+    /// itself.
     fn rank(&self, place: &QueuePlace) -> usize {
-        if place.first && place.waits == Waits::Reviews { 0 } else { 1 + self.kinds.iter().position(|k| *k == place.waits).unwrap_or(self.kinds.len()) }
+        let usual = || self.kinds.len() + Waits::ALL.iter().position(|k| *k == place.waits).unwrap_or(0);
+        if place.first && place.waits == Waits::Reviews { 0 } else { 1 + self.kinds.iter().position(|k| *k == place.waits).unwrap_or_else(usual) }
     }
 }
 
@@ -101,13 +103,19 @@ pub struct QueueSection {
 }
 
 /// The page starts at the top, so each kind is together, except that raised items of every
-/// kind lead under one heading. A simulator check can supply them in any order.
+/// kind lead under one heading. The reviews that go first have a heading of their own only where
+/// another kind comes between them and the rest (quick.ts `attentionRows`). A simulator check can
+/// supply them in any order.
 #[uniffi::export]
 pub fn queue_sections(places: Vec<QueuePlace>) -> Vec<QueueSection> {
+    let review = |p: &QueuePlace, first: bool| p.raised.is_none() && p.waits == Waits::Reviews && p.first == first;
+    let after_first = places.iter().rposition(|p| review(p, true)).map_or(&places[..0], |i| &places[i + 1..]);
+    let apart = after_first.iter().position(|p| review(p, false)).is_some_and(|i| i > 0);
     let mut sections: Vec<QueueSection> = Vec::new();
     for (i, place) in places.iter().enumerate() {
         let group = match (place.raised.is_some(), place.waits) {
             (true, _) => QuickGroup::Top,
+            _ if apart && review(place, true) => QuickGroup::FirstReviews,
             (_, Waits::Needs) => QuickGroup::NeedsYou,
             (_, Waits::Reviews) => QuickGroup::Reviews,
             (_, Waits::Merges) => QuickGroup::Merges,
@@ -307,13 +315,28 @@ mod tests {
         let yours = QueueOrder::of(&settings(&["needs", "a-kind-to-come", "reviews", "unread", "merges", "due", "ready"]));
         assert_eq!(yours.kinds, [Waits::Needs, Waits::Reviews, Waits::Unread, Waits::Merges, Waits::Due]);
         assert_eq!(by(yours.clone(), &places), ["needs", "review", "turn", "merge", "due"]);
-        // One only another Mac has in its queue comes after the rest.
-        assert_eq!(by(QueueOrder::of(&settings(&["unread", "needs"])), &places[..3]), ["needs", "merge", "review"]);
+        // Those only another Mac has in its queue come after the rest, in the usual order.
+        assert_eq!(by(QueueOrder::of(&settings(&["unread", "needs"])), &places[..3]), ["needs", "review", "merge"]);
+        // Those kinds each stay together.
+        let two = [place("merge", Waits::Merges, 1), place("due", Waits::Due, 2), place("merge2", Waits::Merges, 3), place("needs", Waits::Needs, 9)];
+        assert_eq!(by(QueueOrder::of(&settings(&["unread", "needs"])), &two), ["needs", "merge", "merge2", "due"]);
         // A repo that puts its reviews first has them ahead of all of it, but for what you moved up.
         let mut first = places;
         first.push(QueuePlace { first: true, ..place("first", Waits::Reviews, 99) });
         first.push(raised("up", Waits::Unread, 5, 7, false));
         assert_eq!(by(yours, &first), ["up", "first", "needs", "review", "turn", "merge", "due"]);
+    }
+
+    #[test]
+    fn reviews_that_go_first_are_headed_apart_only_where_another_kind_comes_between() {
+        let first = QueuePlace { first: true, ..place("first", Waits::Reviews, 9) };
+        let groups = |places: &[QueuePlace]| queue_sections(places.to_vec()).into_iter().map(|s| (s.group, s.indices)).collect::<Vec<_>>();
+        let (needs, review) = (place("needs", Waits::Needs, 1), place("review", Waits::Reviews, 2));
+        // Listed as the swipe goes through them.
+        assert_eq!(groups(&[first.clone(), needs.clone(), review.clone()]), [(QuickGroup::FirstReviews, vec![0]), (QuickGroup::NeedsYou, vec![1]), (QuickGroup::Reviews, vec![2])]);
+        assert_eq!(groups(&[first.clone(), review.clone(), needs.clone()]), [(QuickGroup::Reviews, vec![0, 1]), (QuickGroup::NeedsYou, vec![2])]);
+        assert_eq!(groups(&[first, needs]), [(QuickGroup::Reviews, vec![0]), (QuickGroup::NeedsYou, vec![1])]);
+        assert_eq!(groups(&[review]), [(QuickGroup::Reviews, vec![0])]);
     }
 
     #[test]

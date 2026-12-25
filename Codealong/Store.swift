@@ -763,6 +763,12 @@ final class Store {
         queue(after: EndView.key, project: project).filter { !($0.key == endedFrom?.key && $0.stamp == endedFrom?.stamp) }
     }
 
+    /// How many todos are due in Queue, which going through it says at its end: the swipe doesn't
+    /// come to them.
+    func dueCount(project: String) -> Int {
+        due.filter { inQueue($0.project, project, true) }.count
+    }
+
     /// Queue and its end page both say how many sessions are working when nothing waits.
     func workingCount(project: String) -> UInt32 {
         _ = tick
@@ -2107,7 +2113,7 @@ enum Waiting: Equatable {
     var since: Int64 {
         switch self {
         case .session(let row): row.statusSince ?? row.lastActivity
-        case .pr(let pr): (pr.queued == .merges ? nil : pr.requestedAt) ?? pr.updatedAt
+        case .pr(let pr): pr.queuedSince
         }
     }
 

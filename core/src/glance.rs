@@ -86,7 +86,7 @@ pub enum GlanceState {
 /// How many of a heading's the line is handed emblems for: what it has room for at its widest.
 fn drawn(group: QuickGroup) -> usize {
     match group {
-        QuickGroup::Top | QuickGroup::Reviews | QuickGroup::Merges | QuickGroup::Due => 3,
+        QuickGroup::Top | QuickGroup::FirstReviews | QuickGroup::Reviews | QuickGroup::Merges | QuickGroup::Due => 3,
         QuickGroup::NeedsYou => 4,
         _ => 5,
     }
@@ -143,7 +143,7 @@ fn glance_of(queue: &[SessionRow], rows: &[SessionRow], prs: &[PrRow], due: &[Du
     }
     for pr in prs.iter().filter(|pr| !pr.slug.is_empty() && listed(&pr.project)) {
         let Some(waits) = pr.queued else { continue };
-        let (state, since) = if waits == Waits::Merges { (GlanceState::Merge, pr.updated_at) } else { (GlanceState::Review, pr.requested_at.unwrap_or(pr.updated_at)) };
+        let (state, since) = (if waits == Waits::Merges { GlanceState::Merge } else { GlanceState::Review }, pr.queued_since);
         let key = format!("{PR_PAGE}{}", pr.key);
         let place = QueuePlace { key: key.clone(), waits, since, raised: None, finished: false, first: pr.review_first };
         waiting.insert(key.clone(), (place, GlanceRow { key, device: pr.device.clone(), title: cut(&pr.title), project: pr.project.clone(), emblem: None, state, since }));
@@ -204,7 +204,7 @@ mod tests {
     }
 
     fn review(key: &str, project: &str, at: i64) -> PrRow {
-        PrRow { slug: "o/app".into(), project: project.into(), requested_at: Some(at), ..pr_row(key, "Add map tiles", true) }
+        PrRow { slug: "o/app".into(), project: project.into(), queued_since: at, ..pr_row(key, "Add map tiles", true) }
     }
 
     fn keys(g: &SessionsGlance) -> Vec<(&str, GlanceState)> {
@@ -264,8 +264,7 @@ mod tests {
     #[test]
     fn prs_to_merge_and_todos_due_wait_where_your_queue_puts_them() {
         let rows = [row("n", "Export to PDF", Status::Needs, NOW - 100), row("t", "Search index", Status::Unread, NOW - 90)];
-        // It changed after your review was once asked for, which says nothing of merging it.
-        let merge = PrRow { queued: Some(Waits::Merges), requested_at: Some(NOW - 9000), updated_at: NOW - 50, ..review("o/app#4", "App", 0) };
+        let merge = PrRow { queued: Some(Waits::Merges), ..review("o/app#4", "App", NOW - 50) };
         let left_out = PrRow { queued: None, ..review("o/app#5", "App", NOW) };
         let due = [DueRow { key: "todo:@d:t-1".into(), device: "d".into(), device_name: "Mac".into(), id: "t-1".into(), title: "Renew the certificate".into(), project: "App".into(), due: Some("2026-10-03".into()), since: NOW - 10 }];
         let by = |kinds: &[Waits], projects: &[String]| glance_of(&rows, &rows, &[merge.clone(), left_out.clone()], &due, QueueOrder { kinds: kinds.to_vec() }, projects, HashMap::new(), &Working::default(), NOW);

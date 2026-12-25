@@ -165,6 +165,9 @@ struct LineSize: Equatable {
     static let card = LineSize(front: 36, near: (31, 39), far: (26, 31), gap: 9, behind: 0, least: 2, lights: 54)
     static let wrist = LineSize(front: 34, near: (27, 33), far: (24, 28), gap: 5, behind: 9, least: 1, lights: 26)
 
+    /// The card's, with more kinds than it has room for.
+    fileprivate static let crowded = LineSize(front: 36, near: (31, 39), far: (26, 31), gap: 6, behind: 9, least: 1, lights: 40)
+
     static func == (a: LineSize, b: LineSize) -> Bool { a.front == b.front }
 }
 
@@ -309,7 +312,7 @@ private struct Laid {
 
     static func fitting(_ groups: [QueueGlance.Group], in room: CGFloat, size: LineSize, type: CGFloat, working: Int, nothing: String, tail: (Tail, CGFloat) -> CGFloat) -> Laid {
         var last = Laid(type: type)
-        for (type, named, end) in ways(size, type) {
+        for (size, type, named, end) in ways(size, type) {
             let ending = tail(end, type)
             var places = groups.map(\.first.count)
             while true {
@@ -324,18 +327,22 @@ private struct Laid {
                 places[at] -= 1
             }
         }
-        return last
+        // More kinds than the smallest Watch has room for: the last, the least urgent, go undrawn.
+        return groups.count > 1 ? fitting(Array(groups.dropLast()), in: room, size: size, type: type, working: working, nothing: nothing, tail: tail) : last
     }
 
     /// The words get smaller only once nothing else is left to give, and then, in the narrowest of
     /// places, there's only how many. The Watch is one to begin with: there the first kind keeps
     /// its name, rather than all of them in letters too small to read at the wrist.
-    private static func ways(_ size: LineSize, _ type: CGFloat) -> [(CGFloat, Named, Tail)] {
+    /// On the phone, with more kinds than it has room for, it goes as on the Watch: one of each, and
+    /// closer.
+    private static func ways(_ size: LineSize, _ type: CGFloat) -> [(LineSize, CGFloat, Named, Tail)] {
+        let crowded: [(CGFloat, Named, Tail)] = [(type, .first, .short), (type, .none, .short), (type - 2, .none, .short), (type - 2, .none, .least)]
         if size == .wrist {
-            return [(type, .all, .whole), (type, .first, .short), (type - 1, .first, .short), (type, .none, .short), (type - 1, .none, .short), (type - 2, .none, .short), (type, .none, .least), (type - 2, .none, .least)]
+            return [(type, .all, .whole), (type, .first, .short), (type - 1, .first, .short), (type, .none, .short), (type - 1, .none, .short), (type - 2, .none, .short), (type, .none, .least), (type - 2, .none, .least)].map { (size, $0, $1, $2) }
         }
         let smaller = Array(stride(from: type, to: 8.5, by: -0.7))
-        return smaller.map { ($0, .all, .whole) } + smaller.map { ($0, .all, .short) } + [(type, .none, .whole)]
+        return (smaller.map { ($0, .all, .whole) } + smaller.map { ($0, .all, .short) } + [(type, .none, .whole)]).map { (size, $0, $1, $2) } + crowded.map { (.crowded, $0, $1, $2) }
     }
 
     /// How wide a count and its word are, or the count alone.
@@ -374,7 +381,7 @@ private extension QueueGlance.Group {
         switch kind {
         case .top: "at top"
         case .needs: count == 1 ? "needs you" : "need you"
-        case .reviews: count == 1 ? "review" : "reviews"
+        case .reviews, .firstReviews: count == 1 ? "review" : "reviews"
         case .merges: "to merge"
         case .due: "due"
         case .turns: "your turn"
@@ -386,7 +393,7 @@ private extension QueueGlance.Group {
         switch kind {
         case .top: nil
         case .needs: .orange
-        case .reviews: .mint
+        case .reviews, .firstReviews: .mint
         case .merges: .green
         case .due: .pink
         case .turns: .turn

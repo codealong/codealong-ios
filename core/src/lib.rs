@@ -3217,13 +3217,15 @@ impl Projects {
     }
 }
 
-/// The pills must also reach projects whose only sessions are older than the inbox keeps.
+/// The pills must also reach projects whose only sessions are older than the inbox keeps, or that
+/// have only a PR or a todo in Queue.
 fn session_projects(feeds: &Feeds, prs: &[PrRow]) -> Vec<String> {
+    let due = todos::due_rows(feeds);
     let projects = Projects::of_feeds(feeds);
     let lanes = feeds.iter().flat_map(|(_, replica)| &replica.lanes)
         .filter(|lane| lane.sessions.iter().any(|s| !s.archived && s.visitor.is_none()))
         .map(|lane| projects.lane(lane).unwrap_or_else(|| lane.project.clone())).collect::<Vec<_>>();
-    project_list(lanes.iter().map(String::as_str).chain(prs.iter().filter(|p| (p.waits || p.queued.is_some()) && !p.project.is_empty()).map(|p| p.project.as_str())))
+    project_list(lanes.iter().map(String::as_str).chain(prs.iter().filter(|p| (p.waits || p.queued.is_some()) && !p.project.is_empty()).map(|p| p.project.as_str())).chain(due.iter().map(|t| t.project.as_str())))
 }
 
 /// Projects by name, each once, with worktrees in no project last.

@@ -44,6 +44,9 @@ pub enum QuickGroup {
     YourTurn,
     /// PRs that wait on your review, as the Mac's Review requested lists them.
     Reviews,
+    /// The ones whose repo puts its reviews first, where another kind comes between them and the
+    /// rest (`queue_sections`).
+    FirstReviews,
     /// Your own PRs that are ready to merge, where a Mac's queue has them (Settings › Queue).
     Merges,
     /// Todos that are due, the same.
@@ -126,6 +129,9 @@ pub struct PrRow {
     /// What it waits on you as in Queue: your review, or yours to merge. None where it doesn't, or
     /// its Mac's queue leaves that kind out (`Waits::waits_on`).
     pub queued: Option<Waits>,
+    /// Since when it waits on you as that: when your review was last asked for, else, and for one
+    /// to merge, when it last changed.
+    pub queued_since: i64,
     /// Its repo puts its reviews ahead of everything else that waits on you.
     pub review_first: bool,
     /// Your review is asked for, whether it waits on you now or is snoozed.
@@ -996,8 +1002,8 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
     let mut at_work = std::collections::HashSet::new();
     // The PRs, by their place in `out`, that another Mac's queue can have though the row's own
     // leaves them out: that Mac says they wait and keeps the kind out of its queue, or, for one to
-    // merge, is from before 0.63 and doesn't say. Where it says they don't wait (snoozed there,
-    // say), they don't.
+    // merge, is from before 0.63 or signed in as another account, and doesn't say. Where it says
+    // they don't wait (snoozed there, say), they don't.
     let (mut left_out, mut unsaid) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     for (d, replica) in macs {
         // Whose move a PR is, as this Mac works it out for the account it's signed in as (a Mac
@@ -1007,10 +1013,14 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
         // isn't your move until that's done. A review you snoozed doesn't wait either way, so then
         // the Mac's own round under way says it.
         let ours = !you.signs_in_as_another(&d.key);
+        // Only a Mac of your account says what's yours to merge: one signed in as another, a bot
+        // your agents open PRs as, says what's that one's.
+        let merges = |p: &codealong_peer::pr::PrCard| ours && p.waits_to_merge;
         let queued = |p: &codealong_peer::pr::PrCard| {
             let as_ = if p.waits { Waits::Reviews } else { Waits::Merges };
-            ((p.waits || p.waits_to_merge) && as_.waits_on(replica.device.queue.as_ref())).then_some(as_)
+            ((p.waits || merges(p)) && as_.waits_on(replica.device.queue.as_ref())).then_some(as_)
         };
+        let since = |p: &codealong_peer::pr::PrCard| p.requested_at.filter(|_| p.waits).unwrap_or(p.updated_at);
         let turn = |p: &codealong_peer::pr::PrCard| {
             use codealong_peer::pr::ReviewStage;
             let held = p.review_requested
@@ -1040,8 +1050,12 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                     if out[i].primary.is_none() {
                         out[i].primary = primary_of(p, d);
                     }
+                    // One that's away may have it as it was before it merged, or was snoozed.
+                    let as_new = p.updated_at >= out[i].updated_at && out[i].open && out[i].snoozed_until.is_none();
                     if ours && out[i].queued.is_none() {
-                        out[i].queued = queued(p).filter(|q| left_out.contains(&i) || (*q == Waits::Merges && unsaid.contains(&i)));
+                        if let Some(q) = queued(p).filter(|q| left_out.contains(&i) || (*q == Waits::Merges && as_new && unsaid.contains(&i))) {
+                            (out[i].queued, out[i].queued_since) = (Some(q), since(p));
+                        }
                     }
                     let open = !matches!(out[i].state.as_str(), "draft" | "merged" | "closed");
                     if ours && open && told.insert(i) {
@@ -1070,10 +1084,10 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
             if card_at_work(p, &replica.lanes) {
                 at_work.insert(out.len());
             }
-            if p.waits || p.waits_to_merge {
+            if p.waits || merges(p) {
                 left_out.insert(out.len());
             }
-            if replica.device.queue.is_none() {
+            if !ours || replica.device.queue.is_none() {
                 unsaid.insert(out.len());
             }
             if ours {
@@ -1112,6 +1126,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 opened_by_its_mac: p.mine,
                 waits: p.waits,
                 queued: queued(p),
+                queued_since: since(p),
                 review_first: p.review_first,
                 review_requested: p.review_requested,
                 requested_by: p.requested_by.clone(),
@@ -1197,6 +1212,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 opened_by_its_mac: false,
                 waits: false,
                 queued: None,
+                queued_since: pr.updated_at,
                 review_first: false,
                 review_requested: false,
                 requested_by: None,
@@ -1825,6 +1841,7 @@ pub(crate) mod tests {
             opened_by_its_mac: false,
             waits,
             queued: waits.then_some(Waits::Reviews),
+            queued_since: NOW,
             review_first: false,
             review_requested: waits,
             requested_by: None,
@@ -2200,6 +2217,27 @@ pub(crate) mod tests {
         assert_eq!(queued(&[says(None, neither.clone()), says(all, merge.clone())]), Some(Waits::Merges));
         assert_eq!(queued(&[says(all, neither.clone()), says(all, merge)]), None);
         assert_eq!(queued(&[says(None, neither), says(all, review)]), None);
+        // One merged or snoozed there since isn't brought back by a Mac that has it as it was.
+        for gone in [serde_json::json!({"state": "merged"}), serde_json::json!({"snoozedUntil": 99}), serde_json::json!({"updatedAt": 50})] {
+            assert_eq!(queued(&[says(None, gone.clone()), says(all, serde_json::json!({"mine": true, "waitsToMerge": true, "updatedAt": 40}))]), None, "{gone}");
+        }
+    }
+
+    #[test]
+    fn only_a_mac_of_your_account_says_whats_yours_to_merge() {
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        let mac = |key: &str| Device { key: key.into(), short: key.into(), name: key.into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
+        // Both Macs list each PR; the first is signed in as a bot your agents open PRs as.
+        let says = |extra: serde_json::Value| Replica { prs: vec![card_with(extra)], ..Replica::default() };
+        let signed_in: HashMap<String, String> = [("bot".to_string(), "ann-bot".to_string()), ("yours".to_string(), "ann".to_string())].into();
+        let queued = |bot: &Replica, yours: &Replica| {
+            let feeds = [(mac("bot"), bot), (mac("yours"), yours)];
+            all_prs(&feeds, &crate::github::You::of(&feeds, &signed_in, &["ann".to_string()]))[0].queued
+        };
+        let (merge, neither) = (serde_json::json!({"mine": true, "waitsToMerge": true}), serde_json::json!({}));
+        assert_eq!(queued(&says(merge.clone()), &says(neither.clone())), None);
+        assert_eq!(queued(&says(neither), &says(merge)), Some(Waits::Merges));
     }
 
     #[test]

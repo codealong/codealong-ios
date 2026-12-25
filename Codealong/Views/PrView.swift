@@ -170,7 +170,8 @@ struct PrView: View {
                         actedSaid = words
                         // A review submitted is the one asked of you, whatever its verdict.
                         acted = true
-                        store.dealtWith(page)
+                        // One of yours to merge still is, whatever you wrote on it.
+                        if pr.queued != .merges { store.dealtWith(page) }
                         // What was read of it before goes, so coming back doesn't draw it as it
                         // was, Approve ready for another, while it's read again.
                         store.forgetPrDetail(pr.key)
@@ -192,6 +193,7 @@ struct PrView: View {
                     // staying, as what's said after does.
                     actedSaid = noted ? nil : words
                     acted = true
+                    store.dealtWith(page)
                     Task { await load() }
                 }
             }
