@@ -1371,7 +1371,7 @@ fn standard_home_matches(full: &str, rest: &str) -> bool {
         return true;
     }
     let mut parts = full.splitn(4, '/');
-    matches!((parts.next(), parts.next(), parts.next(), parts.next()), (Some(""), Some("Users" | "home"), Some(u), Some(tail)) if !u.is_empty() && tail == rest)
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()), (Some(""), Some("Users" | "home"), Some(u), Some(tail)) if !u.is_empty() && u != "Shared" && tail == rest)
 }
 
 fn suffix_matches(full: &str, rest: &str) -> bool {
@@ -2351,6 +2351,8 @@ mod tests {
         let two = vec![named("README.md", "/w/shop/README.md", 0), named("/tmp/build", "/tmp/build/", 1)];
         let under_home = vec![named("/Users/me/build", "/Users/me/build/", 0), crate::SentFile { index: 1, cursor: 40, n: 1, shown: true, ..crate::SentFile::of("/tmp/plot.png") }];
         assert_eq!(markdown_with_files("[Build](~/build), [Home](~/plot.png), `/tmp/plot.png`".into(), under_home, None)[0].block, para("[Build](codealong://sent/40/1/0), Home, [`/tmp/plot.png`](codealong://sent/40/1/1)"));
+        let shared = vec![named("/Users/Shared/build", "/Users/Shared/build/", 0), named("/Users/me/build", "/Users/me/build/", 1)];
+        assert_eq!(markdown_with_files("[Shared](/Users/Shared/build), [Mine](~/build)".into(), shared, None)[0].block, para("[Shared](codealong://sent/40/1/0), [Mine](codealong://sent/40/1/1)"));
         assert_eq!(markdown_with_files("[Home](~/README.md), `README.md`, [Build](/tmp/build)".into(), two, None)[0].block, para("Home, [`README.md`](codealong://sent/40/1/0), [Build](codealong://sent/40/1/1)"));
         assert_eq!(says("[see `src/pay.rs`](https://example.com)"), [para("[see `src/pay.rs`](https://example.com)")], "no link inside another");
         assert_eq!(markdown("In `src/pay.rs`.".into())[0].block, para("In `src/pay.rs`."));

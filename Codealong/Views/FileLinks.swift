@@ -32,9 +32,10 @@ final class FileLinks {
             // protects waits for you to say to show it.
             if !file.asked, let look = await shown.looked(file, store.conversation(key)) {
                 guard !Task.isCancelled, opening?.id == attempt else { return }
-                // One it only names is written again as the work goes on, so it opens as it is now
-                // (`SentFile.changed`); one it handed over stays as it was first read.
-                if !file.written.isEmpty {
+                // One it only names is written again as the work goes on, so its link opens it as it is
+                // now (`SentFile.changed`), a picture it shows too, which stays in its place as it
+                // was; one it handed over stays as it was first read.
+                if file.shown {
                     file = look.file
                     opening = (attempt, file, line)
                 }
