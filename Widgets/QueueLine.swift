@@ -178,8 +178,8 @@ struct LineBead: View {
         LineRing(color: bead.state.color, size: size) {
             if let emblem = GlanceEmblem(picture: bead.picture, emoji: bead.emoji, side: size * 0.62) {
                 emblem
-            } else if bead.state == .review {
-                Image(systemName: "arrow.triangle.pull").font(.system(size: size * 0.42, weight: .semibold))
+            } else if let sign = bead.state.sign {
+                Image(systemName: sign.symbol).font(.system(size: size * 0.42, weight: .semibold))
             } else {
                 Text(bead.letter ?? "·").font(.system(size: size * 0.46, weight: .bold, design: .rounded))
             }
@@ -375,6 +375,8 @@ private extension QueueGlance.Group {
         case .top: "at top"
         case .needs: count == 1 ? "needs you" : "need you"
         case .reviews: count == 1 ? "review" : "reviews"
+        case .merges: "to merge"
+        case .due: "due"
         case .turns: "your turn"
         }
     }
@@ -385,6 +387,8 @@ private extension QueueGlance.Group {
         case .top: nil
         case .needs: .orange
         case .reviews: .mint
+        case .merges: .green
+        case .due: .pink
         case .turns: .turn
         }
     }

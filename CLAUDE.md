@@ -84,6 +84,10 @@ the core whenever `core/` isn't what it was last built from).
   (`Store.leave`, on time iOS gives for it), and as long again when Refresh is pressed on the Live
   Activity, on the phone or the Watch (`RefreshGlance`, which iOS runs in the app without opening it:
   `Store.refreshBehind`). It shows the last feeds it saved until the Macs answer.
+- What's in Queue and in what order is a Mac's `[queue]`, which its feed says (`DeviceInfo::queue`,
+  with the todos that are due; a PR's card says when it's yours to merge): each Mac's own for what's
+  on it (`Waits::waits_on`), and the first linked that says for the order (`queue::queue_order`, the
+  one place that picks a Mac's settings for the whole list).
 - The lock screen's Live Activity and the widgets (`Widgets/`, kept up by `LiveStatus`) show what
   the core's `glance` sums up: Queue's own count, order and headings (which the Live Activity draws
   as a line, `Widgets/QueueLine.swift`), so a change to what Queue lists goes there too. The

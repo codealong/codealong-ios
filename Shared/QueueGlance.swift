@@ -10,6 +10,9 @@ struct QueueGlance: Codable, Hashable {
     var turns = 0
     /// What works, which Queue doesn't list.
     var working = 0
+    /// PRs ready to merge, and todos due. None from a build before them.
+    var merges: Int?
+    var due: Int?
     /// The first of them, in Queue's order and then the longest at work.
     var rows: [Row] = []
     /// What waits as the Live Activity draws it (`QueueLine`): Queue's headings in its order. None
@@ -28,12 +31,12 @@ struct QueueGlance: Codable, Hashable {
     enum Refreshing: String, Codable { case asking, noAnswer }
 
     /// How many wait in Queue.
-    var waiting: Int { needs + reviews + turns }
+    var waiting: Int { needs + reviews + turns + (merges ?? 0) + (due ?? 0) }
 
     struct Row: Codable, Hashable, Identifiable {
-        enum State: String, Codable { case needs, error, review, turn, working }
+        enum State: String, Codable { case needs, error, review, merge, due, turn, working }
 
-        /// Its page's key in the app: a session's, or `pr:` and a PR's.
+        /// Its key in the app's Queue: a session's, `pr:` and a PR's, or `todo:` and a todo's.
         var key: String
         var title: String
         /// Its emblem: a picture the app has put where the extension can read it
@@ -52,7 +55,7 @@ struct QueueGlance: Codable, Hashable {
 
     /// One of Queue's headings: how many are under it, and the first few of them.
     struct Group: Codable, Hashable {
-        enum Kind: String, Codable { case top, needs, reviews, turns }
+        enum Kind: String, Codable { case top, needs, reviews, merges, due, turns }
 
         var kind: Kind
         var count: Int

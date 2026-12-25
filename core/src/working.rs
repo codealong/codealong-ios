@@ -87,7 +87,7 @@ mod tests {
     fn list_in(held: &mut Working, rows: &[SessionRow], project: &str) -> Vec<String> {
         held.listed(rows, project, NOW);
         let list = quick_list_served(rows, &[], project, "", &[], &[], false, NOW, None, held);
-        let keys = |rows: &[QuickRow]| rows.iter().map(|r| match r { QuickRow::Session { row, .. } => row.key.clone(), QuickRow::Pr { pr } => pr.key.clone() }).collect();
+        let keys = |rows: &[QuickRow]| rows.iter().map(|r| match r { QuickRow::Session { row, .. } => row.key.clone(), QuickRow::Pr { pr } => pr.key.clone(), QuickRow::Todo { todo } => todo.key.clone() }).collect();
         list.sections.iter().find(|s| s.group == QuickGroup::Working).map(|s| keys(&s.rows)).unwrap_or_default()
     }
 
@@ -178,7 +178,7 @@ mod tests {
             held.listed(rows, "", NOW);
             let list = quick_list_served(rows, &[], "", "", &[], &[], false, NOW, None, &held);
             let rows = &list.sections.iter().find(|s| s.group == QuickGroup::Recent).unwrap().rows;
-            rows.iter().map(|r| match r { QuickRow::Session { row, .. } => row.key.clone(), QuickRow::Pr { pr } => pr.key.clone() }).collect::<Vec<_>>()
+            rows.iter().map(|r| match r { QuickRow::Session { row, .. } => row.key.clone(), QuickRow::Pr { pr } => pr.key.clone(), QuickRow::Todo { todo } => todo.key.clone() }).collect::<Vec<_>>()
         };
         let idle = row("i", "i", Status::Idle, NOW - 8 * HOUR);
         assert_eq!(recent(&[asks.clone(), on_helpers("a", 1), idle.clone(), working("b", 3)]), ["b", "i", "a"]);

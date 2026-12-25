@@ -221,6 +221,55 @@ private extension TodoRow {
     }
 }
 
+/// A todo that's due, opened from Queue. A Mac's feed says only that it's due, so it's read there
+/// first, as the Todos page has it.
+struct DueTodoSheet: View {
+    /// What a todo's key in Queue starts with.
+    static let prefix = "todo:"
+
+    let due: DueRow
+    let open: (String) -> Void
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var page: TodoPage?
+    @State private var problem: String?
+
+    var body: some View {
+        if let page, let row = page.groups.flatMap(\.rows).first(where: { $0.id == due.id }), let mac = page.macs.first(where: { $0.key == row.device }) {
+            TodoEditor(edit: TodoEdit(mac: mac, row: row), macs: page.macs, attempted: { _ in }) { dismiss() } open: { key in
+                dismiss()
+                open(key)
+            }
+        } else {
+            NavigationStack {
+                Group {
+                    if let page {
+                        ContentUnavailableView(due.title, systemImage: "checklist", description: Text(problem ?? page.problems.first ?? "It’s done, or gone from \(due.deviceName)."))
+                    } else if let problem {
+                        ContentUnavailableView(due.title, systemImage: "checklist", description: Text(problem))
+                    } else {
+                        ProgressView("Reading it…")
+                    }
+                }
+                .navigationTitle("Todo")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+            }
+            .task { await read() }
+        }
+    }
+
+    private func read() async {
+        guard page == nil else { return }
+        var answers: [String: TodoAnswer] = [:]
+        do {
+            try await store.readTodos(devices: [due.device], done: false, previous: [:]) { answers[$0] = $1 }
+        } catch { problem = words(error) }
+        guard !Task.isCancelled else { return }
+        page = store.todoPage(answers: answers, project: "", done: false)
+    }
+}
+
 /// Keep the original version and Mac even if the list changes while the sheet is up.
 private struct TodoEdit: Identifiable {
     let id = UUID()

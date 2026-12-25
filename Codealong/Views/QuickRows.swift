@@ -319,6 +319,55 @@ private struct StartedByChip: View {
     }
 }
 
+/// A todo that's due, in Queue: what it is, its project and when it's due.
+struct QuickDueRow: View {
+    let todo: DueRow
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "calendar")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.pink)
+                .frame(width: 16)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(todo.title.isEmpty ? "Untitled" : todo.title)
+                    .font(.body.weight(.semibold))
+                    .lineLimit(1)
+                if !meta.isEmpty {
+                    Text(meta)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+                Text(Self.due(todo.since))
+                    .font(.subheadline)
+                    .foregroundStyle(.pink)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens it")
+    }
+
+    private var meta: String {
+        [todo.project == "Elsewhere" ? nil : todo.project, store.devices.count > 1 ? Names.short(todo.deviceName) : nil].compactMap(\.self).joined(separator: " · ")
+    }
+
+    /// When, from the start of its day: "Due today", "Due 3 days ago".
+    static func due(_ since: Int64) -> String {
+        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: Date(ms: since)), to: Calendar.current.startOfDay(for: .now)).day ?? 0
+        return switch days {
+        case 0: "Due today"
+        case 1: "Due yesterday"
+        case -1: "Due tomorrow"
+        case 2...: "Due \(days) days ago"
+        default: "Due in \(-days) days"
+        }
+    }
+}
+
 /// A PR in the list: its number and title, who it waits on, and where it stands, its checks or
 /// its review, with how much it changes.
 struct QuickPrRow: View {

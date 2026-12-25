@@ -13,6 +13,8 @@ struct GlanceKind: Identifiable {
         [
             GlanceKind(count: g.needs, words: g.needs == 1 ? "needs you" : "need you", color: .orange),
             GlanceKind(count: g.reviews, words: g.reviews == 1 ? "review" : "reviews", color: .mint),
+            GlanceKind(count: g.merges ?? 0, words: "to merge", color: .green),
+            GlanceKind(count: g.due ?? 0, words: "due", color: .pink),
             GlanceKind(count: g.turns, words: "your turn", color: .turn),
             GlanceKind(count: g.working, words: "working", color: .blue),
         ].filter { $0.count > 0 }
@@ -76,12 +78,12 @@ struct GlanceLine: View {
             Lamp(color: row.state.color, size: 7)
             if let emblem = GlanceEmblem(picture: row.picture, emoji: row.emoji, side: 20) {
                 emblem
-            } else if row.state == .review {
-                Image(systemName: "arrow.triangle.pull")
+            } else if let sign = row.state.sign {
+                Image(systemName: sign.symbol)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Lesser())
                     .frame(width: 20, height: 20)
-                    .accessibilityLabel("PR")
+                    .accessibilityLabel(sign.words)
             }
             Text(row.title)
                 .font(.subheadline)
@@ -182,8 +184,20 @@ extension QueueGlance.Row.State {
         case .needs: .orange
         case .error: .red
         case .review: .mint
+        case .merge: .green
+        case .due: .pink
         case .turn: .turn
         case .working: .blue
+        }
+    }
+
+    /// What's drawn for something that isn't a session, which has no emblem.
+    var sign: (symbol: String, words: String)? {
+        switch self {
+        case .review: ("arrow.triangle.pull", "PR")
+        case .merge: ("arrow.triangle.merge", "PR to merge")
+        case .due: ("calendar", "Todo")
+        case .needs, .error, .turn, .working: nil
         }
     }
 }
@@ -192,7 +206,7 @@ extension QueueGlance {
     /// What there's room for in a small place: how many wait in Queue, in the color of the most
     /// urgent, or how many work when none do.
     var lead: (count: Int, words: String, symbol: String, color: Color) {
-        if waiting > 0 { return (waiting, "waiting", "tray.full.fill", needs > 0 ? .orange : reviews > 0 ? .mint : .turn) }
+        if waiting > 0 { return (waiting, "waiting", "tray.full.fill", needs > 0 ? .orange : reviews > 0 ? .mint : turns > 0 ? .turn : (merges ?? 0) > 0 ? .green : .pink) }
         return (working, "working", working > 0 ? "bolt.fill" : "tray.fill", working > 0 ? .blue : .secondary)
     }
 }

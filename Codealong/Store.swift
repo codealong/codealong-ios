@@ -20,6 +20,10 @@ final class Store {
     /// The PRs waiting on your review, in every project, in the order what waits on you goes
     /// through them (`reviewsWaiting`): read once as the PRs change, not each time the queue is.
     private var reviews: [PrRow] = []
+    /// The todos that are due, where a Mac's queue has them.
+    private(set) var due: [DueRow] = []
+    /// The order Queue goes by: a Mac's Settings › Queue.
+    private var queueOrder = QueueOrder(kinds: [])
     /// What was last read of each PR's page, by its key: a page opens with it, and one a swipe
     /// slides in is drawn from it.
     private(set) var prDetails: [String: PrDetail] = [:]
@@ -205,6 +209,8 @@ final class Store {
     private(set) var focus: [String] = QueueFocus.on
     /// Something outside the app asked for Queue: the list goes to it.
     var queueAsked = false
+    /// And for a todo that's due in it, by its key there.
+    var dueAsked: String?
     /// A todo is being written: what's asked for from outside the app waits for it to be saved or
     /// let go, as its page would take it along.
     var writingTodo = false
@@ -376,6 +382,8 @@ final class Store {
             projects = snap.projects
             UserDefaults.standard.set(projects, forKey: ProjectQuery.key)
         }
+        if snap.due != due { due = snap.due }
+        if snap.queueOrder != queueOrder { queueOrder = snap.queueOrder }
         if snap.todoProjectVersion != todoProjectVersion { todoProjectVersion = snap.todoProjectVersion }
         if snap.prProjects != prProjects { prProjects = snap.prProjects }
         if snap.github != github { github = snap.github }
@@ -676,15 +684,19 @@ final class Store {
         // What the widgets open: Queue, or a page by its key.
         case "queue": queueAsked = true
         case "page":
-            if let key = Links.pageKey(url), key.hasPrefix("@") || key.hasPrefix(PrView.prefix) { openWhenListed = key }
+            guard let key = Links.pageKey(url) else { break }
+            if key.hasPrefix("@") || key.hasPrefix(PrView.prefix) { openWhenListed = key }
+            // A todo has no page: Queue opens it over the list.
+            if key.hasPrefix(DueTodoSheet.prefix) { (queueAsked, dueAsked) = (true, key) }
         default: break
         }
     }
 
     /// What waits on you besides `key` (a page's key in the list's path: a session's, or a PR's
     /// after `PrView.prefix`), the next first, as the Mac's windows go through it (the core's
-    /// `leftAfter`, queue.ts there): sessions that need you, then PRs waiting on your review, then
-    /// Your turn, each the longest wait first, going on from where `key` stands and round to the
+    /// `leftAfter`, queue.ts there): by kind, in the order of its Settings › Queue (sessions that
+    /// need you, PRs waiting on your review or ready to merge, Your turn), each the longest wait
+    /// first, going on from where `key` stands and round to the
     /// ones before it after the rest, so the ones you went on from come round again. Ones you've
     /// dealt with stay out until they wait on you anew; a review asked for again (a new
     /// `requestedAt`) waits anew. `project` narrows it as the inbox is.
@@ -698,7 +710,18 @@ final class Store {
         }
         let all = waitingNow(project: project)
         let byKey = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
-        return leftAfter(places: all.map(\.place), key: key, handled: handled, was: was, came: key == showing ? came : nil).compactMap { byKey[$0] }
+        return leftAfter(places: all.map(\.place), key: key, handled: handled, was: was, came: key == showing ? came : nil, order: queueOrder).compactMap { byKey[$0] }
+    }
+
+    /// What Queue lists, in its order: what a swipe goes along (`queue`), and the todos that are
+    /// due, which have no page and open over the list.
+    func queueRows(project: String) -> [(place: QueuePlace, row: QuickRow)] {
+        let waiting = testQueue == nil ? waitingNow(project: project) : queue(after: "", project: project)
+        let rows = waiting.map { (place: $0.place, row: $0.listed) }
+        guard testQueue == nil else { return rows }
+        let todos = due.filter { inQueue($0.project, project, true) }.map { (place: $0.place, row: QuickRow.todo(todo: $0)) }
+        let byKey = Dictionary((rows + todos).map { ($0.place.key, $0) }, uniquingKeysWith: { first, _ in first })
+        return leftAfter(places: (rows + todos).map(\.place), key: "", handled: handled, was: nil, came: nil, order: queueOrder).compactMap { byKey[$0] }
     }
 
     /// Keeps where the page shown stands while it waits on you (`was`).
@@ -709,7 +732,7 @@ final class Store {
 
     /// What waits on you in `project` (empty for all, less what a Focus leaves out unless not
     /// `focused`), in no order: the sessions that need you or whose turn ended, and the PRs
-    /// waiting on your review.
+    /// waiting on your review or ready to merge.
     private func waitingNow(project: String, focused: Bool = true) -> [Waiting] {
         // A helper can be listed under its session without waiting on you. A Mac from before
         // the helpers' rule calls its turns Your turn, so the queue checks unattended too.
@@ -746,10 +769,10 @@ final class Store {
         return core?.workingCount(projects: project.isEmpty ? focus : [project]) ?? 0
     }
 
-    /// The PRs waiting on your review, pinned or not, the longest wait first, as the Mac's queue
-    /// takes them (the core's rules). Only ones its Mac can read can be opened here.
+    /// The PRs in Queue, waiting on your review or ready to merge, pinned or not, as the Mac's queue
+    /// has them (the core's rules). Only ones its Mac can read can be opened here.
     private func reviewsWaiting() -> [PrRow] {
-        (core?.reviewQueue() ?? []).filter { !$0.slug.isEmpty }
+        (core?.prQueue() ?? []).filter { !$0.slug.isEmpty }
     }
 
     /// What waits on you by its key in the list's path, while it's listed.
@@ -2051,7 +2074,7 @@ struct Outgoing: Identifiable, Equatable {
 }
 
 /// Something that waits on you, as a swipe goes along it: a session, or a PR waiting on your
-/// review.
+/// review or ready to merge.
 enum Waiting: Equatable {
     case session(SessionRow)
     case pr(PrRow)
@@ -2080,21 +2103,33 @@ enum Waiting: Equatable {
     }
 
     /// When it began waiting on you as it does, as the Mac's queue has it: a session's status, the
-    /// latest request for your review.
+    /// latest request for your review, or when one that's yours to merge last changed.
     var since: Int64 {
         switch self {
         case .session(let row): row.statusSince ?? row.lastActivity
-        case .pr(let pr): pr.requestedAt ?? pr.updatedAt
+        case .pr(let pr): (pr.queued == .merges ? nil : pr.requestedAt) ?? pr.updatedAt
+        }
+    }
+
+    /// Its row in Queue.
+    var listed: QuickRow {
+        switch self {
+        case .session(let row): .session(row: row, said: nil)
+        case .pr(let pr): .pr(pr: pr)
         }
     }
 
     /// Where it stands in what waits on you, while it waits.
     var place: QueuePlace {
         switch self {
-        case .session(let row): QueuePlace(key: key, waits: row.section == .needsYou ? .needs : .unread, since: since, raised: row.raised, finished: row.waitsFinished)
-        case .pr: QueuePlace(key: key, waits: .reviews, since: since, raised: nil, finished: false)
+        case .session(let row): QueuePlace(key: key, waits: row.section == .needsYou ? .needs : .unread, since: since, raised: row.raised, finished: row.waitsFinished, first: false)
+        case .pr(let pr): QueuePlace(key: key, waits: pr.queued ?? .reviews, since: since, raised: nil, finished: false, first: pr.reviewFirst)
         }
     }
+}
+
+extension DueRow {
+    var place: QueuePlace { QueuePlace(key: key, waits: .due, since: since, raised: nil, finished: false, first: false) }
 }
 
 /// Your picks and words for the questions of one call a session waits on, and the question

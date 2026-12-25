@@ -5,7 +5,8 @@
 
 use std::collections::HashMap;
 
-use crate::queue::{left_after, queue_sections, QueuePlace, Waits};
+use crate::queue::{left_after, queue_sections, QueueOrder, QueuePlace, Waits};
+use crate::todos::DueRow;
 use crate::working::Working;
 use crate::{helpers, status_at, Core, Emblem, InboxSection, PrRow, QuickGroup, SessionRow, Status};
 
@@ -23,6 +24,10 @@ pub struct SessionsGlance {
     pub needs: u32,
     /// PRs waiting on your review.
     pub reviews: u32,
+    /// PRs of yours ready to merge.
+    pub merges: u32,
+    /// Todos that are due.
+    pub due: u32,
     pub turns: u32,
     pub working: u32,
     pub rows: Vec<GlanceRow>,
@@ -55,7 +60,7 @@ pub struct GlanceBead {
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct GlanceRow {
-    /// Its page's key in the app: a session's, or `pr:` and a PR's.
+    /// Its key in the app's Queue: a session's, `pr:` and a PR's, or `todo:` and a todo's.
     pub key: String,
     /// The Mac it's on, which keeps its emblem's picture.
     pub device: String,
@@ -72,6 +77,8 @@ pub enum GlanceState {
     Needs,
     Error,
     Review,
+    Merge,
+    Due,
     Turn,
     Working,
 }
@@ -79,7 +86,7 @@ pub enum GlanceState {
 /// How many of a heading's the line is handed emblems for: what it has room for at its widest.
 fn drawn(group: QuickGroup) -> usize {
     match group {
-        QuickGroup::Top | QuickGroup::Reviews => 3,
+        QuickGroup::Top | QuickGroup::Reviews | QuickGroup::Merges | QuickGroup::Due => 3,
         QuickGroup::NeedsYou => 4,
         _ => 5,
     }
@@ -92,7 +99,7 @@ fn short(key: &str) -> String {
 
 fn bead(row: &GlanceRow) -> GlanceBead {
     let drawn = row.emblem.as_ref().is_some_and(|e| e.emoji.is_some());
-    let letter = (!drawn && row.state != GlanceState::Review).then(|| row.title.chars().find(|c| c.is_alphanumeric())).flatten();
+    let letter = (!drawn && !matches!(row.state, GlanceState::Review | GlanceState::Merge | GlanceState::Due)).then(|| row.title.chars().find(|c| c.is_alphanumeric())).flatten();
     GlanceBead { id: short(&row.key), device: row.device.clone(), emblem: row.emblem.clone(), letter: letter.map(|c| c.to_uppercase().collect()), state: row.state }
 }
 
@@ -114,11 +121,12 @@ fn session(row: &SessionRow, state: GlanceState, since: i64) -> GlanceRow {
 }
 
 /// What waits among `queue` (the rows Queue goes through, which leave out a finished turn in a
-/// worktree off the Mac's board) and `reviews` (the PRs waiting on your review), and what works
+/// worktree off the Mac's board), `prs` and `due` (the PRs and todos in Queue), and what works
 /// among `rows` (the ones Sessions lists, as Queue counts them), in `projects` (none for all of
 /// them): without what was dealt with in the app (`handled`), as Queue does (`left_after`), and
 /// those working by when each came under Working (`held`).
-fn glance_of(queue: &[SessionRow], rows: &[SessionRow], reviews: &[PrRow], projects: &[String], handled: HashMap<String, i64>, held: &Working, now: i64) -> SessionsGlance {
+#[allow(clippy::too_many_arguments)]
+fn glance_of(queue: &[SessionRow], rows: &[SessionRow], prs: &[PrRow], due: &[DueRow], order: QueueOrder, projects: &[String], handled: HashMap<String, i64>, held: &Working, now: i64) -> SessionsGlance {
     let listed = |project: &String| projects.is_empty() || projects.contains(project);
     let mut waiting: HashMap<String, (QueuePlace, GlanceRow)> = HashMap::new();
     // A helper's question waits by itself, as Queue has it.
@@ -130,22 +138,30 @@ fn glance_of(queue: &[SessionRow], rows: &[SessionRow], reviews: &[PrRow], proje
             _ => continue,
         };
         let since = status_at(r);
-        let place = QueuePlace { key: r.key.clone(), waits, since, raised: r.raised.clone(), finished: r.waits_finished };
+        let place = QueuePlace { key: r.key.clone(), waits, since, raised: r.raised.clone(), finished: r.waits_finished, first: false };
         waiting.insert(r.key.clone(), (place, session(r, state, since)));
     }
-    for pr in reviews.iter().filter(|pr| !pr.slug.is_empty() && listed(&pr.project)) {
-        let (key, since) = (format!("{PR_PAGE}{}", pr.key), pr.requested_at.unwrap_or(pr.updated_at));
-        let place = QueuePlace { key: key.clone(), waits: Waits::Reviews, since, raised: None, finished: false };
-        waiting.insert(key.clone(), (place, GlanceRow { key, device: pr.device.clone(), title: cut(&pr.title), project: pr.project.clone(), emblem: None, state: GlanceState::Review, since }));
+    for pr in prs.iter().filter(|pr| !pr.slug.is_empty() && listed(&pr.project)) {
+        let Some(waits) = pr.queued else { continue };
+        let (state, since) = if waits == Waits::Merges { (GlanceState::Merge, pr.updated_at) } else { (GlanceState::Review, pr.requested_at.unwrap_or(pr.updated_at)) };
+        let key = format!("{PR_PAGE}{}", pr.key);
+        let place = QueuePlace { key: key.clone(), waits, since, raised: None, finished: false, first: pr.review_first };
+        waiting.insert(key.clone(), (place, GlanceRow { key, device: pr.device.clone(), title: cut(&pr.title), project: pr.project.clone(), emblem: None, state, since }));
+    }
+    for t in due.iter().filter(|t| listed(&t.project)) {
+        let place = QueuePlace { key: t.key.clone(), waits: Waits::Due, since: t.since, raised: None, finished: false, first: false };
+        waiting.insert(t.key.clone(), (place, GlanceRow { key: t.key.clone(), device: t.device.clone(), title: cut(&t.title), project: t.project.clone(), emblem: None, state: GlanceState::Due, since: t.since }));
     }
     let mut out = SessionsGlance::default();
     let places = waiting.values().map(|(place, _)| place.clone()).collect();
-    let waiting: Vec<_> = left_after(places, String::new(), handled, None, None).iter().filter_map(|key| waiting.remove(key)).collect();
+    let waiting: Vec<_> = left_after(places, String::new(), handled, None, None, order).iter().filter_map(|key| waiting.remove(key)).collect();
     out.line = line_of(&waiting);
     for (_, row) in waiting {
         *match row.state {
             GlanceState::Needs | GlanceState::Error => &mut out.needs,
             GlanceState::Review => &mut out.reviews,
+            GlanceState::Merge => &mut out.merges,
+            GlanceState::Due => &mut out.due,
             GlanceState::Turn => &mut out.turns,
             GlanceState::Working => &mut out.working,
         } += 1;
@@ -167,10 +183,10 @@ impl Core {
     /// for all of them), for the lock screen and the widgets; `handled` is what was dealt with in
     /// the app, as `left_after` takes it.
     pub fn glance(&self, projects: Vec<String>, handled: HashMap<String, i64>) -> SessionsGlance {
-        let reviews = self.review_queue();
+        let prs = self.pr_queue();
         self.client.with_feeds(|feeds| {
             let (queue, rows) = (crate::session_rows(feeds, false), crate::unarchived_rows(feeds));
-            glance_of(&queue, &rows, &reviews, &projects, handled, &self.working.lock().unwrap_or_else(|e| e.into_inner()), crate::now_ms())
+            glance_of(&queue, &rows, &prs, &crate::todos::due_rows(feeds), crate::queue::queue_order(feeds), &projects, handled, &self.working.lock().unwrap_or_else(|e| e.into_inner()), crate::now_ms())
         })
     }
 }
@@ -184,7 +200,7 @@ mod tests {
     const NOW: i64 = 100 * 24 * 60 * 60 * 1000;
 
     fn glance(rows: &[SessionRow]) -> SessionsGlance {
-        glance_of(rows, rows, &[], &[], HashMap::new(), &Working::default(), NOW)
+        glance_of(rows, rows, &[], &[], QueueOrder::default(), &[], HashMap::new(), &Working::default(), NOW)
     }
 
     fn review(key: &str, project: &str, at: i64) -> PrRow {
@@ -204,7 +220,7 @@ mod tests {
             row("e", "Search index", Status::Error, NOW - 300),
             row("idle", "Icons", Status::Idle, NOW - 50),
         ];
-        let got = glance_of(&rows, &rows, &[review("o/app#4", "App", NOW - 5000)], &[], HashMap::new(), &Working::default(), NOW);
+        let got = glance_of(&rows, &rows, &[review("o/app#4", "App", NOW - 5000)], &[], QueueOrder::default(), &[], HashMap::new(), &Working::default(), NOW);
         assert_eq!((got.needs, got.reviews, got.turns, got.working), (2, 1, 1, 1));
         assert_eq!(keys(&got), [("e", GlanceState::Error), ("n2", GlanceState::Needs), ("pr:o/app#4", GlanceState::Review), ("t", GlanceState::Turn), ("w", GlanceState::Working)]);
         assert_eq!(got.rows.iter().map(|r| r.since).collect::<Vec<_>>(), [NOW - 300, NOW - 100, NOW - 5000, NOW - 800, NOW - 900]);
@@ -224,7 +240,7 @@ mod tests {
             SessionRow { raised: Some(up), ..row("top", "Offline maps", Status::Unread, NOW - 50) },
             row("w", "Icons", Status::Working, NOW - 900),
         ];
-        let got = glance_of(&rows, &rows, &[review("o/app#4", "App", NOW - 5000)], &[], HashMap::new(), &Working::default(), NOW);
+        let got = glance_of(&rows, &rows, &[review("o/app#4", "App", NOW - 5000)], &[], QueueOrder::default(), &[], HashMap::new(), &Working::default(), NOW);
         assert_eq!(line(&got), [(QuickGroup::Top, 1, 1), (QuickGroup::NeedsYou, 2, 2), (QuickGroup::Reviews, 1, 1), (QuickGroup::YourTurn, 1, 1)]);
         assert_eq!(got.line[0].first[0].id, short(&got.rows[0].key));
         assert_eq!(got.line[1].first.iter().map(|s| s.state).collect::<Vec<_>>(), [GlanceState::Error, GlanceState::Needs]);
@@ -238,11 +254,29 @@ mod tests {
         let many = |status: Status| (0..9).map(move |i| row(&format!("{status:?}{i}"), "N", status, NOW - 100 + i));
         let rows: Vec<_> = many(Status::Needs).chain(many(Status::Unread)).collect();
         let reviews: Vec<_> = (0..9).map(|i| review(&format!("o/app#{i}"), "App", NOW - i)).collect();
-        let got = glance_of(&rows, &rows, &reviews, &[], HashMap::new(), &Working::default(), NOW);
+        let got = glance_of(&rows, &rows, &reviews, &[], QueueOrder::default(), &[], HashMap::new(), &Working::default(), NOW);
         assert_eq!(line(&got), [(QuickGroup::NeedsYou, 9, 4), (QuickGroup::Reviews, 9, 3), (QuickGroup::YourTurn, 9, 5)]);
         // Past the ones named too, and each told from the rest.
         let ids: std::collections::HashSet<_> = got.line.iter().flat_map(|l| &l.first).map(|s| &s.id).collect();
         assert_eq!(ids.len(), 12);
+    }
+
+    #[test]
+    fn prs_to_merge_and_todos_due_wait_where_your_queue_puts_them() {
+        let rows = [row("n", "Export to PDF", Status::Needs, NOW - 100), row("t", "Search index", Status::Unread, NOW - 90)];
+        // It changed after your review was once asked for, which says nothing of merging it.
+        let merge = PrRow { queued: Some(Waits::Merges), requested_at: Some(NOW - 9000), updated_at: NOW - 50, ..review("o/app#4", "App", 0) };
+        let left_out = PrRow { queued: None, ..review("o/app#5", "App", NOW) };
+        let due = [DueRow { key: "todo:@d:t-1".into(), device: "d".into(), device_name: "Mac".into(), id: "t-1".into(), title: "Renew the certificate".into(), project: "App".into(), due: Some("2026-10-03".into()), since: NOW - 10 }];
+        let by = |kinds: &[Waits], projects: &[String]| glance_of(&rows, &rows, &[merge.clone(), left_out.clone()], &due, QueueOrder { kinds: kinds.to_vec() }, projects, HashMap::new(), &Working::default(), NOW);
+        let got = by(&[Waits::Needs, Waits::Unread, Waits::Merges, Waits::Due], &[]);
+        assert_eq!(keys(&got), [("n", GlanceState::Needs), ("t", GlanceState::Turn), ("pr:o/app#4", GlanceState::Merge), ("todo:@d:t-1", GlanceState::Due)]);
+        assert_eq!((got.needs, got.reviews, got.merges, got.due, got.turns), (1, 0, 1, 1, 1));
+        assert_eq!(got.rows[2].since, NOW - 50);
+        assert_eq!(line(&got), [(QuickGroup::NeedsYou, 1, 1), (QuickGroup::YourTurn, 1, 1), (QuickGroup::Merges, 1, 1), (QuickGroup::Due, 1, 1)]);
+        assert_eq!(keys(&by(&[Waits::Due, Waits::Merges, Waits::Needs, Waits::Unread], &[]))[0].0, "todo:@d:t-1");
+        // A Focus on another project leaves them out too.
+        assert_eq!(by(&[], &["Atlas".into()]), SessionsGlance::default());
     }
 
     #[test]
@@ -255,7 +289,7 @@ mod tests {
             row("c", "…", Status::Needs, NOW - 30),
             SessionRow { emblem: Some(picture.clone()), ..row("d", "Trip sharing", Status::Needs, NOW - 20) },
         ];
-        let got = glance_of(&rows, &rows, &[review("o/app#4", "App", NOW - 5)], &[], HashMap::new(), &Working::default(), NOW);
+        let got = glance_of(&rows, &rows, &[review("o/app#4", "App", NOW - 5)], &[], QueueOrder::default(), &[], HashMap::new(), &Working::default(), NOW);
         let of = |g: usize| got.line[g].first.iter().map(|s| (s.letter.as_deref(), s.emblem.as_ref())).collect::<Vec<_>>();
         assert_eq!(of(0), [(Some("É"), None), (None, Some(&emblem)), (None, None), (Some("T"), Some(&picture))]);
         // A PR has a sign of its own.
@@ -284,13 +318,13 @@ mod tests {
     #[test]
     fn a_finished_turn_queue_leaves_out_isnt_counted() {
         let rows = [row("off", "Off the board", Status::Unread, NOW - 40)];
-        assert_eq!(glance_of(&[], &rows, &[], &[], HashMap::new(), &Working::default(), NOW), SessionsGlance::default());
+        assert_eq!(glance_of(&[], &rows, &[], &[], QueueOrder::default(), &[], HashMap::new(), &Working::default(), NOW), SessionsGlance::default());
     }
 
     #[test]
     fn what_was_dealt_with_is_left_out_until_it_waits_anew() {
         let rows = [row("a", "A", Status::Needs, NOW - 40), row("b", "B", Status::Unread, NOW - 30)];
-        let with = |at: i64| glance_of(&rows, &rows, &[], &[], HashMap::from([("a".to_string(), at)]), &Working::default(), NOW);
+        let with = |at: i64| glance_of(&rows, &rows, &[], &[], QueueOrder::default(), &[], HashMap::from([("a".to_string(), at)]), &Working::default(), NOW);
         assert_eq!((with(NOW - 40).needs, with(NOW - 40).turns), (0, 1));
         assert_eq!(with(NOW - 50).needs, 1);
     }
@@ -303,7 +337,7 @@ mod tests {
             SessionRow { project: "Kestrel".into(), ..row("w", "W", Status::Working, NOW - 30) },
         ];
         let reviews = [review("o/app#4", "Atlas", NOW - 5), review("o/app#5", "Kestrel", NOW - 5)];
-        let got = glance_of(&rows, &rows, &reviews, &["Atlas".into()], HashMap::new(), &Working::default(), NOW);
+        let got = glance_of(&rows, &rows, &reviews, &[], QueueOrder::default(), &["Atlas".into()], HashMap::new(), &Working::default(), NOW);
         assert_eq!((got.needs, got.reviews, got.working), (1, 1, 0));
         assert_eq!(keys(&got), [("a", GlanceState::Needs), ("pr:o/app#4", GlanceState::Review)]);
     }

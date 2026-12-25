@@ -44,9 +44,14 @@ other: directly, encrypted end to end, with no Codealong server in between.
 ## What you can do
 
 **See what needs you.** The app opens on *Queue* each time you launch it. Anything moved to the
-top comes first, then *Needs you*, *Review requested* and *Your turn*, in the same order you
-swipe through them. A helper with a question has its own row here. When nothing waits, you see
-how many sessions are working. Switch to *Sessions* to see them.
+top comes first, then *Needs you*, *Review requested*, *Ready to merge*, *Due* and *Your turn*, in
+the same order you swipe through them. A helper with a question has its own row here. When nothing
+waits, you see how many sessions are working. Switch to *Sessions* to see them.
+
+What's in it, and in what order, is your Mac's to say: *Settings › Queue* there. A kind you untick
+goes from here too, from the lock screen and from the widgets. With several Macs, each says what of
+its own is in, and the first you linked says the order. A Mac older than 0.63 doesn't say: its PRs
+to merge and its todos aren't listed, and the rest is in the usual order.
 
 **Search from any page.** Typing in the box finds sessions, by what
 was said in them too, and PRs; the Done ones (marked done, with what was made for them still kept
@@ -253,9 +258,9 @@ account's sign-in was turned down for says so too, and whether Codealong carries
 account is signed in again on its Mac, with *Sign in* beside it where its Mac can do that for you
 here, on a Mac of 0.42 or later (`/login` in its box signs in nothing from the phone, and says so).
 
-**Work through what's waiting.** Sessions that need you, PRs waiting on your review and finished
-turns come one after another, in the Mac's order: the ones moved to the top first, then each kind
-the longest waiting first, and the ones you go on from come round again after the rest. While something else waits on you, a bar over the
+**Work through what's waiting.** Sessions that need you, PRs waiting on your review or ready to
+merge and finished turns come one after another, in the Mac's order: the ones moved to the top
+first, then each kind the longest waiting first (a todo that's due opens from the list instead), and the ones you go on from come round again after the rest. While something else waits on you, a bar over the
 reply box says how many more do, which comes next, and what swiping left does to the session you're reading: marks it
 seen and goes on, or marks it done where its Mac says its work is finished (a PR of its merged, a
 todo of its done, its own status line) and it only waits for you to read it. Opening one doesn't
@@ -431,7 +436,8 @@ page or the session's (a Mac of 0.60 or later, with remote control on, as a chan
 A turn its own agent marked seen says so rather than waiting on you.
 
 **Review and merge PRs.** *Queue* lists PRs waiting on your review under *Review requested*,
-longest waiting first. The menu at the top counts them. A session on a PR ends the line that
+longest waiting first, and yours that GitHub would merge now under *Ready to merge*. The menu at the
+top counts the ones waiting on your review. A session on a PR ends the line that
 says where it is with its number, its
 icon and a mark for where it stands (checks passed or failing, approved, your move), with how many
 more it's on, and so does the line under its title; a tap on the title offers *Open PR*, or all of
@@ -500,7 +506,7 @@ the best your phone has: *Settings › Accessibility › Read & Speak › Voices
 **On the lock screen and your Watch.** What waits in *Queue* at a glance on the lock screen, in the
 Dynamic Island, at the top of an Apple Watch's Smart Stack, and in CarPlay. It's drawn as a
 line coming toward you: the one *Queue* opens on first and largest, the rest behind it by emblem
-under *Queue*'s own headings (moved to the top, needs you, reviews, your turn), and a light further
+under *Queue*'s own headings (moved to the top, needs you, reviews, your turn…), and a light further
 back for each that's working, with how many there are of each. One that comes to need you moves up the
 line. The first three are under it by name, with how long each has waited. A tap opens *Queue*; a
 prompt you'd begun is kept above the list, with *Go on*. It's on glass, your wallpaper showing

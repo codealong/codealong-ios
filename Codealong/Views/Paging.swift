@@ -312,7 +312,7 @@ private struct WaitingMenu: View {
     private func standing(_ waiting: Waiting) -> String {
         let (state, of) = switch waiting {
         case .session(let row): (row.mark.words, row.project)
-        case .pr(let pr): (QuickGroup.reviews.title, pr.project)
+        case .pr(let pr): ((pr.queued == .merges ? QuickGroup.merges : .reviews).title, pr.project)
         }
         return [state, project.isEmpty ? of : "", Clock.ago(waiting.since, now: .now)].filter { !$0.isEmpty }.joined(separator: " · ")
     }

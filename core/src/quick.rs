@@ -10,6 +10,8 @@ use codealong_peer::api;
 use codealong_peer::feed::{remote_key, split_remote};
 use codealong_peer::model::{Merge, PrState};
 
+use crate::queue::Waits;
+use crate::todos::DueRow;
 use crate::working::Working;
 use crate::{all_rows, all_worktrees, inbox_order, new_work_in, now_ms, Core, CoreError, Feeds, InboxSection, SessionRow, SnoozeWake, Status, Worktree};
 
@@ -42,6 +44,10 @@ pub enum QuickGroup {
     YourTurn,
     /// PRs that wait on your review, as the Mac's Review requested lists them.
     Reviews,
+    /// Your own PRs that are ready to merge, where a Mac's queue has them (Settings › Queue).
+    Merges,
+    /// Todos that are due, the same.
+    Due,
     Working,
     /// What a search finds, a bot's session by its bot's name too (`security`, `bot:security`),
     /// among the rest: whether what's typed is for a bot is Jev's to say, as for any session.
@@ -117,6 +123,11 @@ pub struct PrRow {
     pub opened_by_its_mac: bool,
     /// It waits on your review: asked for, open, not snoozed, not held by Codealong's own review.
     pub waits: bool,
+    /// What it waits on you as in Queue: your review, or yours to merge. None where it doesn't, or
+    /// its Mac's queue leaves that kind out (`Waits::waits_on`).
+    pub queued: Option<Waits>,
+    /// Its repo puts its reviews ahead of everything else that waits on you.
+    pub review_first: bool,
     /// Your review is asked for, whether it waits on you now or is snoozed.
     pub review_requested: bool,
     pub requested_by: Option<String>,
@@ -639,6 +650,7 @@ fn stale_words(state: PrState, stale: Option<&codealong_peer::model::StaleApprov
 pub enum QuickRow {
     Session { row: SessionRow, said: Option<SaidHit> },
     Pr { pr: PrRow },
+    Todo { todo: DueRow },
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -982,6 +994,11 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
     let mut rows_yours = std::collections::HashSet::new();
     // The PRs, by their place in `out`, that a session on any Mac is at work on (`pr_agent_work`).
     let mut at_work = std::collections::HashSet::new();
+    // The PRs, by their place in `out`, that another Mac's queue can have though the row's own
+    // leaves them out: that Mac says they wait and keeps the kind out of its queue, or, for one to
+    // merge, is from before 0.63 and doesn't say. Where it says they don't wait (snoozed there,
+    // say), they don't.
+    let (mut left_out, mut unsaid) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     for (d, replica) in macs {
         // Whose move a PR is, as this Mac works it out for the account it's signed in as (a Mac
         // signed in as another, a bot your agents open PRs as, has no say): none while Codealong's
@@ -990,6 +1007,10 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
         // isn't your move until that's done. A review you snoozed doesn't wait either way, so then
         // the Mac's own round under way says it.
         let ours = !you.signs_in_as_another(&d.key);
+        let queued = |p: &codealong_peer::pr::PrCard| {
+            let as_ = if p.waits { Waits::Reviews } else { Waits::Merges };
+            ((p.waits || p.waits_to_merge) && as_.waits_on(replica.device.queue.as_ref())).then_some(as_)
+        };
         let turn = |p: &codealong_peer::pr::PrCard| {
             use codealong_peer::pr::ReviewStage;
             let held = p.review_requested
@@ -1019,6 +1040,9 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                     if out[i].primary.is_none() {
                         out[i].primary = primary_of(p, d);
                     }
+                    if ours && out[i].queued.is_none() {
+                        out[i].queued = queued(p).filter(|q| left_out.contains(&i) || (*q == Waits::Merges && unsaid.contains(&i)));
+                    }
                     let open = !matches!(out[i].state.as_str(), "draft" | "merged" | "closed");
                     if ours && open && told.insert(i) {
                         out[i].turn = turn(p);
@@ -1045,6 +1069,12 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
             place(&mut at, &key, &p.key, Some(out.len()));
             if card_at_work(p, &replica.lanes) {
                 at_work.insert(out.len());
+            }
+            if p.waits || p.waits_to_merge {
+                left_out.insert(out.len());
+            }
+            if replica.device.queue.is_none() {
+                unsaid.insert(out.len());
             }
             if ours {
                 told.insert(out.len());
@@ -1081,6 +1111,8 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 mine: you.opened(p.author.as_deref()),
                 opened_by_its_mac: p.mine,
                 waits: p.waits,
+                queued: queued(p),
+                review_first: p.review_first,
                 review_requested: p.review_requested,
                 requested_by: p.requested_by.clone(),
                 requested_at: p.requested_at,
@@ -1164,6 +1196,8 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 mine: false,
                 opened_by_its_mac: false,
                 waits: false,
+                queued: None,
+                review_first: false,
                 review_requested: false,
                 requested_by: None,
                 requested_at: None,
@@ -1610,6 +1644,7 @@ pub(crate) mod tests {
                         .map(|r| match r {
                             QuickRow::Session { row, .. } => row.key.clone(),
                             QuickRow::Pr { pr } => pr.key.clone(),
+                            QuickRow::Todo { todo } => todo.key.clone(),
                         })
                         .collect(),
                 )
@@ -1655,6 +1690,7 @@ pub(crate) mod tests {
         let places = rows
             .iter()
             .map(|r| crate::queue::QueuePlace {
+                first: false,
                 key: r.key.clone(),
                 waits: if r.status == Status::Needs { crate::queue::Waits::Needs } else { crate::queue::Waits::Unread },
                 since: crate::status_at(r),
@@ -1662,7 +1698,7 @@ pub(crate) mod tests {
                 finished: r.waits_finished,
             })
             .collect();
-        assert_eq!(listed.into_iter().flat_map(|(_, keys)| keys).collect::<Vec<_>>(), crate::queue::left_after(places, String::new(), HashMap::new(), None, None));
+        assert_eq!(listed.into_iter().flat_map(|(_, keys)| keys).collect::<Vec<_>>(), crate::queue::left_after(places, String::new(), HashMap::new(), None, None, Default::default()));
     }
 
     #[test]
@@ -1788,6 +1824,8 @@ pub(crate) mod tests {
             mine: false,
             opened_by_its_mac: false,
             waits,
+            queued: waits.then_some(Waits::Reviews),
+            review_first: false,
             review_requested: waits,
             requested_by: None,
             requested_at: None,
@@ -2132,6 +2170,36 @@ pub(crate) mod tests {
         let prs = all_prs(&feeds, &crate::github::You::default());
         assert_eq!(prs.len(), 1);
         assert_eq!((prs[0].device.as_str(), prs[0].project.as_str()), ("driving", "Apps"));
+    }
+
+    #[test]
+    fn a_pr_is_in_queue_where_a_mac_that_lists_it_has_its_kind_there() {
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::{DeviceInfo, QueueSettings, Replica};
+        let mac = |key: &str| Device { key: key.into(), short: key.into(), name: key.into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
+        let says = |order: Option<&[&str]>, extra: serde_json::Value| Replica {
+            device: DeviceInfo { queue: order.map(|o| QueueSettings { order: o.iter().map(|k| k.to_string()).collect(), ..Default::default() }), ..Default::default() },
+            prs: vec![card_with(extra)],
+            ..Replica::default()
+        };
+        let queued = |macs: &[Replica]| {
+            let feeds: Vec<_> = macs.iter().enumerate().map(|(i, r)| (mac(&format!("mac{i}")), r)).collect();
+            all_prs(&feeds, &crate::github::You::default())[0].queued
+        };
+        let (review, merge, neither) = (serde_json::json!({"waits": true, "reviewRequested": true}), serde_json::json!({"mine": true, "waitsToMerge": true}), serde_json::json!({}));
+        let all: Option<&[&str]> = Some(&["needs", "reviews", "unread", "merges"]);
+        let none: Option<&[&str]> = Some(&["needs", "unread"]);
+        assert_eq!(queued(&[says(all, review.clone())]), Some(Waits::Reviews));
+        assert_eq!(queued(&[says(all, merge.clone())]), Some(Waits::Merges));
+        assert_eq!((queued(&[says(none, review.clone())]), queued(&[says(none, merge.clone())]), queued(&[says(all, neither.clone())])), (None, None, None));
+        // One from before it said has the reviews it tells of.
+        assert_eq!(queued(&[says(None, review.clone())]), Some(Waits::Reviews));
+        // Left out of one Mac's queue, it's in where the other's has it, and where the first is too
+        // old to say; not where the first says it doesn't wait.
+        assert_eq!(queued(&[says(none, merge.clone()), says(all, merge.clone())]), Some(Waits::Merges));
+        assert_eq!(queued(&[says(None, neither.clone()), says(all, merge.clone())]), Some(Waits::Merges));
+        assert_eq!(queued(&[says(all, neither.clone()), says(all, merge)]), None);
+        assert_eq!(queued(&[says(None, neither), says(all, review)]), None);
     }
 
     #[test]

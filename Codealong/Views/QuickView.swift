@@ -23,6 +23,8 @@ struct QuickView: View {
     @State private var macsOpening: String?
     /// Pick a time… in a row's Snooze menu, asking for the time.
     @State private var snoozing: SnoozePick?
+    /// The todo that's due open over Queue.
+    @State private var openDue: DueRow?
     @State private var path: [String] = []
     /// Keep the full list while a detail page covers it. Streaming replies change the store
     /// several times a second, and each read decodes every unarchived session.
@@ -172,9 +174,9 @@ struct QuickView: View {
     private var startProject: String { store.improving?.target.project ?? project }
 
     var body: some View {
-        let waiting = store.queue(after: "", project: project)
+        let waiting = store.queueRows(project: project)
         let firstWaiting = Array(waiting.lazy.compactMap { item -> String? in
-            if case .session(let row) = item { return row.key }
+            if case .session(let row, _) = item.row { return row.key }
             return nil
         }.prefix(2))
         let content = path.isEmpty ? listed(waiting) : coveredSessions ?? listed(waiting)
@@ -210,6 +212,14 @@ struct QuickView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: String.self) { key in destination(key) }
             .sheet(item: $snoozing) { SnoozePicker(pick: $0) }
+            .sheet(item: $openDue) { todo in
+                DueTodoSheet(due: todo) { path.append($0) }
+            }
+            .onChange(of: store.dueAsked, initial: true) { _, key in
+                guard let key else { return }
+                store.dueAsked = nil
+                openDue = store.due.first { $0.key == key }
+            }
             .sheet(isPresented: $showingMacs) {
                 DevicesView(opening: macsOpening)
             }
@@ -675,7 +685,7 @@ struct QuickView: View {
     }
 
     /// Typed words search, whatever the page; with none, the page in its order.
-    private func listed(_ waiting: [Waiting]) -> Listed {
+    private func listed(_ waiting: [(place: QueuePlace, row: QuickRow)]) -> Listed {
         if !query.isEmpty {
             return .quick(store.quick(project: project, query: query, said: said, ranked: routedFor == query ? route?.ranked ?? [] : [], archived: withArchived))
         }
@@ -695,14 +705,9 @@ struct QuickView: View {
 
     /// Give the swipe queue headings without changing its order. A helper with a question opens
     /// directly here, even when its parent is working or pinned in Sessions.
-    private func queueList(_ waiting: [Waiting]) -> QuickList {
+    private func queueList(_ waiting: [(place: QueuePlace, row: QuickRow)]) -> QuickList {
         let sections = queueSections(places: waiting.map(\.place)).map { section in
-            let rows: [QuickRow] = section.indices.map { index in
-                switch waiting[Int(index)] {
-                case .session(let r): .session(row: r, said: nil)
-                case .pr(let pr): .pr(pr: pr)
-                }
-            }
+            let rows = section.indices.map { waiting[Int($0)].row }
             return QuickSection(group: section.group, count: UInt32(rows.count), rows: rows)
         }
         let working = waiting.isEmpty ? store.workingCount(project: project) : 0
@@ -796,6 +801,7 @@ struct QuickView: View {
                     switch row {
                     case let .session(r, hit): sessionRow(r, said: hit)
                     case let .pr(pr): prRow(pr)
+                    case let .todo(todo): dueRow(todo)
                     }
                 }
             } header: {
@@ -1205,6 +1211,13 @@ struct QuickView: View {
         }
         .tint(.primary)
         .contextMenu { prMenu(pr) }
+    }
+
+    private func dueRow(_ todo: DueRow) -> some View {
+        Button { openDue = todo } label: {
+            QuickDueRow(todo: todo).contentShape(.rect)
+        }
+        .tint(.primary)
     }
 
     /// A session's menu, in the order of its right-click menu on the Mac, less what a phone can't
@@ -1879,6 +1892,8 @@ extension QuickGroup {
         case .needsYou: "Needs you"
         case .yourTurn: "Your turn"
         case .reviews: "Review requested"
+        case .merges: "Ready to merge"
+        case .due: "Due"
         case .working: "Working"
         case .sessions: "Sessions"
         case .prs: "PRs"
@@ -1936,9 +1951,12 @@ extension QuickRow {
         switch self {
         case let .session(row, _): row.key
         case let .pr(pr): "pr:\(pr.key)"
+        case let .todo(todo): todo.key
         }
     }
 }
+
+extension DueRow: Identifiable {}
 
 /// A group's heading, as the Mac's panel has it: small capitals and how many there are, after
 /// the group's symbol where it has one (Pinned's pin).

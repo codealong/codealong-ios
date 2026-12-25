@@ -1900,6 +1900,10 @@ pub struct Snapshot {
     pub projects: Vec<String>,
     /// The names and repositories that determine todo project choices across Macs.
     pub todo_project_version: u64,
+    /// The todos that are due, where a Mac's queue has them (`todos::due_rows`).
+    pub due: Vec<todos::DueRow>,
+    /// The order Queue goes by (`queue::queue_order`).
+    pub queue_order: queue::QueueOrder,
     /// The projects of the PRs the PRs page lists (`lists::pr_sections`), for its pills.
     pub pr_projects: Vec<String>,
     /// The GitHub accounts the Macs are signed in as, and which are yours (`github::accounts`).
@@ -2253,7 +2257,7 @@ impl Core {
             let prs = quick::all_prs(feeds, &you);
             let projects = session_projects(feeds, &prs);
             let pr_projects = lists::pr_projects(&prs, now);
-            Snapshot { devices, sessions, prs, projects, todo_project_version: todos::project_version(feeds), pr_projects, github: you.accounts }
+            Snapshot { devices, sessions, prs, projects, todo_project_version: todos::project_version(feeds), due: todos::due_rows(feeds), queue_order: queue::queue_order(feeds), pr_projects, github: you.accounts }
         })
     }
 
@@ -3219,7 +3223,7 @@ fn session_projects(feeds: &Feeds, prs: &[PrRow]) -> Vec<String> {
     let lanes = feeds.iter().flat_map(|(_, replica)| &replica.lanes)
         .filter(|lane| lane.sessions.iter().any(|s| !s.archived && s.visitor.is_none()))
         .map(|lane| projects.lane(lane).unwrap_or_else(|| lane.project.clone())).collect::<Vec<_>>();
-    project_list(lanes.iter().map(String::as_str).chain(prs.iter().filter(|p| p.waits && !p.project.is_empty()).map(|p| p.project.as_str())))
+    project_list(lanes.iter().map(String::as_str).chain(prs.iter().filter(|p| (p.waits || p.queued.is_some()) && !p.project.is_empty()).map(|p| p.project.as_str())))
 }
 
 /// Projects by name, each once, with worktrees in no project last.

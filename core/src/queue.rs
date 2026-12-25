@@ -6,15 +6,73 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use crate::{raised_order, QuickGroup, Raised};
+use codealong_peer::feed::QueueSettings;
 
-/// What something waits on you as, the most urgent first (queue.ts `WAITS`): a session that needs
-/// you, a PR waiting on your review, a turn that ended.
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+use crate::{raised_order, Feeds, QuickGroup, Raised};
+
+/// What something waits on you as, in the order the queue goes to them unless you put them in
+/// another (queue.ts `WAITS`): a session that needs you, a PR waiting on your review, one of yours
+/// ready to merge, a todo that's due, a turn that ended. A Mac's todos that are ready to start come
+/// once nothing waits, so they're on its Todos page here.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Waits {
     Needs,
     Reviews,
+    Merges,
+    Due,
     Unread,
+}
+
+impl Waits {
+    const ALL: [Waits; 5] = [Waits::Needs, Waits::Reviews, Waits::Merges, Waits::Due, Waits::Unread];
+
+    /// Its name in a Mac's `[queue] order` (config_types.rs `QUEUE_KINDS`).
+    fn name(self) -> &'static str {
+        match self {
+            Waits::Needs => "needs",
+            Waits::Reviews => "reviews",
+            Waits::Merges => "merges",
+            Waits::Due => "due",
+            Waits::Unread => "unread",
+        }
+    }
+
+    /// It waits on you as a Mac's queue has it. One from before 0.63 doesn't say what's in its
+    /// queue, and has everything it tells of.
+    pub(crate) fn waits_on(self, queue: Option<&QueueSettings>) -> bool {
+        matches!(self, Waits::Needs | Waits::Unread) || queue.is_none_or(|q| q.order.iter().any(|k| k == self.name()))
+    }
+}
+
+/// How the queue goes through what waits on you: a Mac's Settings › Queue.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct QueueOrder {
+    /// The kinds, the first first. One that isn't there comes last: another Mac has it in its own.
+    pub kinds: Vec<Waits>,
+}
+
+impl Default for QueueOrder {
+    fn default() -> Self {
+        QueueOrder { kinds: Waits::ALL.to_vec() }
+    }
+}
+
+impl QueueOrder {
+    fn of(settings: &QueueSettings) -> Self {
+        QueueOrder { kinds: settings.order.iter().filter_map(|k| Waits::ALL.into_iter().find(|w| w.name() == k)).collect() }
+    }
+
+    /// Where something comes by what it waits as, a review whose repo puts reviews first ahead of
+    /// them all (queue.ts `rankIn`).
+    fn rank(&self, place: &QueuePlace) -> usize {
+        if place.first && place.waits == Waits::Reviews { 0 } else { 1 + self.kinds.iter().position(|k| *k == place.waits).unwrap_or(self.kinds.len()) }
+    }
+}
+
+/// The order the queue goes by here, where every Mac's is one list: the first linked of the Macs
+/// that say. What's in it is each Mac's own to say of what's on it (`Waits::waits_on`).
+pub(crate) fn queue_order(feeds: &Feeds) -> QueueOrder {
+    feeds.iter().find_map(|(_, replica)| replica.device.queue.as_ref()).map(QueueOrder::of).unwrap_or_default()
 }
 
 /// Where something that waits on you stands in the queue (queue.ts `Place`): whether it was moved
@@ -30,6 +88,8 @@ pub struct QueuePlace {
     /// A finished turn that's only yours to read (`SessionRow::waits_finished`): after the rest of
     /// its kind.
     pub finished: bool,
+    /// A review whose repo puts its reviews first (`PrRow::review_first`).
+    pub first: bool,
 }
 
 /// A heading and its rows in the store's swipe queue. Only the positions cross back to Swift,
@@ -50,6 +110,8 @@ pub fn queue_sections(places: Vec<QueuePlace>) -> Vec<QueueSection> {
             (true, _) => QuickGroup::Top,
             (_, Waits::Needs) => QuickGroup::NeedsYou,
             (_, Waits::Reviews) => QuickGroup::Reviews,
+            (_, Waits::Merges) => QuickGroup::Merges,
+            (_, Waits::Due) => QuickGroup::Due,
             (_, Waits::Unread) => QuickGroup::YourTurn,
         };
         if let Some(section) = sections.iter_mut().find(|s| s.group == group) {
@@ -62,14 +124,14 @@ pub fn queue_sections(places: Vec<QueuePlace>) -> Vec<QueueSection> {
 }
 
 /// The order what waits on you is gone through in (queue.ts `byPlace`): the ones moved to the top
-/// first, whatever they wait as; then the most urgent kind first, each the longest wait first,
+/// first, whatever they wait as; then by kind in your order (`QueueOrder`), each the longest wait first,
 /// with the finished turns that are only yours to read after the ones that want something, so
 /// one that comes to wait, or comes back after you answered it, joins the end of its kind and
 /// never goes ahead of the ones that have waited longer, unless it's moved to the top. Its wait
 /// isn't moved for that: what's been dealt with goes by it. The list by what needs you goes the
 /// same way (`inbox_order`); the others have orders of their own, which this doesn't follow.
-fn by_place(a: &QueuePlace, b: &QueuePlace) -> Ordering {
-    raised_order(a.raised.as_ref(), b.raised.as_ref()).then_with(|| (a.waits, a.finished, a.since, &a.key).cmp(&(b.waits, b.finished, b.since, &b.key)))
+fn by_place(order: &QueueOrder, a: &QueuePlace, b: &QueuePlace) -> Ordering {
+    raised_order(a.raised.as_ref(), b.raised.as_ref()).then_with(|| (order.rank(a), a.finished, a.since, &a.key).cmp(&(order.rank(b), b.finished, b.since, &b.key)))
 }
 
 /// The keys of what's left after `key`, the next first (queue.ts `leftAfter`): those after it in
@@ -82,17 +144,17 @@ fn by_place(a: &QueuePlace, b: &QueuePlace) -> Ordering {
 /// it. One moved there before, which you went past, comes round as any you went on from does, so
 /// going from one moved to the top to another never comes back round to the first.
 #[uniffi::export]
-pub fn left_after(places: Vec<QueuePlace>, key: String, handled: HashMap<String, i64>, was: Option<QueuePlace>, came: Option<i64>) -> Vec<String> {
+pub fn left_after(places: Vec<QueuePlace>, key: String, handled: HashMap<String, i64>, was: Option<QueuePlace>, came: Option<i64>, order: QueueOrder) -> Vec<String> {
     let mut places = places;
-    places.sort_by(by_place);
+    places.sort_by(|a, b| by_place(&order, a, b));
     let from = places.iter().find(|p| p.key == key).cloned().or(was.filter(|w| w.key == key));
-    let at = from.map_or(0, |f| places.iter().position(|p| by_place(p, &f) == Ordering::Greater).unwrap_or(places.len()));
+    let at = from.map_or(0, |f| places.iter().position(|p| by_place(&order, p, &f) == Ordering::Greater).unwrap_or(places.len()));
     let after = places.split_off(at);
     let fresh = |p: &QueuePlace| came.is_some_and(|c| p.raised.as_ref().is_some_and(|r| r.at > c));
     let (mut ahead, passed): (Vec<QueuePlace>, Vec<QueuePlace>) = places.into_iter().partition(fresh);
     // In the queue's order: one an agent moved up still waits behind one you moved there.
     ahead.extend(after);
-    ahead.sort_by(by_place);
+    ahead.sort_by(|a, b| by_place(&order, a, b));
     ahead.into_iter().chain(passed).filter(|p| p.key != key && handled.get(&p.key).is_none_or(|dealt| p.since > *dealt)).map(|p| p.key).collect()
 }
 
@@ -100,8 +162,12 @@ pub fn left_after(places: Vec<QueuePlace>, key: String, handled: HashMap<String,
 mod tests {
     use super::*;
 
+    fn left_after(places: Vec<QueuePlace>, key: String, handled: HashMap<String, i64>, was: Option<QueuePlace>, came: Option<i64>) -> Vec<String> {
+        super::left_after(places, key, handled, was, came, QueueOrder::default())
+    }
+
     fn place(key: &str, waits: Waits, since: i64) -> QueuePlace {
-        QueuePlace { key: key.into(), waits, since, raised: None, finished: false }
+        QueuePlace { key: key.into(), waits, since, raised: None, finished: false, first: false }
     }
 
     // As the Mac's tests have them: A and B need you, C and D are finished turns.
@@ -226,6 +292,37 @@ mod tests {
         let places = vec![place("old turn", Waits::Unread, 1), place("review", Waits::Reviews, 100), place("needs", Waits::Needs, 200)];
         assert_eq!(after(places.clone(), ""), ["needs", "review", "old turn"]);
         assert_eq!(after(places, "review"), ["old turn", "needs"]);
+    }
+
+    fn settings(order: &[&str]) -> QueueSettings {
+        QueueSettings { order: order.iter().map(|k| k.to_string()).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn goes_by_the_order_a_mac_has_in_its_settings() {
+        let places = vec![place("needs", Waits::Needs, 50), place("review", Waits::Reviews, 40), place("merge", Waits::Merges, 30), place("due", Waits::Due, 20), place("turn", Waits::Unread, 10)];
+        let by = |order: QueueOrder, places: &[QueuePlace]| super::left_after(places.to_vec(), String::new(), none(), None, None, order);
+        assert_eq!(by(QueueOrder::default(), &places), ["needs", "review", "merge", "due", "turn"]);
+        // Todos ready to start, and a kind this build doesn't know, are passed over.
+        let yours = QueueOrder::of(&settings(&["needs", "a-kind-to-come", "reviews", "unread", "merges", "due", "ready"]));
+        assert_eq!(yours.kinds, [Waits::Needs, Waits::Reviews, Waits::Unread, Waits::Merges, Waits::Due]);
+        assert_eq!(by(yours.clone(), &places), ["needs", "review", "turn", "merge", "due"]);
+        // One only another Mac has in its queue comes after the rest.
+        assert_eq!(by(QueueOrder::of(&settings(&["unread", "needs"])), &places[..3]), ["needs", "merge", "review"]);
+        // A repo that puts its reviews first has them ahead of all of it, but for what you moved up.
+        let mut first = places;
+        first.push(QueuePlace { first: true, ..place("first", Waits::Reviews, 99) });
+        first.push(raised("up", Waits::Unread, 5, 7, false));
+        assert_eq!(by(yours, &first), ["up", "first", "needs", "review", "turn", "merge", "due"]);
+    }
+
+    #[test]
+    fn a_kind_a_mac_left_out_of_its_queue_doesnt_wait_on_you_but_a_session_always_does() {
+        let left = settings(&["merges"]);
+        let waits: Vec<bool> = Waits::ALL.iter().map(|w| w.waits_on(Some(&left))).collect();
+        assert_eq!(waits, [true, false, true, false, true]);
+        // One from before it said has what it tells of.
+        assert!(Waits::ALL.iter().all(|w| w.waits_on(None)));
     }
 
     #[test]

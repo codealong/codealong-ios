@@ -118,7 +118,7 @@ final class HandsFree {
         row = nil
         left = waiting().count
         if left == 0 {
-            let reviews = store.queue(after: "", project: project).filter { if case .pr = $0 { true } else { false } }.count
+            let reviews = store.queue(after: "", project: project).filter { if case .pr(let pr) = $0 { pr.queued != .merges } else { false } }.count
             _ = await say("That's everything." + (reviews == 0 ? "" : reviews == 1 ? " A PR waits on your review too." : " \(reviews) PRs wait on your review too."))
         }
         phase = .finished

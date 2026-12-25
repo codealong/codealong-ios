@@ -41,6 +41,23 @@ pub struct TodoRow {
     pub blocked_by: Vec<String>,
 }
 
+/// A todo that waits on you because it's due, as a Mac's feed says (`QueueSettings::due`): Queue
+/// lists it without asking for every todo there.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct DueRow {
+    /// Its key in Queue: `todo:` and its key here.
+    pub key: String,
+    pub device: String,
+    pub device_name: String,
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    /// The day it's due, as `2026-10-03`.
+    pub due: Option<String>,
+    /// The start of that day, since when it waits on you.
+    pub since: i64,
+}
+
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct TodoGroup {
     pub title: String,
@@ -99,6 +116,24 @@ pub(crate) fn project_version(feeds: &Feeds) -> u64 {
         }
     }
     version.finish()
+}
+
+/// The todos that are due where a Mac's queue has them, once each: your Macs share their todos, so
+/// two can both have one.
+pub(crate) fn due_rows(feeds: &Feeds) -> Vec<DueRow> {
+    let projects = Projects::of_feeds(feeds);
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (d, feed) in feeds {
+        for t in feed.device.queue.iter().flat_map(|q| &q.due) {
+            if !seen.insert(t.id.as_str()) {
+                continue;
+            }
+            let project = if t.project.is_empty() { ELSEWHERE.into() } else { projects.orchestrated(&feed.lanes, &t.project) };
+            out.push(DueRow { key: format!("todo:{}", remote_key(&d.short, &t.id)), device: d.key.clone(), device_name: d.name.clone(), id: t.id.clone(), title: t.title.clone(), project, due: t.due.clone(), since: t.since });
+        }
+    }
+    out
 }
 
 fn page(feeds: &Feeds, answers: &HashMap<String, Arc<TodoAnswer>>, project: &str, done: bool) -> TodoPage {
@@ -296,6 +331,22 @@ mod tests {
         assert_eq!(list.projects, ["Northwind"]);
         first.lanes[0].branch = Some("draft".into());
         assert_eq!(snapshot(&first).0, linked);
+    }
+
+    #[test]
+    fn todos_due_are_listed_once_as_each_macs_queue_has_them() {
+        use codealong_peer::feed::{DeviceInfo, DueTodo, QueueSettings};
+        let due = |id: &str, project: &str| DueTodo { id: id.into(), title: "Renew the certificate".into(), project: project.into(), due: Some("2026-10-03".into()), since: 40 };
+        let mac = |name: &str, due: Vec<DueTodo>| Replica {
+            lanes: vec![Lane { repo_slug: Some("northwind/app".into()), ..Lane::new("/src/app", name, "app") }],
+            device: DeviceInfo { queue: Some(QueueSettings { order: vec!["due".into()], due }), ..Default::default() },
+            ..Default::default()
+        };
+        let (studio, laptop, before) = (mac("Northwind", vec![due("t-1", "Northwind"), due("t-2", "")]), mac("Atlas", vec![due("t-1", "Atlas"), due("t-3", "Atlas")]), Replica::default());
+        let rows = due_rows(&[(device("before"), &before), (device("studio"), &studio), (device("laptop"), &laptop)]);
+        // Your Macs share their todos, and each has its own name for a project.
+        assert_eq!(rows.iter().map(|r| (r.id.as_str(), r.device.as_str(), r.project.as_str())).collect::<Vec<_>>(), [("t-1", "studio", "Northwind"), ("t-2", "studio", ELSEWHERE), ("t-3", "laptop", "Northwind")]);
+        assert!(rows[0].key.starts_with("todo:@") && rows[0].key.ends_with(":t-1"));
     }
 
     #[test]

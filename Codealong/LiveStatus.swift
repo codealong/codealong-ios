@@ -294,7 +294,7 @@ final class LiveStatus {
     }
 
     private func glance(_ read: SessionsGlance) -> QueueGlance {
-        QueueGlance(needs: Int(read.needs), reviews: Int(read.reviews), turns: Int(read.turns), working: Int(read.working), rows: read.rows.map { row in
+        QueueGlance(needs: Int(read.needs), reviews: Int(read.reviews), turns: Int(read.turns), working: Int(read.working), merges: Int(read.merges), due: Int(read.due), rows: read.rows.map { row in
             .init(key: row.key, title: row.title, picture: Self.here(row.emblem), emoji: row.emblem?.emoji, state: Self.state(row.state), since: Date(ms: row.since))
         }, line: read.line.compactMap { group in
             Self.kind(group.group).map { kind in
@@ -326,6 +326,8 @@ final class LiveStatus {
         case .top: .top
         case .needsYou: .needs
         case .reviews: .reviews
+        case .merges: .merges
+        case .due: .due
         case .yourTurn: .turns
         default: nil
         }
@@ -336,6 +338,8 @@ final class LiveStatus {
         case .needs: .needs
         case .error: .error
         case .review: .review
+        case .merge: .merge
+        case .due: .due
         case .turn: .turn
         case .working: .working
         }
