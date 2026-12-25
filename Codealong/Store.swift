@@ -75,9 +75,11 @@ final class Store {
     /// The sessions and PRs you went on from to the one shown, by their keys in the list's path,
     /// the latest last: swiping back goes to them in turn. Back at the list it starts again.
     private(set) var trail: [String] = []
-    /// When each on the trail had begun to wait as you went on from it, and when that was, by key:
-    /// the most recent first, those come round after everything else (the core's `leftAfter`).
-    @ObservationIgnored private var passed: [String: QueuePassed] = [:]
+    /// When each step of the trail had begun to wait as you went on from it, and when that was, in
+    /// its order: the most recent first, those come round after everything else (the core's
+    /// `leftAfter`). A step each, as a page can be on the trail twice and going back takes off only
+    /// the later; nil for one that wasn't listed.
+    @ObservationIgnored private var passed: [QueuePassed?] = []
     /// What you've written to each session and not sent, by key: kept as you go from one to
     /// another, and where a message that didn't go comes back. A PR's review is here too, under
     /// its key after `PrView.prefix`.
@@ -713,7 +715,7 @@ final class Store {
         }
         let all = waitingNow(project: project)
         let byKey = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
-        return leftAfter(places: all.map(\.place), key: key, handled: handled, was: was, came: key == showing ? came : nil, order: queueOrder, passed: trail.compactMap { passed[$0] }).compactMap { byKey[$0] }
+        return leftAfter(places: all.map(\.place), key: key, handled: handled, was: was, came: key == showing ? came : nil, order: queueOrder, passed: passed.compactMap { $0 }).compactMap { byKey[$0] }
     }
 
     /// What Queue lists, in its order: what a swipe goes along (`queue`), and the todos that are
@@ -1091,7 +1093,7 @@ final class Store {
     /// Going on from the page `key`, by a swipe or a pick of what waits, to another.
     func goneOn(from key: String) {
         trail.append(key)
-        passed[key] = waiting(key).map { QueuePassed(key: key, since: $0.since, at: Int64(Date.now.timeIntervalSince1970 * 1000)) }
+        passed.append(waiting(key).map { QueuePassed(key: key, since: $0.since, at: Int64(Date.now.timeIntervalSince1970 * 1000)) })
     }
 
     /// Back at the list, which swiping starts again from.
@@ -1102,7 +1104,9 @@ final class Store {
 
     /// Back to the session you went on from: it and what was gone on to from it come off the trail.
     func back(to key: String) {
-        if let i = trail.lastIndex(of: key) { trail.removeSubrange(i...) }
+        guard let i = trail.lastIndex(of: key) else { return }
+        trail.removeSubrange(i...)
+        passed.removeSubrange(i...)
     }
 
     /// A PR by its key (`owner/name#number`), or any its Macs name it by, in any case

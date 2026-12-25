@@ -425,6 +425,12 @@ mod tests {
         assert_eq!(from(anew, "New", 160, stack(), past.clone()), ["mid", "old", "top"]);
         let up = vec![turn("old", 10), raised("mid", Waits::Unread, 20, 170, false), turn("top", 30), turn("New", 150)];
         assert_eq!(from(up, "New", 160, stack(), past.clone()), ["mid", "old", "top"]);
+        // Gone on from twice, the later says how it waited; back past that, the earlier does, and it
+        // waits anew since, so it's ahead of the ones gone on from.
+        let twice = vec![went("top", 30, 100), went("mid", 20, 160), went("mid", 170, 180)];
+        let again = vec![turn("old", 10), turn("mid", 170), turn("top", 30), turn("New", 150)];
+        assert_eq!(from(again.clone(), "New", 190, stack(), twice.clone()), ["old", "top", "mid"]);
+        assert_eq!(from(again, "New", 190, stack(), twice[..2].to_vec()), ["old", "mid", "top"]);
         // The longest first, what comes joins the end, so the order alone says where you've been.
         assert_eq!(from(now, "New", 160, QueueOrder::default(), past), ["old", "mid", "top"]);
     }
