@@ -4196,7 +4196,8 @@ pub struct Pending {
     pub form: bool,
     /// Its session's record keeps your answers to these questions as yours, so its conversation
     /// shows them as you give them (the Mac's SessionApproval.tsx `recordedQuestions`): not a dialog
-    /// of its harness's own, nor a form's to fill in, whose fields can take a secret, nor what Codex
+    /// of its harness's own, nor a form's to fill in, whose fields can take a secret and none your
+    /// words as a message (`no_message_answer`), nor what Codex
     /// asked without waiting (`ASKED_ASIDE`), whose answer goes as a prompt that quotes the question.
     pub keeps_answers: bool,
     /// What a form says it's for, in Markdown, to read above its questions, where it says more
@@ -4494,7 +4495,7 @@ const ASKED_ASIDE: &str = "aside-";
 /// declining them tells it you didn't answer, and it goes on, as the Mac's SessionReply.tsx
 /// `form` goes by `Session::hosted`; `live`: it's running, which a held wake says (`WakeAsk`).
 fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pending {
-    let keeps_answers = !p.questions.is_empty() && !p.exiting && !p.dialog && !p.id.starts_with(ASKED_ASIDE) && p.questions.iter().all(|q| q.form.as_ref().is_none_or(|f| *f == api::FormField::default()));
+    let keeps_answers = !p.questions.is_empty() && !p.exiting && !p.dialog && !p.no_message_answer && !p.id.starts_with(ASKED_ASIDE) && p.questions.iter().all(|q| q.form.as_ref().is_none_or(|f| *f == api::FormField::default()));
     let form = !p.questions.is_empty() && (hosted || p.questions.iter().any(|q| q.form.is_some()));
     // As the Mac's engine takes it (actions/prompts.rs `is_answerable_question`), which refuses
     // any other: a form field with a hint at all, even a blank one, wants particular words.
@@ -7373,6 +7374,8 @@ mod tests {
         // Claude Code's in a session Codealong runs come as a form whose fields ask nothing more.
         assert!(keeps(serde_json::json!({})) && keeps(serde_json::json!({ "questions": [question(serde_json::json!({}))] })));
         assert!(!keeps(serde_json::json!({ "questions": [question(serde_json::json!({ "secret": true }))] })));
+        // An MCP server's form, one of whose fields can say nothing of itself.
+        assert!(!keeps(serde_json::json!({ "noMessageAnswer": true })));
         // What Codex asked without waiting is answered by a prompt that quotes it.
         assert!(!keeps(serde_json::json!({ "id": "aside-7" })));
         assert!(!keeps(serde_json::json!({ "exiting": true })) && !keeps(serde_json::json!({ "dialog": true })) && !keeps(serde_json::json!({ "questions": [] })));

@@ -2988,9 +2988,10 @@ struct SessionView: View {
         }
     }
 
-    /// Accept all as it waits on something, on the card of the call or in the menu: its Mac allows that one with what comes
-    /// after. Read again rather than taken as answered, since what it waits on by then may be
-    /// something Accept all leaves to you.
+    /// Accept all while it waits on `p`, on the call's card or in the menu: its Mac allows that one
+    /// with what comes after, where it's a call Accept all answers. What it waits on is asked again
+    /// rather than taken as answered: it can be another by then, or one that's still yours (a plan,
+    /// a question), and where its Mac doesn't say, the card stays.
     private func acceptAll(from p: Pending) async {
         guard let conv = conversation, answering == nil else { return }
         answering = .allow
@@ -2999,16 +3000,22 @@ struct SessionView: View {
         do {
             let result = try await Task.detached { try conv.setAcceptAll(on: true) }.value
             acceptAllPicked = row?.acceptsAll == true ? nil : true
-            await readPending()
-            guard pending == nil else {
-                said = result
-                return
+            said = result
+            guard p.acceptAll, let left = await Task.detached(operation: { try? Left(pending: conv.pending()) }).value else { return }
+            if left.pending == nil, answeredHere(p) {
+                done(result, outcome: "Accept all is on for “\(title)”.")
+            } else {
+                await readPending()
             }
-            done(result, outcome: "Accept all is on for “\(title)”.")
         } catch {
             said = words(error)
             await readPending()
         }
+    }
+
+    /// What it still waits on, as its Mac said: nothing, told apart from a Mac that didn't say.
+    private struct Left: Sendable {
+        let pending: Pending?
     }
 
     /// A reply or an answer went: this one is dealt with until it waits on you anew, and what's
@@ -5219,7 +5226,8 @@ private struct OutgoingView: View {
     private func isUnconfirmed(at now: Date) -> Bool {
         // What answered it went with its answer, which its Mac took.
         guard !held, !working, outgoing.sentAs == .prompt, case .sent(_, let at, _) = outgoing.state else { return false }
-        return now.timeIntervalSince(at) > Outgoing.confirm
+        // From when it was taken, where its harness held it: until then it couldn't show.
+        return now.timeIntervalSince(max(at, outgoing.taken ?? at)) > Outgoing.confirm
     }
 }
 

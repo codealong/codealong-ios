@@ -1842,10 +1842,12 @@ final class Store {
                         // Back at the list, or on its bot's page, nothing else would say it.
                         notice = [notice, sent.message].compactMap { $0 }.joined(separator: "\n\n")
                     }
-                } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }), outgoing[key]?[j].read == true {
+                } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }), outgoing[key]?[j].read == true, sent.queued == nil {
                     outgoing[key]?.remove(at: j)
                 } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }) {
                     outgoing[key]?[j].state = .sent(sent.message, at: .now, held: sent.queued)
+                    // Held, it isn't in the record, whatever looked like it there.
+                    outgoing[key]?[j].read = false
                     if next.starts, sent.queued == nil { outgoing[key]?[j].taken = .now }
                 }
             } catch {
@@ -1916,7 +1918,7 @@ final class Store {
     private func settleReturned() {
         for (key, list) in outgoing {
             let row = row(key)
-            let kept = list.filter { !givenBack($0, in: row) }.map { $0.seen(in: row, at: .now) }
+            let kept = list.map { $0.seen(in: row, at: .now) }.filter { !givenBack($0, in: row) }
             if kept != list { outgoing[key] = kept }
         }
     }
@@ -2212,8 +2214,10 @@ struct Outgoing: Identifiable, Equatable {
         guard case .sent(let said, let went, let id) = state, let row else { return self }
         var o = self
         // The words of a No go as a message once the call is denied, which Codealong can hold until
-        // the turn ends, and the answer doesn't say under what id: it's the one that says them.
-        if id == nil, sentAs == .words, let m = row.queued.first(where: { $0.text == text && Double($0.at) >= at.timeIntervalSince1970 * 1000 - Self.slack }) {
+        // the turn ends, or have given back already, and the answer doesn't say under what id: it's
+        // the one that says them, as its Mac trims them.
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if id == nil, sentAs == .words, let m = (row.queued + row.returned).first(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == words && Double($0.at) >= at.timeIntervalSince1970 * 1000 - Self.slack }) {
             o.state = .sent(said, at: went, held: m.id)
         }
         if o.held(in: row) {
