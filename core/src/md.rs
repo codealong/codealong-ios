@@ -1400,7 +1400,7 @@ fn match_sent_file<'a>(target: &str, files: &'a [crate::SentFile]) -> Option<&'a
 
 /// The file among `files` that a path written as code or from a folder names, once its Mac has said
 /// it's there (named.rs), or a picture its words show by that path.
-fn named_file<'a>(written: Option<String>, files: &'a [crate::SentFile]) -> Option<&'a crate::SentFile> {
+fn named_file(written: Option<String>, files: &[crate::SentFile]) -> Option<&crate::SentFile> {
     let written = written.filter(|w| !w.is_empty())?;
     files.iter().find(|f| f.written == written || (f.shown && f.path == written))
 }
