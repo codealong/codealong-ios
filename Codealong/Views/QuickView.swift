@@ -25,6 +25,7 @@ struct QuickView: View {
     @State private var snoozing: SnoozePick?
     /// The prompt being spoken into the box.
     @State private var dictation = Dictation()
+    @Environment(\.scenePhase) private var scenePhase
     /// The todo that's due open over Queue.
     @State private var openDue: DueRow?
     @State private var path: [String] = []
@@ -205,21 +206,17 @@ struct QuickView: View {
                                     if query.isEmpty {
                                         typing = true
                                     } else {
-                                        Task {
-                                            await dictation.stop()
-                                            await start()
-                                        }
+                                        dictation.leave()
+                                        Task { await start() }
                                     }
                                 } suggest: { s in
-                                    Task {
-                                        await dictation.stop()
-                                        await act(s)
-                                    }
+                                    dictation.leave()
+                                    Task { await act(s) }
                                 } dictate: {
                                     dictate()
                                 }
                                 // Nothing goes on being written into a box you don't see.
-                                .onDisappear { Task { await dictation.stop() } }
+                                .onDisappear { dictation.leave() }
                             }
                         }
                     }
@@ -307,6 +304,8 @@ struct QuickView: View {
                 if let r = renamed { act { try await store.rename(r, to: name, asked: ask) } }
             }
         }
+        // Nor behind a locked screen or another app, where nothing would say it hears.
+        .onChange(of: scenePhase) { _, phase in if phase == .background { dictation.leave() } }
         .fullScreenCover(isPresented: $handsFree) { HandsFreeView(store: store, project: project) }
         .background { Color.clear.camera($taking) { hold($0) } }
         // What the app tells you and asks you, over whatever page or sheet is showing.
@@ -367,14 +366,7 @@ struct QuickView: View {
                 Spacer(minLength: 0)
                 // Offered where there's something to go through: a review wants your eyes.
                 if page == .queue, store.queue(after: "", project: project).contains(where: { if case .session = $0 { true } else { false } }) {
-                    Button {
-                        // One at a time has the microphone, and what a session hears isn't cut off unasked.
-                        if store.listening.on != nil { return store.notice = "A session is listening through this phone. Stop that first." }
-                        Task {
-                            await dictation.stop()
-                            handsFree = true
-                        }
-                    } label: {
+                    Button { goHandsFree() } label: {
                         Image(systemName: "headphones")
                             .font(.body.weight(.medium))
                             .frame(width: 36, height: 32)
@@ -738,6 +730,14 @@ struct QuickView: View {
         }
         let working = waiting.isEmpty ? store.workingCount(project: project) : 0
         return QuickList(sections: sections, nothingWaits: waiting.isEmpty, working: working, archivedFound: 0)
+    }
+
+    /// Through Queue by voice, from its button, Siri or Control Center. One at a time has the
+    /// microphone, and what a session hears isn't cut off unasked.
+    private func goHandsFree() {
+        guard store.listening.on == nil else { return store.notice = "A session is listening through this phone. Stop that first." }
+        dictation.leave()
+        handsFree = true
     }
 
     /// Speaks the prompt into the box, or stops: what it's for is suggested as it's heard, a session
@@ -1826,7 +1826,10 @@ struct QuickView: View {
             (text, photos, writing) = ("", [], UUID())
         }
         project = ""
-        if store.handsFreeAsked { (store.handsFreeAsked, handsFree) = (false, true) }
+        if store.handsFreeAsked {
+            store.handsFreeAsked = false
+            goHandsFree()
+        }
     }
 
     /// The last prompt set aside for Queue that can go back in the box: improving Codealong, only
@@ -1866,7 +1869,7 @@ struct QuickView: View {
         if wanted == "hands-free" {
             guard store.devices.contains(where: \.online) else { return }
             store.openWhenListed = nil
-            handsFree = true
+            goHandsFree()
             return
         }
         // A bot's page, for a check of it (`OPEN=bot:<slug> scripts/run.sh`), once its Mac lists it.

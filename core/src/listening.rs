@@ -98,6 +98,35 @@ fn row(device: &str, l: Listening) -> ListeningRow {
     ListeningRow { key: remote_key(device, &l.session), listening: l.id, cue, cue_at, problem }
 }
 
+/// A box being spoken into: what's in it that stands, and how it was last written.
+#[derive(uniffi::Record, Clone, Debug, Default, PartialEq)]
+pub struct Dictated {
+    /// What's in the box, with the words being said at its end.
+    pub text: String,
+    /// What it holds that what's still being said doesn't change.
+    pub stands: String,
+    /// How many of the words being said stand already, as you left them.
+    pub taken: u32,
+    /// How many have been said so far.
+    pub said: u32,
+}
+
+/// The box, holding `shown` now, with `words` said into it: as heard so far, changing until they're
+/// `settled`. What you changed there meanwhile stands as you left it, the words it already had of
+/// what's being said with it, and what's said after them goes on after that.
+#[uniffi::export]
+pub fn dictate(last: Dictated, shown: String, words: String, settled: bool) -> Dictated {
+    let (stands, taken) = if shown == last.text { (last.stands, last.taken) } else { (shown, last.said) };
+    let heard: Vec<&str> = words.split_whitespace().collect();
+    let new = heard.get(taken as usize..).unwrap_or_default().join(" ");
+    let apart = if stands.is_empty() || new.is_empty() || stands.ends_with(char::is_whitespace) { "" } else { " " };
+    let text = format!("{stands}{apart}{new}");
+    match settled {
+        true => Dictated { stands: text.clone(), text, taken: 0, said: 0 },
+        false => Dictated { text, stands, taken, said: heard.len() as u32 },
+    }
+}
+
 /// What you said to a session that talks with you, from Codealong's message that told it so
 /// (listen.rs `news`, whose last words are `SAID_TO_IT`): your words alone, without the line that
 /// says where they're written down. None for a meeting's, which others may have said, one with too
@@ -110,7 +139,8 @@ pub(crate) fn said_to_it(text: &str) -> Option<String> {
     if !heard.ends_with(':') || rest.starts_with(';') {
         return None;
     }
-    let said: Vec<&str> = lines.lines().map(|l| l.strip_prefix("> [")?.split_once("] You: ").map(|(_, said)| said.trim())).collect::<Option<_>>()?;
+    // Codealong's own notes, in brackets, say where it missed some.
+    let said: Vec<&str> = lines.lines().filter(|l| !l.split_once("] ").is_some_and(|(_, l)| l.starts_with('(') && l.ends_with(')'))).map(|l| l.strip_prefix("> [")?.split_once("] You: ").map(|(_, said)| said.trim())).collect::<Option<_>>()?;
     (!said.is_empty()).then(|| said.join(" "))
 }
 
@@ -132,18 +162,19 @@ impl Core {
     /// the session that listens: one that wasn't running may go on as a copy, with another.
     pub fn listen(&self, key: String, role: ListenRole, prompt: String) -> Result<String, CoreError> {
         let (device, own) = split_remote(&key).ok_or_else(|| CoreError::Failed("That isn't a session on one of your Macs.".into()))?;
-        let listening = self.client.listen(device, own, Some(json!({ "mic": true, "role": role.word(), "prompt": prompt })))?;
+        let listening = self.client.listen(device, own, json!({ "mic": true, "role": role.word(), "prompt": prompt }))?;
         Ok(listening.get("session").and_then(Value::as_str).filter(|s| !s.is_empty()).map_or(key.clone(), |own| remote_key(device, own)))
     }
 
-    /// Ends a session's listening: its Mac tells it, and it finishes up.
-    pub fn stop_listening(&self, key: String) -> Result<(), CoreError> {
+    /// Ends `listening` of session `key` (its Mac's name for it, as `Ear::start` had it; empty for
+    /// whatever it listens to): its Mac tells the session, which finishes up.
+    pub fn end_listening(&self, key: String, listening: String) -> Result<(), CoreError> {
         let (device, own) = split_remote(&key).ok_or_else(|| CoreError::Failed("That isn't a session on one of your Macs.".into()))?;
-        Ok(self.client.listen(device, own, None).map(|_| ())?)
+        Ok(self.client.end_listening(device, own, &listening).map(|_| ())?)
     }
 
     /// Hands a Mac what was heard for its listening, in order: whether it went. It doesn't while
-    /// that Mac is away.
+    /// that Mac is away, nor once it's back until it has asked for the ear again.
     pub fn heard(&self, mac: String, listening: String, events: Vec<EarHeard>) -> bool {
         self.client.heard(&mac, &listening, events.iter().map(EarHeard::event).collect())
     }
@@ -177,10 +208,30 @@ mod tests {
     }
 
     #[test]
+    fn what_you_change_as_you_dictate_stands() {
+        let begin = |text: &str| Dictated { text: text.into(), stands: text.into(), ..Dictated::default() };
+        // Heard again and again until it settles, after what the box had.
+        let a = dictate(begin("Fix the export."), "Fix the export.".into(), "add".into(), false);
+        let a = dictate(a.clone(), a.text, "add test".into(), false);
+        assert_eq!(a.text, "Fix the export. add test");
+        let done = dictate(a.clone(), a.text.clone(), "Add tests.".into(), true);
+        assert_eq!((done.text.as_str(), done.stands.as_str(), done.taken, done.said), ("Fix the export. Add tests.", "Fix the export. Add tests.", 0, 0));
+        assert_eq!(dictate(done.clone(), done.text, "And".into(), false).text, "Fix the export. Add tests. And");
+        // Put right while it's being said: it isn't written again, and what follows goes after.
+        let b = dictate(a.clone(), "Fix the export. add tests".into(), "add test tomorrow".into(), false);
+        assert_eq!(b.text, "Fix the export. add tests tomorrow");
+        assert_eq!(dictate(b.clone(), b.text, "Add test tomorrow morning.".into(), true).text, "Fix the export. add tests tomorrow morning.");
+        // Emptied, as a prompt sent leaves it, only what's said after comes in.
+        assert_eq!(dictate(a.clone(), String::new(), "add test".into(), true).text, "");
+        assert_eq!(dictate(begin("on a line\n"), "on a line\n".into(), "next".into(), false).text, "on a line\nnext");
+    }
+
+    #[test]
     fn what_you_said_out_loud_is_your_words_alone() {
         let told = |lines: &str, end: &str| format!("Heard, lines 3 to 4 of /m/transcript.md:\n\n{lines}\n\n{end}");
         let yours = "What your user said to you, as a machine heard it.";
         assert_eq!(said_to_it(&told("> [14:03:22] You: Email them once: no more.\n> [14:03:27] You: And open the PR.", yours)).as_deref(), Some("Email them once: no more. And open the PR."));
+        assert_eq!(said_to_it(&told("> [14:03:22] (Codealong's hearing stopped and started again here: some of what was said is missing.)\n> [14:03:27] You: Not yet.", yours)).as_deref(), Some("Not yet."));
         // The last of it, and one that resumed its session to say it.
         assert_eq!(said_to_it(&format!("You had stopped, and Codealong resumed you to tell you this.\n\n{} That's the last of it. Your user ended the listening.", told("> [14:03:27] You: Not yet.", yours))).as_deref(), Some("Not yet."));
         // A meeting's, a call's other side, and one it's told where to read.

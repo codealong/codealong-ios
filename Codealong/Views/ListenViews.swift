@@ -101,7 +101,7 @@ struct ListeningStrip: View {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
                     Circle().fill(.red).frame(width: 9, height: 9)
-                    Text(listening.starting ? "Starting…" : on.role.doing).font(.subheadline.weight(.semibold))
+                    Text(listening.finishing ? "Finishing…" : listening.starting ? "Starting…" : on.role.doing).font(.subheadline.weight(.semibold))
                     Text(timerInterval: on.since...on.since.addingTimeInterval(8 * 60 * 60), countsDown: false)
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -195,49 +195,51 @@ final class Dictation {
     private(set) var on = false
     private(set) var note: String?
     @ObservationIgnored private var ear: (any Hears)?
-    /// What the box holds that's settled, and all this last put in it.
-    @ObservationIgnored private var settled = ""
-    @ObservationIgnored private var wrote = ""
 
-    /// Hears until `stop`, putting what's said after what `box` holds. What you change there
-    /// meanwhile stands: it goes on after that.
+    /// Hears until `stop`, putting what's said after what `box` holds (the core's `dictate`).
     func start(into box: Binding<String>, hints: [String], failed: @escaping (String) -> Void) async {
         guard !on else { return }
-        (on, note, settled, wrote) = (true, nil, box.wrappedValue, box.wrappedValue)
-        let write = { [weak self] (words: String, settles: Bool) in
-            guard let self else { return }
-            if box.wrappedValue != wrote { settled = box.wrappedValue }
-            wrote = Self.join(settled, words)
-            if settles { settled = wrote }
-            box.wrappedValue = wrote
-        }
+        (on, note) = (true, nil)
         let ear: any Hears = ScriptedEar.scripted().map { ScriptedEar($0) } ?? PhoneEar()
         self.ear = ear
+        var last = Dictated(text: box.wrappedValue, stands: box.wrappedValue, taken: 0, said: 0)
+        let write = { (words: String, settled: Bool) in
+            last = dictate(last: last, shown: box.wrappedValue, words: words, settled: settled)
+            if box.wrappedValue != last.text { box.wrappedValue = last.text }
+        }
         do {
             try await ear.start(hints: hints) { [weak self] event in
-                guard let self else { return }
+                // Let go of (`leave`), what it still makes of the last words changes nothing.
+                guard let self, self.ear === ear else { return }
                 switch event {
                 case .partial(let words): if !words.isEmpty { write(words, false) }
                 case .final(let words, _, _): write(words, true)
                 case .waiting(let why), .lost(let why): note = why
                 case .ready: note = nil
+                case .broken(let why):
+                    leave()
+                    failed(why)
                 case .level: break
                 }
             }
         } catch {
+            guard self.ear === ear else { return }
             (on, self.ear) = (false, nil)
-            failed(words(error))
+            if !(error is CancellationError) { failed(words(error)) }
         }
     }
 
+    /// Stops once the last words are in the box.
     func stop() async {
-        let ear = self.ear
-        self.ear = nil
-        await ear?.stop()
-        (on, note) = (false, nil)
+        guard let ear else { return }
+        await ear.stop()
+        if self.ear === ear { (on, note, self.ear) = (false, nil, nil) }
     }
 
-    private static func join(_ a: String, _ b: String) -> String {
-        a.isEmpty ? b : a.last?.isWhitespace == true ? a + b : a + " " + b
+    /// Stops at once, the box as it stands: what you press then is for the words you see.
+    func leave() {
+        guard let ear else { return }
+        (on, note, self.ear) = (false, nil, nil)
+        Task { await ear.stop() }
     }
 }

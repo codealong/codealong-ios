@@ -663,10 +663,13 @@ struct SessionView: View {
             // The strip over the box is tall enough to put the newest out of view as it comes, with
             // the first of what's said coming in at once. Talking from here, as sending does, goes to
             // the newest, which is followed from then.
-            .onChange(of: store.listening.on?.key == key) { _, _ in
+            .onChange(of: store.listening.on?.key == key) { _, now in
+                guard now else { return }
+                let trip = scroll.trip
                 Task {
                     try? await Task.sleep(for: .milliseconds(300))
-                    toNewest(proxy: proxy)
+                    // Unless you've scrolled since.
+                    if scroll.still, scroll.trip == trip { toNewest(proxy: proxy) }
                 }
             }
             .onChange(of: promptPlaces) { _, _ in repin() }

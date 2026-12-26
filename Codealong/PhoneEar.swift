@@ -14,6 +14,8 @@ enum EarEvent: Sendable {
     case waiting(String)
     /// The microphone went to something else, a phone call say; `ready` says it's back.
     case lost(String)
+    /// It can't turn speech into words here, and won't: it's to be stopped.
+    case broken(String)
 }
 
 /// The phone's ear: the microphone, turned into words on the phone by the speech model Codealong's
@@ -43,6 +45,10 @@ final class PhoneEar: Hears {
     private var out: AsyncStream<EarEvent>.Continuation?
     private var telling: Task<Void, Never>?
     private var interruptions: (any NSObjectProtocol)?
+    private var stopping: Task<Void, Never>?
+    /// The last ear, on its way out: it lets go of the app's audio as it ends, which would take it
+    /// from one begun meanwhile.
+    private static var leaving: Task<Void, Never>?
 
     func start(hints: [String], on: @escaping @MainActor (EarEvent) -> Void) async throws {
         guard await AVAudioApplication.requestRecordPermission() else {
@@ -51,13 +57,16 @@ final class PhoneEar: Hears {
         guard SpeechTranscriber.isAvailable else {
             throw EarProblem(errorDescription: "This phone can't turn speech into words by itself.")
         }
+        await Self.leaving?.value
+        // Stopped before it began.
+        guard stopping == nil else { throw CancellationError() }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
         try session.setActive(true)
         let (events, out) = AsyncStream<EarEvent>.makeStream()
         telling = Task { @MainActor in for await event in events { on(event) } }
         let words = SpeechWords { out.yield($0) }
-        let microphone = EarMicrophone { words.feed($0) }
+        let microphone = EarMicrophone { words.feed($0) } gone: { out.yield(.lost("The microphone went away. Open Codealong to have it hear again.")) } back: { out.yield(.ready) }
         do { try microphone.start() } catch {
             out.finish()
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -69,7 +78,7 @@ final class PhoneEar: Hears {
                 try await words.prepare(hints: hints)
                 out.yield(.ready)
             } catch {
-                out.yield(.lost(error.localizedDescription))
+                if !Task.isCancelled { out.yield(.broken(error.localizedDescription)) }
             }
         }
         interruptions = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
@@ -97,9 +106,18 @@ final class PhoneEar: Hears {
         }
     }
 
+    /// Asked twice, both wait for the one end.
     func stop() async {
+        if let stopping { return await stopping.value }
+        let task = Task { await end() }
+        (stopping, Self.leaving) = (task, task)
+        await task.value
+    }
+
+    private func end() async {
         if let interruptions { NotificationCenter.default.removeObserver(interruptions) }
         interruptions = nil
+        guard microphone != nil else { return }
         microphone?.stop()
         let words = self.words
         (self.words, microphone) = (nil, nil)
@@ -116,13 +134,20 @@ final class PhoneEar: Hears {
 
 private func void<T>(_: T) {}
 
-/// The microphone, handed on buffer by buffer: in a new format when headphones go in or out.
+/// The microphone, handed on buffer by buffer: in a new format when headphones go in or out. Used on
+/// the main thread.
 private final class EarMicrophone: @unchecked Sendable {
     private var engine = AVAudioEngine()
     private let sink: @Sendable (AVAudioPCMBuffer) -> Void
+    /// It couldn't be had again after headphones went in or out, and that it could after all.
+    private let gone: @Sendable () -> Void
+    private let back: @Sendable () -> Void
     private var moved: (any NSObjectProtocol)?
+    private var over = false
 
-    init(sink: @escaping @Sendable (AVAudioPCMBuffer) -> Void) { self.sink = sink }
+    init(sink: @escaping @Sendable (AVAudioPCMBuffer) -> Void, gone: @escaping @Sendable () -> Void, back: @escaping @Sendable () -> Void) {
+        (self.sink, self.gone, self.back) = (sink, gone, back)
+    }
 
     var running: Bool { engine.isRunning }
 
@@ -130,7 +155,7 @@ private final class EarMicrophone: @unchecked Sendable {
 
     /// A new engine each time: one that stopped under a changed route keeps its old format.
     func again() throws {
-        stop()
+        halt()
         engine = AVAudioEngine()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -140,11 +165,35 @@ private final class EarMicrophone: @unchecked Sendable {
         engine.prepare()
         try engine.start()
         moved = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            try? self?.again()
+            self?.follow()
         }
     }
 
+    /// Goes on with whatever microphone there is now. One that's still changing over has none for a
+    /// moment, so it's tried for a few seconds.
+    private func follow(tries: Int = 0) {
+        guard !over else { return }
+        do {
+            try again()
+            if tries > Self.quiet { back() }
+        } catch {
+            if tries == Self.quiet { gone() }
+            guard tries < 20 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                // Had again meanwhile, by the app coming back to the front.
+                if self?.running == false { self?.follow(tries: tries + 1) }
+            }
+        }
+    }
+    /// The tries nobody is told of.
+    private static let quiet = 3
+
     func stop() {
+        over = true
+        halt()
+    }
+
+    private func halt() {
         if let moved { NotificationCenter.default.removeObserver(moved) }
         moved = nil
         engine.inputNode.removeTap(onBus: 0)
@@ -215,7 +264,7 @@ private final class SpeechWords: @unchecked Sendable {
                     on(.final(text, at: Int64(from * 1000), until: Int64(max(from, clock(result.range.end.seconds)) * 1000)))
                 }
             } catch {
-                if self?.lock.withLock({ self?.finished }) == false { on(.lost(error.localizedDescription)) }
+                if self?.lock.withLock({ self?.finished }) == false { on(.broken(error.localizedDescription)) }
             }
         }
         lock.withLock {

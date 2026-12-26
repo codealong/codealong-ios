@@ -514,7 +514,8 @@ for, or your own words. The box says how long it's been, the words as they're he
 coach would have you see, and the square stops it. It goes on with the phone locked or in your
 pocket, with a line on the lock screen and your Watch that stops it too. The phone turns what it
 hears into words itself, and its Mac does the rest, so the transcript and the notes are there as if
-the Mac had listened. While that Mac is away, the phone keeps the words until it's back. The
+the Mac had listened. While that Mac is away or asleep, the phone keeps the words, hours of them,
+until it's back or you stop, and hands them over then. The
 microphone gives way to *Send* as you type and to *Stop* while the session works: *Listen* in its ⋯
 menu starts it then. It needs a Mac of 0.63 or later with remote control on
 and *Voice* turned on (*Settings › Experimental* there). On *Queue* the same microphone writes

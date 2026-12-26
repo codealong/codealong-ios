@@ -245,17 +245,18 @@ final class Store {
     /// Whether session `key` can listen through this phone: its Mac's here and takes it, and it isn't
     /// archived.
     func canListen(_ key: String) -> Bool {
-        guard let row = row(key), !row.archived, cannotReach(row) == nil else { return false }
+        // A bot's session can be in a worktree the list leaves out.
+        guard let row = rows([key]).first, !row.archived, cannotReach(row) == nil else { return false }
         return devices.contains { $0.key == row.device && $0.takesEars }
     }
     /// Whether session `key`'s Mac is here to be told something.
-    func reaches(_ key: String) -> Bool { row(key).map { cannotReach($0) == nil } ?? false }
+    func reaches(_ key: String) -> Bool { rows([key]).first.map { cannotReach($0) == nil } ?? false }
     func listeningEnded() { leaveIfBehind() }
 
     /// Words likely to be said to session `key` that a speech model wouldn't guess: what sessions
     /// and projects are called.
     func listeningHints(_ key: String) -> [String] {
-        let titles = [row(key)].compactMap(\.self) + sessions.prefix(40)
+        let titles = rows([key]) + sessions.prefix(40)
         return Array(Set(projects + titles.map(\.title) + titles.compactMap(\.branch))).filter { !$0.isEmpty }.prefix(100).map(\.self)
     }
     /// Launched for a check that goes through your real sessions (`LOOK_ONLY=1 scripts/run.sh`):
@@ -292,6 +293,7 @@ final class Store {
 
     init() {
         makeCore()
+        listening.tidy()
         Asked.take = { [weak self] in self?.take($0) }
         ShareKit.when(.connecting) { [weak self] in if ShareKit.isClaimed { self?.lend() } }
         ShareKit.when(.done) { [weak self] in if !ShareKit.isClaimed { self?.takeBack() } }
@@ -416,7 +418,7 @@ final class Store {
             UserDefaults.standard.set(projects, forKey: ProjectQuery.key)
         }
         if snap.due != due { due = snap.due }
-        if listening.on != nil { listening.stands(core.listenings()) } else { listening.settleLeft() }
+        if listening.on != nil { listening.stands(core.listenings()) } else { listening.settleOwed() }
         if snap.queueOrder != queueOrder { queueOrder = snap.queueOrder }
         if snap.todoProjectVersion != todoProjectVersion { todoProjectVersion = snap.todoProjectVersion }
         if snap.prProjects != prProjects { prProjects = snap.prProjects }
@@ -530,38 +532,48 @@ final class Store {
             refresh()
         }
         // Open in front, it's connected and shows how things are by itself.
-        guard let core, !inFront else { return await liveStatus.now() }
-        await liveStatus.refresh { [self] in
-            let until = ContinuousClock.now + Self.awaitAnswer
-            // Whether there's more waiting to do: not once the time's up, or iOS wants it over.
-            let wait = { () async -> Bool in
-                guard .now < until else { return false }
-                return (try? await Task.sleep(for: .milliseconds(200))) != nil
+        guard core != nil, !inFront else { return await liveStatus.now() }
+        await liveStatus.refresh { [self] in await reachBehind() }
+    }
+
+    /// Connects while the app is behind, for the lock screen or the Watch, and stays connected as
+    /// long as it does after you leave it. Whether a Mac says how things are now, within a while.
+    /// Open in front, it only waits for one.
+    func reachBehind() async -> Bool {
+        if core == nil {
+            makeCore()
+            refresh()
+        }
+        guard let core else { return false }
+        let until = ContinuousClock.now + Self.awaitAnswer
+        // Whether there's more waiting to do: not once the time's up, or iOS wants it over.
+        let wait = { () async -> Bool in
+            guard .now < until else { return false }
+            return (try? await Task.sleep(for: .milliseconds(200))) != nil
+        }
+        var begun = false
+        while true {
+            // The share sheet has the connection to the Macs, and is soon done with it.
+            while ShareKit.isClaimed, !inFront { guard await wait() else { return false } }
+            // Opened meanwhile, it's connecting already.
+            if !inFront, !begun || !connected {
+                begun = true
+                // iOS may have suspended the app before it heard that the Macs were let go, or
+                // while it was letting them go: what they said then isn't an answer.
+                refresh()
+                leaving?.cancel()
+                leaving = nil
+                let started = connect(core)
+                // Time of its own: what's left of the last may be handed back any moment (`stop`).
+                endBackgroundTime()
+                leave()
+                _ = await started.value
+                refresh()
             }
-            var begun = false
-            while true {
-                // The share sheet has the connection to the Macs, and is soon done with it.
-                while ShareKit.isClaimed, !inFront { guard await wait() else { return false } }
-                // Opened meanwhile, it's connecting already.
-                if !inFront, !begun || !connected {
-                    begun = true
-                    // iOS may have suspended the app before it heard that the Macs were let go, or
-                    // while it was letting them go: what they said then isn't an answer.
-                    refresh()
-                    leaving?.cancel()
-                    leaving = nil
-                    let started = connect(core)
-                    // Time of its own: what's left of the last may be handed back any moment (`stop`).
-                    endBackgroundTime()
-                    leave()
-                    _ = await started.value
-                    refresh()
-                }
-                while connected, !hearsAMac { guard await wait() else { return false } }
-                if connected { return true }
-                // Let go of meanwhile, for the share sheet: again once that's done.
-                guard await wait() else { return false }
-            }
+            while connected, !hearsAMac { guard await wait() else { return false } }
+            if connected { return true }
+            // Let go of meanwhile, for the share sheet: again once that's done.
+            guard await wait() else { return false }
         }
     }
 

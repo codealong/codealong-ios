@@ -355,5 +355,5 @@ enum GlanceRefresher {
 
 /// What Stop on the listening's Live Activity runs (`StopListening`), here in the app.
 enum ListeningStopper {
-    @MainActor static func run() async { await Store.shared.listening.stop() }
+    @MainActor static func run() async { await Store.shared.listening.stopOutside() }
 }
