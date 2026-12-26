@@ -163,9 +163,9 @@ line above the reply that ended it, as the Mac draws them by default. A tap open
 with its command after what it was for, or what went wrong and the code it exited with. A call that
 failed is on a line of its own until the agent goes on from it, the error that ended a turn shows as
 one under the agent's last words, and a turn still going, one that ended without a reply, and a
-call that made a page, handed you files (pictures up to 20 MB show in place, and a tap opens them
-or a film, recording or PDF in Quick Look, and UTF-8 text files up to 4 MB on a page of their own
-scrolled to the line named if any, read from its Mac and cached here;
+call that made a page, handed you files (pictures up to 20 MB show in place, and a tap opens most
+text files on a page of their own, scrolled to the line named if any, and pictures, films,
+recordings, PDFs and the rest in Quick Look, read from its Mac and cached here;
 local file links written in an agent's reply open the same way, and a picture a reply shows from
 its Mac, `![chart](/tmp/chart.png)`, in a paragraph, a list or a slide, shows in its place with what it's
 called under it, read from a Mac of 0.53 or later; an older one leaves its words, unless the reply
@@ -658,8 +658,8 @@ sessions here* on that Mac as well.
 - **Connected while it's open, and briefly after.** The app connects when you open it and disconnects 20
   seconds after you leave it (sooner when iOS wants that time back), so it's up to date at once
   when you come straight back. It stays connected behind a locked screen while a session listens
-  through it or while you go hands-free, and connects briefly behind the scenes when you press
-  Refresh on the lock screen or talk from your Watch.
+  through it or while you go hands-free, and connects behind the scenes when you press Refresh on
+  the lock screen or use the Watch app.
 
 ## FAQ
 
