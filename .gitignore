@@ -3,6 +3,8 @@
 /Codealong.xcodeproj/
 /Codealong/Info.plist
 /Widgets/Info.plist
+/Watch/Info.plist
+/WatchWidgets/Info.plist
 /Codealong/Codealong.entitlements
 /Widgets/CodealongWidgets.entitlements
 /Share/Info.plist

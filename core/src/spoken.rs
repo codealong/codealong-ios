@@ -79,6 +79,18 @@ fn spoken(text: &str) -> Vec<String> {
     out
 }
 
+/// What a bot said, as it's said aloud (`spoken`).
+#[uniffi::export]
+pub fn spoken_words(text: String) -> Vec<String> {
+    spoken(&text)
+}
+
+/// What a session is doing now (`SessionRow::headline`), as it's said aloud.
+#[uniffi::export]
+pub fn spoken_headline(headline: String) -> String {
+    spoken(&times_out(&headline)).join(" ")
+}
+
 /// A block, `cards` deep in cards: each one never closed holds the rest of the reply.
 fn say(block: MdBlock, out: &mut Vec<String>, cards: u8) {
     match block {

@@ -22,8 +22,10 @@ Rust builds go to `../codealong-ios-target` (`.cargo/config.toml`), shared by ev
 rebuilds the core when another worktree built it last, and build-core.sh runs take turns. Don't
 build in a target directory of your own (`CARGO_TARGET_DIR`) or a clone of the shared one: each
 costs gigabytes and nothing cleans it up while your session lives.
-`Codealong.xcodeproj` and `Codealong/Info.plist` are generated from `project.yml` by XcodeGen:
-change the spec, never a pbxproj.
+`Codealong.xcodeproj` and `Codealong/Info.plist` are generated from `project.yml` by XcodeGen
+(`scripts/xcodeproj.sh`): change the spec, never a pbxproj. The Watch app's targets are in
+`watch.yml`, added where this Xcode has watchOS (`WATCH=0` leaves them out), and to a phone's build
+only with `WATCH=1`: a build with them fails where the team's profiles don't have the Watch.
 
 ## The main repo is the source of the protocol
 
@@ -121,6 +123,10 @@ the core whenever `core/` isn't what it was last built from).
 - iOS can start the app in the background (a Focus with its filter, `QueueFocus`), before the phone
   is first unlocked too: nothing made then may take what it can't read for what isn't there
   (`DeviceKey.loadOrCreate`).
+- The Watch app (Watch/) has no core and reaches no Mac: watchOS keeps apps off the connections
+  iroh makes. It asks the iPhone app over WatchConnectivity (`WristAsk`, `WristDesk`), which iOS
+  runs behind for each ask, and that connects as Refresh does (`Store.reachBehind`). It takes your
+  words with watchOS's own dictation, since the speech framework isn't there.
 - Each extension's ID is the app's with a word after it, and the App Groups are `group.` and the
   app's, all from `CODEALONG_ID` (project.yml).
 
@@ -130,6 +136,11 @@ the core whenever `core/` isn't what it was last built from).
   tool's `screenshot` does it without the panel. Check light and dark.
 - `HEARD="more|next|Add tests|send" scripts/run.sh` with OPEN=hands-free goes through Queue
   hands-free on those words, in silence. It sends what it's told to unless LOOK_ONLY=1.
+- The Watch app runs in a simulated Watch paired with the iPhone's simulator (`xcrun simctl pair`),
+  its build being in the app's `Watch/`: install each on its own. `CODEALONG_OPEN`,
+  `CODEALONG_PRESS` and `CODEALONG_HEARD` drive it (Watch/Wrist.swift `Check`). Where the iPhone
+  says "counterpart app not installed", its simulator runs without `appconduitd`: `launchctl enable`
+  and `bootstrap` it in `user/foreground` from the runtime's `NanoLaunchDaemons`.
 - Real sessions are fine to test with, actions included: sending prompts, answering approvals,
   archiving. Linking the simulator with this Mac is fine too (unlink it after with `codealong
   devices unlink`).

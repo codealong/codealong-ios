@@ -131,6 +131,7 @@ targets:
       - path: Codealong/DeviceKey.swift
       - path: Codealong/ImagePrep.swift
       - path: Codealong/ReplyRules.swift
+      - path: Codealong/StartPick.swift
       - path: Codealong/Words.swift
     dependencies:
       - framework: build/CodealongCore.xcframework

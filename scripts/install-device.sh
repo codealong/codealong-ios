@@ -11,6 +11,10 @@
 # phone's ID once it's linked: the device key is in the Keychain of the app with that ID, and an
 # app with another is another app to iOS, with a key of its own, to link again.
 #
+# WATCH=1 has the Watch app in it (watch.yml), which goes on the Watch paired with that iPhone. A
+# Watch takes it only once your team knows it: turn on Developer Mode there (Settings › Privacy &
+# Security), with the iPhone connected to this Mac, and let Xcode's Devices window find it.
+#
 # DRY_RUN=1 says which team, ID and device it would use, and builds nothing. CORE=1 rebuilds the
 # Rust core even when core/ hasn't changed since it was built.
 #
@@ -146,9 +150,6 @@ SIM_ONLY='' scripts/build-core.sh
 # those, and passes over them when only xcodebuild is given them.
 mkdir -p build
 cat > build/device.yml <<EOF
-include:
-  - path: project.yml
-    relativePaths: false
 settings:
   base:
     CODEALONG_ID: "$bundle_id"
@@ -156,7 +157,7 @@ settings:
     CODEALONG_ID[sdk=iphonesimulator*]: dev.codealong.app
     DEVELOPMENT_TEAM: "$team"
 EOF
-xcodegen generate --quiet --spec build/device.yml --project . --project-root .
+WATCH="${WATCH:-0}" scripts/xcodeproj.sh build/device.yml
 "${build[@]}"
 app=DerivedData/Build/Products/Release-iphoneos/Codealong.app
 built_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"

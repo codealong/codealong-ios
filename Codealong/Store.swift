@@ -233,6 +233,8 @@ final class Store {
     }
     /// A session listening through this phone, which goes on behind a locked screen too.
     @ObservationIgnored private(set) lazy var listening = Listening(store: self)
+    /// Reads and sends for the Watch app.
+    @ObservationIgnored private lazy var wrist = WristDesk(store: self)
     /// The app stays connected behind a locked screen, for what goes on there.
     private var staysBehind: Bool { goingHandsFree || listening.on != nil }
 
@@ -293,6 +295,7 @@ final class Store {
 
     init() {
         makeCore()
+        wrist.open()
         listening.tidy()
         Asked.take = { [weak self] in self?.take($0) }
         ShareKit.when(.connecting) { [weak self] in if ShareKit.isClaimed { self?.lend() } }
@@ -658,13 +661,17 @@ final class Store {
         _ = inTurn { try? core.start() }
     }
 
+    /// Where you last started a session, and the project the list shows.
+    var lastStart: ShareKit.Last {
+        let kept = { UserDefaults.standard.string(forKey: $0) ?? "" }
+        return ShareKit.Last(device: kept("start.device"), account: kept("start.account"), place: kept("start.place"), project: kept("project"))
+    }
+
     /// Gives the share sheet what it needs to send by itself: the links and last feeds as the core
     /// has saved them, and where you last started a session.
     @discardableResult
     private func handToShareSheet() -> Task<Void, Never> {
-        let defaults = UserDefaults.standard
-        let kept = { defaults.string(forKey: $0) ?? "" }
-        let (folder, last) = (Self.folder, ShareKit.Last(device: kept("start.device"), account: kept("start.account"), place: kept("start.place"), project: kept("project")))
+        let (folder, last) = (Self.folder, lastStart)
         // The feeds are a few megabytes, so not on the main thread.
         return Task.detached { ShareKit.hand(from: folder, last: last) }
     }
@@ -1002,9 +1009,15 @@ final class Store {
         // Mac hasn't answered for can have left the list already, as the session has it. One its Mac
         // took can be starting a turn that neither the row nor the conversation shows yet.
         guard !pumping.contains(row.key), (outgoing[row.key] ?? []).allSatisfy({ if case .sent = $0.state { !$0.beginsTurn } else { false } }) else { return not("Another message to it is still on its way.") }
-        guard !lookOnly else { return (.sent, nil) }
         let rules = ReplyRules(row: self.row(row.key) ?? row, way: way, choices: offered, resumePlace: nil)
         let how: Outgoing.How = if rules.resuming, let place = rules.resumeAt { .resume(place: place.id, model: nil, effort: nil) } else { .send(now: false) }
+        return await tell(row, text, how: how)
+    }
+
+    /// Sends `row` what you said, whatever it has said since: with the message's id while its Mac
+    /// hasn't said it took it (`went`).
+    func tell(_ row: SessionRow, _ text: String, how: Outgoing.How = .send(now: false)) async -> (Went, id: String?) {
+        guard !lookOnly else { return (.sent, nil) }
         let id = UUID().uuidString
         fates[id] = .going
         post(row.key, title: row.title, text: plainMessage(said: text, shared: "", images: []), how: how, id: id)

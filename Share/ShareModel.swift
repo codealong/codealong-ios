@@ -167,14 +167,8 @@ final class ShareModel {
 
     /// The account and place a new session starts on, as the app's start bar picks them: the last
     /// you used, where it can still be used there.
-    var account: StartAccount? {
-        let usable = choices?.accounts.filter { $0.unavailable == nil } ?? []
-        return usable.first { $0.name == last.account } ?? usable.first { $0.preferred } ?? usable.first
-    }
-
-    var place: StartPlace? {
-        account?.places.first { $0.id == last.place } ?? account?.places.first { $0.id == account?.place } ?? account?.places.first
-    }
+    var account: StartAccount? { choices?.account(last: last) }
+    var place: StartPlace? { account?.place(last: last) }
 
     /// The worktree it starts in: where new work goes in the project on that Mac.
     var worktree: Worktree? {

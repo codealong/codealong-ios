@@ -532,8 +532,17 @@ prompt you'd begun is kept above the list, with *Go on*. It's on glass, your wal
 through, unless you've turned on Reduce Transparency. It starts when you open the app and never
 sounds. It changes while the app is connected, and after that says when it was last so, with an arrow
 beside the time: press it, on the phone or the Watch, and your Macs are asked again without the app
-opening. The Watch needs no app of its own for this, only the iPhone in reach.
+opening. The Watch needs no app of its own for this line, only the iPhone in reach.
 *Show on the lock screen* in the Macs sheet turns it off.
+
+**On your Watch.** Codealong's own app there talks to a session, a bot or a new session: tap a
+microphone, say it, read it over and send it. It lists what waits in *Queue* first, then your bots
+and the last active. A session's page has what it says now, in words short enough for a wrist and
+read out if you like, the choices of what it asks to press, and an arrow to the next in *Queue*. It
+stays up to date while you look, and taps your wrist when the answer comes. A command to allow or a
+plan to read it leaves for the iPhone. The iPhone reads and sends for it, locked in your pocket, so
+it has to be in reach. Open it from a watch face, Control Center or the Action button (*Talk to
+Codealong*).
 
 **Widgets and controls.** The same on the Home Screen, in StandBy and among the lock screen's
 widgets, and a button for Control Center, the lock screen's corners or the Action button that opens
@@ -604,6 +613,15 @@ with that Mac.
    builds rebuild the core only when it changed.
 4. The first time, iOS won't open the app until you trust its developer: Settings › General ›
    VPN & Device Management, then your Apple ID. Then open Codealong.
+
+**The Watch app** goes on with the rest when you ask for it, on an Apple Watch with watchOS 26:
+
+1. In Xcode › Settings › Components, get watchOS (a few gigabytes).
+2. With the iPhone connected to the Mac, open Xcode's Devices and Simulators window until the
+   Watch shows under it, and turn on Developer Mode on the Watch (Settings › Privacy & Security),
+   which restarts it.
+3. `WATCH=1 scripts/install-device.sh`. If it isn't on the Watch in a minute or two, install it from
+   the Watch app on the iPhone, under *Available Apps*.
 
 An app's ID belongs to one Apple developer team, and `dev.codealong.app` is Codealong's own, so
 the app you build is `dev.codealong.app.<your team ID>` (`CODEALONG_BUNDLE_ID` sets another).
@@ -679,9 +697,12 @@ Codealong/          SwiftUI: the quick search, a session, the Macs sheet, the st
 Widgets/            The Live Activity, the widgets and the controls, an extension of its own
 Share/              Codealong in the share sheet, another, with a core of its own
 Shared/             What the app hands them
+Watch/              The Watch app, which asks the iPhone app for everything (Shared/WristAsk.swift)
+WatchWidgets/       Its way in from a watch face, Control Center and the Action button
 core/               Rust: a thin layer over codealong-peer's client, exported with UniFFI
 scripts/            build-core.sh (core → XCFramework + Swift bindings), build.sh, run.sh, install-device.sh, make-sounds.swift
-project.yml         XcodeGen's spec; Codealong.xcodeproj is generated from it
+project.yml         XcodeGen's spec; Codealong.xcodeproj is generated from it (scripts/xcodeproj.sh)
+watch.yml           The same for the Watch app, where Xcode has watchOS
 ```
 
 To run it in the simulator:
