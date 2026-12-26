@@ -51,7 +51,7 @@ struct TalkList: View {
             }
             .refreshable { await wrist.refresh() }
             .navigationDestination(for: WristRow.self) { row in
-                TurnView(row: row) { path = [$0] } done: { path = [] }.id(row.key)
+                TurnView(row: row) { path = [$0] }.id(row.key)
             }
         }
         .onChange(of: wrist.asking) { _, asking in

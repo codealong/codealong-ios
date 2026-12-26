@@ -7,7 +7,6 @@ struct TurnView: View {
     /// As the list has it, until it's read.
     let row: WristRow
     let go: (WristRow) -> Void
-    let done: () -> Void
     @Environment(Wrist.self) private var wrist
     @State private var turn: WristTurn?
     @State private var problem: String?
