@@ -5,6 +5,7 @@ import WidgetKit
 @main
 struct CodealongWidgets: WidgetBundle {
     var body: some Widget {
+        ListeningActivity()
         GlanceActivity()
         QueueWidget()
         QueueControl()
@@ -164,7 +165,7 @@ struct Small: View {
 /// some through, and near black (or white) under one that has none of its own. (`glassEffect` in a
 /// Live Activity leaves the card blank.) It's shaded, and the lesser words on it are stronger
 /// (`Lesser`), to read over any wallpaper.
-private struct OnGlass: ViewModifier {
+struct OnGlass: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var solid
     /// Filling the screen in StandBy, where iOS's own blends into the phone.

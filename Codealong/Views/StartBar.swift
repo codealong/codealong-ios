@@ -23,10 +23,14 @@ struct StartBar: View {
     let acting: Bool
     /// How tall the list under it is: the bar leaves a little of it showing.
     let room: CGFloat
+    /// The prompt is being spoken into the box.
+    let dictating: Bool
     /// Starts with what's typed; with nothing typed, asks for it.
     let start: () -> Void
     /// Does what a suggestion says.
     let suggest: (Suggestion) -> Void
+    /// Speaks the prompt into the box, or stops.
+    let dictate: () -> Void
 
     @Environment(Store.self) private var store
     @State private var pickingRepo = false
@@ -94,8 +98,15 @@ struct StartBar: View {
                 .accessibilityLabel(prompt.isEmpty ? "Start a session" : "Start a session with this prompt")
                 .accessibilityValue(happens)
                 choices
+                // The microphone is a listening session's while there's one, over this with its Stop.
+                if store.listening.on == nil {
+                    Button(action: dictate) { MicMark(on: dictating, size: 36).contentShape(.circle.inset(by: -6)) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(dictating ? "Stop dictating" : "Say a prompt")
+                        .sensoryFeedback(.start, trigger: dictating) { _, now in now }
+                }
             }
-            .padding(.trailing, 6)
+            .padding(.trailing, store.listening.on == nil ? 10 : 6)
             // Tinted with the page, so the rows scrolling under it don't read through its words.
             .glassEffect(.regular.tint(Color(.systemBackground).opacity(0.7)).interactive(), in: .capsule)
         }

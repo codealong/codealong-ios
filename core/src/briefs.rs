@@ -115,7 +115,7 @@ fn files(text: &str) -> Vec<&str> {
 /// the PR to review and the files it gave with it, another session's agent's by whose it is and its
 /// first lines.
 pub(crate) fn card(by: &By, opening: &api::Item, named: Named) -> Option<Card> {
-    let card = |icon, title: String, start: Option<String>| Card { icon, title, head_only: start.is_some(), start, first_lines: 3, line: None, whole: false, links: false, fyi: false };
+    let card = |icon, title: String, start: Option<String>| Card { icon, title, head_only: start.is_some(), start, first_lines: 3, line: None, whole: false, links: false, fyi: false, said: None };
     Some(match brief(by, opening)? {
         Brief::Session(key) => {
             let who = named(key).map_or_else(|| "another session".to_string(), |title| format!("[{}]({})", md::escaped(&title), session_link(key)));

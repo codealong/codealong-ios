@@ -317,7 +317,7 @@ final class LiveStatus {
     }
 
     /// The same, once it's where the extension can read it.
-    private static func here(_ emblem: Emblem?) -> String? {
+    static func here(_ emblem: Emblem?) -> String? {
         picture(emblem).flatMap { GlancePictures.has($0) ? $0 : nil }
     }
 
@@ -351,4 +351,9 @@ final class LiveStatus {
 /// What Refresh runs (`RefreshGlance`), here in the app.
 enum GlanceRefresher {
     @MainActor static func run() async { await Store.shared.refreshBehind() }
+}
+
+/// What Stop on the listening's Live Activity runs (`StopListening`), here in the app.
+enum ListeningStopper {
+    @MainActor static func run() async { await Store.shared.listening.stop() }
 }

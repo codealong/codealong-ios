@@ -506,6 +506,21 @@ from it, as a swipe marks it. What needs your eyes (a call to allow, a plan, a l
 names and leaves in Queue. Your voice becomes words on this phone and is sent nowhere. The voice is
 the best your phone has: *Settings › Accessibility › Read & Speak › Voices* downloads better ones.
 
+**Listen.** The microphone in a session's box, or a bot's, has it listen through your phone: tap it
+to talk with it, and what you say goes to it as yours each time you pause, with nothing to send.
+Hold it for what else a session can do with what it hears, as the Mac's *Listen…* does: *Notes* of
+a meeting, *Coach* for a few short lines to glance at, *Requests* for a todo for each thing asked
+for, or your own words. The box says how long it's been, the words as they're heard and what a
+coach would have you see, and the square stops it. It goes on with the phone locked or in your
+pocket, with a line on the lock screen and your Watch that stops it too. The phone turns what it
+hears into words itself, and its Mac does the rest, so the transcript and the notes are there as if
+the Mac had listened. While that Mac is away, the phone keeps the words until it's back. The
+microphone gives way to *Send* as you type and to *Stop* while the session works: *Listen* in its ⋯
+menu starts it then. It needs a Mac of 0.63 or later with remote control on
+and *Voice* turned on (*Settings › Experimental* there). On *Queue* the same microphone writes
+what you say into the box, to start a new session with or send where its suggestions say: read it
+over first, since nothing goes by itself there.
+
 **On the lock screen and your Watch.** What waits in *Queue* at a glance on the lock screen, in the
 Dynamic Island, at the top of an Apple Watch's Smart Stack, and in CarPlay. It's drawn as a
 line coming toward you: the one *Queue* opens on first and largest, the rest behind it by emblem
@@ -614,12 +629,16 @@ sessions here* on that Mac as well.
 - **Linking is deliberate.** A link code is one-time, and each side proves who it is with a device
   key; the phone's stays in its Keychain, on that phone only.
 - **The phone only watches.** It never sends a feed of its own and refuses anything a Mac asks of
-  it. It reads conversations by asking the Mac they're on; transcripts stay on that Mac.
+  it, bar listening for a session once you've asked it to here. It reads conversations by asking the
+  Mac they're on; transcripts stay on that Mac.
+- **What it hears stays yours.** Listening turns speech into words on the phone. No sound leaves it,
+  only the words, to the session's Mac, and only while you have it listen.
 - **Your Macs decide.** Acting on a session needs remote control turned on at that Mac, and each
   request is logged there.
 - **Connected while it's open, and briefly after.** The app connects when you open it and disconnects 20
   seconds after you leave it (sooner when iOS wants that time back), so it's up to date at once
-  when you come straight back.
+  when you come straight back. It stays connected behind a locked screen while a session listens
+  through it, or while you go hands-free.
 
 ## FAQ
 

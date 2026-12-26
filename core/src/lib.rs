@@ -36,6 +36,7 @@ mod helpers;
 mod html;
 mod kept;
 mod limits;
+mod listening;
 mod live;
 mod md;
 mod merge;
@@ -148,6 +149,9 @@ pub struct DeviceRow {
     pub name: String,
     pub online: bool,
     pub remote_control: bool,
+    /// Its sessions can listen through this phone (`listening`): it's here, takes remote control,
+    /// and is new enough.
+    pub takes_ears: bool,
     pub last_seen: Option<i64>,
     /// It still has this phone on its list.
     pub linked_back: bool,
@@ -2221,6 +2225,8 @@ impl Core {
     }
 
     pub fn snapshot(&self) -> Snapshot {
+        // Asked before the feeds are read, which holds the client.
+        let takes_ears: Vec<String> = self.client.devices().into_iter().map(|d| d.key).filter(|key| self.client.takes_ears(key)).collect();
         self.client.with_feeds(|feeds| {
             let now = now_ms();
             // With the archived sessions read, which name what a listed one was started from;
@@ -2241,6 +2247,7 @@ impl Core {
                     name: d.name.clone(),
                     online: d.online,
                     remote_control: d.remote_control,
+                    takes_ears: d.remote_control && takes_ears.contains(&d.key),
                     last_seen: d.last_seen,
                     linked_back: d.linked_back,
                     current: fed_since_connected(d),
@@ -3588,6 +3595,9 @@ pub struct Card {
     /// Its sender sent it as an FYI (`codealong session send --fyi`): it waits on no answer.
     /// False from Macs before 2026-12-04.
     pub fyi: bool,
+    /// What you said out loud to a session that talks with you, which this carried to it
+    /// (`listening::said_to_it`): your words show as yours, in place of the card.
+    pub said: Option<String>,
 }
 
 /// The lines of a message's start a card shows, but for a brief's (`briefs::card`).
@@ -3623,7 +3633,7 @@ impl Card {
         match i.kind.as_str() {
             // A line that says nothing (a Mac's build that wrote it otherwise, for a while) is
             // none: the card shows the message's first lines.
-            "codealong" => Some(Card::codealong(i.glance.as_ref(), named)),
+            "codealong" => Some(Card { said: listening::said_to_it(&i.text), ..Card::codealong(i.glance.as_ref(), named) }),
             "peer" => Some(Card::peer(&i.text, Sender { from: i.from.as_deref(), from_key: i.from_key.as_deref(), from_side: i.from_side.as_deref() }, at, i.fyi, named)),
             _ => None,
         }
@@ -3635,15 +3645,15 @@ impl Card {
     /// the message's first lines. One that names only the schedule it came from says its name.
     fn codealong(glance: Option<&codealong_peer::glance::Glance>, named: Named) -> Card {
         match glance.filter(|g| g.pr.is_some() || g.schedule.is_some() || !g.parts.is_empty()) {
-            Some(g) => Card { icon: CardIcon::of(g.about), title: glance_title(g, named), head_only: true, start: None, first_lines: FIRST_LINES, line: None, whole: false, links: false, fyi: false },
-            None => Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, start: None, first_lines: FIRST_LINES, line: None, whole: false, links: false, fyi: false },
+            Some(g) => Card { icon: CardIcon::of(g.about), title: glance_title(g, named), head_only: true, start: None, first_lines: FIRST_LINES, line: None, whole: false, links: false, fyi: false, said: None },
+            None => Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, start: None, first_lines: FIRST_LINES, line: None, whole: false, links: false, fyi: false, said: None },
         }
     }
 
     /// Another session's message, `text`, on one line (the Mac's MessageCard.tsx `PeerCard`).
     fn peer(text: &str, from: Sender, at: i64, fyi: bool, named: Named) -> Card {
         let (line, links) = md::one_line(text);
-        Card { icon: CardIcon::Peer, title: peer_title(from, at, named), head_only: true, start: None, first_lines: FIRST_LINES, whole: line == text.trim() && !md::keeps_entity(&line), line: Some(line), links, fyi }
+        Card { icon: CardIcon::Peer, title: peer_title(from, at, named), head_only: true, start: None, first_lines: FIRST_LINES, whole: line == text.trim() && !md::keeps_entity(&line), line: Some(line), links, fyi, said: None }
     }
 }
 
@@ -6462,14 +6472,14 @@ mod tests {
         assert_eq!(shown(api::Item { glance: Some(helper), ..item("codealong", 1, None, None) }).unwrap().icon, CardIcon::Helper);
         // One from a Mac before the line is Codealong's by its first lines, as is one whose line
         // says nothing.
-        let first_lines = Some(Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, start: None, first_lines: FIRST_LINES, line: None, whole: false, links: false, fyi: false });
+        let first_lines = Some(Card { icon: CardIcon::Codealong, title: "Codealong".into(), head_only: false, start: None, first_lines: FIRST_LINES, line: None, whole: false, links: false, fyi: false, said: None });
         assert_eq!(shown(item("codealong", 1, None, None)), first_lines);
         let empty: Glance = serde_json::from_value(serde_json::json!({ "about": "helper", "line": "ended its turn" })).unwrap();
         assert_eq!(shown(api::Item { glance: Some(empty), ..item("codealong", 1, None, None) }), first_lines);
         // Another session's names its sender, as a link where the message said which session,
         // then the message on its line.
         let from = |from: Option<&str>, key: Option<&str>| shown(api::Item { from: from.map(String::from), from_key: key.map(String::from), ..item("peer", 1, None, None) }).unwrap();
-        assert_eq!(from(Some("Review the parser"), Some("@4f2a:claude:work:k2")), Card { icon: CardIcon::Peer, title: "[Review the parser](codealong://session/@4f2a:claude:work:k2)".into(), head_only: true, start: None, first_lines: FIRST_LINES, line: Some("peer 1".into()), whole: true, links: false, fyi: false });
+        assert_eq!(from(Some("Review the parser"), Some("@4f2a:claude:work:k2")), Card { icon: CardIcon::Peer, title: "[Review the parser](codealong://session/@4f2a:claude:work:k2)".into(), head_only: true, start: None, first_lines: FIRST_LINES, line: Some("peer 1".into()), whole: true, links: false, fyi: false, said: None });
         assert_eq!(from(Some("Review the parser"), None).title, "Review the parser");
         assert_eq!(from(None, Some("claude:work:k2")).title, "[Another session](codealong://session/claude:work:k2)");
         assert_eq!(from(None, None).title, "Another session");

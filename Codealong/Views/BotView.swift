@@ -375,6 +375,9 @@ struct BotView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
             }
+            if let session = bot?.session, store.listening.on?.key == session {
+                ListeningStrip()
+            }
             // A photo picked or pasted goes with what you write, kept on its Mac as a session's box
             // keeps one, as the Mac's bot box takes one since 04b34b2a.
             ReplyBox(open: typing || !text.isEmpty || !attached.isEmpty, size: sendSize, attach: whyNot == nil ? { picking = true } : nil, took: { attach($0) }, attachDisabled: sending) {
@@ -401,15 +404,20 @@ struct BotView: View {
             } tools: {
                 EmptyView()
             } action: {
-                Button {
-                    Task { await send() }
-                } label: {
-                    SendMark(ready: canSend || sending, sending: sending, size: sendSize)
-                        .contentShape(.circle.inset(by: -replyInset))
+                // Its session is who listens: before its first, there's none to.
+                if let session = bot?.session, text.isEmpty, attached.isEmpty, !busy, whyNot == nil, store.listening.on?.key != session, store.canListen(session) {
+                    ListenButton(key: session, size: sendSize)
+                } else {
+                    Button {
+                        Task { await send() }
+                    } label: {
+                        SendMark(ready: canSend || sending, sending: sending, size: sendSize)
+                            .contentShape(.circle.inset(by: -replyInset))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send")
                 }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .accessibilityLabel("Send")
             }
         }
         .padding(.horizontal)

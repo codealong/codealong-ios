@@ -23,6 +23,8 @@ struct QuickView: View {
     @State private var macsOpening: String?
     /// Pick a time… in a row's Snooze menu, asking for the time.
     @State private var snoozing: SnoozePick?
+    /// The prompt being spoken into the box.
+    @State private var dictation = Dictation()
     /// The todo that's due open over Queue.
     @State private var openDue: DueRow?
     @State private var path: [String] = []
@@ -193,15 +195,31 @@ struct QuickView: View {
                             // keyboard with it, rather than in the list it covers. While the next
                             // answer is worked out, the last one's stay (its suggestions dimmed),
                             // so the bar doesn't jump with each key.
-                            StartBar(composer: $composer, project: startProject, prompt: query, suggestions: suggestions(route), stale: routedFor != query, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight) {
-                                // Nothing typed yet: the box is where the prompt goes.
-                                if query.isEmpty {
-                                    typing = true
-                                } else {
-                                    Task { await start() }
+                            VStack(spacing: 8) {
+                                ListeningPill { path.append($0) }
+                                if let note = dictation.note {
+                                    Note(text: note, symbol: "waveform").padding(.horizontal, 24)
                                 }
-                            } suggest: { s in
-                                Task { await act(s) }
+                                StartBar(composer: $composer, project: startProject, prompt: query, suggestions: suggestions(route), stale: routedFor != query, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, dictating: dictation.on) {
+                                    // Nothing typed yet: the box is where the prompt goes.
+                                    if query.isEmpty {
+                                        typing = true
+                                    } else {
+                                        Task {
+                                            await dictation.stop()
+                                            await start()
+                                        }
+                                    }
+                                } suggest: { s in
+                                    Task {
+                                        await dictation.stop()
+                                        await act(s)
+                                    }
+                                } dictate: {
+                                    dictate()
+                                }
+                                // Nothing goes on being written into a box you don't see.
+                                .onDisappear { Task { await dictation.stop() } }
                             }
                         }
                     }
@@ -349,7 +367,14 @@ struct QuickView: View {
                 Spacer(minLength: 0)
                 // Offered where there's something to go through: a review wants your eyes.
                 if page == .queue, store.queue(after: "", project: project).contains(where: { if case .session = $0 { true } else { false } }) {
-                    Button { handsFree = true } label: {
+                    Button {
+                        // One at a time has the microphone, and what a session hears isn't cut off unasked.
+                        if store.listening.on != nil { return store.notice = "A session is listening through this phone. Stop that first." }
+                        Task {
+                            await dictation.stop()
+                            handsFree = true
+                        }
+                    } label: {
                         Image(systemName: "headphones")
                             .font(.body.weight(.medium))
                             .frame(width: 36, height: 32)
@@ -713,6 +738,16 @@ struct QuickView: View {
         }
         let working = waiting.isEmpty ? store.workingCount(project: project) : 0
         return QuickList(sections: sections, nothingWaits: waiting.isEmpty, working: working, archivedFound: 0)
+    }
+
+    /// Speaks the prompt into the box, or stops: what it's for is suggested as it's heard, a session
+    /// that has it already or a new one, as for one typed.
+    private func dictate() {
+        Task {
+            if dictation.on { return await dictation.stop() }
+            typing = false
+            await dictation.start(into: $text, hints: store.listeningHints("")) { store.notice = $0 }
+        }
     }
 
     /// The projects as pills that scroll sideways, the one picked lit, the light sliding over as

@@ -219,6 +219,8 @@ struct SessionView: View {
     /// You marked it unread here: it's left Your turn, and the screen goes back to the list.
     @State private var markedUnread = false
     @State private var renaming: Renaming?
+    /// Asking what it should do with what it hears.
+    @State private var listenAsking = false
     /// New label… is asking for its name.
     @State private var naming = false
     @State private var newLabel = ""
@@ -436,6 +438,7 @@ struct SessionView: View {
             TerminalSheet(feed: terminals, mac: Names.short(row?.deviceName ?? ""), canAct: canAct, why: whyNot, picked: shown.first)
         }
         .asksName($renaming) { name, ask in Task { await rename(name, ask) } }
+        .asksWhatToHear(for: key, $listenAsking)
         .alert("New label", isPresented: $naming) {
             TextField("Name", text: $newLabel)
             Button("Add") { Task { await relabel(newLabel, on: true) } }
@@ -622,7 +625,10 @@ struct SessionView: View {
             .onChange(of: canAct) { _, now in
                 if now { Task { await learnCommands() } }
             }
-            .simultaneousGesture(TapGesture().onEnded { typing = false })
+            .simultaneousGesture(TapGesture().onEnded {
+                typing = false
+                scroll.tapped = .now
+            })
             .gesture(QueueSwipe(back: before != nil, moved: { swipe.moved($0) }, ended: swiped))
             .onScrollGeometryChange(for: Bool.self) { geo in
                 geo.atEnd
@@ -649,10 +655,19 @@ struct SessionView: View {
                 if scroll.still, let waiting = scroll.waiting { show(waiting) }
             }
             .onChange(of: items.count) { _, _ in
-                if atBottom { proxy.scrollTo("end", anchor: .bottom) }
+                if atBottom || scroll.outgrown { proxy.scrollTo("end", anchor: .bottom) }
             }
             .onChange(of: [live?.left.last?.text, live?.text]) { _, _ in
-                if atBottom { proxy.scrollTo("end", anchor: .bottom) }
+                if atBottom || scroll.outgrown { proxy.scrollTo("end", anchor: .bottom) }
+            }
+            // The strip over the box is tall enough to put the newest out of view as it comes, with
+            // the first of what's said coming in at once. Talking from here, as sending does, goes to
+            // the newest, which is followed from then.
+            .onChange(of: store.listening.on?.key == key) { _, _ in
+                Task {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    toNewest(proxy: proxy)
+                }
             }
             .onChange(of: promptPlaces) { _, _ in repin() }
             .onChange(of: earlier?.id) { _, _ in repin() }
@@ -754,6 +769,12 @@ struct SessionView: View {
         if row?.sides == true {
             Button("Ask on the side", systemImage: "bubble.left.and.text.bubble.right") { aside = SideAsk() }
                 .disabled(!online)
+        }
+        // While it works or you write, the box has no microphone: it listens from here then.
+        if store.listening.on?.key == key {
+            Button("Stop listening", systemImage: "mic.slash") { Task { await store.listening.stop() } }
+        } else if store.canListen(key) {
+            Menu("Listen", systemImage: "mic") { ListenKinds(key: key, asking: $listenAsking) }
         }
         // Its terminals of Codealong's own there, from a Mac that can show them.
         if online && terminals.known {
@@ -1122,6 +1143,9 @@ struct SessionView: View {
                     }
                 }
             }
+            if store.listening.on?.key == key {
+                ListeningStrip()
+            }
             // It goes on as its copy, which its Mac sends to in its place: the copy's box is what
             // you write in, over this page, as the Mac's panel gives it the copy's box.
             // What was written here goes into the copy's box as it opens, where nothing is written
@@ -1199,6 +1223,8 @@ struct SessionView: View {
                         .buttonStyle(.plain)
                         .disabled(stopping)
                         .accessibilityLabel(stopping ? "Stopping" : "Stop this turn")
+                    } else if listens {
+                        ListenButton(key: key, size: sendSize)
                     } else {
                         sendButton
                     }
@@ -1279,6 +1305,12 @@ struct SessionView: View {
     /// Stop is in send's place while a turn runs and there's nothing to send.
     private var stopsHere: Bool {
         canStop && !sending && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached.isEmpty
+    }
+
+    /// The microphone is in send's place while there's nothing to send, where it can listen. While
+    /// it does, the strip over the box has its Stop.
+    private var listens: Bool {
+        !sending && pending == nil && draft.isEmpty && attached.isEmpty && loadingPhotos == 0 && store.listening.on?.key != key && store.canListen(key)
     }
 
     /// The images attached to the reply, kept with its draft.
@@ -1782,11 +1814,23 @@ struct SessionView: View {
         // over a short reply. Not before that's in: an animated scroll with nowhere to go yet leaves
         // the scroll view animating for good.
         let grew = place.bottom > was.bottom + 0.5
-        if (was.atEnd || scroll.covered) && grew && scroll.hold == .none {
+        if (was.atEnd || scroll.covered || scroll.outgrown) && grew && scroll.hold == .none {
             withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) }
         }
         let moved = abs(place.offset - was.offset) >= 1 || abs(place.height - was.height) >= 1
         scroll.covered = (was.atEnd || scroll.covered) && !place.atEnd && !grew && !moved
+        // What comes in at the end can be taller than those few lines, and come in more than one
+        // layout (a working line, then the reply): with nothing scrolled, it's followed still. Not
+        // what you opened there yourself, whose start would go off the top.
+        let stayed = abs(place.offset - was.offset) < 1
+        if place.atEnd {
+            scroll.outgrown = false
+        } else if place.height > was.height + 0.5, stayed, was.atEnd || scroll.outgrown, scroll.hold == .none, scroll.still, Date.now.timeIntervalSince(scroll.tapped) > 0.6 {
+            scroll.outgrown = true
+            proxy.scrollTo("end", anchor: .bottom)
+        } else if !stayed, abs(place.height - was.height) < 0.5 {
+            scroll.outgrown = false
+        }
         // A page went in above: what's in view moves down with it, so it holds still. At the end,
         // or in a conversation shorter than the screen, the scroll view has done it already. By the
         // offset, not `top`: a short conversation sits at the bottom by a top inset that changes
@@ -2482,9 +2526,18 @@ struct SessionView: View {
     /// that label on, or takes it off where it wears it, as Labels › and New label… do. `box`
     /// opens the reply box, as a tap on it does, and `mode:<id>` picks that mode in the menu beside
     /// Send, where it offers one; `autosnooze` presses Auto snooze, first in its Snooze menu, and
-    /// `pin` Pin or Unpin; `doneafter` presses Done after this turn, or Cancel done after turn.
+    /// `pin` Pin or Unpin; `listen` presses the microphone, or a kind in its menu; `doneafter`
+    /// presses Done after this turn, or Cancel done after turn.
     private func pressed(_ what: String) async {
         let held = heldShown.first
+        // The microphone in its box, or a kind in its menu (`listen:notes`, `listen:custom:<words>`).
+        if what == "listen" || what.hasPrefix("listen:") {
+            let asked = what.split(separator: ":", maxSplits: 2).map(String.init)
+            let roles: [String: ListenRole] = ["notes": .notes, "coach": .coach, "requests": .requests, "custom": .custom]
+            for _ in 0..<30 where !store.canListen(key) { try? await Task.sleep(for: .milliseconds(500)) }
+            if store.canListen(key) { await store.listening.start(key, as: asked.dropFirst().first.flatMap { roles[$0] } ?? .talk, prompt: asked.dropFirst(2).first ?? "") }
+            return
+        }
         // Fork in its menu (`fork`), or Fork from here on the newest reply (`fork:reply`) or prompt
         // of yours (`fork:prompt`) that has it, or the first message (`fork:first`), as holding it
         // offers.
@@ -4364,6 +4417,10 @@ private struct SuggestedRepliesView: View {
     /// The newest went out of view with nothing scrolled nor added: what's over the box is growing
     /// over it, and by how much comes next.
     var covered = false
+    /// The newest went out of view as more came in at the end, with nothing scrolled.
+    var outgrown = false
+    /// When you last tapped the conversation, which can open what's in it.
+    var tapped = Date.distantPast
     /// Counts the places it's been sent to, a prompt or the newest: a prompt being read back to
     /// goes there only if it's still the last one asked for.
     var trip = 0
@@ -4674,6 +4731,17 @@ private struct ItemView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
+        case .codealong where item.card?.said != nil:
+            HStack {
+                Spacer(minLength: 40)
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: "waveform").imageScale(.small).foregroundStyle(Color.accentColor).accessibilityLabel("You said")
+                    Text(verbatim: item.card?.said ?? "").textSelection(.enabled)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 16))
+            }
         case .peer, .codealong, .brief:
             if let card = item.card {
                 MessageCard(item: item, card: card, putBack: putBack)

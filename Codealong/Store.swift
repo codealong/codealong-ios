@@ -229,7 +229,34 @@ final class Store {
     /// Going through Queue hands-free, which goes on behind a locked screen: the app stays
     /// connected for as long as it does.
     @ObservationIgnored var goingHandsFree = false {
-        didSet { if !goingHandsFree, oldValue, !inFront, connected { leave() } }
+        didSet { if !goingHandsFree, oldValue { leaveIfBehind() } }
+    }
+    /// A session listening through this phone, which goes on behind a locked screen too.
+    @ObservationIgnored private(set) lazy var listening = Listening(store: self)
+    /// The app stays connected behind a locked screen, for what goes on there.
+    private var staysBehind: Bool { goingHandsFree || listening.on != nil }
+
+    /// What went on behind a locked screen is over: it's let go of as when you leave the app.
+    private func leaveIfBehind() {
+        if !staysBehind, !inFront, connected { leave() }
+    }
+
+    var listeningCore: Core? { core }
+    /// Whether session `key` can listen through this phone: its Mac's here and takes it, and it isn't
+    /// archived.
+    func canListen(_ key: String) -> Bool {
+        guard let row = row(key), !row.archived, cannotReach(row) == nil else { return false }
+        return devices.contains { $0.key == row.device && $0.takesEars }
+    }
+    /// Whether session `key`'s Mac is here to be told something.
+    func reaches(_ key: String) -> Bool { row(key).map { cannotReach($0) == nil } ?? false }
+    func listeningEnded() { leaveIfBehind() }
+
+    /// Words likely to be said to session `key` that a speech model wouldn't guess: what sessions
+    /// and projects are called.
+    func listeningHints(_ key: String) -> [String] {
+        let titles = [row(key)].compactMap(\.self) + sessions.prefix(40)
+        return Array(Set(projects + titles.map(\.title) + titles.compactMap(\.branch))).filter { !$0.isEmpty }.prefix(100).map(\.self)
     }
     /// Launched for a check that goes through your real sessions (`LOOK_ONLY=1 scripts/run.sh`):
     /// nothing gone on from here is marked seen or done on its Mac, and going hands-free sends
@@ -253,6 +280,7 @@ final class Store {
             core = try Core(dir: dir.path(percentEncoded: false), key: key, name: UIDevice.current.name, tablet: UIDevice.current.userInterfaceIdiom == .pad, listener: Relay { [weak self] in
                 Task { @MainActor in self?.refresh() }
             })
+            core?.hears(ear: EarRelay { [weak self] in self?.listening })
             problem = nil
         } catch {
             problem = words(error)
@@ -388,6 +416,7 @@ final class Store {
             UserDefaults.standard.set(projects, forKey: ProjectQuery.key)
         }
         if snap.due != due { due = snap.due }
+        if listening.on != nil { listening.stands(core.listenings()) } else { listening.settleLeft() }
         if snap.queueOrder != queueOrder { queueOrder = snap.queueOrder }
         if snap.todoProjectVersion != todoProjectVersion { todoProjectVersion = snap.todoProjectVersion }
         if snap.prProjects != prProjects { prProjects = snap.prProjects }
@@ -445,6 +474,7 @@ final class Store {
         }
         guard let core else { return }
         inFront = true
+        listening.cameToFront()
         // Back before the stop it was waiting to make: it's still connected.
         leaving?.cancel()
         leaving = nil
@@ -542,7 +572,7 @@ final class Store {
         inFront = false
         liveStatus.wentBehind()
         handToShareSheet()
-        guard core != nil, connected, leaving == nil, !goingHandsFree else { return }
+        guard core != nil, connected, leaving == nil, !staysBehind else { return }
         if backgroundTime == .invalid {
             backgroundTime = UIApplication.shared.beginBackgroundTask(withName: "Stay connected") { [weak self] in
                 self?.stop(timeIsUp: true)
@@ -592,7 +622,7 @@ final class Store {
         // Without a core there's no connection to be back on, and opening it looks again.
         if core != nil { lent = mine }
         if connected, !borrowed {
-            if inFront || goingHandsFree, let core { _ = inTurn { core.stop() } } else { stop(timeIsUp: false) }
+            if inFront || staysBehind, let core { _ = inTurn { core.stop() } } else { stop(timeIsUp: false) }
         }
         let stopped = lifecycle
         let lending = Task {

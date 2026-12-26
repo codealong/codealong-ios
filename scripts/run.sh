@@ -34,7 +34,8 @@
 # menu; PRESS=useheld presses Use as answer, and PRESS=discardheld Discard, on the first message
 # Codealong holds for it while it waits on you; PRESS=allow and PRESS=deny press Allow (Deliver,
 # Resume & send, Move) or Deny on the card of what it waits on; PRESS=pin presses Pin or Unpin in its
-# menu, PRESS=doneafter Done after this turn or Cancel done after turn there, PRESS=fork its Fork, PRESS=fork:reply|prompt|first Fork from
+# menu, PRESS=listen the microphone in its box, or a kind in its menu (PRESS=listen:notes, coach,
+# requests or custom:<words>), hearing HEARD's words in turn, PRESS=doneafter Done after this turn or Cancel done after turn there, PRESS=fork its Fork, PRESS=fork:reply|prompt|first Fork from
 # here on the newest reply or prompt of yours that has it, or the first message, and PRESS=startedby its Started by, which opens the bot that started it;
 # PRESS=files opens Files in its menu, PRESS=files:<name> the file or folder so named there and
 # PRESS=files:<folder>/<name> one in a folder of it, PRESS=files:<folder>?<words> the folder with

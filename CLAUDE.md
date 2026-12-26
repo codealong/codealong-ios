@@ -54,7 +54,8 @@ the core whenever `core/` isn't what it was last built from).
   `codealong://link/<code>` its QR code holds, which the camera opens here (the app asks first).
   Its hello says it's a phone (or a tablet), so the Mac lists it apart in Settings › Devices,
   sends it its feed, answers its requests, and never dials it or asks it to search.
-- It never sends a feed and answers every request with a refusal.
+- It never sends a feed, and answers every request with a refusal but two: `ear-start` and
+  `ear-stop`, by which a Mac has it hear for a listening you asked for here.
 - It reads with `session-page`, `session-newer`, `session-pending`, `session-way`,
   `session-stream`, `session-watch`, `start-options`, `route`, `search`, `session-task-output`, `session-tool-output`, `shell-commands`,
   `side-get`, `side-past`, `session-terminals`, `terminal-watch` (its screen then comes as `terminal`
@@ -71,17 +72,24 @@ the core whenever `core/` isn't what it was last built from).
   (`mark-seen`, `mark-unread`, `session-archive`, `session-rename`, `session-raise`,
   `session-pin`, `session-snooze`, `session-quiet`, `session-label`, `session-suggest`,
   `pr-snooze`) with any Mac. It can only act (`session-send`, `session-answer`,
-  `session-cancel`, `session-steer`, `session-unqueue`, `session-discard-held`, `session-use-held`, `session-task-stop`, `session-run-command`, `session-resume`,
+  `session-cancel`, `session-steer`, `session-unqueue`, `session-discard-held`, `session-use-held`, `session-task-stop`, `session-run-command`, `session-listen`, `session-resume`,
   `session-model`, `session-effort`, `session-mode`, `session-fork`, `session-edit`,
   `session-done`, `session-done-after`, `start`, `side-ask`, `side-stop`, `side-steer`, `side-unqueue`, `side-close`, `side-forget`, `bot-send`, `bot-answer`, `bot-pause`, `bot-fresh`, `bot-dismiss`, `pr-review`, `pr-merge`,
   `image-keep`, `todo-change`, `terminal-input`, `terminal-open`, `terminal-resize`, `terminal-close`, `account-sign-in` with its `-code`, `-state` and `-cancel`) where the Mac has remote control on (Settings › Devices there), and each of those is written
   to that Mac's `devices.log`. Who may ask for what is the main repo's `api::REQUESTS`; a Mac of an older
   build refuses a request it doesn't know, and the phone says why.
+- A session listens through it (`session-listen`, an action): the phone asks its Mac, the Mac asks
+  the phone back for its ear, and what the phone hears goes to that Mac as words (`Msg::Ears`), as
+  another Mac's ear does (the main repo's farear.rs). The phone does only the microphone and the
+  speech recognition (`PhoneEar.swift`); the transcript, the notes and what the agent is told are
+  the Mac's. Asked only of a Mac whose hello says `phone-ears-1`. `CODEALONG_HEARD="one|two"` has a
+  debug build hear those words, since the simulator has no speech model.
 - A Mac takes what the phone sends as yours, as it takes what you type in its windows (a phone
   runs no agents): a message to a session that skips permission prompts claims that, so Claude
   Code doesn't hold it for you to allow (the main repo's actions.rs `From::Phone`).
 - It's connected while the app is open and for 20 seconds after it goes to the background
-  (`Store.leave`, on time iOS gives for it), and as long again when Refresh is pressed on the Live
+  (`Store.leave`, on time iOS gives for it), for as long as a session listens through it or it goes
+  hands-free, and for 20 seconds again when Refresh is pressed on the Live
   Activity, on the phone or the Watch (`RefreshGlance`, which iOS runs in the app without opening it:
   `Store.refreshBehind`). It shows the last feeds it saved until the Macs answer.
 - What's in Queue and in what order is a Mac's `[queue]`, which its feed says (`DeviceInfo::queue`,
