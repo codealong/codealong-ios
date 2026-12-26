@@ -14,6 +14,7 @@ use codealong_peer::feed::{remote_key, split_remote};
 use codealong_peer::model::{BackgroundTask, Harness, Lane, Need, OriginHow, Reuse, Session, SessionLimit, Status as PeerStatus, Surface, ELSEWHERE, START_WAITS, TERMINAL_ASKS};
 use codealong_peer::{net, proto};
 
+use sent::SentAt;
 use session_prs::SessionPr;
 
 uniffi::setup_scaffolding!();
@@ -50,6 +51,7 @@ mod returned;
 mod review;
 mod review_reply;
 mod run;
+mod sent;
 mod session_prs;
 mod signin;
 mod snooze;
@@ -376,6 +378,13 @@ pub struct SessionRow {
     /// Shift+Tab in (cycle.rs), a Claude Code background job's too from Macs since 2026-11-13;
     /// none for one that runs elsewhere, nor from Macs that can't switch it.
     pub modes: Vec<ModeChoice>,
+    /// Accept all is on: its Mac's Codealong allows its tool calls for you as they come, while
+    /// plans, questions and links still wait on you (`Session::accept_all`).
+    pub accepts_all: bool,
+    /// Accept all can be turned on or off from here (`Conversation::set_accept_all`): for a session
+    /// Codealong runs, on a Mac from 0.63, but not a bot's that's set to ask before it changes
+    /// anything (the Mac's ModeLabel.tsx `ModeControls`).
+    pub takes_accept_all: bool,
     /// The messages its harness holds until the turn it's taking ends, in the order they'll go,
     /// where its harness says what they are (the Codex app's queue), whoever sent them.
     pub queued: Vec<HeldMessage>,
@@ -2812,6 +2821,8 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 effort: s.effort.clone(),
                 mode: s.mode.as_ref().map(ModeChoice::from),
                 modes: s.modes.iter().map(ModeChoice::from).collect(),
+                accepts_all: s.accept_all,
+                takes_accept_all: takes_accept_all(s, &d.app),
                 queued: s.queued.iter().map(|m| HeldMessage::of(m, &named)).collect(),
                 unqueues: s.steerable || s.hosted,
                 returned: s.returned_queued.iter().map(|m| HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text), not_yours: None }).collect(),
@@ -4154,6 +4165,10 @@ pub struct Pending {
     /// It can't be allowed just this once: its agent offers no answer that does, so there's no
     /// Allow, only Always where `always` says so.
     pub no_once: bool,
+    /// Accept all is offered beside its answers: it allows this call and those like it that come
+    /// after in this session (`Conversation::set_accept_all`), so only a tool call Codealong would
+    /// then answer for you, in a session that takes it and hasn't it on (`accept_all_answers`).
+    pub accept_all: bool,
     /// It's a plan to approve: `input` is the plan, in Markdown, to read as prose.
     pub plan: bool,
     /// It's another session's message the session holds for you (Claude Code): `input` is the
@@ -4179,6 +4194,10 @@ pub struct Pending {
     /// other questions stops the turn. Only from Macs since 0.32 (2026-11-24); before, a session
     /// Codealong ran asked no questions.
     pub form: bool,
+    /// Its session's record keeps your answers to these questions as yours, so its conversation
+    /// shows them as you give them (the Mac's SessionApproval.tsx `recordedQuestions`): not a dialog
+    /// of its harness's own, nor a form's to fill in, whose fields can take a secret.
+    pub keeps_answers: bool,
     /// What a form says it's for, in Markdown, to read above its questions, where it says more
     /// than they do (its `input`, the Mac's SessionReply.tsx `form.says`).
     pub says: Option<String>,
@@ -4455,6 +4474,15 @@ fn move_ask(m: &api::MoveAsk) -> MoveAsk {
     MoveAsk { account: m.account.clone(), says, escalates: m.escalates }
 }
 
+/// Whether Accept all answers `p` in a session Codealong runs: a tool call that can be allowed just
+/// this once, and none of what always waits on you, plans, questions, links and what Codealong
+/// itself asks you before it lets an agent do it (the Mac's SessionApproval.tsx
+/// `canOfferAcceptAll`).
+fn accept_all_answers(p: &api::Pending) -> bool {
+    let asks = matches!(p.label.split(" \u{b7} ").next(), Some("ask_question" | "AskUserQuestion"));
+    p.cannot.is_none() && !p.no_once && !p.plan && p.link.is_none() && p.questions.is_empty() && !asks && p.terminal.is_none() && p.move_to.is_none() && p.read.is_none() && p.leaves.is_none() && p.wake.is_none() && !p.message
+}
+
 /// What a session waits on you for, as the card shows it; `hosted`: Codealong runs the session,
 /// whose agent's questions all come to Codealong (a form, or Codex's asked without waiting), and
 /// declining them tells it you didn't answer, and it goes on, as the Mac's SessionReply.tsx
@@ -4491,6 +4519,8 @@ fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pendin
         always: p.always && p.link.is_none(),
         always_rule: p.always_rule,
         no_once: p.no_once,
+        accept_all: false,
+        keeps_answers: !p.questions.is_empty() && !p.exiting && !p.dialog && p.questions.iter().all(|q| q.form.as_ref().is_none_or(|f| *f == api::FormField::default())),
         plan: p.plan,
         message: p.message,
         exiting: p.exiting,
@@ -4936,20 +4966,24 @@ struct Thread {
     behind: Option<(Option<u64>, briefs::Opened, Option<Item>)>,
     /// When its Mac was last read.
     read_at: Option<std::time::Instant>,
+    /// The steps messages sent from here were read back as, each that message's for good, so none
+    /// sent after it is taken for it (`sent::read_back`).
+    claimed: std::collections::HashSet<sent::Place>,
 }
 
 impl Thread {
-    /// Which of the messages sent from here it has now (`sends_found`), by its items as read:
-    /// an orchestrator's run that found nothing folds Codealong's message into a line
-    /// (`fold_quiet_runs`), and one sent from here (Send now) is in it all the same, as the Mac's
-    /// ahead.ts `inRecord` finds it in what it read. Read off the items themselves, not the list
-    /// they make (`shown`), which it would build again each time it's asked. `header` as
-    /// `sends_found` has it.
-    fn sends_in_record(&self, sends: Vec<SentAt>, header: bool) -> Vec<String> {
+    /// Which of the messages sent from here it has now, or went on past (`sent::read_back`), by its
+    /// items as read: an orchestrator's run that found nothing folds Codealong's message into a line
+    /// (`fold_quiet_runs`), and one sent from here (Send now) is in it all the same. Read off the
+    /// items themselves, not the list they make (`shown`), which it would build again each time
+    /// it's asked. The step each was read back as is its own from then on.
+    fn sends_in_record(&mut self, sends: Vec<SentAt>, header: bool) -> Vec<String> {
         if !self.loaded {
             return Vec::new();
         }
-        sends_found(sends, self.items.iter().filter_map(|i| Some((item_kind(&i.kind)?, i.at, i.text.as_str()))), header)
+        let found = sent::read_back(sends, &self.items, &self.claimed, header);
+        self.claimed.extend(found.iter().filter_map(|(_, step)| *step));
+        found.into_iter().map(|(id, _)| id).collect()
     }
 
     /// Takes a page in: older pages go in front, newer ones after, and anything already here
@@ -5162,45 +5196,6 @@ fn item_kind(kind: &str) -> Option<ItemKind> {
         "result" => return None,
         _ => ItemKind::Note,
     })
-}
-
-/// A message sent from here, by when it went (this phone's clock), and what it said, which tells
-/// whether its Mac records it as Codealong's message (`from_codealong`).
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
-pub struct SentAt {
-    pub id: String,
-    pub at: i64,
-    pub text: String,
-}
-
-/// A prompt a little before the send still counts as it: the Mac's clock may be behind this one's.
-const SENT_SLACK_MS: i64 = 3_000;
-
-/// Which messages sent from here the conversation shows now, as the Mac's ahead.ts `inRecord`
-/// tells: oldest first, each takes the first prompt of yours (or message from another session,
-/// whole or as the note Macs before 2026-10-14 sent) at or after it went that an earlier one
-/// didn't take; one its Mac records as Codealong's message (one of Codealong's own, held and sent
-/// into the turn with Send now) takes the first message of Codealong's instead, and a prompt of
-/// yours never stands for it. Which it is goes by its text, as its Mac's record reads it
-/// (transcript.rs, `from_codealong`), however it was sent; `header`: its Mac reads the line
-/// Codealong's messages start with now. Beyond that the text isn't compared: a harness can record
-/// a message otherwise than it was sent (a message from Codealong comes as one from another
-/// session). `items` are each one's kind, when it came and its text, as read, not folded
-/// (`Thread::sends_in_record`).
-fn sends_found<'a>(sends: Vec<SentAt>, items: impl IntoIterator<Item = (ItemKind, i64, &'a str)>, header: bool) -> Vec<String> {
-    let said: Vec<(ItemKind, i64)> = items.into_iter().filter(|(kind, _, text)| matches!(kind, ItemKind::You | ItemKind::Peer | ItemKind::Codealong) || (*kind == ItemKind::Note && text.starts_with("From another session"))).map(|(kind, at, _)| (kind, at)).collect();
-    let mut used = vec![false; said.len()];
-    let mut sends = sends;
-    sends.sort_by_key(|s| s.at);
-    let mut found = Vec::new();
-    for s in sends {
-        let ours = from_codealong(&s.text, header);
-        if let Some(j) = (0..said.len()).find(|&j| !used[j] && (said[j].0 == ItemKind::Codealong) == ours && said[j].1 >= s.at - SENT_SLACK_MS) {
-            used[j] = true;
-            found.push(s.id);
-        }
-    }
-    found
 }
 
 /// How the line Codealong's own messages start with begins and ends, as its Mac words it (the
@@ -5420,11 +5415,13 @@ impl Conversation {
         })
     }
 
-    /// Codealong runs it (`Session::hosted`), as its Mac's feed last said.
-    /// Codealong runs it on its Mac, and it's running there, as its Mac's feed says.
-    fn hosted_and_live(&self) -> (bool, bool) {
+    /// Codealong runs it on its Mac (`Session::hosted`), it's running there, and Accept all can be
+    /// turned on for it, as its Mac's feed says.
+    fn hosted_and_live(&self) -> (bool, bool, bool) {
         self.client.with_feeds(|feeds| {
-            feeds.iter().filter(|(d, _)| d.short == self.device || d.key == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).find(|s| s.key == self.key).map_or((false, false), |s| (s.hosted, s.live))
+            let on_mac = feeds.iter().filter(|(d, _)| d.short == self.device || d.key == self.device);
+            let found = on_mac.flat_map(|(d, r)| r.lanes.iter().flat_map(move |l| l.sessions.iter().map(move |s| (d, s)))).find(|(_, s)| s.key == self.key);
+            found.map_or((false, false, false), |(d, s)| (s.hosted, s.live, takes_accept_all(s, &d.app) && !s.accept_all))
         })
     }
 
@@ -5528,8 +5525,9 @@ impl Conversation {
         Ok(self.shown(&st, fold))
     }
 
-    /// Which of the messages sent from here what's read of the conversation has now
-    /// (`Thread::sends_in_record`), as its Mac's build records them.
+    /// Which of the messages sent from here what's read of the conversation has now, or went on
+    /// past without (`Thread::sends_in_record`), as its Mac's build records them: they're no longer
+    /// shown as on their way.
     pub fn sends_in_record(&self, sends: Vec<SentAt>) -> Vec<String> {
         let header = self.client.with_feeds(|feeds| feeds.iter().any(|(d, _)| (d.short == self.device || d.key == self.device) && builds_since(&d.app, CODEALONG_HEADER_SINCE)));
         self.st.lock().unwrap_or_else(|e| e.into_inner()).sends_in_record(sends, header)
@@ -5588,8 +5586,9 @@ impl Conversation {
 
     pub fn pending(&self) -> Result<Option<Pending>, CoreError> {
         let Some(p) = self.client.pending(&self.device, &self.key)? else { return Ok(None) };
-        let (hosted, live) = self.hosted_and_live();
-        Ok(Some(pending_of(p, hosted, live, &self.named())))
+        let (hosted, live, may_accept) = self.hosted_and_live();
+        let accept_all = may_accept && accept_all_answers(&p);
+        Ok(Some(Pending { accept_all, ..pending_of(p, hosted, live, &self.named()) }))
     }
 
     /// Answers the tool call `id`, if it's still the one the session waits on.
@@ -5859,6 +5858,13 @@ impl Conversation {
         Ok(ModeSwitch { message: switched.message, mode: switched.mode })
     }
 
+    /// Turns Accept all on or off for it (`SessionRow::takes_accept_all`): on, its Mac's Codealong
+    /// allows what it waits on now, where that's a tool call, and its tool calls from then on, for
+    /// you; plans, questions and links still wait. Says what happened. Macs before 0.63 refuse it.
+    pub fn set_accept_all(&self, on: bool) -> Result<String, CoreError> {
+        self.client.set_accept_all(&self.device, &self.key, on).map_err(|e| CoreError::Failed(older_mac(e, &self.client, &self.device, "accept all from here")))
+    }
+
     /// Its open side conversation, read from its Mac now; none when it has none. From then on its
     /// Mac tells the phone of each change to its side conversations while it's connected (`side`,
     /// `side_closing`), so it's read again after the two were apart. Macs before 2026-10-23
@@ -6112,6 +6118,8 @@ mod tests {
             always: false,
             always_rule: None,
             no_once: false,
+            accept_all: false,
+            keeps_answers: false,
             plan: false,
             message: false,
             questions: vec![],
@@ -7176,6 +7184,8 @@ mod tests {
             always: false,
             always_rule: None,
             no_once: false,
+            accept_all: false,
+            keeps_answers: false,
             plan: false,
             message: false,
             questions: qs.iter().map(|q| question_of(q, None)).collect(),
@@ -7227,6 +7237,8 @@ mod tests {
             always: true,
             always_rule: None,
             no_once: false,
+            accept_all: false,
+            keeps_answers: false,
             plan: false,
             message: false,
             questions: vec![],
@@ -7308,6 +7320,53 @@ mod tests {
     /// Questions a session Codealong runs asks are a form for what Decline does, whether or not
     /// they say what their fields take (Codex's asked without waiting don't), and the form's words
     /// show above them; a terminal's are as before.
+    #[test]
+    fn accept_all_is_offered_for_a_tool_call_alone() {
+        let ask = |change: serde_json::Value| -> api::Pending {
+            let mut p = serde_json::json!({ "id": "c", "label": "Bash \u{b7} `npm test`", "input": "npm test", "cannot": null });
+            p.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            serde_json::from_value(p).unwrap()
+        };
+        assert!(accept_all_answers(&ask(serde_json::json!({}))) && accept_all_answers(&ask(serde_json::json!({ "always": true }))));
+        for never in [
+            serde_json::json!({ "cannot": "Answer it in its terminal." }),
+            serde_json::json!({ "noOnce": true }),
+            serde_json::json!({ "plan": true }),
+            serde_json::json!({ "message": true }),
+            serde_json::json!({ "link": "https://example.com" }),
+            serde_json::json!({ "label": "AskUserQuestion \u{b7} Which region?" }),
+            serde_json::json!({ "label": "ask_question" }),
+            serde_json::json!({ "questions": [{ "question": "Which region?", "options": [], "multiSelect": false }] }),
+        ] {
+            assert!(!accept_all_answers(&ask(never.clone())), "{never}");
+        }
+    }
+
+    #[test]
+    fn accept_all_is_for_sessions_codealong_runs_on_macs_that_know_it() {
+        use codealong_peer::model::SessionBot;
+        let bot = |asks_first: bool| Some(SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), current: true, n: 1, emoji: None, paused: false, asks_first });
+        let of = |hosted: bool, bot: Option<SessionBot>, app: &str| takes_accept_all(&Session { hosted, bot, ..Session::new(Harness::Codex, "codex", "s") }, app);
+        assert!(of(true, None, "0.63.0") && of(true, bot(false), "0.64.1"));
+        assert!(!of(true, None, "0.62.0") && !of(false, None, "0.63.0"));
+        // One set to ask before it changes anything always asks.
+        assert!(!of(true, bot(true), "0.63.0"));
+    }
+
+    #[test]
+    fn only_answers_its_record_keeps_show_as_theyre_given() {
+        let question = |form: serde_json::Value| serde_json::json!({ "question": "Which region?", "options": [], "multiSelect": false, "form": form });
+        let keeps = |change: serde_json::Value| {
+            let mut p = serde_json::json!({ "id": "c", "label": "AskUserQuestion", "input": null, "cannot": null, "questions": [question(serde_json::Value::Null)] });
+            p.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            pending_of(serde_json::from_value(p).unwrap(), true, true, &|_| None).keeps_answers
+        };
+        // Claude Code's in a session Codealong runs come as a form whose fields ask nothing more.
+        assert!(keeps(serde_json::json!({})) && keeps(serde_json::json!({ "questions": [question(serde_json::json!({}))] })));
+        assert!(!keeps(serde_json::json!({ "questions": [question(serde_json::json!({ "secret": true }))] })));
+        assert!(!keeps(serde_json::json!({ "exiting": true })) && !keeps(serde_json::json!({ "dialog": true })) && !keeps(serde_json::json!({ "questions": [] })));
+    }
+
     #[test]
     fn questions_a_hosted_session_asks_decline_as_a_form() {
         let asked = |form: Option<api::FormField>| api::Pending {
@@ -7602,60 +7661,40 @@ mod tests {
         assert!(!builds_since("dev", (0, 25, 0)));
     }
 
-    /// `sends_found` over a conversation's items as the list shows them.
-    fn sends_in_record(sends: Vec<SentAt>, items: Vec<Item>, header: bool) -> Vec<String> {
-        sends_found(sends, items.iter().map(|i| (i.kind, i.at, i.text.as_str())), header)
+    /// The messages of `sends` a conversation of `items` has.
+    fn sends_in_record(sends: Vec<SentAt>, items: &[api::Item], header: bool) -> Vec<String> {
+        sent::read_back(sends, items, &Default::default(), header).into_iter().map(|(id, _)| id).collect()
     }
 
-    fn sent_at(id: &str, at: i64) -> SentAt {
-        SentAt { id: id.into(), at, text: "Fix it".into() }
-    }
-
-    #[test]
-    fn a_message_sent_shows_once_the_record_has_a_prompt_after_it() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, line: None, gone_on: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
-        let items = vec![said(ItemKind::You, 1_000, "old"), said(ItemKind::Agent, 9_000, "reply"), said(ItemKind::You, 10_000, "first"), said(ItemKind::Note, 12_000, "From another session: second")];
-        // A message from Codealong comes as another session's: whole from Macs since 2026-10-14,
-        // as a note of its first line from those before.
-        let whole = vec![said(ItemKind::Agent, 9_000, "reply"), said(ItemKind::Peer, 10_000, "Carry on.\n\nThe limit lifted."), said(ItemKind::Codealong, 11_000, "Review handed back")];
-        assert_eq!(sends_in_record(vec![sent_at("a", 9_500)], whole.clone(), true), ["a"]);
-        // What Codealong sent by itself isn't a message from here.
-        assert!(sends_in_record(vec![sent_at("a", 14_000)], whole, true).is_empty());
-        let sent = sent_at;
-        // Each takes the first prompt at or after it went; the old one before them takes none.
-        assert_eq!(sends_in_record(vec![sent("b", 11_000), sent("a", 10_500)], items.clone(), true), ["a", "b"]);
-        // A third has nothing left to take.
-        assert_eq!(sends_in_record(vec![sent("a", 10_000), sent("b", 10_000), sent("c", 10_000)], items.clone(), true), ["a", "b"]);
-        // The Mac's clock a little behind this one's still counts.
-        assert_eq!(sends_in_record(vec![sent("a", 12_500)], items.clone(), true), ["a"]);
-        assert!(sends_in_record(vec![sent("a", 20_000)], items, true).is_empty());
+    fn sent_at(id: &str, at: i64, text: &str) -> SentAt {
+        SentAt { id: id.into(), at, text: text.into(), sent_as: sent::SentAs::Prompt, taken_at: None, maybe_held: false }
     }
 
     /// A message of Codealong's own that its harness held, sent into the turn from here (Send now),
     /// is found as Codealong's message in the record, as worded now or before 2026-12-05, and a
-    /// prompt of yours doesn't stand for it, nor it for one of yours (the Mac's ahead.ts
-    /// `inRecord`). Which it is goes by the text as its Mac's build records it, however it went.
+    /// prompt of yours doesn't stand for it, nor it for one of yours (the Mac's inRecord.ts).
+    /// Which it is goes by the text as its Mac's build records it, however it went.
     #[test]
     fn codealongs_own_message_sent_now_is_found_as_codealongs() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, line: None, gone_on: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
+        let said = |kind: &str, at: i64, text: &str| api::Item { at, text: text.into(), ..item(kind, at as u64, None, None) };
         let news = "On your PR #7: ken approved it.";
-        let ours = |id: &str, at: i64, first: &str| SentAt { id: id.into(), at, text: format!("{first}\n{news}") };
-        let items = vec![said(ItemKind::Agent, 5_000, "reply"), said(ItemKind::Codealong, 10_500, news)];
+        let ours = |id: &str, at: i64, first: &str| sent_at(id, at, &format!("{first}\n{news}"));
+        let items = [said("agent", 5_000, "reply"), said("codealong", 10_500, news)];
         let header = "[Codealong \u{b7} PR news \u{b7} not from your user; reply here]";
         for first in [header, "Codealong sent this by itself, as your user set it up to; it isn't something your user wrote. No session sent it either."] {
-            let yours = sent_at("yours", 10_100);
-            assert_eq!(sends_in_record(vec![ours("news", 10_000, first), yours.clone()], items.clone(), true), ["news"]);
-            assert!(sends_in_record(vec![ours("news", 10_000, first)], vec![said(ItemKind::You, 10_500, "Fix it")], true).is_empty());
+            let yours = sent_at("yours", 10_100, "Fix it");
+            assert_eq!(sends_in_record(vec![ours("news", 10_000, first), yours.clone()], &items, true), ["news"]);
+            assert!(sends_in_record(vec![ours("news", 10_000, first)], &[said("you", 10_500, "Fix it")], true).is_empty());
         }
         // A Mac before 0.43 records a message that starts with the line as it's worded now as
         // yours, whether it was held or typed, and one worded before as Codealong's; a Mac since,
         // either as Codealong's (Codex's review).
         let now = ours("now", 10_000, header);
-        assert_eq!(sends_in_record(vec![now.clone()], vec![said(ItemKind::You, 10_500, &now.text)], false), ["now"]);
-        assert!(sends_in_record(vec![now.clone()], vec![said(ItemKind::You, 10_500, &now.text)], true).is_empty());
-        assert_eq!(sends_in_record(vec![now], items.clone(), true), ["now"]);
+        assert_eq!(sends_in_record(vec![now.clone()], &[said("you", 10_500, &now.text)], false), ["now"]);
+        assert!(sends_in_record(vec![now.clone()], &[said("you", 10_500, &now.text)], true).is_empty());
+        assert_eq!(sends_in_record(vec![now], &items, true), ["now"]);
         let before = ours("before", 10_000, BY_CODEALONG);
-        assert_eq!(sends_in_record(vec![before], items.clone(), false), ["before"]);
+        assert_eq!(sends_in_record(vec![before], &items, false), ["before"]);
         // A prompt of yours that only starts as the line does is yours.
         assert!(!from_codealong("[Codealong \u{b7} draft] notes for the PR", true));
         // What you said out loud to a session that talks with you is Codealong's to its record too.
@@ -7678,9 +7717,11 @@ mod tests {
         let none = |_: &str| None;
         let folded = fold_quiet_runs(t.shown(&none), false);
         assert!(folded.iter().all(|i| i.kind != ItemKind::Codealong) && folded.last().is_some_and(|i| i.kind == ItemKind::Note));
-        let sent = SentAt { id: "run".into(), at: 59_000, text: "[Codealong \u{b7} schedule \u{b7} not from your user; reply here]\nLook again.".into() };
+        let sent = sent_at("run", 59_000, "[Codealong \u{b7} schedule \u{b7} not from your user; reply here]\nLook again.");
         assert_eq!(t.sends_in_record(vec![sent.clone()], true), ["run"]);
-        assert!(Thread::default().sends_in_record(vec![sent], true).is_empty());
+        assert!(Thread::default().sends_in_record(vec![sent.clone()], true).is_empty());
+        // It's that message's for good: one sent after it that says the same isn't it.
+        assert!(t.sends_in_record(vec![SentAt { id: "next".into(), ..sent }], true).is_empty());
     }
 
     #[test]
@@ -8710,6 +8751,15 @@ const CARRIES_ON_SINCE: (u32, u32, u32) = (0, 41, 0);
 /// before read whole lost it, until its Mac sends it whole again.
 const MOVED_TO_READS: u32 = 34;
 
+/// The first build that takes `api::SESSION_ACCEPT_ALL`: one before doesn't know it.
+const ACCEPT_ALL_SINCE: (u32, u32, u32) = (0, 63, 0);
+
+/// Whether Accept all can be turned on or off for `s`, on a Mac of build `app`
+/// (`SessionRow::takes_accept_all`).
+fn takes_accept_all(s: &Session, app: &str) -> bool {
+    s.hosted && !s.bot.as_ref().is_some_and(|b| b.asks_first) && builds_since(app, ACCEPT_ALL_SINCE)
+}
+
 /// Whether a device's Codealong (`Device::app`, "0.25.0") is `since` or newer; one that doesn't
 /// say a version isn't.
 fn builds_since(app: &str, since: (u32, u32, u32)) -> bool {
@@ -9150,7 +9200,7 @@ mod order_tests {
             model: None,
             effort: None,
             mode: None,
-            modes: vec![],
+            modes: vec![], accepts_all: false, takes_accept_all: false,
             queued: vec![],
             unqueues: false,
             returned: vec![],

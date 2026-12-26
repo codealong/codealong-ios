@@ -1689,6 +1689,7 @@ struct QuickView: View {
             return
         }
         do {
+            let sentAt = Date.now
             let begun = try await store.startSession(device: worktree.device, worktree: worktree.id, account: account, place: place, prompt: prompt, model: model, effort: effort, newWorktree: newTree)
             acting = false
             started += 1
@@ -1702,6 +1703,7 @@ struct QuickView: View {
             }
             // It opens once its Mac lists it; a start whose id the Mac doesn't know yet says what's next.
             if let key = begun.key {
+                store.startedWith(prompt, key: key, at: sentAt)
                 store.openWhenListed = key
                 // One its Mac doesn't list (it went offline, or the terminal's command failed)
                 // says so, still opening if it turns up.

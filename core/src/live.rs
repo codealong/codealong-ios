@@ -204,7 +204,7 @@ impl Read {
 
 /// `text` with its runs of white space as single spaces: a record trims a reply, and what's
 /// streamed ends with the line breaks after it.
-fn words_of(text: &str) -> String {
+pub(crate) fn words_of(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

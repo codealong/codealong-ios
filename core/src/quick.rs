@@ -1587,7 +1587,7 @@ pub(crate) mod tests {
             model: None,
             effort: None,
             mode: None,
-            modes: vec![],
+            modes: vec![], accepts_all: false, takes_accept_all: false,
             queued: vec![],
             unqueues: false,
             returned: vec![],

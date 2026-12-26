@@ -26,7 +26,8 @@
 # label on it, or takes it off where it wears it, PRESS=link:<url> opens that link as a tap on
 # it in the conversation does (a `codealong://session/…` one, named as that session's Mac names
 # its sessions), PRESS=box opens its reply box as a tap on it does, and PRESS=mode:<id> picks
-# that mode (`acceptEdits`, say) in the menu beside Send; PRESS=turn opens the newest finished turn's
+# that mode (`acceptEdits`, say) in the menu beside Send, PRESS=acceptall:on and PRESS=acceptall:off
+# turn Accept all on or off there, and PRESS=acceptall presses it on the card of the call it waits on; PRESS=turn opens the newest finished turn's
 # "Worked for …" line, as a tap on it does; PRESS=steps opens the newest run of calls in it and the
 # first of them; PRESS=output opens the newest call whose output its Mac
 # cut, with the turn and run it's in, so its whole is read, or reads the whole under a command you

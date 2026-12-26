@@ -108,6 +108,9 @@ struct ReplyRules {
         return row.modes.filter { !$0.id.isEmpty }.count > 1
     }
 
+    /// Accept all can be turned on or off for it (the core's `takes_accept_all`).
+    var takesAcceptAll: Bool { row?.takesAcceptAll == true }
+
     /// Why a switch of model or effort waits, as a phrase a sentence ends with, or nil when it
     /// can go now (the Mac's SessionReply.tsx `busy`): while it waits on you at a prompt, where
     /// the command would answer it, and while its turn runs where its harness would hold the
@@ -136,7 +139,7 @@ struct ReplyRules {
     /// those it offers (a stopped one's model and effort; a terminal's mode alone).
     var switchesWords: String {
         let what = [switchesModel ? "model" : nil, switchesEffort ? "effort" : nil, switchesMode ? "mode" : nil].compactMap { $0 }
-        guard let last = what.last else { return "model" }
+        guard let last = what.last else { return takesAcceptAll ? "Accept all" : "model" }
         return what.count > 1 ? "\(what.dropLast().joined(separator: ", ")) or \(last)" : last
     }
 
@@ -144,6 +147,6 @@ struct ReplyRules {
     /// Codealong runs whose Mac switches it while it isn't running.
     var showsModel: Bool {
         guard let row, !resuming, row.live || goesOnWithIt || row.switchesStopped else { return false }
-        return switchesModel || switchesEffort || switchesMode || row.model != nil || row.effort != nil
+        return switchesModel || switchesEffort || switchesMode || takesAcceptAll || row.acceptsAll || row.model != nil || row.effort != nil
     }
 }

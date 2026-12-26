@@ -1058,7 +1058,9 @@ final class Store {
         }
         try Task.checkCancellation()
         guard !lookOnly else { return }
+        let sentAt = Date.now
         _ = try await Task.detached { try conv.answerQuestions(id: pending.id, answers: answers) }.value
+        if pending.keepsAnswers { answeredWith("", answers: givenAnswers(questions: pending.questions, answers: answers), key: row.key, at: sentAt) }
         dealtWith(row.key, since: Waiting.session(row).since)
     }
 
@@ -1800,7 +1802,7 @@ final class Store {
         let starts = switch how {
         case .send: row(key).map { !$0.midTurn } ?? false
         case .resume: true
-        case .steer: false
+        case .steer, .answer: false
         }
         outgoing[key, default: []].append(Outgoing(id: id, text: text, at: .now, how: how, state: .queued, starts: starts))
         sendNotes[key] = nil
@@ -1819,6 +1821,8 @@ final class Store {
                     case .send(let now, let doneAfter): return try conv.send(text: next.text, now: now, doneAfter: doneAfter)
                     case .resume(let place, let model, let effort, let doneAfter): return try conv.resume(place: place, model: model, effort: effort, prompt: next.text, doneAfter: doneAfter)
                     case .steer(let id): return SendOutcome(message: try conv.steer(id: id), queued: nil, uncertain: false, toBot: false)
+                    // It went as its answer did (`answeredWith`), so it never waits here to go.
+                    case .answer: return SendOutcome(message: "", queued: nil, uncertain: false, toBot: false)
                     }
                 }.value
                 if fates[next.id] != nil {
@@ -1840,6 +1844,7 @@ final class Store {
                     }
                 } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }) {
                     outgoing[key]?[j].state = .sent(sent.message, at: .now, held: sent.queued)
+                    if next.starts, sent.queued == nil { outgoing[key]?[j].taken = .now }
                 }
             } catch {
                 failed(key, title: title, from: next.id, why: words(error))
@@ -1876,7 +1881,11 @@ final class Store {
     func shown(_ key: String, conv: Conversation) {
         guard let list = outgoing[key], !list.isEmpty else { return }
         let row = self.row(key)
-        let going = list.filter { $0.state != .queued && !$0.held(in: row) }.map { SentAt(id: $0.id, at: Int64($0.at.timeIntervalSince1970 * 1000), text: $0.text) }
+        let ms = { (at: Date) in Int64(at.timeIntervalSince1970 * 1000) }
+        // One its harness lists as held can't be there. One that only holds something may hold a
+        // later one, so this is looked for all the same, by its words.
+        let going = list.filter { $0.state != .queued && !($0.held(in: row) && $0.heldAs != nil) }
+            .map { SentAt(id: $0.id, at: ms($0.at), text: $0.text, sentAs: $0.sentAs, takenAt: $0.taken.map(ms), maybeHeld: $0.held(in: row)) }
         let found = going.isEmpty ? [] : Set(conv.sendsInRecord(sends: going))
         // A message goes after a while whatever the record says: its bubble has said what it knows.
         let kept = list.filter { !found.contains($0.id) && !givenBack($0, in: row) && ($0.held(in: row) || Date.now.timeIntervalSince($0.at) < Outgoing.longest) }
@@ -1890,13 +1899,36 @@ final class Store {
         return row.returned.contains { $0.id == id }
     }
 
-    /// Those given back go as soon as the feed says so, with no read of the conversation to wait on.
+    /// Those given back go as soon as the feed says so, with no read of the conversation to wait
+    /// on; one that left what its harness holds has been taken, from then on.
     private func settleReturned() {
         for (key, list) in outgoing {
             let row = row(key)
-            let kept = list.filter { !givenBack($0, in: row) }
+            let kept = list.filter { !givenBack($0, in: row) }.map { $0.seen(in: row, at: .now) }
             if kept != list { outgoing[key] = kept }
         }
+    }
+
+    /// A message from here is on its way to `key`, or not in its conversation yet: not what you
+    /// answered it, which went as it was answered.
+    func messageOnTheWay(_ key: String) -> Bool {
+        (outgoing[key] ?? []).contains { $0.sentAs == .prompt }
+    }
+
+    /// The prompt a new session was started with at `at`, shown in its conversation from when that
+    /// opens until its record has it: its Mac can list the session before there's a record to read
+    /// (the Mac's ahead.ts `startedAhead`).
+    func startedWith(_ prompt: String, key: String, at: Date) {
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        outgoing[key, default: []].append(Outgoing(id: UUID().uuidString, text: prompt, at: at, how: .send(now: false), state: .sent("", at: .now), starts: true, taken: .now))
+    }
+
+    /// What you said with an answer to what a session waited on, which its Mac took: the words of a
+    /// No, or your answers to its questions (`answers`), in its conversation at once, until its
+    /// record has it. `at` is when the answer went.
+    func answeredWith(_ words: String, answers: [AnswerLine] = [], key: String, at: Date) {
+        guard !words.isEmpty || !answers.isEmpty else { return }
+        outgoing[key, default: []].append(Outgoing(id: UUID().uuidString, text: words, at: at, how: .answer(answers), state: .sent("", at: .now), taken: .now))
     }
 
     /// Sends a message the session's harness holds until its turn ends into the turn it's taking
@@ -2106,6 +2138,15 @@ struct Outgoing: Identifiable, Equatable {
     /// into the turn from here (`steer`): it shows on its way as its card, not as yours (the Mac's
     /// ThreadRows.tsx `Unsaid`).
     var card: HeldCard?
+    /// When its session took it, where that's known (the core's `SentAt::taken_at`): the agent going
+    /// on well past that with no sign of it in the record is the last of it.
+    var taken: Date?
+    /// Its harness was seen holding it.
+    private var wasHeld = false
+
+    init(id: String, text: String, at: Date, how: How, state: State, starts: Bool = false, card: HeldCard? = nil, taken: Date? = nil) {
+        (self.id, self.text, self.at, self.how, self.state, self.starts, self.card, self.taken) = (id, text, at, how, state, starts, card, taken)
+    }
 
     enum How: Equatable {
         /// A message, into the running turn at once with `now`; with `doneAfter`, its Mac marks the
@@ -2115,6 +2156,9 @@ struct Outgoing: Identifiable, Equatable {
         case resume(place: String, model: String?, effort: String?, doneAfter: Bool = false)
         /// A message the session's harness held (by its id there), sent into the turn now.
         case steer(String)
+        /// It went as the answer to what the session waited on: the words of a No, or your answers
+        /// to its questions, which show as they will once its record has them.
+        case answer([AnswerLine])
     }
 
     enum State: Equatable {
@@ -2130,8 +2174,30 @@ struct Outgoing: Identifiable, Equatable {
     var doneAfter: Bool {
         switch how {
         case .send(_, let after), .resume(_, _, _, let after): after
-        case .steer: false
+        case .steer, .answer: false
         }
+    }
+
+    /// What it was to its session, which its record keeps it by.
+    var sentAs: SentAs {
+        if case .answer(let answers) = how { answers.isEmpty ? .words : .picks } else { .prompt }
+    }
+
+    /// Your answers to its questions, where it was those.
+    var answers: [AnswerLine] {
+        if case .answer(let answers) = how { answers } else { [] }
+    }
+
+    /// As its session's `row` has it now: held, or taken once it isn't any more.
+    func seen(in row: SessionRow?, at now: Date) -> Outgoing {
+        guard case .sent = state, row != nil else { return self }
+        var o = self
+        if held(in: row) {
+            (o.wasHeld, o.taken) = (true, nil)
+        } else if wasHeld, taken == nil {
+            o.taken = now
+        }
+        return o
     }
 
     /// The id the session's harness holds it under, where its send said one.

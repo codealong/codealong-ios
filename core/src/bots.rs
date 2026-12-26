@@ -963,7 +963,9 @@ pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, 
             BotEntryKind::Dismiss => continue,
             BotEntryKind::You => {
                 let asked = e.reply_to.as_ref().and_then(|k| asks.get(k)).map(Vec::as_slice).unwrap_or_default();
-                BotLineKind::You { text: e.text.clone(), at: e.at, answers: answer_lines(asked, &e.answers), ran: e.ran.as_ref().map(BotRan::from) }
+                // What you said on a call, whose first words start a session told all of it.
+                let text = crate::listening::said_on_call(&e.text).unwrap_or_else(|| e.text.clone());
+                BotLineKind::You { text, at: e.at, answers: answer_lines(asked, &e.answers), ran: e.ran.as_ref().map(BotRan::from) }
             }
             BotEntryKind::TookOver => BotLineKind::TookOver { text: if e.text.trim().is_empty() { format!("Session {} took over", e.n) } else { e.text.clone() }, at: e.at },
             BotEntryKind::Reply | BotEntryKind::Post | BotEntryKind::Turn => {

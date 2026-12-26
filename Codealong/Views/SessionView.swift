@@ -200,6 +200,8 @@ struct SessionView: View {
     @State private var terminalShown: TerminalShown?
     /// The mode picked here, until its Mac's feed says the one it's in.
     @State private var modePicked: String?
+    /// Accept all as turned on or off here, until its Mac's feed has it.
+    @State private var acceptAllPicked: Bool?
     /// A queued message Send now, Edit or Remove didn't do what it says for, and why.
     @State private var unheld: Unheld?
     /// When it came up here, or came forward: what a side conversation answered by then comes up.
@@ -478,6 +480,7 @@ struct SessionView: View {
         }
         // Its Mac says the mode it's in now: that's the one shown.
         .onChange(of: row?.mode?.id) { _, _ in modePicked = nil }
+        .onChange(of: row?.acceptsAll) { _, _ in acceptAllPicked = nil }
         // What its Mac gives back of what Codealong held for it goes in the box as it comes.
         .task(id: "\(row?.returned.map(\.id) ?? [])\(canAct)\(conversation != nil)\(sending)") { takeReturned() }
         // Its bot, if it's the session one keeps going, whose question to you shows over its box.
@@ -580,7 +583,7 @@ struct SessionView: View {
                         WaitsOnLine(waits: waits)
                     }
                     ForEach(outgoingShown) { o in
-                        OutgoingView(outgoing: o, held: o.held(in: row)) { store.dismissOutgoing(key, id: o.id) }
+                        OutgoingView(outgoing: o, held: o.held(in: row), working: row?.status == .working) { store.dismissOutgoing(key, id: o.id) }
                     }
                     // After the turn that's running, which they wait on.
                     ForEach(heldShown, id: \.id) { m in
@@ -1026,7 +1029,7 @@ struct SessionView: View {
                                 said = Self.linkUnopened
                             }
                         }
-                    }) { choice in
+                    }, acceptAll: acceptsAll ? nil : { Task { await acceptAll(from: pending) } }) { choice in
                         Task { await answer(pending, choice) }
                     }
                 } else {
@@ -1043,6 +1046,8 @@ struct SessionView: View {
                     // text arrives separately, so resetting on both could erase a fresh draft.
                     .id(row?.statusSince)
             }
+            // Where the menu beside Send can't say it, not being there.
+            if row?.acceptsAll == true, !canAct { SessionNote(words: AcceptAll.on, symbol: "bolt.fill", tint: .red) }
             // Its terminal's screen, as read: plain words, not code or markdown.
             if let waits = row?.helperWaits {
                 SessionNote(words: waits, symbol: "terminal", tint: .orange)
@@ -1050,7 +1055,7 @@ struct SessionView: View {
             if let limit = row?.limit {
                 // Snoozed from here as from its Snooze menu: it goes on to what's next, if anything.
                 // Carried on as the box sends a message, as Try again is.
-                LimitLine(note: limit, suggested: row?.suggestedSnooze, carryOn: canAct && pending == nil && !boxless ? { carryOn(limit) } : nil, sending: store.carriedOn[key] == limit.at || !(store.outgoing[key] ?? []).isEmpty, snoozes: online) { s in Task { await snooze(until: Date(ms: s.until), wake: s.why == .room ? .room : nil) } }
+                LimitLine(note: limit, suggested: row?.suggestedSnooze, carryOn: canAct && pending == nil && !boxless ? { carryOn(limit) } : nil, sending: store.carriedOn[key] == limit.at || store.messageOnTheWay(key), snoozes: online) { s in Task { await snooze(until: Date(ms: s.until), wake: s.why == .room ? .room : nil) } }
                     // Its row is read again as the limit lifts, which brings Carry on then, and as
                     // its Mac's few minutes before carrying it on by itself are up.
                     .task(id: limit.changesAt) {
@@ -1072,7 +1077,7 @@ struct SessionView: View {
             if let error = row?.apiError {
                 // Sent as the box sends a message, so one that isn't running goes on where the box
                 // would take it, as the Mac's goes on where Carry on would.
-                ApiErrorLine(note: error, tryAgain: canAct && pending == nil && !boxless ? { Task { await send(text: error.message) } } : nil, sending: !(store.outgoing[key] ?? []).isEmpty)
+                ApiErrorLine(note: error, tryAgain: canAct && pending == nil && !boxless ? { Task { await send(text: error.message) } } : nil, sending: store.messageOnTheWay(key))
             }
             // Its account signs in on its Mac, which does it for you here where it can (`signIn`).
             if let out = row?.signedOut {
@@ -1199,12 +1204,14 @@ struct SessionView: View {
                 } tools: {
                     // Where one that isn't running goes on is said here too, under its model.
                     if canAct && (resuming || showsModel) {
-                        ModelMenu(rules: rules, resumePlace: $resumePlace, resumeModel: $resumeModel, resumeEffort: $resumeEffort, switching: switching, height: sendSize, modePicked: modePicked) { model in
+                        ModelMenu(rules: rules, resumePlace: $resumePlace, resumeModel: $resumeModel, resumeEffort: $resumeEffort, switching: switching, height: sendSize, modePicked: modePicked, acceptsAll: acceptsAll) { model in
                             Task { await switchModel(model) }
                         } switchEffort: { effort in
                             Task { await switchEffort(effort) }
                         } switchMode: { mode in
                             Task { await switchMode(mode) }
+                        } setAcceptAll: { on in
+                            Task { await setAcceptAll(on) }
                         }
                     }
                     if canSendNow {
@@ -2191,8 +2198,11 @@ struct SessionView: View {
             answering = nil
         }
         guard await discardsLanded(for: p) else { return }
+        let sentAt = Date.now
         do {
-            let result = try await Task.detached { try conv.denySaying(id: p.id, message: text) }.value
+            let result = try await Task.detached { [text] in try conv.denySaying(id: p.id, message: text) }.value
+            // In its conversation at once, as a message is.
+            store.answeredWith(text, key: key, at: sentAt)
             clear()
             typing = false
             guard answeredHere(p) else {
@@ -2285,11 +2295,15 @@ struct SessionView: View {
         // perhaps) follows nothing.
         let movedBefore = row?.movedTo?.key
         let asked = lease
+        let sentAt = Date.now
         do {
             let result = try await Task.detached {
                 if let questions { return try conv.answerQuestions(id: p.id, answers: questions) }
                 return try conv.answer(id: p.id, choice: choice)
             }.value
+            if let questions, p.keepsAnswers {
+                store.answeredWith("", answers: givenAnswers(questions: p.questions, answers: questions), key: key, at: sentAt)
+            }
             guard answeredHere(p) else {
                 said = result
                 return
@@ -2587,6 +2601,17 @@ struct SessionView: View {
             if canAct && rules.switchesMode && row?.modes.contains(where: { $0.id == id }) == true { await switchMode(id) }
             return
         }
+        // Accept all on the card of what it waits on, or turned on or off in the menu beside Send.
+        if what == "acceptall" {
+            for _ in 0..<30 where pending?.acceptAll != true { try? await Task.sleep(for: .milliseconds(500)) }
+            if canAct, let pending, pending.acceptAll { await acceptAll(from: pending) }
+            return
+        }
+        if what == "acceptall:on" || what == "acceptall:off" {
+            for _ in 0..<30 where !canAct || row?.takesAcceptAll != true { try? await Task.sleep(for: .milliseconds(500)) }
+            if canAct, row?.takesAcceptAll == true { await setAcceptAll(what.hasSuffix("on")) }
+            return
+        }
         // Its terminals' sheet, on the one it waits on.
         if what == "terminal" {
             for _ in 0..<20 where !terminals.known { try? await Task.sleep(for: .milliseconds(500)) }
@@ -2680,10 +2705,10 @@ struct SessionView: View {
         case "doneafter": if canAct, row?.armsDone == true { await setDoneAfter(row?.doneAfter?.armed != true) }
         // Try again beside the note of an API error that ended its last turn.
         case "tryagain":
-            if let error = row?.apiError, error.button != nil, canAct, pending == nil, (store.outgoing[key] ?? []).isEmpty { await send(text: error.message) }
+            if let error = row?.apiError, error.button != nil, canAct, pending == nil, !store.messageOnTheWay(key) { await send(text: error.message) }
         // Carry on beside the note of a usage limit that stopped it, once the limit has lifted.
         case "carryon":
-            if let limit = row?.limit, limit.button != nil, canAct, pending == nil, store.carriedOn[key] != limit.at, (store.outgoing[key] ?? []).isEmpty { carryOn(limit) }
+            if let limit = row?.limit, limit.button != nil, canAct, pending == nil, store.carriedOn[key] != limit.at, !store.messageOnTheWay(key) { carryOn(limit) }
         case "remove":
             if let held { await removeHeld(held) }
         // Send now beside the first message it holds, where the turn would take it sooner.
@@ -2937,6 +2962,49 @@ struct SessionView: View {
         }
     }
 
+    /// Accept all, as it stands or as picked here.
+    private var acceptsAll: Bool { acceptAllPicked ?? (row?.acceptsAll == true) }
+
+    /// Turns Accept all on or off from the menu beside Send: it shows at once, and as its Mac has it
+    /// if it didn't go.
+    private func setAcceptAll(_ on: Bool) async {
+        guard let conv = conversation, !switching else { return }
+        switching = true
+        acceptAllPicked = on
+        defer { switching = false }
+        do {
+            said = try await Task.detached { try conv.setAcceptAll(on: on) }.value
+            // The feed can have it before the answer comes: then it's the feed's to say.
+            if row?.acceptsAll == on { acceptAllPicked = nil }
+        } catch {
+            acceptAllPicked = nil
+            said = words(error)
+        }
+    }
+
+    /// Accept all on the card of the call it waits on: its Mac allows that one with what comes
+    /// after. Read again rather than taken as answered, since what it waits on by then may be
+    /// something Accept all leaves to you.
+    private func acceptAll(from p: Pending) async {
+        guard let conv = conversation, answering == nil else { return }
+        answering = .allow
+        defer { answering = nil }
+        guard await discardsLanded(for: p) else { return }
+        do {
+            let result = try await Task.detached { try conv.setAcceptAll(on: true) }.value
+            acceptAllPicked = row?.acceptsAll == true ? nil : true
+            await readPending()
+            guard pending == nil else {
+                said = result
+                return
+            }
+            done(result, outcome: "Accept all is on for “\(title)”.")
+        } catch {
+            said = words(error)
+            await readPending()
+        }
+    }
+
     /// A reply or an answer went: this one is dealt with until it waits on you anew, and what's
     /// next is offered, or gone on to.
     private func done(_ result: String, outcome: String, thenNext: Bool = false) {
@@ -2960,7 +3028,7 @@ struct SessionView: View {
     /// You replied or answered here, or a message to it is on its way: going on leaves it to that,
     /// until it waits on you anew (the turn you gave it ended while you watched, say), when going
     /// on does to it what it does to any.
-    private var replied: Bool { (acted && !store.waitsAnew(key)) || !(store.outgoing[key] ?? []).isEmpty }
+    private var replied: Bool { (acted && !store.waitsAnew(key)) || store.messageOnTheWay(key) }
 
     /// Pick a time… in the bar's menu: snoozes it until the time picked, then goes on. What was
     /// next can stop waiting while the sheet is open, leaving nothing to go on to: it's snoozed all
@@ -3220,6 +3288,8 @@ private struct ApprovalCard: View {
     var linkOpened = false
     /// Opens the link it asks you to open; none where it's only shown.
     var openLink: ((LinkAsk) -> Void)?
+    /// Allows this and what it asks after (`Pending.acceptAll`); none where that's on already.
+    var acceptAll: (() -> Void)?
     let answer: (Choice) -> Void
     /// The call whose whole request shows in place of its code.
     @State private var whole: String?
@@ -3309,6 +3379,20 @@ private struct ApprovalCard: View {
                     }
                 }
                 .disabled(answering != nil)
+                if pending.acceptAll, let acceptAll {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Button("Accept all", systemImage: "bolt.fill", action: acceptAll)
+                            .buttonStyle(.borderless)
+                            .font(.footnote.weight(.medium))
+                            .fixedSize()
+                            .accessibilityHint("Allows this call, and \(AcceptAll.does)")
+                        Text("This and its tool calls from now on. \(AcceptAll.stillAsks)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .disabled(answering != nil)
+                }
                 if let link = pending.link {
                     Text(linkOpened ? link.saysOpened : link.says)
                         .font(.footnote)
@@ -3407,6 +3491,13 @@ private struct ApprovalCard: View {
     private var alwaysDoes: String {
         pending.message && pending.wake == nil ? "Delivers it, and messages from other sessions from now on" : "Allows this call, and calls like it from now on"
     }
+}
+
+/// What Accept all does, as its card and its menu say it (the Mac's ModeLabel.tsx).
+private enum AcceptAll {
+    static let on = "Accepting all: its Mac allows its tool calls for you."
+    static let stillAsks = "Plans, questions and links still ask."
+    static let does = "its Mac allows its tool calls for you from now on. \(stillAsks)"
 }
 
 /// Questions a session asks you (Claude Code's `AskUserQuestion`), one at a time as the Mac's
@@ -5064,6 +5155,8 @@ private struct OutgoingView: View {
     let outgoing: Outgoing
     /// Its session's harness holds it until the turn it's taking ends: it says so for as long.
     var held = false
+    /// Its session is working, on it as far as anyone can tell.
+    var working = false
     let dismiss: () -> Void
 
     var body: some View {
@@ -5077,7 +5170,9 @@ private struct OutgoingView: View {
                 } else {
                     HStack {
                         Spacer(minLength: 40)
-                        PromptText(text: outgoing.text)
+                        Group {
+                            if outgoing.answers.isEmpty { PromptText(text: outgoing.text) } else { YourAnswers(answers: outgoing.answers) }
+                        }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(Color.accentColor.opacity(sent ? 0.15 : 0.08), in: .rect(cornerRadius: 16))
@@ -5116,7 +5211,8 @@ private struct OutgoingView: View {
     }
 
     private func isUnconfirmed(at now: Date) -> Bool {
-        guard !held, case .sent(_, let at, _) = outgoing.state else { return false }
+        // What answered it went with its answer, which its Mac took.
+        guard !held, !working, outgoing.sentAs == .prompt, case .sent(_, let at, _) = outgoing.state else { return false }
         return now.timeIntervalSince(at) > Outgoing.confirm
     }
 }
@@ -5936,7 +6032,7 @@ struct SessionGlance: View {
                     ItemView(item: item, putBack: why == nil && item.kind == .you ? { _ in } : nil)
                 }
                 ForEach(store.outgoing[key] ?? []) { o in
-                    OutgoingView(outgoing: o) {}
+                    OutgoingView(outgoing: o, held: o.held(in: row), working: row?.status == .working) {}
                 }
                 if kept.items.isEmpty {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
@@ -5976,7 +6072,7 @@ struct SessionGlance: View {
             if let pending {
                 if pending.questions.isEmpty || pending.cannot != nil {
                     // Its link to open as the page has it: opened or not.
-                    ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: why, answering: nil, held: pending.held, discardHeld: { _ in }, linkOpened: pending.link.map { store.linkOpened(key, $0) } ?? false, openLink: { _ in }) { _ in }
+                    ApprovalCard(pending: pending, hosted: row?.hosted == true, answerWhere: row?.answerWhere, canAct: canAct, why: why, answering: nil, held: pending.held, discardHeld: { _ in }, linkOpened: pending.link.map { store.linkOpened(key, $0) } ?? false, openLink: { _ in }, acceptAll: row?.acceptsAll == true ? nil : {}) { _ in }
                 } else {
                     QuestionsCard(key: key, pending: pending, canAct: canAct, why: why, answering: nil, open: .constant(false), held: pending.held, usingHeld: nil, useHeld: nil, discardHeld: { _ in }) { _ in } decline: {}
                 }
@@ -5984,6 +6080,7 @@ struct SessionGlance: View {
             if let asked = row?.inputAsked {
                 SessionNote(words: asked, symbol: "keyboard", tint: .orange, code: true)
             }
+            if row?.acceptsAll == true, !canAct { SessionNote(words: AcceptAll.on, symbol: "bolt.fill", tint: .red) }
             if let waits = row?.helperWaits {
                 SessionNote(words: waits, symbol: "terminal", tint: .orange)
             }
@@ -6032,7 +6129,7 @@ struct SessionGlance: View {
             }
             OutcomeLines(outcomes: .constant(outcome.map { [$0] } ?? []), fading: false)
             if let next = onward, boxless || !open {
-                let replied = !(store.outgoing[key] ?? []).isEmpty
+                let replied = store.messageOnTheWay(key)
                 GoOnBar(next: next, left: after.count, going: Going.of(SwipeOn.swipe(row: row), row: row, pending: pending, acted: replied), offers: SwipeOn.offers(row: row, pending: pending, acted: replied)) { _ in }
             }
             if let suggested = row?.suggestedSnooze, suggested.why == .reply, Date.now.ms < suggested.offeredTill, !boxless {
@@ -6073,7 +6170,7 @@ struct SessionGlance: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } tools: {
                     if canAct && (rules.resuming || rules.showsModel) {
-                        ModelMenu(rules: rules, resumePlace: .constant(nil), resumeModel: .constant(nil), resumeEffort: .constant(nil), switching: false, height: sendSize) { _ in }
+                        ModelMenu(rules: rules, resumePlace: .constant(nil), resumeModel: .constant(nil), resumeEffort: .constant(nil), switching: false, height: sendSize, acceptsAll: row?.acceptsAll == true) { _ in }
                     }
                     if canAct && row?.steerable == true && pending == nil {
                         Button {} label: { SendNowMark(size: sendSize) }
@@ -6252,9 +6349,12 @@ private struct ModelMenu: View {
     let height: CGFloat
     /// The mode it's in, as switched here until its Mac says: by its id.
     var modePicked: String? = nil
+    /// Its Mac's Codealong allows its tool calls for you, as turned on here or there.
+    var acceptsAll = false
     let switchModel: (String) -> Void
     var switchEffort: (String) -> Void = { _ in }
     var switchMode: (String) -> Void = { _ in }
+    var setAcceptAll: (Bool) -> Void = { _ in }
 
     var body: some View {
         // Quiet, as the box's words are: not a link's accent.
@@ -6302,7 +6402,7 @@ private struct ModelMenu: View {
             } label: {
                 // On what, and under it where.
                 if takesModel {
-                    label(Text([model, effort].compactMap { $0 }.joined(separator: " · ")), under: Text("in \(place)"))
+                    label(Text([model, effort].compactMap { $0 }.joined(separator: " · ")), under: Text("in \(place)").foregroundStyle(.tertiary))
                 } else {
                     label(Text("in \(place)"))
                 }
@@ -6326,9 +6426,11 @@ private struct ModelMenu: View {
             // pressed Shift+Tab in its terminal (the Mac's ModeLabel.tsx).
             let modeText = mode.map { Text($0.label).italic($0.expected) }
             let words = shown.isEmpty ? (modeText ?? Text("Model")) : Text(shown)
-            let under = shown.isEmpty ? nil : modeText
-            let spoken = "\(model.map { "Model: \($0)" } ?? "Model")\(effort.map { ", " + effortPhrase(word: $0) } ?? "")\(mode.map { ", \($0.label) mode\($0.expected ? ", as its Mac expects until your next message" : "")" } ?? "")"
-            if let account = rules.account, rules.switchesModel || rules.switchesEffort || rules.switchesMode {
+            // On, Accept all is what it asks by, so it stands in the mode's place, in red as on
+            // the Mac; the mode is in the menu.
+            let under = acceptsAll ? Text("\(Image(systemName: "bolt.fill")) Accepting all").foregroundStyle(.red) : shown.isEmpty ? nil : modeText?.foregroundStyle(.tertiary)
+            let spoken = "\(model.map { "Model: \($0)" } ?? "Model")\(effort.map { ", " + effortPhrase(word: $0) } ?? "")\(mode.map { ", \($0.label) mode\($0.expected ? ", as its Mac expects until your next message" : "")" } ?? "")\(acceptsAll ? ", accepting all" : "")"
+            if rules.switchesModel || rules.switchesEffort || rules.switchesMode || rules.takesAcceptAll {
                 // A switch of model or effort waits while the command would go in as a prompt or
                 // answer what it asks (`switchWaits`); an app takes one for its next turn, and a
                 // mode any time.
@@ -6339,7 +6441,7 @@ private struct ModelMenu: View {
                         Section(!switching ? why.map { "Model, \($0)" } ?? "Model" : "Model") {
                             // Which of the names it's on isn't known for sure (a reply names the
                             // model without its context size), so none is checked; the label says it.
-                            ForEach(account.models, id: \.id) { m in
+                            ForEach(rules.account?.models ?? [], id: \.id) { m in
                                 Button(m.label) { switchModel(m.id) }
                             }
                         }
@@ -6375,6 +6477,15 @@ private struct ModelMenu: View {
                         }
                         .disabled(switching)
                     }
+                    if rules.takesAcceptAll {
+                        Section {
+                            Toggle(isOn: Binding(get: { acceptsAll }, set: { on in setAcceptAll(on) })) {
+                                Label("Accept all", systemImage: "bolt.fill")
+                                Text("Allows its tool calls for you. \(AcceptAll.stillAsks)")
+                            }
+                        }
+                        .disabled(switching)
+                    }
                 } label: {
                     label(switching ? Text("Switching…") : words, under: switching ? nil : under)
                 }
@@ -6393,7 +6504,7 @@ private struct ModelMenu: View {
                 VStack(alignment: .trailing, spacing: 0) {
                     text
                     if let under {
-                        under.font(.caption2.weight(.regular)).foregroundStyle(.tertiary)
+                        under.font(.caption2.weight(.regular))
                     }
                 }
                 .lineLimit(1)

@@ -319,7 +319,10 @@ long.
   and so does one of Codealong's own (a PR's news, a helper's, from a Mac of 0.44 or later), saying
   *Queued*, with *Send now* and *Remove* but no *Edit*, since their words aren't yours. Once one
   has waited a minute it says how long too (*Queued 6m, until this turn ends*, a card's *Queued
-  1h 57m*), so a message held for hours doesn't look as fresh as one held a moment;
+  1h 57m*), so a message held for hours doesn't look as fresh as one held a moment. A message shows
+  at the end of the conversation from when it goes until the session's record has it, looked for by
+  what it says, and so do what you say with a No, your answers to its questions, and the prompt a
+  session you start here begins on;
 - write to it in your project's words: where iOS would correct one it doesn't know ("kubectl" into
   "June to"), the box keeps it, or puts in the one a slip was for, going by what the session's
   agents wrote and the names on your Macs' boards. Go back and write a word again, or undo its
@@ -367,6 +370,11 @@ long.
   choices, words its field names ("A whole number from 1 to 5"), or a key or password, hidden as
   you type it; what the form is for shows above them, *Answer* waits for the fields it can't go
   without, and *Decline* tells the agent, which goes on;
+- turn on *Accept all* for a session Codealong runs (a Mac of 0.63 or later), under the answers on
+  the card of a call it waits on or in the menu beside send: its Mac allows that call and its tool
+  calls from then on for you, while plans, questions and links still ask. The menu says *Accepting
+  all* in red while it's on, and turns it off. A bot that's set to ask before it changes anything
+  doesn't take it;
 - stop its turn, with the square that takes send's place while it runs, or a command its agent
   left running in the background, from the list above its box;
 - switch a running session's model, effort or mode (the levels its model takes: from a Mac of 0.50
