@@ -195,11 +195,13 @@ final class Dictation {
     private(set) var on = false
     private(set) var note: String?
     @ObservationIgnored private var ear: (any Hears)?
+    /// The microphone isn't heard now, whatever the words' model says of itself.
+    @ObservationIgnored private var lost = false
 
     /// Hears until `stop`, putting what's said after what `box` holds (the core's `dictate`).
     func start(into box: Binding<String>, hints: [String], failed: @escaping (String) -> Void) async {
         guard !on else { return }
-        (on, note) = (true, nil)
+        (on, note, lost) = (true, nil, false)
         let ear: any Hears = ScriptedEar.scripted().map { ScriptedEar($0) } ?? PhoneEar()
         self.ear = ear
         var last = Dictated(text: box.wrappedValue, stands: box.wrappedValue, taken: "", heard: "")
@@ -214,8 +216,10 @@ final class Dictation {
                 switch event {
                 case .partial(let words): if !words.isEmpty { write(words, false) }
                 case .final(let words, _, _): write(words, true)
-                case .waiting(let why), .lost(let why): note = why
-                case .ready, .back: note = nil
+                case .waiting(let why): if !lost { note = why }
+                case .lost(let why): (note, lost) = (why, true)
+                case .ready: if !lost { note = nil }
+                case .back: (note, lost) = (nil, false)
                 case .broken(let why):
                     leave()
                     failed(why)

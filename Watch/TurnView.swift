@@ -185,7 +185,7 @@ struct TurnView: View {
         case .went(.moved(let turn)):
             WKInterfaceDevice.current().play(.failure)
             (self.turn, picks, problem) = (turn, [:], "That hasn’t gone: it has moved on to this.")
-        case .went(.not(let why)), .no(let why):
+        case .went(.not(let why)), .went(.unsure(let why)), .no(let why):
             WKInterfaceDevice.current().play(.failure)
             await read()
             (picks, problem) = ([:], why)

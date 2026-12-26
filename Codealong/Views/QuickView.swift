@@ -740,7 +740,8 @@ struct QuickView: View {
         Task {
             // The last words' model lets go of the app's audio as it ends.
             await PhoneEar.gone()
-            handsFree = true
+            // Something else can have the microphone by then.
+            if store.listening.on == nil, !dictation.on { handsFree = true }
         }
     }
 

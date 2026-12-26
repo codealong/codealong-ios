@@ -95,7 +95,7 @@ final class WristDesk: NSObject {
 
     /// What came of it, waiting a few seconds for that.
     private func came(_ id: String) async -> WristWent {
-        guard let known = sends[id] else { return .not("It may have gone already. Look before you send it again.") }
+        guard let known = sends[id] else { return .unsure("It may have gone already.") }
         if let known { return known }
         for _ in 0..<50 {
             try? await Task.sleep(for: .milliseconds(150))
@@ -170,7 +170,7 @@ final class WristDesk: NSObject {
             (now.state, now.since) = (.working, .now)
             return .success(WristTurn(row: now, says: ["It has your message."], cannot: cannot))
         }
-        let working = { (row: SessionRow) in WristTurn(row: Self.row(row), says: [Self.cut(spokenHeadline(headline: row.headline), to: 400)].filter { !$0.isEmpty }, cannot: cannot) }
+        let working = { (row: SessionRow) in WristTurn(row: Self.row(row), says: [Self.cut(spokenHeadline(headline: row.headline), to: 400)].filter { !$0.isEmpty }, mark: Self.atWork(row), cannot: cannot) }
         guard row.status != .working else {
             read[key] = nil
             return .success(working(row))
@@ -192,6 +192,9 @@ final class WristDesk: NSObject {
             cannot: cannot ?? (stale == nil ? nil : "Its Mac didn't say what it said last.")
         ))
     }
+
+    /// Which turn it's working on, as its `mark`.
+    private static func atWork(_ row: SessionRow) -> String { "working \(row.lastPromptAt)" }
 
     private static func asking(_ pending: Pending) -> String { "\(pending.id) \(pending.instance.map(String.init) ?? "")" }
 
@@ -233,15 +236,15 @@ final class WristDesk: NSObject {
     private func reply(_ key: String, _ text: String, _ mark: String?) async -> WristWent {
         if key.hasPrefix(Self.bot) {
             guard let bot = bot(key), let talk = store.botTalk(bot.key) else { return .not("Its Mac doesn't share that bot any more.") }
-            do { _ = try await Task.detached { try talk.send(text: text) }.value } catch { return .not(words(error)) }
+            do { _ = try await Task.detached { try talk.send(text: text) }.value } catch { return Self.failed(error) }
             return .sent(key: key, said: nil)
         }
         guard let row = store.row(key) else { return .not("It isn't listed on a linked Mac any more.") }
         let before = row.lastPromptAt
         var (went, id): (Store.Went, String?)
         if row.status == .working {
-            // Words for what it had said, and it works on something else now.
-            if mark != nil { return await moved(key, else: "It has moved on since you read it.") }
+            // Words for what it had said, or was at, and it works on something else now.
+            if let mark, mark != Self.atWork(row) { return await moved(key, else: "It has moved on since you read it.") }
             if let why = store.cannotReach(row) { return .not("\(why).") }
             (went, id) = await store.tell(row, text)
         } else {
@@ -271,9 +274,16 @@ final class WristDesk: NSObject {
                 return .sent(key: nil, said: elsewhere)
             }
             return .sent(key: key, said: nil)
-        case .going: return .not("Its Mac hasn't said it has that. Look before you send it again.")
-        case .unsure(let why), .not(let why): return .not(why)
+        case .going: return .unsure("Its Mac hasn't said it has that.")
+        case .unsure(let why): return .unsure(why)
+        case .not(let why): return .not(why)
         }
+    }
+
+    /// One its Mac was asked for and never answered may have been done.
+    private static func failed(_ error: any Error) -> WristWent {
+        let why = words(error)
+        return mayBeDone(error: why) ? .unsure(why) : .not(why)
     }
 
     /// It isn't where it was read: with what it says now, for you to send it to that instead.
@@ -291,7 +301,7 @@ final class WristDesk: NSObject {
             read[key] = nil
             return .sent(key: key, said: nil)
         } catch {
-            return .not(words(error))
+            return Self.failed(error)
         }
     }
 
@@ -317,7 +327,7 @@ final class WristDesk: NSObject {
             let started = try await store.startSession(device: device.key, worktree: at.worktree, account: at.account, place: at.place, prompt: plainMessage(said: text, shared: "", images: []), model: nil, effort: nil, newWorktree: false)
             return .sent(key: started.key, said: started.message)
         } catch {
-            return .not(words(error))
+            return Self.failed(error)
         }
     }
 }

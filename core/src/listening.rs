@@ -173,6 +173,13 @@ fn unanswered(error: &str) -> bool {
     error.ends_with(" isn't connected.") || error.ends_with(" went away.") || error.contains(" didn't answer in time")
 }
 
+/// Whether what was asked of a Mac may have been done though it came to `error`: it had been asked,
+/// and never said.
+#[uniffi::export]
+pub fn may_be_done(error: String) -> bool {
+    unanswered(&error) && !error.ends_with(" isn't connected.")
+}
+
 #[uniffi::export]
 impl Core {
     /// Hands the Macs' listenings this phone's ear, before it connects: they're told it hears.
@@ -193,6 +200,14 @@ impl Core {
         let listening = self.client.listen(device, own, json!({ "mic": true, "role": role.word(), "prompt": prompt }))?;
         let said = |k: &str| listening.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
         Ok(Begun { listening: said("id").unwrap_or_default(), key: said("session").map_or(key.clone(), |own| remote_key(device, &own)) })
+    }
+
+    /// Hears again for `listening` of session `key`, from before the app was ended, for its Mac to be
+    /// handed what it hasn't got once it asks (`Ear::start`).
+    pub fn lend_again(&self, key: String, listening: String) {
+        if let Some((device, own)) = split_remote(&key) {
+            self.client.lend_again(device, own, &listening);
+        }
     }
 
     /// Ends `listening` of session `key` (its Mac's name for it): that Mac tells the session, which
@@ -241,6 +256,7 @@ mod tests {
     #[test]
     fn a_mac_that_says_no_has_answered() {
         assert!(unanswered("Mini isn't connected.") && unanswered("Mini went away.") && unanswered("Mini didn't answer in time, so it may still have done it: look before you ask again."));
+        assert!(may_be_done("Mini went away.".into()) && !may_be_done("Mini isn't connected.".into()) && !may_be_done("No folder by that name.".into()));
         assert!(!unanswered("That session isn't listening.") && !unanswered("Remote control is off on Mini; turn it on there in Settings › Devices."));
     }
 

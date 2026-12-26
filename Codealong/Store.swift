@@ -253,6 +253,8 @@ final class Store {
     }
     /// Whether a Mac is connected, by its key.
     func isHere(_ mac: String) -> Bool { devices.contains { $0.key == mac && $0.online } }
+    /// Whether it's connected and lets this phone act there.
+    func takesOrders(_ mac: String) -> Bool { devices.contains { $0.key == mac && $0.online && $0.remoteControl } }
     func listeningEnded() { leaveIfBehind() }
 
     /// Words likely to be said to session `key` that a speech model wouldn't guess: what sessions
@@ -596,6 +598,8 @@ final class Store {
         }
         leaving = Task { [weak self] in
             try? await Task.sleep(for: Store.stayConnected)
+            // Something begun since has the Macs still: what was sent from the Watch, say.
+            while !Task.isCancelled, self?.staysBehind == true { try? await Task.sleep(for: .seconds(1)) }
             guard !Task.isCancelled else { return }
             self?.stop(timeIsUp: false)
         }

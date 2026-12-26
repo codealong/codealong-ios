@@ -225,7 +225,7 @@ struct SayView: View {
     @State private var going = false
     /// What the session says now, having moved on from what this was an answer to.
     @State private var newer: WristTurn?
-    /// It went, and what its Mac says of that.
+    /// It went, or may have, and what's known of that: there's no sending it again from here.
     @State private var went: (key: String?, said: String)?
 
     private var title: String {
@@ -303,6 +303,9 @@ struct SayView: View {
             problem = "It hasn’t gone: the session has moved on since you read it. It says this now. Send it to that?"
             newer = turn
             renew(to: .row(turn.row, mark: turn.mark))
+        case .went(.unsure(let why)):
+            WKInterfaceDevice.current().play(.failure)
+            went = (nil, "\(why) Look at it before you say it again.")
         case .went(.not(let why)):
             WKInterfaceDevice.current().play(.failure)
             problem = why

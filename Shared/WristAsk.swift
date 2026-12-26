@@ -124,8 +124,10 @@ enum WristWent: Codable, Hashable, Sendable {
     case going
     /// It didn't: the session has moved on from what was read, to this.
     case moved(WristTurn)
-    /// It didn't, or may not have, and why.
+    /// It didn't, and why.
     case not(String)
+    /// It may have, and why that isn't known: to be looked at, never sent again unseen.
+    case unsure(String)
 }
 
 /// How they go from one to the other.
