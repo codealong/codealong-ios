@@ -4334,21 +4334,21 @@ fn crossing_ask(c: &api::Crossing, sends: bool) -> CrossingAsk {
     if sends {
         CrossingAsk {
             sends,
-            says: format!("It\u{2019}s outside the boundary group {group} this session is in. Send lets this message out to it, in Codealong\u{2019}s name."),
+            says: format!("It\u{2019}s outside the boundary {group} this session is in. Send lets this message out to it, in Codealong\u{2019}s name."),
             button: "Send".into(),
             busy: "Sending\u{2026}".into(),
-            does: "Sends this message out of the group to that session".into(),
-            denies: "Keeps it in the group: its agent is told it wasn\u{2019}t sent, or write below what to do instead".into(),
+            does: "Sends this message out of the boundary to that session".into(),
+            denies: "Keeps it in the boundary: its agent is told it wasn\u{2019}t sent, or write below what to do instead".into(),
             group,
         }
     } else {
         CrossingAsk {
             sends,
-            says: format!("It\u{2019}s in the boundary group {group}, which this session isn\u{2019}t in. Allow lets this session read it from now on."),
+            says: format!("It\u{2019}s in the boundary {group}, which this session isn\u{2019}t in. Allow lets this session read it from now on."),
             button: "Allow".into(),
             busy: "Allowing\u{2026}".into(),
             does: "Lets this session read that session\u{2019}s conversation, from now on".into(),
-            denies: "Keeps it in the group: its agent is told no, or write below what to do instead".into(),
+            denies: "Keeps it in the boundary: its agent is told no, or write below what to do instead".into(),
             group,
         }
     }
@@ -6630,16 +6630,16 @@ mod tests {
         let c = r.crossing.unwrap();
         assert!(!c.sends);
         assert_eq!((c.button.as_str(), c.busy.as_str(), c.group.as_str()), ("Allow", "Allowing…", "authorized"));
-        assert_eq!(c.says, "It’s in the boundary group authorized, which this session isn’t in. Allow lets this session read it from now on.");
-        assert_eq!(c.denies, "Keeps it in the group: its agent is told no, or write below what to do instead");
+        assert_eq!(c.says, "It’s in the boundary authorized, which this session isn’t in. Allow lets this session read it from now on.");
+        assert_eq!(c.denies, "Keeps it in the boundary: its agent is told no, or write below what to do instead");
         let l = pending_of(leaves.clone(), false, false, &listed);
         assert_eq!(l.label, "Send to [“Astra review”](codealong://session/claude:work:k7) · leaves authorized");
         assert_eq!(l.input.as_deref(), Some("The fix is on *main*."));
         let c = l.crossing.unwrap();
         assert!(c.sends);
         assert_eq!((c.button.as_str(), c.busy.as_str()), ("Send", "Sending…"));
-        assert_eq!(c.says, "It’s outside the boundary group authorized this session is in. Send lets this message out to it, in Codealong’s name.");
-        assert_eq!(c.does, "Sends this message out of the group to that session");
+        assert_eq!(c.says, "It’s outside the boundary authorized this session is in. Send lets this message out to it, in Codealong’s name.");
+        assert_eq!(c.does, "Sends this message out of the boundary to that session");
         // A session this phone doesn't list is named as its Mac wrote it, not a link, and its title
         // stays words.
         assert_eq!(pending_of(read.clone(), false, false, none).label, "Read “Astra review” · kept in authorized");

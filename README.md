@@ -341,9 +341,9 @@ long.
   resumes, and warns where the session skips the permission prompts its sender asks), *Move* a session whose own agent asks to go on under
   another account (a Mac of 0.38 or later: it says whether the conversation carries over or is
   handed off, and warns where that account skips the permission prompts this one asks; once its
-  Mac lists the copy, the page goes on as it), let its agent read a session a boundary group keeps
-  from it, or *Send* its message out of the group it's in to a session outside (a Mac of 0.50 or
-  later: the card names that session, as a link, and the group, and *Deny* keeps it in), read what a
+  Mac lists the copy, the page goes on as it), let its agent read a session a boundary keeps
+  from it, or *Send* its message out of the boundary it's in to a session outside (a Mac of 0.50 or
+  later: the card names that session, as a link, and the boundary, and *Deny* keeps it in), read what a
   tool that runs code is asking to do in a session Codealong runs (what it's for, then the code as
   written, with *Show JSON* for the whole request), open a link an MCP server asks a Codex session
   to open (a Mac of 0.55 or later: Codex's ChatGPT apps asking you to sign in to one, or reconnect
