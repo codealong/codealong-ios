@@ -155,6 +155,7 @@ settings:
     CODEALONG_ID: "$bundle_id"
     # The simulator's stays as it is, for a run from Xcode after this.
     CODEALONG_ID[sdk=iphonesimulator*]: dev.codealong.app
+    CODEALONG_ID[sdk=watchsimulator*]: dev.codealong.app
     DEVELOPMENT_TEAM: "$team"
 EOF
 WATCH="${WATCH:-0}" scripts/xcodeproj.sh build/device.yml

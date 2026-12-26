@@ -737,7 +737,11 @@ struct QuickView: View {
     private func goHandsFree() {
         guard store.listening.on == nil else { return store.notice = "A session is listening through this phone. Stop that first." }
         dictation.leave()
-        handsFree = true
+        Task {
+            // The last words' model lets go of the app's audio as it ends.
+            await PhoneEar.gone()
+            handsFree = true
+        }
     }
 
     /// Speaks the prompt into the box, or stops: what it's for is suggested as it's heard, a session

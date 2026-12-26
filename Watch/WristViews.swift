@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Who your words are for.
 enum TalkTo: Hashable {
-    case new
+    case new(WristStart)
     /// A session or a bot, as it was read.
     case row(WristRow, mark: String?)
 }
@@ -12,6 +12,8 @@ struct Said: Identifiable {
     var to: TalkTo
     var text: String
     let id = UUID()
+    /// Which sending of it this is: sent again with the same one, it goes only once.
+    var sending = UUID().uuidString
 }
 
 /// What there is to talk to: a new session, what waits on you, your bots, and the last active.
@@ -29,7 +31,7 @@ struct TalkList: View {
                 }
                 if let list = wrist.list {
                     if let starts = list.starts {
-                        Button { talk(to: .new) } label: { NewRow(starts: starts) }
+                        Button { talk(to: .new(starts)) } label: { NewRow(starts: starts.words) }
                     }
                     section("Queue", list.waiting)
                     section("Bots", list.bots)
@@ -56,7 +58,7 @@ struct TalkList: View {
             guard !asking, !checked else { return }
             checked = true
             if let key = Check.open, let row = wrist.row(key) { path = [row] }
-            if Check.press.contains("new") { talk(to: .new) }
+            if Check.press.contains("new"), let starts = wrist.list?.starts { talk(to: .new(starts)) }
         }
         .sheet(item: $said) { words in
             SayView(said: words) { key in
@@ -219,6 +221,12 @@ struct SayView: View {
     @Environment(Wrist.self) private var wrist
     @State private var sending = false
     @State private var problem: String?
+    /// Its Mac hasn't answered for it yet: Send asks again what came of it.
+    @State private var going = false
+    /// What the session says now, having moved on from what this was an answer to.
+    @State private var newer: WristTurn?
+    /// It went, and what its Mac says of that.
+    @State private var went: (key: String?, said: String)?
 
     private var title: String {
         switch said.to {
@@ -232,19 +240,28 @@ struct SayView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 7) {
                     if case .row(let row, _) = said.to { Face(row: row, size: 24) }
-                    Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        if case .new(let starts) = said.to { Text(starts.words).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
+                    }
                 }
                 Text(said.text).font(.title3).frame(maxWidth: .infinity, alignment: .leading)
+                if let went { Text(went.said).font(.footnote).foregroundStyle(.secondary) }
                 if let problem { Text(problem).font(.footnote).foregroundStyle(.orange) }
+                if let newer {
+                    ForEach(Array((newer.says + newer.asks.map(\.question)).enumerated()), id: \.offset) { _, piece in
+                        Text(piece).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
             }
             .padding(.horizontal, 4)
         }
         .toolbar {
             ToolbarItemGroup(placement: .bottomBar) {
                 Button("Say it again", systemImage: "mic.fill") { again() }
-                    .disabled(sending)
-                Button { Task { await send() } } label: {
-                    if sending { ProgressView() } else { Label("Send", systemImage: "arrow.up") }
+                    .disabled(sending || going || went != nil)
+                Button { if let went { done(went.key) } else { Task { await send() } } } label: {
+                    if sending { ProgressView() } else if went != nil { Label("Done", systemImage: "checkmark") } else { Label("Send", systemImage: "arrow.up") }
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.glassProminent)
@@ -258,32 +275,51 @@ struct SayView: View {
     }
 
     private func again() {
-        Task { if let words = await Dictate.words() { said.text = words } }
+        Task {
+            guard let words = await Dictate.words() else { return }
+            (said.text, said.sending, problem) = (words, UUID().uuidString, nil)
+        }
     }
 
     private func send() async {
         sending = true
         defer { sending = false }
         problem = nil
-        var went: WristAnswer
-        switch said.to {
-        case .new: went = await wrist.ask(.start(text: said.text))
-        case .row(let row, let mark): went = await wrist.ask(.reply(key: row.key, text: said.text, mark: mark))
-        }
-        // Its Mac hasn't said yet: asked for a while longer.
-        for _ in 0..<4 { if case .went(.going(let id)) = went { went = await wrist.ask(.came(id: id)) } }
-        switch went {
-        case .went(.sent(let key)):
+        // Pressed again after no word came back, it's the same sending: it goes once.
+        var answer = going ? await wrist.ask(.came(id: said.sending)) : await start()
+        for _ in 0..<4 { if case .went(.going) = answer { answer = await wrist.ask(.came(id: said.sending)) } }
+        going = false
+        switch answer {
+        case .went(.sent(let key, let words)):
             WKInterfaceDevice.current().play(.success)
-            if let key { done(key) } else if case .row(let row, _) = said.to { done(row.key) } else { done(nil) }
+            // What its Mac says of it is read first.
+            if let words, !words.isEmpty { went = (key, words) } else { done(key) }
             await wrist.refresh()
-        case .went(.going): problem = "It’s on its way, but its Mac hasn’t said it has it yet."
-        case .went(.not(let why)), .no(let why):
+        case .went(.going):
+            going = true
+            problem = "It’s on its way, but its Mac hasn’t said it has it yet."
+        case .went(.moved(let turn)):
+            WKInterfaceDevice.current().play(.failure)
+            problem = "It hasn’t gone: the session has moved on since you read it. It says this now. Send it to that?"
+            newer = turn
+            renew(to: .row(turn.row, mark: turn.mark))
+        case .went(.not(let why)):
             WKInterfaceDevice.current().play(.failure)
             problem = why
-            // Told why, you send it again to how things stand now.
-            if case .row(let row, _) = said.to { said.to = .row(row, mark: nil) }
+            renew(to: said.to)
+        // It may have gone, the answer lost on its way back.
+        case .no(let why): problem = why
         default: break
         }
     }
+
+    private func start() async -> WristAnswer {
+        switch said.to {
+        case .new(let starts): await wrist.ask(.start(id: said.sending, text: said.text, at: starts))
+        case .row(let row, let mark): await wrist.ask(.reply(id: said.sending, key: row.key, text: said.text, mark: mark))
+        }
+    }
+
+    /// Told it hasn't gone, you send it anew.
+    private func renew(to: TalkTo) { (said.to, said.sending) = (to, UUID().uuidString) }
 }

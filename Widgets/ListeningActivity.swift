@@ -13,7 +13,7 @@ struct ListeningActivity: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { ListeningFace(attributes: context.attributes, side: 38).padding(.leading, 4) }
                 DynamicIslandExpandedRegion(.center) { ListeningWords(attributes: context.attributes) }
-                DynamicIslandExpandedRegion(.trailing) { StopListeningButton(side: 38).padding(.trailing, 4) }
+                DynamicIslandExpandedRegion(.trailing) { StopListeningButton(since: context.attributes.since, side: 38).padding(.trailing, 4) }
                 DynamicIslandExpandedRegion(.bottom) { ListeningSaid(state: context.state).padding(.horizontal, 8) }
             } compactLeading: {
                 Image(systemName: "waveform").foregroundStyle(.red).accessibilityLabel(context.attributes.what)
@@ -30,7 +30,7 @@ struct ListeningActivity: Widget {
 
 /// Run in the app alone (LiveStatus.swift has its own), where iOS runs `StopListening`.
 enum ListeningStopper {
-    @MainActor static func run() async {}
+    @MainActor static func run(_ since: Date?) async {}
 }
 
 private struct ListeningCard: View {
@@ -46,7 +46,7 @@ private struct ListeningCard: View {
                     ListeningClock(since: context.attributes.since).font(.system(size: 13, weight: .semibold, design: .rounded))
                 }
                 Spacer(minLength: 0)
-                StopListeningButton(side: 34)
+                StopListeningButton(since: context.attributes.since, side: 34)
             }
             .padding(.horizontal, 12)
         } else {
@@ -56,7 +56,7 @@ private struct ListeningCard: View {
                     ListeningWords(attributes: context.attributes)
                     // A clock that counts asks for all the room there is.
                     ListeningClock(since: context.attributes.since).font(.system(.title3, design: .rounded, weight: .semibold)).frame(width: 74, alignment: .trailing)
-                    StopListeningButton(side: 40)
+                    StopListeningButton(since: context.attributes.since, side: 40)
                 }
                 ListeningSaid(state: context.state)
             }
@@ -123,10 +123,11 @@ private struct ListeningClock: View {
 }
 
 private struct StopListeningButton: View {
+    let since: Date
     let side: CGFloat
 
     var body: some View {
-        Button(intent: StopListening()) {
+        Button(intent: StopListening(since: since)) {
             Image(systemName: "stop.fill")
                 .font(.system(size: side * 0.36, weight: .semibold))
                 .foregroundStyle(.white)

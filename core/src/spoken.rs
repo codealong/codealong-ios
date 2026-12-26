@@ -408,6 +408,13 @@ mod tests {
     const NOW: i64 = 100 * 24 * 60 * 60 * 1000;
 
     #[test]
+    fn a_bots_words_and_what_a_session_is_doing_read_as_said() {
+        assert_eq!(spoken_words("**Done.** See [the PR](https://example.com/7).\n\n- one\n- two".into()), ["Done. See the PR.", "one.", "two."]);
+        assert_eq!(spoken_headline("Running `npm test` {ago:1700000000000}".into()), "Running npm test.");
+        assert_eq!(spoken_headline(String::new()), "");
+    }
+
+    #[test]
     fn a_reply_is_said_as_prose_with_what_only_a_screen_shows_named() {
         let text = "**Pushed:** the fix is in [the PR](https://example.com/pull/12) ✅\n\n## What changed\n\n- `src/ui/map/Tiles.tsx` keeps its tiles\n- #430 → merged and/or closed\n\n```sh\nnpm test\nnpm run build\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nSee https://example.com/x?y=1.\n\n1. Look\n2. Say yes";
         assert_eq!(spoken(text), [

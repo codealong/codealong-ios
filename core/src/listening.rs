@@ -105,10 +105,10 @@ pub struct Dictated {
     pub text: String,
     /// What it holds that what's still being said doesn't change.
     pub stands: String,
-    /// How many of the words being said stand already, as you left them.
-    pub taken: u32,
-    /// How many have been said so far.
-    pub said: u32,
+    /// What was heard of what's being said as you last changed the box, which stands as you left it.
+    pub taken: String,
+    /// What has been heard of it so far.
+    pub heard: String,
 }
 
 /// The box, holding `shown` now, with `words` said into it: as heard so far, changing until they're
@@ -116,14 +116,28 @@ pub struct Dictated {
 /// what's being said with it, and what's said after them goes on after that.
 #[uniffi::export]
 pub fn dictate(last: Dictated, shown: String, words: String, settled: bool) -> Dictated {
-    let (stands, taken) = if shown == last.text { (last.stands, last.taken) } else { (shown, last.said) };
-    let heard: Vec<&str> = words.split_whitespace().collect();
-    let new = heard.get(taken as usize..).unwrap_or_default().join(" ");
-    let apart = if stands.is_empty() || new.is_empty() || stands.ends_with(char::is_whitespace) { "" } else { " " };
+    let (stands, taken) = if shown == last.text { (last.stands, last.taken) } else { (shown, last.heard) };
+    let new = said_since(&taken, words.trim());
+    // Written without spaces, as it was heard.
+    let apart = if new.is_empty() || stands.is_empty() || stands.ends_with(char::is_whitespace) || (!taken.is_empty() && !spaced(&words)) { "" } else { " " };
     let text = format!("{stands}{apart}{new}");
     match settled {
-        true => Dictated { stands: text.clone(), text, taken: 0, said: 0 },
-        false => Dictated { text, stands, taken, said: heard.len() as u32 },
+        true => Dictated { stands: text.clone(), text, ..Dictated::default() },
+        false => Dictated { text, stands, taken, heard: words },
+    }
+}
+
+/// Whether words stand apart in `text`, as they don't in Japanese, say.
+fn spaced(text: &str) -> bool {
+    text.is_ascii() || text.trim().contains(char::is_whitespace)
+}
+
+/// What of `words`, heard so far, came after `taken` was: as many words on, or as many characters
+/// where words don't stand apart. What was heard before can be heard otherwise since.
+fn said_since(taken: &str, words: &str) -> String {
+    match spaced(words) {
+        true => words.split_whitespace().skip(taken.split_whitespace().count()).collect::<Vec<_>>().join(" "),
+        false => words.chars().skip(taken.trim().chars().count()).collect(),
     }
 }
 
@@ -144,6 +158,21 @@ pub(crate) fn said_to_it(text: &str) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" "))
 }
 
+/// A listening its Mac began.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct Begun {
+    /// Its Mac's name for it.
+    pub listening: String,
+    /// The key of the session that listens: one that wasn't running may go on as a copy, with
+    /// another.
+    pub key: String,
+}
+
+/// Whether a request came to `error` with no word from the Mac it went to (`Client::ask`).
+fn unanswered(error: &str) -> bool {
+    error.ends_with(" isn't connected.") || error.ends_with(" went away.") || error.contains(" didn't answer in time")
+}
+
 #[uniffi::export]
 impl Core {
     /// Hands the Macs' listenings this phone's ear, before it connects: they're told it hears.
@@ -158,19 +187,21 @@ impl Core {
     }
 
     /// Has a session listen through this phone, as `role` says, with anything you'd add to it
-    /// (`prompt`; for `Custom`, what to do). Its Mac asks for the ear before it answers. The key of
-    /// the session that listens: one that wasn't running may go on as a copy, with another.
-    pub fn listen(&self, key: String, role: ListenRole, prompt: String) -> Result<String, CoreError> {
+    /// (`prompt`; for `Custom`, what to do). Its Mac asks for the ear before it answers.
+    pub fn listen(&self, key: String, role: ListenRole, prompt: String) -> Result<Begun, CoreError> {
         let (device, own) = split_remote(&key).ok_or_else(|| CoreError::Failed("That isn't a session on one of your Macs.".into()))?;
         let listening = self.client.listen(device, own, json!({ "mic": true, "role": role.word(), "prompt": prompt }))?;
-        Ok(listening.get("session").and_then(Value::as_str).filter(|s| !s.is_empty()).map_or(key.clone(), |own| remote_key(device, own)))
+        let said = |k: &str| listening.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+        Ok(Begun { listening: said("id").unwrap_or_default(), key: said("session").map_or(key.clone(), |own| remote_key(device, &own)) })
     }
 
-    /// Ends `listening` of session `key` (its Mac's name for it, as `Ear::start` had it; empty for
-    /// whatever it listens to): its Mac tells the session, which finishes up.
-    pub fn end_listening(&self, key: String, listening: String) -> Result<(), CoreError> {
-        let (device, own) = split_remote(&key).ok_or_else(|| CoreError::Failed("That isn't a session on one of your Macs.".into()))?;
-        Ok(self.client.end_listening(device, own, &listening).map(|_| ())?)
+    /// Ends `listening` of session `key` (its Mac's name for it): that Mac tells the session, which
+    /// finishes up. Whether that Mac has it over: it says so too of one that had ended by itself. Not
+    /// while it's away or doesn't answer, when it's to be told again.
+    pub fn end_listening(&self, key: String, listening: String) -> bool {
+        // Never whatever it listens to now, which can be another since.
+        let Some((device, own)) = split_remote(&key).filter(|_| !listening.is_empty()) else { return true };
+        !self.client.end_listening(device, own, &listening).is_err_and(|e| unanswered(&e))
     }
 
     /// Hands a Mac what was heard for its listening, in order: whether it went. It doesn't while
@@ -208,6 +239,12 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_that_says_no_has_answered() {
+        assert!(unanswered("Mini isn't connected.") && unanswered("Mini went away.") && unanswered("Mini didn't answer in time, so it may still have done it: look before you ask again."));
+        assert!(!unanswered("That session isn't listening.") && !unanswered("Remote control is off on Mini; turn it on there in Settings › Devices."));
+    }
+
+    #[test]
     fn what_you_change_as_you_dictate_stands() {
         let begin = |text: &str| Dictated { text: text.into(), stands: text.into(), ..Dictated::default() };
         // Heard again and again until it settles, after what the box had.
@@ -215,7 +252,7 @@ mod tests {
         let a = dictate(a.clone(), a.text, "add test".into(), false);
         assert_eq!(a.text, "Fix the export. add test");
         let done = dictate(a.clone(), a.text.clone(), "Add tests.".into(), true);
-        assert_eq!((done.text.as_str(), done.stands.as_str(), done.taken, done.said), ("Fix the export. Add tests.", "Fix the export. Add tests.", 0, 0));
+        assert_eq!(done, begin("Fix the export. Add tests."));
         assert_eq!(dictate(done.clone(), done.text, "And".into(), false).text, "Fix the export. Add tests. And");
         // Put right while it's being said: it isn't written again, and what follows goes after.
         let b = dictate(a.clone(), "Fix the export. add tests".into(), "add test tomorrow".into(), false);
@@ -223,6 +260,9 @@ mod tests {
         assert_eq!(dictate(b.clone(), b.text, "Add test tomorrow morning.".into(), true).text, "Fix the export. add tests tomorrow morning.");
         // Emptied, as a prompt sent leaves it, only what's said after comes in.
         assert_eq!(dictate(a.clone(), String::new(), "add test".into(), true).text, "");
+        // Where words don't stand apart, by its characters.
+        let c = dictate(begin(""), String::new(), "テストを".into(), false);
+        assert_eq!(dictate(c, "テストが".into(), "テストを追加".into(), false).text, "テストが追加");
         assert_eq!(dictate(begin("on a line\n"), "on a line\n".into(), "next".into(), false).text, "on a line\nnext");
     }
 

@@ -12,7 +12,9 @@ struct TurnView: View {
     @State private var turn: WristTurn?
     @State private var problem: String?
     /// What's picked for each question, or said.
-    @State private var picks: [Int: [String]] = [:]
+    @State private var picks: [Int: WristPick] = [:]
+    /// You're speaking: what's shown stays as it is meanwhile.
+    @State private var speaking = false
     @State private var said: Said?
     @State private var sending = false
     @State private var aloud = ReadsOut()
@@ -36,12 +38,12 @@ struct TurnView: View {
                         Label("Answer this one on your iPhone.", systemImage: "iphone").font(.footnote).foregroundStyle(.orange)
                     }
                     ForEach(Array(turn.asks.enumerated()), id: \.offset) { i, question in
-                        QuestionView(question: question, picked: picks[i] ?? [], sending: sending) { pick(i, question, $0) }
+                        QuestionView(question: question, picked: picks[i] ?? WristPick(), sending: sending) { pick(i, question, $0) } say: { Task { await say(i, question) } }
                     }
                     if turn.asks.count > 1 || turn.asks.first?.many == true {
                         Button { Task { await answer() } } label: { sending ? AnyView(ProgressView()) : AnyView(Text("Answer")) }
                             .buttonStyle(.borderedProminent)
-                            .disabled(sending || turn.asks.indices.contains { picks[$0]?.isEmpty != false })
+                            .disabled(sending || !answered(turn.asks))
                     }
                     if let cannot = turn.cannot { Text(cannot).font(.footnote).foregroundStyle(.orange) }
                 } else if problem == nil {
@@ -69,7 +71,7 @@ struct TurnView: View {
                 }
                 if let next = wrist.next(after: row.key) {
                     Button("Next", systemImage: "arrow.forward") {
-                        wrist.goneOn(from: now)
+                        if let turn { wrist.goneOn(from: turn) }
                         go(next)
                     }
                     .accessibilityLabel("Next, \(next.title)")
@@ -79,7 +81,7 @@ struct TurnView: View {
         .task {
             await read()
             if Check.press.contains("reply") { await reply() }
-            if let n = Check.press.compactMap({ $0.hasPrefix("pick:") ? Int($0.dropFirst(5)) : nil }).first, let ask = turn?.asks.first, ask.choices.indices.contains(n - 1) { pick(0, ask, ask.choices[n - 1].label) }
+            if let n = Check.press.compactMap({ $0.hasPrefix("pick:") ? Int($0.dropFirst(5)) : nil }).first, let ask = turn?.asks.first, ask.choices.indices.contains(n - 1) { pick(0, ask, n - 1) }
             while !Task.isCancelled {
                 await read()
                 try? await Task.sleep(for: .seconds(now.state == .working ? 3 : 10))
@@ -87,14 +89,22 @@ struct TurnView: View {
         }
         .onDisappear { aloud.stop() }
         .sheet(item: $said) { words in
-            SayView(said: words) { _ in
+            SayView(said: words) { key in
                 said = nil
                 // It has it, whatever was read of it a moment ago.
-                turn?.row.state = .working
-                turn?.says = ["It has your message."]
+                if key != nil {
+                    turn?.row.state = .working
+                    turn?.says = ["It has your message."]
+                }
                 Task { await read() }
             }
         }
+    }
+
+    /// Enough of what it asks is answered for the answers to go.
+    private func answered(_ asks: [WristQuestion]) -> Bool {
+        let empty = asks.indices.filter { picks[$0]?.isEmpty != false }
+        return empty.count < asks.count && !empty.contains { asks[$0].needed }
     }
 
     /// What's read out: what it says, then what it asks and its choices.
@@ -105,11 +115,13 @@ struct TurnView: View {
 
     private func read() async {
         // Left as it was while you pick or speak.
-        guard !sending, said == nil else { return }
-        switch await wrist.ask(.read(key: row.key)) {
+        guard !sending, !speaking, said == nil else { return }
+        let answer = await wrist.ask(.read(key: row.key))
+        guard !sending, !speaking, said == nil else { return }
+        switch answer {
         case .turn(let read):
             let was = turn
-            if read.mark != was?.mark || read.asks != was?.asks { picks = [:] }
+            if read.asking != was?.asking || read.asks != was?.asks { picks = [:] }
             // It answered while you looked: a tap on the wrist says so.
             if was?.row.state == .working, read.row.state != .working { WKInterfaceDevice.current().play(.notification) }
             (turn, problem) = (read, nil)
@@ -118,39 +130,66 @@ struct TurnView: View {
         }
     }
 
+    private func dictated() async -> String? {
+        speaking = true
+        defer { speaking = false }
+        return await Dictate.words()
+    }
+
     private func reply() async {
-        guard let turn, let words = await Dictate.words() else { return }
+        guard let turn, let words = await dictated() else { return }
         said = Said(to: .row(now, mark: turn.mark), text: words)
     }
 
-    private func pick(_ i: Int, _ question: WristQuestion, _ words: String) {
-        if question.many, question.choices.contains(where: { $0.label == words }) {
-            var now = picks[i] ?? []
-            if let at = now.firstIndex(of: words) { now.remove(at: at) } else { now.append(words) }
+    /// Words of your own for a question, beside what's picked where it takes several.
+    private func say(_ i: Int, _ question: WristQuestion) async {
+        guard let asking = turn?.asking, let words = await dictated() else { return }
+        guard turn?.asking == asking else { return problem = "It’s asking something else now." }
+        picks[i] = WristPick(choices: question.many ? picks[i]?.choices ?? [] : [], own: words)
+        await answerWhenOne(question)
+    }
+
+    private func pick(_ i: Int, _ question: WristQuestion, _ choice: Int) {
+        if question.many {
+            var now = picks[i] ?? WristPick()
+            if let at = now.choices.firstIndex(of: choice) { now.choices.remove(at: at) } else { now.choices.append(choice) }
             picks[i] = now
         } else {
-            picks[i] = [words]
+            picks[i] = WristPick(choices: [choice])
         }
-        // One question with one answer goes as it's picked, as on the iPhone.
-        if turn?.asks.count == 1, !question.many { Task { await answer() } }
+        Task { await answerWhenOne(question) }
+    }
+
+    /// One question with one answer goes as it's picked, as on the iPhone.
+    private func answerWhenOne(_ question: WristQuestion) async {
+        if turn?.asks.count == 1, !question.many { await answer() }
     }
 
     private func answer() async {
         guard let turn, !sending else { return }
         sending = true
         problem = nil
-        let went = await wrist.ask(.answer(key: row.key, mark: turn.mark, picks: turn.asks.indices.map { picks[$0] ?? [] }))
+        let id = UUID().uuidString
+        var went = await wrist.ask(.answer(id: id, key: row.key, asking: turn.asking, picks: turn.asks.indices.map { picks[$0] ?? WristPick() }))
+        // Asked again what came of it, never answered twice.
+        for _ in 0..<5 {
+            guard case .went(.going) = went else { break }
+            went = await wrist.ask(.came(id: id))
+        }
         sending = false
         switch went {
-        case .went(.not(let why)), .no(let why):
-            WKInterfaceDevice.current().play(.failure)
-            picks = [:]
-            await read()
-            problem = why
-        default:
+        case .went(.sent):
             WKInterfaceDevice.current().play(.success)
             await read()
             await wrist.refresh()
+        case .went(.moved(let turn)):
+            WKInterfaceDevice.current().play(.failure)
+            (self.turn, picks, problem) = (turn, [:], "That hasn’t gone: it has moved on to this.")
+        case .went(.not(let why)), .no(let why):
+            WKInterfaceDevice.current().play(.failure)
+            await read()
+            (picks, problem) = ([:], why)
+        default: await read()
         }
     }
 }
@@ -158,15 +197,16 @@ struct TurnView: View {
 /// A question, with its choices to press, and your own words where it takes them.
 private struct QuestionView: View {
     let question: WristQuestion
-    let picked: [String]
+    let picked: WristPick
     let sending: Bool
-    let pick: (String) -> Void
+    let pick: (Int) -> Void
+    let say: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(question.question).font(.body.weight(.medium))
-            ForEach(question.choices, id: \.self) { choice in
-                Button { pick(choice.label) } label: {
+            ForEach(Array(question.choices.enumerated()), id: \.offset) { i, choice in
+                Button { pick(i) } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(choice.label)
@@ -174,21 +214,16 @@ private struct QuestionView: View {
                         }
                         .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
-                        if picked.contains(choice.label) { Image(systemName: "checkmark") }
+                        if picked.choices.contains(i) { Image(systemName: "checkmark") }
                     }
                 }
             }
             if !question.onlyChoices {
-                Button { Task { if let words = await Dictate.words() { pick(words) } } } label: {
-                    Label(own ?? "Say your answer", systemImage: "mic.fill").lineLimit(3)
-                }
+                Button(action: say) { Label(picked.own ?? "Say your answer", systemImage: "mic.fill").lineLimit(3) }
             }
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.roundedRectangle(radius: 16))
         .disabled(sending)
     }
-
-    /// Words of your own, once said.
-    private var own: String? { picked.first { said in !question.choices.contains { $0.label == said } } }
 }

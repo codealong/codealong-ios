@@ -16,12 +16,23 @@ final class Wrist: NSObject {
     private(set) var problem: String?
     private(set) var pictures: [String: UIImage] = [:]
     @ObservationIgnored private var wanted: Set<String> = []
-    @ObservationIgnored private var activated: [CheckedContinuation<Void, Never>] = []
+    /// Those waiting for watchOS to say whether it can be asked, while it's working that out.
+    @ObservationIgnored private var activating: [CheckedContinuation<Void, Never>] = []
 
     override init() {
         super.init()
         WCSession.default.delegate = self
-        WCSession.default.activate()
+    }
+
+    /// Whether the iPhone can be asked at all. Asked of watchOS again each time it couldn't.
+    private func ready() async -> Bool {
+        if WCSession.default.activationState != .activated {
+            await withCheckedContinuation {
+                activating.append($0)
+                if activating.count == 1 { WCSession.default.activate() }
+            }
+        }
+        return WCSession.default.activationState == .activated
     }
 
     func refresh() async {
@@ -45,12 +56,17 @@ final class Wrist: NSObject {
 
     /// Asks the iPhone, saying why in a sentence where it can't be.
     func ask(_ ask: WristAsk) async -> WristAnswer {
-        if WCSession.default.activationState != .activated { await withCheckedContinuation { activated.append($0) } }
+        guard await ready() else { return .no("Your Watch couldn’t reach your iPhone. Try again.") }
+        guard WCSession.default.isCompanionAppInstalled else { return .no("Install Codealong on your iPhone first.") }
         switch await Self.send(WristWire.write(ask)) {
         case .success(let data): return WristWire.read(WristAnswer.self, data) ?? .no("Update Codealong on your iPhone.")
         case .failure(let error):
-            let code = (error as? WCError)?.code
-            return .no(code == .messageReplyTimedOut || code == .transferTimedOut ? "Your iPhone took too long to answer." : "Your iPhone isn’t in reach.")
+            return switch (error as? WCError)?.code {
+            case .messageReplyTimedOut, .transferTimedOut: .no("Your iPhone took too long to answer.")
+            case .notReachable, .sessionNotActivated, .sessionInactive: .no("Your iPhone isn’t in reach.")
+            // One from before the Watch app hears none of this.
+            default: .no("Your iPhone didn’t take that. Open Codealong there, and update it if it’s an older one.")
+            }
         }
     }
 
@@ -68,11 +84,12 @@ final class Wrist: NSObject {
         return after ?? waiting.first { $0.key != key }
     }
 
-    /// Gone on from: it leaves the list, a turn that ended being seen, as a swipe has it on the iPhone.
-    func goneOn(from row: WristRow) {
-        guard row.state == .turn else { return }
-        list?.waiting.removeAll { $0.key == row.key }
-        Task { await ask(.seen(key: row.key)) }
+    /// Gone on from, once it has been read: it leaves the list, a turn that ended being seen, as a
+    /// swipe has it on the iPhone.
+    func goneOn(from turn: WristTurn) {
+        guard turn.row.state == .turn else { return }
+        list?.waiting.removeAll { $0.key == turn.row.key }
+        Task { await ask(.seen(key: turn.row.key, mark: turn.mark)) }
     }
 
     /// Has a picture asked for, the first time it's shown.
@@ -93,8 +110,8 @@ final class Wrist: NSObject {
 extension Wrist: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: (any Error)?) {
         Task { @MainActor in
-            activated.forEach { $0.resume() }
-            activated = []
+            activating.forEach { $0.resume() }
+            activating = []
         }
     }
 }

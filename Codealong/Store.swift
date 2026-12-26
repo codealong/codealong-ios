@@ -236,10 +236,10 @@ final class Store {
     /// Reads and sends for the Watch app.
     @ObservationIgnored private lazy var wrist = WristDesk(store: self)
     /// The app stays connected behind a locked screen, for what goes on there.
-    private var staysBehind: Bool { goingHandsFree || listening.on != nil }
+    private var staysBehind: Bool { goingHandsFree || listening.on != nil || wrist.busy }
 
     /// What went on behind a locked screen is over: it's let go of as when you leave the app.
-    private func leaveIfBehind() {
+    func leaveIfBehind() {
         if !staysBehind, !inFront, connected { leave() }
     }
 
@@ -251,8 +251,8 @@ final class Store {
         guard let row = rows([key]).first, !row.archived, cannotReach(row) == nil else { return false }
         return devices.contains { $0.key == row.device && $0.takesEars }
     }
-    /// Whether session `key`'s Mac is here to be told something.
-    func reaches(_ key: String) -> Bool { rows([key]).first.map { cannotReach($0) == nil } ?? false }
+    /// Whether a Mac is connected, by its key.
+    func isHere(_ mac: String) -> Bool { devices.contains { $0.key == mac && $0.online } }
     func listeningEnded() { leaveIfBehind() }
 
     /// Words likely to be said to session `key` that a speech model wouldn't guess: what sessions
@@ -421,7 +421,8 @@ final class Store {
             UserDefaults.standard.set(projects, forKey: ProjectQuery.key)
         }
         if snap.due != due { due = snap.due }
-        if listening.on != nil { listening.stands(core.listenings()) } else { listening.settleOwed() }
+        if listening.on != nil { listening.stands(core.listenings()) }
+        listening.settleOwed()
         if snap.queueOrder != queueOrder { queueOrder = snap.queueOrder }
         if snap.todoProjectVersion != todoProjectVersion { todoProjectVersion = snap.todoProjectVersion }
         if snap.prProjects != prProjects { prProjects = snap.prProjects }
@@ -965,6 +966,12 @@ final class Store {
 
     /// What came of the replies sent by voice, by their ids in `outgoing`, until that's told.
     @ObservationIgnored private var fates: [String: Went] = [:]
+
+    /// Of those, the ones a bot took in the session it keeps going now, and what its Mac says of that.
+    @ObservationIgnored private var tookIt: [String: String] = [:]
+
+    /// What `went` leaves out of the reply `id` that went: that a bot took it elsewhere. Said once.
+    func tookElsewhere(_ id: String) -> String? { tookIt.removeValue(forKey: id) }
 
     /// `row`, as it was read out, still waits as it did: nobody has prompted it since, nothing has
     /// happened in it (a helper's report can start a turn by itself), and it wants of you what it
@@ -1810,7 +1817,10 @@ final class Store {
                     case .steer(let id): return SendOutcome(message: try conv.steer(id: id), queued: nil, uncertain: false, toBot: false)
                     }
                 }.value
-                if fates[next.id] != nil { fates[next.id] = sent.uncertain ? .unsure(sent.message) : .sent }
+                if fates[next.id] != nil {
+                    fates[next.id] = sent.uncertain ? .unsure(sent.message) : .sent
+                    if sent.toBot { tookIt[next.id] = sent.message }
+                }
                 if sent.toBot {
                     // Its bot takes it in the session it keeps going now: nothing comes of it
                     // here, so it isn't waited for here, and where it went is said.

@@ -647,29 +647,33 @@ struct SessionView: View {
                 scroll.still = phase == .idle
                 // You took it from there yourself, and how the page before went has had its say.
                 if phase == .interacting {
+                    scroll.follows = false
+                    scroll.dragged = .now
                     scroll.settling = false
                     scroll.backToEnd = false
                     scroll.covered = false
                     outcomes.letGo()
                 }
                 if scroll.still, let waiting = scroll.waiting { show(waiting) }
+                // More came in while it was on its way to the end.
+                if scroll.still, scroll.late || (scroll.follows && !atBottom) { follow(proxy) }
             }
             .onChange(of: items.count) { _, _ in
-                if atBottom || scroll.outgrown { proxy.scrollTo("end", anchor: .bottom) }
+                if atBottom || scroll.follows { proxy.scrollTo("end", anchor: .bottom) }
             }
             .onChange(of: [live?.left.last?.text, live?.text]) { _, _ in
-                if atBottom || scroll.outgrown { proxy.scrollTo("end", anchor: .bottom) }
+                if atBottom || scroll.follows { proxy.scrollTo("end", anchor: .bottom) }
             }
             // The strip over the box is tall enough to put the newest out of view as it comes, with
             // the first of what's said coming in at once. Talking from here, as sending does, goes to
             // the newest, which is followed from then.
             .onChange(of: store.listening.on?.key == key) { _, now in
                 guard now else { return }
-                let trip = scroll.trip
+                let (trip, began) = (scroll.trip, Date.now)
                 Task {
                     try? await Task.sleep(for: .milliseconds(300))
-                    // Unless you've scrolled since.
-                    if scroll.still, scroll.trip == trip { toNewest(proxy: proxy) }
+                    // Unless you've scrolled since, or it stopped at once.
+                    if scroll.trip == trip, scroll.dragged < began, store.listening.on?.key == key { toNewest(proxy: proxy) }
                 }
             }
             .onChange(of: promptPlaces) { _, _ in repin() }
@@ -1817,22 +1821,30 @@ struct SessionView: View {
         // over a short reply. Not before that's in: an animated scroll with nowhere to go yet leaves
         // the scroll view animating for good.
         let grew = place.bottom > was.bottom + 0.5
-        if (was.atEnd || scroll.covered || scroll.outgrown) && grew && scroll.hold == .none {
+        if (was.atEnd || scroll.covered || scroll.follows) && grew && scroll.hold == .none {
+            scroll.sent = .now
             withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) }
+            // It can go nowhere, the position saying the end already, or be left short.
+            Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                if scroll.follows, !atBottom, scroll.still, scroll.hold == .none { follow(proxy) }
+            }
         }
         let moved = abs(place.offset - was.offset) >= 1 || abs(place.height - was.height) >= 1
         scroll.covered = (was.atEnd || scroll.covered) && !place.atEnd && !grew && !moved
         // What comes in at the end can be taller than those few lines, and come in more than one
-        // layout (a working line, then the reply): with nothing scrolled, it's followed still. Not
-        // what you opened there yourself, whose start would go off the top.
-        let stayed = abs(place.offset - was.offset) < 1
+        // layout (a working line, then the reply), so whether it's followed isn't by where it is but
+        // by whether anything took it from the end: you, a prompt gone to (`bringUp`), what you
+        // opened there yourself, whose start would go off the top, or iOS scrolling to the top.
+        let taller = place.height > was.height + 0.5
         if place.atEnd {
-            scroll.outgrown = false
-        } else if place.height > was.height + 0.5, stayed, was.atEnd || scroll.outgrown, scroll.hold == .none, scroll.still, Date.now.timeIntervalSince(scroll.tapped) > 0.6 {
-            scroll.outgrown = true
-            proxy.scrollTo("end", anchor: .bottom)
-        } else if !stayed, abs(place.height - was.height) < 0.5 {
-            scroll.outgrown = false
+            (scroll.follows, scroll.late) = (true, false)
+        } else if taller, Date.now.timeIntervalSince(scroll.tapped) < 0.6 {
+            scroll.follows = false
+        } else if taller, scroll.follows, scroll.hold == .none {
+            if scroll.still { follow(proxy) } else { scroll.late = true }
+        } else if !taller, place.offset < was.offset - 1, place.height > was.height - 1, Date.now.timeIntervalSince(scroll.sent) > 1, !scroll.settling {
+            scroll.follows = false
         }
         // A page went in above: what's in view moves down with it, so it holds still. At the end,
         // or in a conversation shorter than the screen, the scroll view has done it already. By the
@@ -1953,10 +1965,17 @@ struct SessionView: View {
         if next != pinned { pinned = next }
     }
 
+    /// Keeps the newest in view as more comes in there.
+    private func follow(_ proxy: ScrollViewProxy) {
+        (scroll.late, scroll.sent) = (false, .now)
+        proxy.scrollTo("end", anchor: .bottom)
+    }
+
     /// Brings one of your prompts to the top of the view, reading back to it when it's before the
     /// pages read.
     private func bringUp(_ id: String, proxy: ScrollViewProxy) async {
         scroll.trip += 1
+        scroll.follows = false
         let trip = scroll.trip
         while !items.contains(where: { $0.id == id }) || scroll.hold != .none {
             // A page already on its way, waiting for the scroll to stop or being held comes first.
@@ -1990,6 +2009,7 @@ struct SessionView: View {
         }
         scroll.settling = false
         scroll.backToEnd = false
+        (scroll.follows, scroll.sent) = (true, .now)
         withAnimation(.snappy) { proxy.scrollTo("end", anchor: .bottom) }
     }
 
@@ -4420,9 +4440,15 @@ private struct SuggestedRepliesView: View {
     /// The newest went out of view with nothing scrolled nor added: what's over the box is growing
     /// over it, and by how much comes next.
     var covered = false
-    /// The newest went out of view as more came in at the end, with nothing scrolled.
-    var outgrown = false
-    /// When you last tapped the conversation, which can open what's in it.
+    /// The newest stays in view as more comes in: from its opening there, until something scrolls it
+    /// away, and again once it's back at the end.
+    var follows = true
+    /// More came in as it was scrolling to the end, which that left short.
+    var late = false
+    /// When it was last sent to the end.
+    var sent = Date.distantPast
+    /// When you last dragged the conversation, and tapped it, which can open what's in it.
+    var dragged = Date.distantPast
     var tapped = Date.distantPast
     /// Counts the places it's been sent to, a prompt or the newest: a prompt being read back to
     /// goes there only if it's still the last one asked for.

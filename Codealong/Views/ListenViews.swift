@@ -202,7 +202,7 @@ final class Dictation {
         (on, note) = (true, nil)
         let ear: any Hears = ScriptedEar.scripted().map { ScriptedEar($0) } ?? PhoneEar()
         self.ear = ear
-        var last = Dictated(text: box.wrappedValue, stands: box.wrappedValue, taken: 0, said: 0)
+        var last = Dictated(text: box.wrappedValue, stands: box.wrappedValue, taken: "", heard: "")
         let write = { (words: String, settled: Bool) in
             last = dictate(last: last, shown: box.wrappedValue, words: words, settled: settled)
             if box.wrappedValue != last.text { box.wrappedValue = last.text }
@@ -215,7 +215,7 @@ final class Dictation {
                 case .partial(let words): if !words.isEmpty { write(words, false) }
                 case .final(let words, _, _): write(words, true)
                 case .waiting(let why), .lost(let why): note = why
-                case .ready: note = nil
+                case .ready, .back: note = nil
                 case .broken(let why):
                     leave()
                     failed(why)

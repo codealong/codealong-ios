@@ -28,8 +28,14 @@ struct StopListening: LiveActivityIntent {
     static let description = IntentDescription("Turns the microphone off and has the session finish up.")
     static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
+    /// When the listening on the card began: one begun since goes on.
+    @Parameter(title: "Began") var since: Date?
+
+    init() {}
+    init(since: Date) { self.since = since }
+
     @MainActor func perform() async throws -> some IntentResult {
-        await ListeningStopper.run()
+        await ListeningStopper.run(since)
         return .result()
     }
 }

@@ -9,11 +9,10 @@ import SwiftUI
 /// where a Live Activity says so and stops it.
 @MainActor @Observable
 final class Listening {
+    /// The one going on, as it's shown.
     struct On: Equatable {
         /// The session's key, which can change under it: one resumed as a copy goes on as that.
         var key: String
-        /// Its Mac (`DeviceRow.key`).
-        let mac: String
         let role: ListenRole
         let since: Date
     }
@@ -32,19 +31,59 @@ final class Listening {
     /// What the session last said that was something, for a glance: a coach's line.
     private(set) var cue: String?
 
+    /// Words that settled, as they're kept for a Mac that's away.
+    private struct Words: Codable {
+        var text: String
+        var at: Int64
+        var until: Int64
+        var heard: EarHeard { .final(text: text, at: at, until: until) }
+    }
+
+    /// One listening, from its start to its end, whatever is begun after it.
+    private final class One {
+        /// Its session's Mac (`DeviceRow.key`), and its key here.
+        let mac: String
+        var key: String
+        let role: ListenRole
+        let since: Date
+        var ear: (any Hears)?
+        /// Its Mac's name for it, once that has asked for the ear.
+        var id = ""
+        /// Its Mac waits for what's heard. Not before it has asked, nor from when it's lost until it
+        /// asks again.
+        var asked = false
+        /// That Mac is here and hasn't asked, since when: it does moments after it's back.
+        var unasked: Date?
+        /// Settled words that Mac hasn't got: hours of them, for a meeting with it asleep.
+        var words: [Words] = []
+        /// Why the microphone isn't heard now.
+        var lost: String?
+        /// It's ending, and has: nothing more is heard for it.
+        var finish: Task<Void, Never>?
+        var over = false
+
+        init(mac: String, key: String, role: ListenRole, since: Date) { (self.mac, self.key, self.role, self.since) = (mac, key, role, since) }
+    }
+
+    /// One that's over here and not on its Mac yet: it goes on there with nothing to hear.
+    private struct Owed: Codable {
+        var mac: String
+        var key: String
+        /// Its Mac's name for it.
+        var id: String
+        var words: [Words]
+    }
+
     @ObservationIgnored private unowned let store: Store
-    @ObservationIgnored private var ear: (any Hears)?
-    /// Where what's heard goes: the Mac, and its name for the listening. None until it asks, or while
-    /// it's away.
-    @ObservationIgnored private var to: (mac: String, listening: String)?
-    /// Its Mac's name for the listening, from when it first asked.
-    @ObservationIgnored private var listening = ""
-    /// Its Mac is here and hasn't asked for the ear, since when: it does moments after it's back.
-    @ObservationIgnored private var unasked: Date?
-    /// Settled words not handed over yet, kept for when there's somewhere for them to go: hours of
-    /// them, for a meeting with the Mac asleep.
-    @ObservationIgnored private var held: [EarHeard] = []
-    private static let heldMost = 20_000
+    @ObservationIgnored private var one: One?
+    @ObservationIgnored private var owed: [Owed] = Listening.kept()
+    /// Each being told of now, by its Mac's name for it, and since when that Mac has been back
+    /// without asking for its last words.
+    @ObservationIgnored private var settling: [String: Task<Bool, Never>] = [:]
+    @ObservationIgnored private var back: [String: Date] = [:]
+    /// The sessions whose Macs have been asked to begin one and haven't answered.
+    @ObservationIgnored private var asking: Set<String> = []
+
     /// How long a listening goes on at the most, as its Mac has it (listen.rs).
     private static let longest: TimeInterval = 8 * 60 * 60
     /// How long a Mac that's back is waited for to ask again.
@@ -55,320 +94,315 @@ final class Listening {
 
     init(store: Store) { self.store = store }
 
+    // MARK: Starting and stopping
+
     /// Has session `key` listen. The microphone comes on first, so nothing said meanwhile is missed.
     func start(_ key: String, as role: ListenRole, prompt: String = "") async {
         guard !store.goingHandsFree else { return store.notice = "You're going through Queue hands-free, which has the microphone. Stop that first." }
-        if on != nil { await stop() }
-        // One its Mac still counts on would have it say the session is listening already.
-        for one in owed where one.key == key { await settle(one) }
-        guard let core = store.listeningCore, let row = store.rows([key]).first, on == nil else { return }
-        let mine = On(key: key, mac: row.device, role: role, since: .now)
-        (on, starting, saying, said, note, lost, held) = (mine, true, "", "", nil, nil, [])
-        (cue, listening, unasked) = (nil, "", nil)
+        if let before = one {
+            await finish(before)
+            Task { await tell(before) }
+        }
+        // Its Mac has one listening for a session at a time: the last one's to be over there first.
+        for last in owed where last.key == key { _ = await settle(last.id) }
+        guard !asking.contains(key), !owed.contains(where: { $0.key == key }) else {
+            return store.notice = "The last thing it heard is still on its way to its Mac. Try again in a moment."
+        }
+        guard one == nil, let core = store.listeningCore, let row = store.rows([key]).first else { return }
+        let one = One(mac: row.device, key: key, role: role, since: .now)
+        self.one = one
+        (on, starting, finishing, saying, said, level, note, cue) = (On(key: key, role: role, since: one.since), true, false, "", "", 0, nil, nil)
         let ear: any Hears = ScriptedEar.scripted().map { ScriptedEar($0) } ?? PhoneEar()
-        self.ear = ear
-        // Whether it's this one still: it can be stopped while it starts, and another begun.
-        let current = { [weak self] in self?.on?.since == mine.since && self?.finishing == false }
+        one.ear = ear
         do {
-            try await ear.start(hints: store.listeningHints(key)) { [weak self] event in
-                guard self?.on?.since == mine.since else { return }
-                self?.heard(event)
+            try await ear.start(hints: store.listeningHints(key)) { [weak self, weak one] event in
+                if let self, let one, !one.over { heard(event, for: one) }
             }
-            guard current() else { return await ear.stop() }
-            await begin()
-            let result = await Task.detached { Result { try core.listen(key: key, role: role, prompt: prompt) } }.value
-            guard current() else { return }
-            on?.key = try result.get()
+            // Stopped as it came on: there's nothing its Mac was asked.
+            guard one.finish == nil else { return await ear.stop() }
+            await showCard(row, one)
+            guard one.finish == nil else { return }
+            asking.insert(key)
+            let begun = await Task.detached { Result { try core.listen(key: key, role: role, prompt: prompt) } }.value
+            asking.remove(key)
+            let now = try begun.get()
+            (one.id, one.key) = (now.listening, now.key)
+            // Stopped before its Mac said it had begun.
+            if one.finish != nil {
+                await finish(one)
+                return await tell(one)
+            }
+            on?.key = now.key
             starting = false
+            save()
         } catch {
-            guard current() else { return }
-            self.ear = nil
-            await ear.stop()
-            guard on?.since == mine.since else { return }
-            // It may have begun there all the same, where its Mac took too long to say so.
-            if !listening.isEmpty { owe(Owed(mac: mine.mac, key: key, listening: listening)) }
-            end()
+            guard one.finish == nil else { return }
+            await finish(one)
             store.notice = words(error)
+            // It may have begun there all the same, where its Mac took too long to say so.
+            await tell(one)
         }
     }
 
-    @ObservationIgnored private var stopping: Task<Void, Never>?
-
-    /// Turns the microphone off at once, whatever the session's Mac says, and has it end the
-    /// listening once the last words are there.
-    func stop() async {
-        if let stopping { return await stopping.value }
-        let task = Task { await stopNow() }
-        stopping = task
-        await task.value
-        stopping = nil
+    /// Turns the microphone off at once, whatever the session's Mac says, and has that Mac end the
+    /// listening once it has the last words.
+    func stop(saying why: String? = nil) async {
+        guard let one else { return }
+        await finish(one)
+        await tell(one)
+        let away = owed.contains { $0.id == one.id } && !store.isHere(one.mac) ? "This phone stopped listening. Its Mac is told once it's back." : nil
+        if let said = why ?? away { store.notice = said }
     }
 
-    private func stopNow() async {
-        guard let was = on else { return end() }
-        finishing = true
-        let ear = ear
-        self.ear = nil
-        await ear?.stop()
-        guard on?.since == was.since else { return }
-        let one = Owed(mac: was.mac, key: on?.key ?? was.key, listening: listening)
-        // What its Mac hasn't got yet goes before it's told: kept, where it's away.
-        if !held.isEmpty { unheard[one.listening] = held }
-        owe(one)
-        end()
-        if let why = await settle(one) { store.notice = "This phone stopped listening. \(why)" }
+    /// Nothing more is heard for `one`, once its last words are in. Asked twice, both wait for that.
+    private func finish(_ one: One) async {
+        if let finish = one.finish { return await finish.value }
+        let finish = Task {
+            if self.one === one { finishing = true }
+            await one.ear?.stop()
+            (one.ear, one.over) = (nil, true)
+            guard self.one === one else { return }
+            self.one = nil
+            (on, starting, finishing, saying, level, note) = (nil, false, false, "", 0, nil)
+            await Self.endCards()
+            store.listeningEnded()
+        }
+        one.finish = finish
+        await finish.value
     }
 
-    /// Nothing here listens any more.
-    private func end() {
-        (on, starting, finishing, to, held, saying, level, note, unasked) = (nil, false, false, nil, [], "", 0, nil, nil)
-        Task { await Self.endActivities() }
-        store.listeningEnded()
+    /// Has the Mac of `one`, finished here, end it. One its Mac never named never began there, or its
+    /// name comes with that Mac's answer (`start`).
+    private func tell(_ one: One) async {
+        guard !one.id.isEmpty, !owed.contains(where: { $0.id == one.id }) else { return }
+        owed.append(Owed(mac: one.mac, key: one.key, id: one.id, words: one.words))
+        one.words = []
+        save()
+        _ = await settle(one.id)
     }
 
-    // MARK: What its Mac still counts on
-
-    /// A listening over here that its Mac hasn't been told of: it goes on there with nothing to hear.
-    private struct Owed: Codable, Hashable {
-        /// The session's Mac (`DeviceRow.key`) and its key here.
-        var mac: String
-        var key: String
-        /// The Mac's name for it; empty where it never gave one.
-        var listening: String
+    /// Stop on a card outside the app: of `since`'s listening, not one begun after. iOS may have run
+    /// the app for nothing else, with the Mac of one its last run left still to be told.
+    func stopOutside(_ since: Date?) async {
+        if let one, since.map({ abs($0.timeIntervalSince(one.since)) < 1 }) ?? true { await stop() } else if one == nil { await Self.endCards() }
+        guard !owed.isEmpty, await store.reachBehind() else { return }
+        for last in owed { _ = await settle(last.id) }
     }
 
-    /// Kept past the app, which iOS can end while it listens.
-    @ObservationIgnored private var owed: [Owed] = {
-        UserDefaults.standard.data(forKey: "listening.owed").flatMap { try? JSONDecoder().decode([Owed].self, from: $0) } ?? []
-    }() {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(owed), forKey: "listening.owed") }
-    }
-    /// The last words of each that its Mac hasn't got, by its name for it, and since when that Mac
-    /// has been back without asking for them.
-    @ObservationIgnored private var unheard: [String: [EarHeard]] = [:]
-    @ObservationIgnored private var back: [String: Date] = [:]
-    @ObservationIgnored private var settling: Set<Owed> = []
-
-    private func owe(_ one: Owed) {
-        if !owed.contains(one) { owed.append(one) }
+    /// A card from a run of the app that iOS ended says it listens still.
+    func tidy() {
+        if one == nil { Task { await Self.endCards() } }
     }
 
-    private func settled(_ one: Owed) {
-        owed.removeAll { $0 == one }
-        unheard[one.listening] = nil
-        back[one.listening] = nil
-    }
+    // MARK: What its Mac isn't told yet
 
     /// Tells the Macs that are here of the listenings over since they last were.
     func settleOwed() {
-        for one in owed where one.listening != listening || on == nil {
+        for last in owed where settling[last.id] == nil {
             // Unlinked, it isn't to be told anything.
-            guard store.devices.contains(where: { $0.key == one.mac }) else {
-                settled(one)
-                continue
-            }
-            guard !settling.contains(one), store.reaches(one.key) else { continue }
-            Task { await settle(one) }
+            if !store.devices.contains(where: { $0.key == last.mac }) { forget(last.id) } else if store.isHere(last.mac) { Task { await settle(last.id) } }
         }
     }
 
-    /// Hands over what's left of a listening that's over, and has its Mac end it: why it hasn't, in
-    /// a sentence, where that Mac is to be told later.
-    @discardableResult
-    private func settle(_ one: Owed) async -> String? {
-        guard let core = store.listeningCore, !settling.contains(one) else { return nil }
-        guard store.reaches(one.key) else { return "Its Mac is told once it's here." }
-        if let left = unheard[one.listening], !left.isEmpty {
-            if Self.hand(left, to: one.mac, one.listening, core) {
-                unheard[one.listening] = nil
-            } else {
-                // They go once that Mac, back a moment ago, asks for the ear again (`wanted`), if it does.
-                let since = back[one.listening] ?? .now
-                if back[one.listening] == nil {
+    /// Hands over the last words of one that's over and has its Mac end it: whether that Mac knows.
+    private func settle(_ id: String) async -> Bool {
+        if let going = settling[id] { return await going.value }
+        let task = Task { await settleNow(id) }
+        settling[id] = task
+        let knows = await task.value
+        settling[id] = nil
+        return knows
+    }
+
+    private func settleNow(_ id: String) async -> Bool {
+        guard let core = store.listeningCore, let last = owed.first(where: { $0.id == id }) else { return true }
+        guard store.isHere(last.mac) else { return false }
+        if !last.words.isEmpty {
+            let left = Self.hand(last.words, to: last.mac, id, core)
+            if let i = owed.firstIndex(where: { $0.id == id }) { owed[i].words = left }
+            save()
+            // They go once that Mac, back a moment ago, asks for the ear again (`wanted`), if it does.
+            if !left.isEmpty {
+                let since = back[id] ?? .now
+                if back[id] == nil {
+                    back[id] = since
                     Task {
                         try? await Task.sleep(for: .seconds(Self.asksWithin + 1))
                         settleOwed()
                     }
                 }
-                back[one.listening] = since
-                guard Date.now.timeIntervalSince(since) > Self.asksWithin else { return nil }
+                guard Date.now.timeIntervalSince(since) > Self.asksWithin else { return false }
             }
         }
-        settling.insert(one)
-        defer { settling.remove(one) }
-        let result = await Task.detached { Result { try core.endListening(key: one.key, listening: one.listening) } }.value
-        // Ended there by itself since, it says so, and that's as good. Away again, it's told later.
-        if case .failure = result, !store.reaches(one.key) { return "Its Mac is told once it's back." }
-        settled(one)
-        return nil
+        guard await Task.detached(operation: { core.endListening(key: last.key, listening: id) }).value else { return false }
+        forget(id)
+        return true
     }
 
-    /// Stop was pressed outside the app, which iOS may have run for nothing else: the Mac of one the
-    /// last run of it left is told.
-    func stopOutside() async {
-        await stop()
-        guard !owed.isEmpty, await store.reachBehind() else { return }
-        for one in owed { await settle(one) }
+    private func forget(_ id: String) {
+        owed.removeAll { $0.id == id }
+        back[id] = nil
+        save()
     }
 
-    /// A card on the lock screen from a run of the app that iOS ended says it listens still.
-    func tidy() {
-        if on == nil { Task { await Self.endActivities() } }
+    /// What's owed, and the one going on, which iOS can end the app in the middle of: with the words
+    /// its Mac hasn't got.
+    private func save() {
+        var all = owed
+        if let one, !one.id.isEmpty, !all.contains(where: { $0.id == one.id }) { all.append(Owed(mac: one.mac, key: one.key, id: one.id, words: one.words)) }
+        guard !all.isEmpty else { return void(try? FileManager.default.removeItem(at: Self.file)) }
+        try? PropertyListEncoder().encode(all).write(to: Self.file, options: AppGroup.writing)
     }
+
+    private static func kept() -> [Owed] {
+        (try? Data(contentsOf: file)).flatMap { try? PropertyListDecoder().decode([Owed].self, from: $0) } ?? []
+    }
+
+    private static let file = URL.applicationSupportDirectory.appending(path: "listening.plist", directoryHint: .notDirectory)
 
     // MARK: What the Mac asks
 
     /// A Mac asks for the ear, for one asked for here or to go on with it once it's back.
     func wanted(by mac: String, for id: String, key: String) -> String? {
-        if var now = on, !finishing, ear != nil, now.key == key || starting || listening == id {
-            now.key = key
-            (on, to, listening, unasked) = (now, (mac, id), id, nil)
-            // From here on that Mac counts on it.
-            owe(Owed(mac: now.mac, key: key, listening: id))
-            owed.removeAll { $0.listening == id && $0.key != key }
-            // Sent once it has heard that this does.
-            Task { send([]) }
-            return nil
-        }
         // One that ended here with words it hasn't got: they're handed over, and it's told.
-        if let one = owed.first(where: { $0.listening == id }), unheard[id]?.isEmpty == false {
-            Task { await settle(one) }
+        if let last = owed.first(where: { $0.id == id }) {
+            guard !last.words.isEmpty else { return "This phone isn't listening for that session any more." }
+            Task { await settle(id) }
             return nil
         }
-        return "This phone isn't listening for that session."
+        // The one going on, or the one being begun there, which it names now.
+        guard let one, one.finish == nil, one.mac == mac, one.id == id || one.id.isEmpty else { return "This phone isn't listening for that session." }
+        (one.id, one.key, one.asked, one.unasked) = (id, key, true, nil)
+        on?.key = key
+        save()
+        // Sent once it has heard that this hears: how the microphone is, then what was said meanwhile.
+        Task {
+            hand(one.lost.map { .lost(message: $0) } ?? .ready, for: one)
+            flush(one)
+        }
+        return nil
     }
 
     /// A Mac has it stop, for good or until it asks again.
     func unwanted(_ id: String, done: Bool) async {
-        if done { owed.removeAll { $0.listening == id && ($0.listening != listening || on == nil) } }
-        guard on != nil, listening == id else { return }
-        guard done else { return to = nil }
-        owed.removeAll { $0.listening == id }
-        // Asked by `stop`, it has let go of the ear already and ends the rest itself.
-        guard !finishing, let ear else { return }
-        self.ear = nil
-        finishing = true
-        await ear.stop()
-        end()
+        guard let one, one.id == id else {
+            if done { forget(id) }
+            return
+        }
+        guard done else { return one.asked = false }
+        // Ended there: its last words are heard out, and there's nothing to tell.
+        await finish(one)
+        forget(id)
     }
 
     /// Where its Mac says it stands, and what its session last said that was something.
     func stands(_ rows: [ListeningRow]) {
-        guard let now = on else { return }
+        guard let one, one.finish == nil else { return }
         // Unlinked, it's no Mac of yours any more, and nothing more is heard for it.
-        guard store.devices.contains(where: { $0.key == now.mac }) else {
-            owed.removeAll { $0.listening == listening }
-            let ear = ear
-            self.ear = nil
-            Task { await ear?.stop() }
-            return end()
+        guard store.devices.contains(where: { $0.key == one.mac }) else {
+            return void(Task {
+                await finish(one)
+                forget(one.id)
+            })
         }
-        beat()
-        guard let to, let row = rows.first(where: { $0.listening == to.listening }) else { return }
-        if now.key != row.key {
+        beat(one)
+        guard let row = rows.first(where: { $0.listening == one.id }) else { return }
+        if one.key != row.key {
+            one.key = row.key
             on?.key = row.key
-            owed.removeAll { $0.listening == to.listening }
-            owe(Owed(mac: now.mac, key: row.key, listening: to.listening))
+            save()
         }
-        if note != row.problem, lost == nil { note = row.problem }
+        if note != row.problem, one.lost == nil { note = row.problem }
         if cue != row.cue { cue = row.cue }
     }
 
     /// Looks whether it should go on, as often as there's anything to hear.
-    private func beat() {
-        guard let now = on, !starting, !finishing else { return }
-        if Date.now.timeIntervalSince(now.since) > Self.longest {
-            Task {
-                await stop()
-                store.notice = "This phone stopped listening after eight hours."
-            }
-        } else if to == nil, store.reaches(now.key) {
-            let since = unasked ?? .now
-            unasked = since
-            // It ended there while the two were apart, by itself or from its window.
-            guard Date.now.timeIntervalSince(since) > Self.asksWithin else { return }
-            Task {
-                await stop()
-                store.notice = "The listening ended on its Mac while it was away, so this phone stopped too."
-            }
-        } else {
-            unasked = nil
-        }
+    private func beat(_ one: One) {
+        guard !starting, one.finish == nil else { return }
+        if Date.now.timeIntervalSince(one.since) > Self.longest { return void(Task { await stop(saying: "This phone stopped listening after eight hours.") }) }
+        guard !one.asked, store.isHere(one.mac) else { return one.unasked = nil }
+        let since = one.unasked ?? .now
+        one.unasked = since
+        // It ended there while the two were apart, by itself or from its window.
+        if Date.now.timeIntervalSince(since) > Self.asksWithin { Task { await stop(saying: "The listening ended on its Mac while it was away, so this phone stopped too.") } }
     }
 
     // MARK: What's heard
 
-    /// Why the microphone isn't heard now, which says more than the Mac can.
-    @ObservationIgnored private var lost: String?
-
     /// The app is open again, where iOS gives the microphone back.
     func cameToFront() {
-        if lost != nil { ear?.resume() }
+        if one?.lost != nil { one?.ear?.resume() }
     }
 
-    private func heard(_ event: EarEvent) {
-        guard on != nil else { return }
+    private func heard(_ event: EarEvent, for one: One) {
         switch event {
         case .partial(let text):
             if saying != text { saying = text }
             guard text.isEmpty || Date.now.timeIntervalSince(sentPartial) > 0.15 else { return }
             sentPartial = .now
-            hand(.partial(text: text))
+            hand(.partial(text: text), for: one)
         case .final(let text, let at, let until):
             said = text
-            send([.final(text: text, at: at, until: until)])
-            showActivity()
+            one.words.append(Words(text: text, at: at, until: until))
+            flush(one)
+            showSaid(one)
         case .level(let level):
             self.level = level
             guard Date.now.timeIntervalSince(sentLevel) > 0.25 else { return }
             sentLevel = .now
-            hand(.level(level: level))
-            beat()
+            hand(.level(level: level), for: one)
+            beat(one)
         case .ready:
-            let was = lost != nil
-            (lost, note) = (nil, nil)
-            hand(.ready)
-            showActivity(now: was)
-        case .waiting(let why): note = why
+            // The words' model is loaded, which says nothing of the microphone.
+            if one.lost == nil { note = nil }
+            hand(.ready, for: one)
+        case .back:
+            (one.lost, note) = (nil, nil)
+            hand(.ready, for: one)
+            showSaid(one, now: true)
+        case .waiting(let why): if one.lost == nil { note = why }
         case .lost(let why):
-            (lost, note, saying, level) = (why, why, "", 0)
-            hand(.lost(message: why))
-            showActivity(now: true)
-        case .broken(let why):
-            Task {
-                await stop()
-                store.notice = "This phone stopped listening. \(why)"
-            }
+            (one.lost, note, saying, level) = (why, why, "", 0)
+            hand(.lost(message: why), for: one)
+            showSaid(one, now: true)
+        case .broken(let why): Task { await stop(saying: "This phone stopped listening. \(why)") }
         }
     }
 
     /// Hands over what only matters now.
-    private func hand(_ event: EarHeard) {
-        guard let to, let core = store.listeningCore else { return }
-        if !core.heard(mac: to.mac, listening: to.listening, events: [event]) { self.to = nil }
+    private func hand(_ event: EarHeard, for one: One) {
+        guard one.asked, let core = store.listeningCore else { return }
+        if !core.heard(mac: one.mac, listening: one.id, events: [event]) { one.asked = false }
     }
 
-    /// Hands over settled words, in order, keeping them until its Mac has asked for the ear: on a
-    /// connection made since it did, it would drop them.
-    private func send(_ events: [EarHeard]) {
-        held = Array((held + events).suffix(Self.heldMost))
-        guard !held.isEmpty, let to, let core = store.listeningCore else { return }
-        if Self.hand(held, to: to.mac, to.listening, core) { held = [] } else { self.to = nil }
+    /// Hands over settled words, in order, and keeps the ones that don't go until its Mac has asked
+    /// for the ear again: on a connection made since it did, it would drop them.
+    private func flush(_ one: One) {
+        guard !one.words.isEmpty else { return }
+        if one.asked, let core = store.listeningCore {
+            let many = one.words.count
+            one.words = Self.hand(one.words, to: one.mac, one.id, core)
+            if !one.words.isEmpty { one.asked = false }
+            // Only what was kept before is in the file.
+            if one.words.isEmpty, many == 1 { return }
+        }
+        save()
     }
 
-    /// A few hundred at a time: a message holds only so much.
-    private static func hand(_ events: [EarHeard], to mac: String, _ listening: String, _ core: Core) -> Bool {
-        stride(from: 0, to: events.count, by: 200).allSatisfy { core.heard(mac: mac, listening: listening, events: Array(events[$0..<min($0 + 200, events.count)])) }
+    /// A few hundred at a time, since a message holds only so much: the ones that didn't go.
+    private static func hand(_ words: [Words], to mac: String, _ id: String, _ core: Core) -> [Words] {
+        var left = words[...]
+        while !left.isEmpty, core.heard(mac: mac, listening: id, events: left.prefix(200).map(\.heard)) { left = left.dropFirst(200) }
+        return Array(left)
     }
 
     // MARK: On the lock screen
 
-    private func begin() async {
+    private func showCard(_ row: SessionRow, _ one: One) async {
         // Only ever one, whatever a run of the app that iOS ended left.
-        await Self.endActivities()
-        guard ActivityAuthorizationInfo().areActivitiesEnabled, let on else { return }
-        let row = store.rows([on.key]).first
-        let attributes = ListeningAttributes(title: row?.title ?? "A session", emoji: row?.emblem?.emoji, picture: LiveStatus.here(row?.emblem), what: on.role.doing, since: on.since)
+        await Self.endCards()
+        guard ActivityAuthorizationInfo().areActivitiesEnabled, one.finish == nil else { return }
+        let attributes = ListeningAttributes(title: row.title, emoji: row.emblem?.emoji, picture: LiveStatus.here(row.emblem), what: one.role.doing, since: one.since)
         _ = try? Activity.request(attributes: attributes, content: Self.content(.init()))
     }
 
@@ -379,22 +413,24 @@ final class Listening {
     }
 
     nonisolated private static func update(_ state: ListeningAttributes.ContentState) async {
-        for one in Activity<ListeningAttributes>.activities { await one.update(content(state)) }
+        for card in Activity<ListeningAttributes>.activities { await card.update(content(state)) }
     }
 
-    nonisolated private static func endActivities() async {
-        for one in Activity<ListeningAttributes>.activities { await one.end(nil, dismissalPolicy: .immediate) }
+    nonisolated private static func endCards() async {
+        for card in Activity<ListeningAttributes>.activities { await card.end(nil, dismissalPolicy: .immediate) }
     }
 
     /// The last words said, now and then: iOS takes only so many changes. What it can't hear, and
     /// that it does again, at once.
-    private func showActivity(now: Bool = false) {
-        guard now || Date.now.timeIntervalSince(toldActivity) > 4 else { return }
+    private func showSaid(_ one: One, now: Bool = false) {
+        guard self.one === one, now || Date.now.timeIntervalSince(toldActivity) > 4 else { return }
         toldActivity = .now
-        let state = ListeningAttributes.ContentState(said: String(said.suffix(160)), problem: lost)
+        let state = ListeningAttributes.ContentState(said: String(said.suffix(160)), problem: one.lost)
         Task { await Self.update(state) }
     }
 }
+
+private func void<T>(_: T) {}
 
 extension ListenRole {
     var title: String {

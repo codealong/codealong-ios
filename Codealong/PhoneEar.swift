@@ -9,11 +9,13 @@ enum EarEvent: Sendable {
     case final(String, at: Int64, until: Int64)
     /// How loud it is, 0 to 1, about ten times a second.
     case level(Double)
+    /// The model that makes words of it is loaded.
     case ready
     /// Something holds it up for a while and passes: the speech model is being fetched.
     case waiting(String)
-    /// The microphone went to something else, a phone call say; `ready` says it's back.
+    /// The microphone went to something else, a phone call say, and that it's back.
     case lost(String)
+    case back
     /// It can't turn speech into words here, and won't: it's to be stopped.
     case broken(String)
 }
@@ -50,6 +52,9 @@ final class PhoneEar: Hears {
     /// from one begun meanwhile.
     private static var leaving: Task<Void, Never>?
 
+    /// Once the last ear has let go of the app's audio, for something else to have it.
+    static func gone() async { await leaving?.value }
+
     func start(hints: [String], on: @escaping @MainActor (EarEvent) -> Void) async throws {
         guard await AVAudioApplication.requestRecordPermission() else {
             throw EarProblem(errorDescription: "Codealong can't use the microphone. Turn it on in Settings › Apps › Codealong.")
@@ -57,7 +62,7 @@ final class PhoneEar: Hears {
         guard SpeechTranscriber.isAvailable else {
             throw EarProblem(errorDescription: "This phone can't turn speech into words by itself.")
         }
-        await Self.leaving?.value
+        await Self.gone()
         // Stopped before it began.
         guard stopping == nil else { throw CancellationError() }
         let session = AVAudioSession.sharedInstance()
@@ -66,7 +71,7 @@ final class PhoneEar: Hears {
         let (events, out) = AsyncStream<EarEvent>.makeStream()
         telling = Task { @MainActor in for await event in events { on(event) } }
         let words = SpeechWords { out.yield($0) }
-        let microphone = EarMicrophone { words.feed($0) } gone: { out.yield(.lost("The microphone went away. Open Codealong to have it hear again.")) } back: { out.yield(.ready) }
+        let microphone = EarMicrophone { words.feed($0) } gone: { out.yield(.lost("The microphone went away. Open Codealong to have it hear again.")) } back: { out.yield(.back) }
         do { try microphone.start() } catch {
             out.finish()
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -88,7 +93,7 @@ final class PhoneEar: Hears {
             do {
                 try AVAudioSession.sharedInstance().setActive(true)
                 try microphone.again()
-                out.yield(.ready)
+                out.yield(.back)
             } catch {
                 out.yield(.lost("Open Codealong to have it hear again."))
             }
@@ -100,7 +105,7 @@ final class PhoneEar: Hears {
         do {
             try AVAudioSession.sharedInstance().setActive(true)
             try microphone.again()
-            out?.yield(.ready)
+            out?.yield(.back)
         } catch {
             // Whatever has it still does, and says when it's done.
         }
