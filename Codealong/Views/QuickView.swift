@@ -1,10 +1,10 @@
 import PhotosUI
 import SwiftUI
 
-/// The app opens on Queue, the same sessions and PRs a swipe goes through. The menu above the
-/// input also lists all sessions, PRs, bots or todos. The pills narrow the list to one project.
-/// Typed words find sessions by title or conversation, and PRs. A Mac suggests where the prompt
-/// goes, above the bar that starts a new session with it.
+/// The app opens on the page it was last on, at first Queue: the same sessions and PRs a swipe
+/// goes through. The menu above the input also lists all sessions, PRs, bots or todos. The pills
+/// narrow the list to one project. Typed words find sessions by title or conversation, and PRs. A
+/// Mac suggests where the prompt goes, above the bar that starts a new session with it.
 struct QuickView: View {
     @Environment(Store.self) private var store
     @Environment(\.openURL) private var openURL
@@ -34,7 +34,9 @@ struct QuickView: View {
     @State private var coveredSessions: Listed?
     /// The copy a row's Fork opens once it's listed, while the list stays where it was.
     @State private var rowFork: String?
-    @State private var page = Page.queue
+    /// Kept for the next time the app opens, rather than an `@AppStorage`, which would turn the
+    /// page in every window on an iPad.
+    @State private var page = Page.kept
     @AppStorage("order") private var order = Order.recent
     /// Whose PRs the PRs page lists, as the Mac's PRs view's tabs: every one, yours or others'.
     @AppStorage("prs.tab") private var prTab = PrTabPick.all
@@ -120,6 +122,13 @@ struct QuickView: View {
 
     enum Page: String, CaseIterable {
         case queue, sessions, prs, bots, todos
+
+        private static let key = "page"
+
+        /// The page the app was last on.
+        static var kept: Page { UserDefaults.standard.string(forKey: key).flatMap(Page.init) ?? .queue }
+
+        func keep() { UserDefaults.standard.set(rawValue, forKey: Self.key) }
 
         var title: String {
             switch self {
@@ -295,6 +304,7 @@ struct QuickView: View {
                 }
             }
             .sensoryFeedback(.selection, trigger: project)
+            .onChange(of: page) { _, now in now.keep() }
             .sensoryFeedback(.selection, trigger: page)
             .sensoryFeedback(.selection, trigger: order)
             .sensoryFeedback(.impact(weight: .light), trigger: foldedLines)
@@ -1868,10 +1878,10 @@ struct QuickView: View {
 
     private func openListed() {
         guard let wanted = store.openWhenListed else { return }
-        // Check the full list in the simulator with OPEN=sessions scripts/run.sh.
-        if wanted == "sessions" {
+        // A page of the list, for a check of it (`OPEN=sessions scripts/run.sh`).
+        if let asked = Page(rawValue: wanted) {
             store.openWhenListed = nil
-            page = .sessions
+            page = asked
             return
         }
         // Going through Queue hands-free, for a check of it, once a Mac is connected.

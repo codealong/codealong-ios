@@ -43,10 +43,11 @@ other: directly, encrypted end to end, with no Codealong server in between.
 
 ## What you can do
 
-**See what needs you.** The app opens on *Queue* each time you launch it. Anything moved to the
-top comes first, then *Needs you*, *Review requested*, *Ready to merge*, *Due* and *Your turn*, in
-the same order you swipe through them. A helper with a question has its own row here. When nothing
-waits, you see how many sessions are working. Switch to *Sessions* to see them.
+**See what needs you.** The app opens on *Queue* the first time, and after that on the page you
+were last on. In *Queue*, anything moved to the top comes first, then *Needs you*, *Review
+requested*, *Ready to merge*, *Due* and *Your turn*, in the same order you swipe through them. A
+helper with a question has its own row here. When nothing waits, you see how many sessions are
+working. Switch to *Sessions* to see them.
 
 What's in it, and in what order, is your Mac's to say: *Settings › Queue* there. A kind you untick
 goes from here too, from the lock screen and from the widgets. *Order* there says whether each kind

@@ -72,10 +72,6 @@ private struct Words: UIViewRepresentable {
         if view.font != font { view.font = font }
         let color: UIColor = field.editable ? .label : .secondaryLabel
         if view.textColor != color { view.textColor = color }
-        if view.isEditable != field.editable {
-            view.isEditable = field.editable
-            view.isUserInteractionEnabled = field.editable
-        }
         view.accessibilityLabel = field.label
         view.pasted = field.pasted
         view.reading = field.reading
@@ -87,9 +83,13 @@ private struct Words: UIViewRepresentable {
             context.coordinator.corrections.startAgain()
         }
         view.wantsFocus = field.focused
-        // After this update, since giving or taking the keyboard tells the coordinator at once.
-        if field.focused != view.isFirstResponder || !field.editable {
-            Task { @MainActor in view.followFocus() }
+        view.wantsEditing = field.editable
+        // After this update: giving or taking the keyboard tells the coordinator at once, and has
+        // UIKit ask SwiftUI's own views whether they'd take it, which they're being worked out to
+        // say. That cycle froze the app as a message went, and a field that can't be written in
+        // any more puts the keyboard away by itself, so that waits too.
+        if (field.focused && field.editable) != view.isFirstResponder || field.editable != view.isEditable {
+            Task { @MainActor in view.follow() }
         }
     }
 
@@ -171,6 +171,8 @@ private struct Words: UIViewRepresentable {
         var optionCommandReturn: (() -> Void)?
         /// Whether it should have the keyboard, kept for when it's in a window to take it.
         var wantsFocus = false
+        /// Whether it can be written in, which it's made after the update that says so (`follow`).
+        var wantsEditing = true
 
         /// The marked text is what iOS predicts you'll write next, not what you're composing.
         private var predicting = false
@@ -210,19 +212,22 @@ private struct Words: UIViewRepresentable {
             return super.resignFirstResponder()
         }
 
-        /// Takes the keyboard or puts it away as `wantsFocus` says; one that can't be written in
-        /// doesn't keep it, as a disabled TextField doesn't.
-        func followFocus() {
-            if wantsFocus, isEditable, !isFirstResponder, window != nil {
-                _ = becomeFirstResponder()
-            } else if !(wantsFocus && isEditable), isFirstResponder {
-                _ = resignFirstResponder()
+        /// Can be written in or not as `wantsEditing` says, and takes the keyboard or puts it away
+        /// as `wantsFocus` does; one that can't be written in doesn't keep it, as a disabled
+        /// TextField doesn't. Not for `updateUIView` to call, which is within SwiftUI's update.
+        func follow() {
+            let focus = wantsFocus && wantsEditing
+            if !focus, isFirstResponder { _ = resignFirstResponder() }
+            if isEditable != wantsEditing {
+                isEditable = wantsEditing
+                isUserInteractionEnabled = wantsEditing
             }
+            if focus, !isFirstResponder, window != nil { _ = becomeFirstResponder() }
         }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            followFocus()
+            follow()
         }
 
         /// Swiping back to a page whose field had the keyboard, UIKit gives it back as the swipe
