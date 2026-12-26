@@ -10,6 +10,7 @@
 
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -22,8 +23,6 @@ use crate::CoreError;
 
 /// 20 ms at 48 kHz, which is what a packet holds.
 const FRAMES: u64 = 960;
-/// A packet of Opus with nothing said in it.
-const QUIET: [u8; 3] = [0xf8, 0xff, 0xfe];
 /// How often it's moved on while nothing is said or comes.
 const TICK: Duration = Duration::from_millis(20);
 /// How often it tries again from the addresses the phone has, while the line is lost.
@@ -43,9 +42,12 @@ pub enum LineState {
     Up,
     /// Nothing gets through for now: it's up again by itself if the network comes back.
     Lost,
+    /// The provider has closed it, and it won't be up again.
+    Over,
 }
 
-/// What Swift implements to hear a call's line. Called on a thread of the core's own.
+/// What Swift implements to hear a call's line. Called on one thread of the core's own, in the order
+/// things came.
 #[uniffi::export(callback_interface)]
 pub trait Hearer: Send + Sync {
     /// The next 20 ms of the voice, as Opus, and how many before it never came.
@@ -63,8 +65,16 @@ type Addresses = fn() -> Vec<SocketAddr>;
 struct Inner {
     addresses: Addresses,
     line: Mutex<Line>,
-    on: Box<dyn Hearer>,
     over: AtomicBool,
+}
+
+/// An address it sends from, with a socket there.
+struct Way {
+    at: SocketAddr,
+    sock: Arc<UdpSocket>,
+    candidate: Candidate,
+    /// It has been given up on, which its listener goes by.
+    gone: Arc<AtomicBool>,
 }
 
 struct Line {
@@ -72,8 +82,8 @@ struct Line {
     offer: String,
     pending: Option<SdpPendingOffer>,
     mid: Mid,
-    /// Where it can send from: this phone's addresses, with a socket at each.
-    ways: Vec<(SocketAddr, Arc<UdpSocket>)>,
+    /// Where it can send from: this phone's addresses.
+    ways: Vec<Way>,
     state: LineState,
     since: Instant,
     /// Where the next packet said starts, in frames.
@@ -81,9 +91,12 @@ struct Line {
     /// The last packet that came, as the provider numbers them.
     last: Option<u64>,
     looked: Instant,
+    /// What comes of it, in order: written with the line held, and told by a thread of its own, since
+    /// packets are said, come and are waited for on several.
+    tell: Option<Sender<Told>>,
 }
 
-/// What came of moving the line on, told once it's let go of.
+/// What came of moving the line on.
 enum Told {
     Voice(Vec<u8>, u32),
     Stands(LineState),
@@ -122,27 +135,28 @@ impl VoiceLine {
         let Some(pending) = line.pending.take() else { return Ok(()) };
         let answer = SdpAnswer::from_sdp_string(&answer).map_err(|e| failed("The voice's answer doesn't read:", e))?;
         line.rtc.sdp_api().accept_answer(pending, answer).map_err(|e| failed("The voice's answer can't be taken:", e))?;
-        self.0.go_on(line);
+        line.go_on();
         Ok(())
     }
 
-    /// Says the next 20 ms, as Opus; with none, 20 ms of quiet, as while you're muted. Before the line
-    /// is up there's nobody to say it to.
-    pub fn say(&self, packet: Option<Vec<u8>>) {
+    /// Says the next 20 ms, as Opus. Before the line is up there's nobody to say it to.
+    pub fn say(&self, packet: Vec<u8>) {
         let mut line = self.0.lock();
         if line.state == LineState::Up {
-            line.say(packet.unwrap_or_else(|| QUIET.to_vec()));
+            line.say(packet);
         }
-        self.0.go_on(line);
+        line.go_on();
     }
 
     /// Ends it, at once: nothing more is said, heard or told.
     pub fn hang_up(&self) {
         self.0.over.store(true, Ordering::SeqCst);
         let mut line = self.0.lock();
-        // The provider's end goes as its Mac ends the call there.
-        line.rtc.disconnect();
-        line.ways.clear();
+        line.tell = None;
+        // The provider is told, as far as it can be.
+        let _ = line.rtc.close();
+        line.go_on();
+        line.ways.drain(..).for_each(|way| way.gone.store(true, Ordering::SeqCst));
     }
 }
 
@@ -159,11 +173,8 @@ impl VoiceLine {
         how.set_max_stun_rto(CHECKED);
         how.set_max_stun_retransmits(TRIES);
         let mut rtc = how.set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags())).clear_codecs().enable_opus(true, false).build(now);
-        let mut bound = Vec::new();
-        for way in addresses() {
-            open(&mut rtc, &mut bound, way);
-        }
-        if bound.is_empty() {
+        let ways: Vec<Way> = addresses().into_iter().filter_map(|a| open(&mut rtc, a)).collect();
+        if ways.is_empty() {
             return Err(CoreError::Failed("This phone isn't on a network.".into()));
         }
         let mut changes = rtc.sdp_api();
@@ -171,33 +182,33 @@ impl VoiceLine {
         // The provider's events have a channel, which its answer counts on.
         changes.add_channel("oai-events".into());
         let (offer, pending) = changes.apply().ok_or_else(|| CoreError::Failed("There's nothing to offer.".into()))?;
-        let line = Line { rtc, offer: offer.to_sdp_string(), pending: Some(pending), mid, ways: bound, state: LineState::Connecting, since: now, next: 0, last: None, looked: now };
-        let inner = Arc::new(Inner { addresses, line: Mutex::new(line), on, over: AtomicBool::new(false) });
-        for (at, sock) in inner.lock().ways.clone() {
-            listens(&inner, at, sock);
-        }
+        let (tell, told) = channel();
+        let line = Line { rtc, offer: offer.to_sdp_string(), pending: Some(pending), mid, ways, state: LineState::Connecting, since: now, next: 0, last: None, looked: now, tell: Some(tell) };
+        let inner = Arc::new(Inner { addresses, line: Mutex::new(line), over: AtomicBool::new(false) });
+        inner.lock().ways.iter().for_each(|way| listens(&inner, way));
         ticks(&inner);
+        tells(&inner, told, on);
         Ok(Arc::new(VoiceLine(inner)))
     }
 }
 
-/// Offers `way` to send from, with a socket at a port of its own there.
-fn open(rtc: &mut Rtc, ways: &mut Vec<(SocketAddr, Arc<UdpSocket>)>, way: SocketAddr) {
-    let Some((at, sock)) = UdpSocket::bind(way).ok().and_then(|s| Some((s.local_addr().ok()?, s))) else { return };
-    let Ok(candidate) = Candidate::host(at, "udp") else { return };
+/// Offers `address` to send from, with a socket at a port of its own there.
+fn open(rtc: &mut Rtc, address: SocketAddr) -> Option<Way> {
+    let sock = UdpSocket::bind(address).ok()?;
+    let at = sock.local_addr().ok()?;
     // So that it notices the call is over with nothing coming.
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
-    if rtc.add_local_candidate(candidate).is_some() {
-        ways.push((at, Arc::new(sock)));
-    }
+    sock.set_read_timeout(Some(Duration::from_millis(500))).ok()?;
+    let candidate = rtc.add_local_candidate(Candidate::host(at, "udp").ok()?)?.clone();
+    Some(Way { at, sock: Arc::new(sock), candidate, gone: Arc::default() })
 }
 
-/// Takes what comes to `sock`, until the call is over.
-fn listens(inner: &Arc<Inner>, at: SocketAddr, sock: Arc<UdpSocket>) {
-    let inner = Arc::downgrade(inner);
+/// Takes what comes by `way`, until it's given up on or the call is over.
+fn listens(inner: &Arc<Inner>, way: &Way) {
+    let (inner, at, sock, gone) = (Arc::downgrade(inner), way.at, way.sock.clone(), way.gone.clone());
     let _ = std::thread::Builder::new().name("call-hears".into()).spawn(move || {
         let mut buf = vec![0u8; 2000];
-        while let Some(inner) = on(&inner) {
+        while !gone.load(Ordering::SeqCst) {
+            let Some(inner) = on(&inner) else { return };
             let (n, source) = match sock.recv_from(&mut buf) {
                 Ok(got) => got,
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => continue,
@@ -208,7 +219,7 @@ fn listens(inner: &Arc<Inner>, at: SocketAddr, sock: Arc<UdpSocket>) {
             if let Ok(contents) = buf[..n].try_into() {
                 let _ = line.rtc.handle_input(Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: at, contents }));
             }
-            inner.go_on(line);
+            line.go_on();
         }
     });
 }
@@ -221,7 +232,23 @@ fn ticks(inner: &Arc<Inner>) {
             std::thread::sleep(TICK);
             let mut line = inner.lock();
             inner.look_around(&mut line);
-            inner.go_on(line);
+            line.go_on();
+        }
+    });
+}
+
+/// Tells `hearer` what comes of the line, one thing at a time and in order, until the call is over.
+fn tells(inner: &Arc<Inner>, told: Receiver<Told>, hearer: Box<dyn Hearer>) {
+    let inner = Arc::downgrade(inner);
+    let _ = std::thread::Builder::new().name("call-tells".into()).spawn(move || {
+        while let Ok(told) = told.recv() {
+            if on(&inner).is_none() {
+                return;
+            }
+            match told {
+                Told::Voice(packet, missed) => hearer.voice(packet, missed),
+                Told::Stands(state) => hearer.stands(state),
+            }
         }
     });
 }
@@ -236,36 +263,20 @@ impl Inner {
         self.line.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Moves the line on to now, then tells what came of it, with the line let go of.
-    fn go_on(&self, mut line: MutexGuard<'_, Line>) {
-        let told = line.go_on();
-        drop(line);
-        for told in told {
-            if self.over.load(Ordering::SeqCst) {
-                return;
-            }
-            match told {
-                Told::Voice(packet, missed) => self.on.voice(packet, missed),
-                Told::Stands(state) => self.on.stands(state),
-            }
-        }
-    }
-
-    /// While the line is lost, offers the addresses this phone has now, each from a socket of its own:
-    /// it can have changed networks, and a way that failed isn't tried again.
+    /// While the line is lost, goes by the addresses this phone has now, each with a socket of its own:
+    /// it can have changed networks, and a way that failed isn't tried again. The ways it had are given
+    /// up, so that a call that's lost often is no worse off for it.
     fn look_around(self: &Arc<Self>, line: &mut Line) {
         if line.state != LineState::Lost || line.looked.elapsed() < LOOK {
             return;
         }
         line.looked = Instant::now();
-        let had = line.ways.len();
-        for way in (self.addresses)() {
-            let Line { rtc, ways, .. } = &mut *line;
-            open(rtc, ways, way);
+        for way in std::mem::take(&mut line.ways) {
+            way.gone.store(true, Ordering::SeqCst);
+            line.rtc.direct_api().invalidate_candidate(&way.candidate);
         }
-        for (at, sock) in line.ways[had..].iter().cloned() {
-            listens(self, at, sock);
-        }
+        line.ways = (self.addresses)().into_iter().filter_map(|a| open(&mut line.rtc, a)).collect();
+        line.ways.iter().for_each(|way| listens(self, way));
     }
 }
 
@@ -282,40 +293,48 @@ impl Line {
         self.next += FRAMES;
     }
 
-    /// Brings it to now: what it has to send is sent.
-    fn go_on(&mut self) -> Vec<Told> {
-        let mut told = Vec::new();
+    /// Brings it to now: what it has to send is sent, and what came of it told.
+    fn go_on(&mut self) {
         let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
-        // One that won't go on is over, which its end being lost says.
         while let Ok(out) = self.rtc.poll_output() {
             match out {
-                Output::Timeout(_) => return told,
+                Output::Timeout(_) => break,
                 Output::Transmit(t) => {
-                    if let Some((_, sock)) = self.ways.iter().find(|(at, _)| *at == t.source) {
-                        let _ = sock.send_to(&t.contents, t.destination);
+                    if let Some(way) = self.ways.iter().find(|way| way.at == t.source) {
+                        let _ = way.sock.send_to(&t.contents, t.destination);
                     }
                 }
                 Output::Event(Event::MediaData(data)) => {
                     let (first, last) = (**data.seq_range.start(), **data.seq_range.end());
                     let missed = self.last.map_or(0, |was| first.saturating_sub(was + 1));
                     self.last = Some(last);
-                    told.push(Told::Voice(data.data.to_vec(), missed.min(u32::MAX.into()) as u32));
+                    self.tell(Told::Voice(data.data.to_vec(), missed.min(u32::MAX.into()) as u32));
                 }
-                Output::Event(Event::Connected) => self.stands(LineState::Up, &mut told),
+                Output::Event(Event::Connected) => self.stands(LineState::Up),
                 // It's `Connected` that says it's up the first time, once what's said is kept private.
-                Output::Event(Event::IceConnectionStateChange(IceConnectionState::Connected | IceConnectionState::Completed)) if self.state == LineState::Lost => self.stands(LineState::Up, &mut told),
-                Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected)) => self.stands(LineState::Lost, &mut told),
+                Output::Event(Event::IceConnectionStateChange(IceConnectionState::Connected | IceConnectionState::Completed)) if self.state == LineState::Lost => self.stands(LineState::Up),
+                Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected)) => self.stands(LineState::Lost),
+                // Closed at the other end.
+                Output::Event(Event::Closed) => self.stands(LineState::Over),
                 Output::Event(_) => {}
             }
         }
-        self.stands(LineState::Lost, &mut told);
-        told
+        // Broken, there's no going on with it either.
+        if !self.rtc.is_alive() {
+            self.stands(LineState::Over);
+        }
     }
 
-    fn stands(&mut self, state: LineState, told: &mut Vec<Told>) {
-        if self.state != state {
+    fn stands(&mut self, state: LineState) {
+        if self.state != state && self.state != LineState::Over {
             self.state = state;
-            told.push(Told::Stands(state));
+            self.tell(Told::Stands(state));
+        }
+    }
+
+    fn tell(&self, told: Told) {
+        if let Some(tell) = &self.tell {
+            let _ = tell.send(told);
         }
     }
 }
@@ -323,8 +342,6 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::{channel, Receiver, Sender};
-
     use str0m::change::SdpOffer;
 
     const HERE: &str = "127.0.0.1:0";
@@ -356,6 +373,8 @@ mod tests {
     struct Provider {
         said: Receiver<Vec<u8>>,
         over: Arc<AtomicBool>,
+        /// Hangs up, as a provider does.
+        leaves: Arc<AtomicBool>,
     }
 
     impl Drop for Provider {
@@ -371,10 +390,10 @@ mod tests {
         rtc.add_local_candidate(Candidate::host(me, "udp").unwrap());
         let answer = rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(offer).unwrap()).unwrap().to_sdp_string();
         let (tell, said) = channel();
-        let over = Arc::new(AtomicBool::new(false));
-        let done = over.clone();
+        let (over, leaves) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (done, leaving) = (over.clone(), leaves.clone());
         std::thread::spawn(move || {
-            let (mut buf, mut at) = (vec![0u8; 2000], 0u64);
+            let (mut buf, mut at, mut open) = (vec![0u8; 2000], 0u64, false);
             sock.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
             while !done.load(Ordering::SeqCst) {
                 if let Ok((n, source)) = sock.recv_from(&mut buf) {
@@ -383,6 +402,10 @@ mod tests {
                     }
                 }
                 let _ = rtc.handle_input(Input::Timeout(Instant::now()));
+                // One that leaves before its channel is open says nothing of it (str0m 0.26).
+                if open && leaving.swap(false, Ordering::SeqCst) {
+                    let _ = rtc.close();
+                }
                 loop {
                     match rtc.poll_output() {
                         Ok(Output::Transmit(t)) => drop(sock.send_to(&t.contents, t.destination)),
@@ -396,13 +419,14 @@ mod tests {
                                 writer.write(pt, Instant::now(), MediaTime::new(at, Frequency::FORTY_EIGHT_KHZ), packet).unwrap();
                             }
                         }
+                        Ok(Output::Event(Event::ChannelOpen(..))) => open = true,
                         Ok(Output::Event(_)) => {}
                         Ok(Output::Timeout(_)) | Err(_) => break,
                     }
                 }
             }
         });
-        (answer, Provider { said, over })
+        (answer, Provider { said, over, leaves })
     }
 
     fn call(drops: &'static [u8]) -> (Arc<VoiceLine>, Receiver<Heard>, Provider) {
@@ -422,17 +446,34 @@ mod tests {
     fn a_call_carries_what_each_side_says_and_ends_as_its_hung_up() {
         let (line, heard, provider) = call(&[]);
         for n in 1..=5u8 {
-            line.say(Some(vec![n, 7]));
+            line.say(vec![n, 7]);
             assert_eq!(provider.said.recv_timeout(Duration::from_secs(20)), Ok(vec![n, 7]));
             assert_eq!(next(&heard), Heard::Voice(vec![n, 7], 0));
         }
-        // Muted, it says nothing, on time.
-        line.say(None);
-        assert_eq!(provider.said.recv_timeout(Duration::from_secs(20)), Ok(QUIET.to_vec()));
         line.hang_up();
         while heard.try_recv().is_ok() {}
-        line.say(Some(vec![9, 9]));
+        line.say(vec![9, 9]);
         assert!(provider.said.recv_timeout(Duration::from_millis(200)).is_err(), "nothing is said once it's over");
+    }
+
+    #[test]
+    fn what_comes_is_told_in_the_order_it_came() {
+        let (line, heard, _provider) = call(&[]);
+        for n in 0..200u8 {
+            line.say(vec![n, 1]);
+        }
+        let voice: Vec<u8> = (0..200).map(|_| match next(&heard) { Heard::Voice(packet, 0) => packet[0], other => panic!("{other:?}") }).collect();
+        assert_eq!(voice, (0..200).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn a_line_the_provider_closes_is_over() {
+        let (line, heard, provider) = call(&[]);
+        provider.leaves.store(true, Ordering::SeqCst);
+        assert_eq!(next(&heard), Heard::Stands(LineState::Over));
+        // It says so once, and doesn't come back.
+        line.say(vec![1, 1]);
+        assert!(heard.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
     #[test]
@@ -453,11 +494,23 @@ mod tests {
     fn a_phone_that_changes_networks_goes_on_with_its_call() {
         let (line, heard, provider) = call(&[]);
         // What it had sends nowhere any more, which it notices, and tries again from what it has.
-        line.0.lock().ways.clear();
+        let had = {
+            let mut held = line.0.lock();
+            let had = Arc::downgrade(&held.ways[0].sock);
+            held.ways[0].at = "127.0.0.1:9".parse().unwrap();
+            had
+        };
         while next(&heard) != Heard::Stands(LineState::Lost) {}
         while next(&heard) != Heard::Stands(LineState::Up) {}
         while provider.said.try_recv().is_ok() {}
-        line.say(Some(vec![3, 3]));
+        line.say(vec![3, 3]);
         assert_eq!(provider.said.recv_timeout(Duration::from_secs(20)), Ok(vec![3, 3]));
+        // The way that failed is given up: its socket closes, and its listener ends.
+        let until = Instant::now() + Duration::from_secs(20);
+        while had.upgrade().is_some() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(had.upgrade().is_none());
+        assert_eq!(line.0.lock().ways.len(), 1);
     }
 }

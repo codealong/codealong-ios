@@ -101,6 +101,7 @@ pub fn call_says(phase: CallPhase, waits_for: Option<String>, line: LineState, m
     match (line, phase) {
         (LineState::Connecting, _) | (_, CallPhase::Connecting) => "Connecting…".into(),
         (LineState::Lost, _) => "Reconnecting…".into(),
+        (LineState::Over, _) => "Call ended".into(),
         _ if muted => "You’re muted".into(),
         (_, CallPhase::Listening) => "Listening".into(),
         (_, CallPhase::Working) => "Working on it".into(),

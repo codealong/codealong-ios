@@ -87,6 +87,7 @@ final class HandsFree {
 
     /// Until there's no more, or you stop it (or the task it runs in is cancelled).
     func run() async {
+        guard store.calling.on == nil else { return phase = .problem("You're on a call, which has the microphone. Hang up first.") }
         store.goingHandsFree = true
         remote(on: true)
         defer {

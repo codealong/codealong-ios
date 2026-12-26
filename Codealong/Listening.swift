@@ -114,7 +114,7 @@ final class Listening {
         guard !asking.contains(key), !owed.contains(where: { $0.key == key }) else {
             return store.notice = "The last thing it heard is still on its way to its Mac. Try again in a moment."
         }
-        guard one == nil, !store.goingHandsFree, let core = store.listeningCore, let row = store.rows([key]).first else { return }
+        guard one == nil, !store.goingHandsFree, store.calling.on == nil, let core = store.listeningCore, let row = store.rows([key]).first else { return }
         let one = One(mac: row.device, key: key, role: role, since: .now)
         self.one = one
         (on, starting, finishing, saying, said, level, note, cue) = (On(key: key, role: role, since: one.since), true, false, "", "", 0, nil, nil)

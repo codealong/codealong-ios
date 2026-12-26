@@ -44,9 +44,10 @@ final class Calling {
         /// Its Mac's name for it, once it's answered.
         var id = ""
         var following: Task<Void, Never>?
-        /// When the line was lost, or its Mac.
+        var watching: Task<Void, Never>?
+        /// When the line was lost, and when its Mac last said how the call stands.
         var down: Date?
-        var away: Date?
+        var heard = Date.now
         var over = false
 
         init(key: String, sound: any CallSounds) { (self.key, self.sound) = (key, sound) }
@@ -59,7 +60,7 @@ final class Calling {
     /// How long nothing may get through before it's over. A Mac gives up on a phone it hasn't heard
     /// from after a minute (its call.rs).
     private static let downFor: TimeInterval = 30
-    private static let awayFor: TimeInterval = 55
+    private static let awayFor: TimeInterval = 60
 
     init(store: Store) { self.store = store }
 
@@ -109,16 +110,18 @@ final class Calling {
     private func told(_ goesTo: String) -> Bool { UserDefaults.standard.bool(forKey: Self.toldKey(goesTo)) }
 
     private func dial(_ key: String, _ with: CallWith) async {
-        guard one == nil, let core = store.listeningCore else { return }
-        // One thing at a time has the microphone, and you've asked for this.
-        if store.listening.on != nil { await store.listening.stop() }
-        await PhoneEar.gone()
-        guard one == nil, !store.goingHandsFree else { return }
+        guard one == nil, !store.goingHandsFree, let core = store.listeningCore else { return }
         let sound: any CallSounds = ScriptedSound.scripted().map { ScriptedSound($0) } ?? PhoneSound()
         let one = One(key: key, sound: sound)
+        // From here the microphone is this call's: nothing else begins to hear while it's being made
+        // (`Listening.start` and the rest look at `on`), nor does another call.
         self.one = one
         (on, call, line, muted, lost) = (On(key: key, name: with.name), nil, .connecting, false, nil)
         do {
+            // One that's hearing is ended, since you've asked for this.
+            while store.listening.on != nil, !one.over { await store.listening.stop() }
+            await PhoneEar.gone()
+            guard !one.over else { return }
             if ScriptedSound.scripted() == nil, !(await AVAudioApplication.requestRecordPermission()) {
                 throw EarProblem(errorDescription: "Codealong can't use the microphone. Turn it on in Settings › Apps › Codealong.")
             }
@@ -152,6 +155,8 @@ final class Calling {
     func mute() {
         muted.toggle()
         one?.sound.muted = muted
+        // You're there: a microphone that waits for that has it.
+        if lost != nil { one?.sound.resume() }
     }
 
     /// Hang up on a card outside the app, of the call begun at `since`: whether that's the one on.
@@ -171,6 +176,7 @@ final class Calling {
         guard !one.over else { return }
         one.over = true
         one.following?.cancel()
+        one.watching?.cancel()
         one.sound.stop()
         one.line?.hangUp()
         tellEnd(one)
@@ -193,6 +199,15 @@ final class Calling {
     /// Asks its Mac how it stands, all along: each answer comes once something has changed.
     private func follow(_ one: One, _ core: Core) {
         let (key, id) = (one.key, one.id)
+        // By the clock, not by its answers: one that's asked for in vain takes its time to fail.
+        one.heard = .now
+        one.watching = Task { [weak self, weak one] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, let one, !one.over else { return }
+                if Date.now.timeIntervalSince(one.heard) > Self.awayFor { return end(one, why: "its Mac can't be reached") }
+            }
+        }
         one.following = Task { [weak self, weak one] in
             var seen: UInt64 = 0
             while !Task.isCancelled {
@@ -201,16 +216,12 @@ final class Calling {
                 guard let self, let one, !one.over else { return }
                 switch asked {
                 case .stands(let now):
-                    (seen, one.away) = (now.change, nil)
+                    (seen, one.heard) = (now.change, .now)
                     if call != now { call = now }
                     showSaid(one)
                 case .over(let why): return end(one, why: why ?? "it was hung up on its Mac")
-                case .away:
-                    // The line to the voice is up all the same: it's asked again for a while.
-                    let since = one.away ?? .now
-                    one.away = since
-                    if Date.now.timeIntervalSince(since) > Self.awayFor { return end(one, why: "its Mac can't be reached") }
-                    try? await Task.sleep(for: .seconds(1))
+                // The line to the voice is up all the same: it's asked again for a while.
+                case .away: try? await Task.sleep(for: .seconds(1))
                 }
                 // Words come many times a second, and a screen needs only so many of them.
                 try? await Task.sleep(for: .milliseconds(120))
@@ -221,12 +232,14 @@ final class Calling {
     private func stands(_ state: LineState, _ one: One) {
         guard !one.over else { return }
         line = state
-        guard state == .lost else { return one.down = nil }
+        one.down = nil
+        guard state == .lost || state == .over else { return }
         let since = Date.now
         one.down = since
         Task { [weak self, weak one] in
-            try? await Task.sleep(for: .seconds(Self.downFor))
-            if let self, let one, one.down == since { end(one, why: "the connection was lost") }
+            // One the voice closed is over: its Mac has a moment to say why.
+            try? await Task.sleep(for: .seconds(state == .over ? 2 : Self.downFor))
+            if let self, let one, one.down == since { end(one, why: state == .over ? "the voice left" : "the connection was lost") }
         }
     }
 
@@ -273,6 +286,7 @@ private final class LineRelay: Hearer, @unchecked Sendable {
 
     func stands(state: LineState) {
         let on = on
-        Task { @MainActor in on(state) }
+        // In the order they came, which tasks of their own needn't keep.
+        DispatchQueue.main.async { MainActor.assumeIsolated { on(state) } }
     }
 }

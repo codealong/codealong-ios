@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import os
+import Synchronization
 
 /// What a call's sound is made of: the microphone, 20 ms at a time as Opus, onto the line, and the
 /// voice's packets off it, played.
@@ -8,7 +9,7 @@ protocol CallSounds: AnyObject {
     /// Turns the microphone and the speaker on for `line`. `lost` is told why it can't hear or be heard
     /// for now, a phone call having them, say, and none once it can again.
     func start(_ line: VoiceLine, lost: @escaping @MainActor (String?) -> Void) throws
-    /// Hears again, the app being open again, where something else had the microphone.
+    /// Hears again, you being there, where something else had the microphone.
     func resume()
     var muted: Bool { get set }
     func stop()
@@ -72,6 +73,46 @@ enum Opus {
     }
 }
 
+/// Sound on its way from one thread to one other, neither ever waiting on the other: the system's own
+/// threads for the microphone and the speaker stop for nothing. What there's no room for is dropped.
+final class SoundRing: @unchecked Sendable {
+    private let room: Int
+    private let samples: UnsafeMutablePointer<Float>
+    /// How many were ever written and read: each changed by its own side alone.
+    private let written = Atomic(0)
+    private let read = Atomic(0)
+
+    /// With room for `room` samples at least.
+    init(room: Int) {
+        self.room = max(room, 1)
+        samples = .allocate(capacity: self.room)
+        samples.initialize(repeating: 0, count: self.room)
+    }
+
+    deinit { samples.deallocate() }
+
+    var waiting: Int { written.load(ordering: .acquiring) - read.load(ordering: .acquiring) }
+
+    /// Writes `count` samples: silence without any.
+    func write(_ from: UnsafePointer<Float>?, count: Int) {
+        let at = written.load(ordering: .relaxed)
+        let fits = min(count, room - (at - read.load(ordering: .acquiring)))
+        for i in 0..<max(fits, 0) { samples[(at + i) % room] = from?[i] ?? 0 }
+        written.store(at + max(fits, 0), ordering: .releasing)
+    }
+
+    /// Reads as many as there are, up to `count`: how many.
+    func read(into out: UnsafeMutablePointer<Float>, count: Int) -> Int {
+        let at = read.load(ordering: .relaxed)
+        let there = min(count, written.load(ordering: .acquiring) - at)
+        for i in 0..<there { out[i] = samples[(at + i) % room] }
+        read.store(at + there, ordering: .releasing)
+        return there
+    }
+
+    func skip(_ count: Int) { read.store(read.load(ordering: .relaxed) + count, ordering: .releasing) }
+}
+
 /// The voice, between its packets coming as the network has them and the speaker taking them on time:
 /// it waits for a little to be there before it begins, and again each time it runs dry, and lets go of
 /// what piles up, so a stall isn't heard as a voice that's late from then on.
@@ -79,98 +120,116 @@ final class VoiceQueue: @unchecked Sendable {
     /// In samples at 48 kHz: 60 ms before it begins, and no more than 400 ms kept, cut to 100.
     static let begins = 2_880, most = 19_200, after = 4_800
 
-    private let lock = OSAllocatedUnfairLock()
-    private var waiting: [Float] = []
-    private var from = 0
+    private let ring = SoundRing(room: 96_000)
+    /// The speaker's side's alone.
     private var playing = false
 
-    func add(_ sound: [Float]) {
-        lock.withLock {
-            waiting.append(contentsOf: sound)
-            let left = waiting.count - from
-            if left > Self.most { from = waiting.count - Self.after }
-            if left >= Self.begins { playing = true }
-            // What has been played is dropped now and then, not at each packet.
-            if from > 48_000 {
-                waiting.removeFirst(from)
-                from = 0
-            }
-        }
-    }
+    func add(_ sound: [Float]) { sound.withUnsafeBufferPointer { ring.write($0.baseAddress, count: sound.count) } }
+    func addSilence(_ count: Int) { ring.write(nil, count: count) }
 
-    /// Fills `out` with what's next, and silence where there's nothing.
-    func take(into out: UnsafeMutableBufferPointer<Float>) {
-        lock.withLockUnchecked {
-            let ready = playing ? min(out.count, waiting.count - from) : 0
-            for i in 0..<ready { out[i] = waiting[from + i] }
-            for i in ready..<out.count { out[i] = 0 }
-            from += ready
-            if ready < out.count { playing = false }
-        }
+    /// Fills `out` with what's next, and silence where there's nothing: on the speaker's thread.
+    func take(into out: UnsafeMutablePointer<Float>, count: Int) {
+        let waiting = ring.waiting
+        if waiting > Self.most { ring.skip(waiting - Self.after) }
+        if waiting >= Self.begins { playing = true }
+        let taken = playing ? ring.read(into: out, count: count) : 0
+        for i in taken..<max(count, taken) { out[i] = 0 }
+        if taken < count { playing = false }
     }
 }
 
-/// The microphone's sound, taken on the system's own thread and made into packets on another.
-private final class MicQueue: @unchecked Sendable {
-    private let lock = OSAllocatedUnfairLock()
-    private var waiting: [Float] = []
-    private var rate = 0.0
-    private var converter: AVAudioConverter?
-    private var whole: [Float] = []
-    private let packer = Opus.Packer()
-    private let work = DispatchQueue(label: "dev.codealong.call.microphone", qos: .userInteractive)
-    private let say: @Sendable (Data?) -> Void
-    private let quiet = OSAllocatedUnfairLock(initialState: false)
-
-    init(say: @escaping @Sendable (Data?) -> Void) { self.say = say }
-
+/// Whether you're muted, read on the microphone's thread.
+final class MuteSwitch: Sendable {
+    private let on = Atomic(false)
     var muted: Bool {
-        get { quiet.withLock { $0 } }
-        set { quiet.withLock { $0 = newValue } }
+        get { on.load(ordering: .relaxed) }
+        set { on.store(newValue, ordering: .relaxed) }
+    }
+}
+
+/// One microphone's sound, from the system's thread to packets, made on another. Another microphone's,
+/// headphones' say, is another of these: each has a rate of its own.
+final class MicPipe: @unchecked Sendable {
+    private let ring: SoundRing
+    private let mute: MuteSwitch
+    private let rate: Double
+    private let converter: AVAudioConverter?
+    private let from: AVAudioFormat?
+    private let packer = Opus.Packer()
+    private let say: @Sendable (Data) -> Void
+    private let timer: any DispatchSourceTimer
+    /// What's left of the last packet, on the timer's queue.
+    private var whole: [Float] = []
+
+    init(rate: Double, mute: MuteSwitch, say: @escaping @Sendable (Data) -> Void) {
+        (self.rate, self.mute, self.say) = (rate, mute, say)
+        ring = SoundRing(room: Int(rate))
+        from = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)
+        converter = rate == Opus.pcm.sampleRate ? nil : from.flatMap { AVAudioConverter(from: $0, to: Opus.pcm) }
+        converter?.primeMethod = .none
+        timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "dev.codealong.call.microphone", qos: .userInteractive))
+        // Looked at as often as it takes to be on time: the microphone's thread can't say there's more.
+        timer.schedule(deadline: .now(), repeating: .milliseconds(10), leeway: .milliseconds(2))
+        timer.setEventHandler { [weak self] in self?.pack() }
+        timer.resume()
     }
 
-    /// Takes what the microphone gives, on the system's thread, which never waits.
-    func feed(_ list: UnsafePointer<AudioBufferList>, frames: Int, rate: Double) {
+    deinit { timer.cancel() }
+
+    /// Takes what the microphone gives, on its own thread. While you're muted that's silence from here
+    /// on, so nothing you say then is kept anywhere to go out after.
+    func feed(_ list: UnsafePointer<AudioBufferList>, frames: Int) {
         // One channel is enough of a voice: the first has it, cleaned of what the speaker plays.
-        guard let data = list.pointee.mBuffers.mData?.assumingMemoryBound(to: Float.self) else { return }
-        lock.withLockUnchecked { waiting.append(contentsOf: UnsafeBufferPointer(start: data, count: frames)) }
-        work.async { self.pack(rate) }
+        ring.write(mute.muted ? nil : list.pointee.mBuffers.mData.map { UnsafePointer($0.assumingMemoryBound(to: Float.self)) }, count: frames)
     }
 
-    private func pack(_ rate: Double) {
-        let sound = lock.withLockUnchecked {
-            defer { waiting.removeAll(keepingCapacity: true) }
-            return waiting
-        }
-        guard !sound.isEmpty else { return }
-        whole.append(contentsOf: at48(sound, rate))
+    func stop() { timer.cancel() }
+
+    private func pack() {
+        let waiting = ring.waiting
+        guard waiting > 0 else { return }
+        let sound = [Float](unsafeUninitializedCapacity: waiting) { buffer, count in count = ring.read(into: buffer.baseAddress!, count: waiting) }
+        whole.append(contentsOf: at48(sound))
         let frames = Int(Opus.frames)
         while whole.count >= frames {
             guard let buffer = AVAudioPCMBuffer(pcmFormat: Opus.pcm, frameCapacity: Opus.frames), let to = buffer.floatChannelData?[0] else { return }
             buffer.frameLength = Opus.frames
             for i in 0..<frames { to[i] = whole[i] }
             whole.removeFirst(frames)
-            // Packed all the same while muted, so the codec goes on from now once you aren't.
-            let packet = packer.pack(buffer)
-            if muted { say(nil) } else if let packet { say(packet) }
+            if let packet = packer.pack(buffer) { say(packet) }
         }
     }
 
-    /// `sound` at a call's rate: headphones on Bluetooth have one of their own.
-    private func at48(_ sound: [Float], _ rate: Double) -> [Float] {
-        guard rate != Opus.pcm.sampleRate else { return sound }
-        guard let from = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false) else { return [] }
-        if self.rate != rate {
-            self.rate = rate
-            converter = AVAudioConverter(from: from, to: Opus.pcm)
-            converter?.primeMethod = .none
-        }
-        guard let converter, let buffer = AVAudioPCMBuffer(pcmFormat: from, frameCapacity: AVAudioFrameCount(sound.count)), let to = buffer.floatChannelData?[0] else { return [] }
+    /// `sound` at a call's rate.
+    private func at48(_ sound: [Float]) -> [Float] {
+        guard let converter, let from else { return sound }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: from, frameCapacity: AVAudioFrameCount(sound.count)), let to = buffer.floatChannelData?[0] else { return [] }
         buffer.frameLength = AVAudioFrameCount(sound.count)
         for (i, sample) in sound.enumerated() { to[i] = sample }
         let room = AVAudioFrameCount((Double(sound.count) * Opus.pcm.sampleRate / rate).rounded(.up)) + 64
         guard let out = AVAudioPCMBuffer(pcmFormat: Opus.pcm, frameCapacity: room), Opus.run(converter, buffer, into: out), let data = out.floatChannelData?[0] else { return [] }
         return Array(UnsafeBufferPointer(start: data, count: Int(out.frameLength)))
+    }
+
+    /// Hands the microphone's sound to `pipe`. Made here, on no actor: the system calls it on a thread
+    /// of its own, where one made on the main actor would stop the app.
+    static func node(_ pipe: MicPipe) -> AVAudioSinkNode {
+        AVAudioSinkNode { _, frames, list in
+            pipe.feed(list, frames: Int(frames))
+            return noErr
+        }
+    }
+}
+
+extension VoiceQueue {
+    /// Plays what's in it, called as `MicPipe.node` is.
+    static func node(_ queue: VoiceQueue) -> AVAudioSourceNode {
+        AVAudioSourceNode(format: Opus.pcm) { _, _, frames, list in
+            for buffer in UnsafeMutableAudioBufferListPointer(list) {
+                if let data = buffer.mData?.assumingMemoryBound(to: Float.self) { queue.take(into: data, count: Int(frames)) }
+            }
+            return noErr
+        }
     }
 }
 
@@ -181,23 +240,23 @@ final class PhoneSound: CallSounds {
     private var engine: AVAudioEngine?
     private nonisolated let queue = VoiceQueue()
     private nonisolated let unpacker = OSAllocatedUnfairLock(uncheckedState: Opus.Unpacker())
-    private var microphone: MicQueue?
+    private var pipe: MicPipe?
+    private let mute = MuteSwitch()
+    private var say: (@Sendable (Data) -> Void)?
     private var lost: ((String?) -> Void)?
     private var notes: [any NSObjectProtocol] = []
     private var over = false
+    /// iOS's audio started again under it, which is gone on with once you're there to.
+    private var reset = false
 
-    var muted = false {
-        didSet { microphone?.muted = muted }
+    var muted: Bool {
+        get { mute.muted }
+        set { mute.muted = newValue }
     }
 
     func start(_ line: VoiceLine, lost: @escaping @MainActor (String?) -> Void) throws {
         self.lost = lost
-        microphone = MicQueue { packet in line.say(packet: packet) }
-        microphone?.muted = muted
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-        try session.setPreferredIOBufferDuration(0.02)
-        try session.setActive(true)
+        say = { line.say(packet: $0) }
         do { try again() } catch {
             stop()
             throw error
@@ -206,61 +265,67 @@ final class PhoneSound: CallSounds {
         notes.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .began
             MainActor.assumeIsolated {
-                if began { self?.lost?("Something else has the microphone, a phone call say.") } else { self?.resume() }
+                if began { self?.lost?("Something else has the microphone, a phone call say.") } else { self?.goOn() }
             }
         })
-        // Headphones in or out, or iOS's audio having started again.
+        // Headphones in or out: an engine that's still running took it in its stride.
         notes.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] note in
-            let changed = note.object as? AVAudioEngine
-            MainActor.assumeIsolated { if let self, changed === self.engine { self.follow() } }
+            let changed = (note.object as? AVAudioEngine).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                if let self, let engine = self.engine, changed == ObjectIdentifier(engine), !engine.isRunning { self.follow() }
+            }
         })
+        // Everything made before is no use, and Apple has the microphone wait for you then.
         notes.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.follow() }
+            MainActor.assumeIsolated {
+                guard let self, !self.over else { return }
+                self.halt()
+                self.unpacker.withLockUnchecked { $0 = Opus.Unpacker() }
+                self.reset = true
+                self.lost?("iOS's audio started again. Mute and unmute to go on.")
+            }
         })
     }
 
-    /// A new engine each time: one that stopped under a changed route keeps its old format.
+    /// The app's audio as a call has it, and a new engine each time: one that stopped under a changed
+    /// route keeps its old format.
     private func again() throws {
         halt()
-        guard let microphone else { return }
+        guard let say else { return }
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try session.setPreferredIOBufferDuration(0.02)
+        try session.setActive(true)
         let engine = AVAudioEngine()
         let input = engine.inputNode
         try input.setVoiceProcessingEnabled(true)
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw EarProblem(errorDescription: "No microphone answers.") }
-        let rate = format.sampleRate
-        let hears = AVAudioSinkNode { _, frames, list in
-            microphone.feed(list, frames: Int(frames), rate: rate)
-            return noErr
-        }
-        let queue = queue
-        let speaks = AVAudioSourceNode(format: Opus.pcm) { _, _, frames, list in
-            for buffer in UnsafeMutableAudioBufferListPointer(list) {
-                guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
-                queue.take(into: UnsafeMutableBufferPointer(start: data, count: Int(frames)))
-            }
-            return noErr
-        }
+        let pipe = MicPipe(rate: format.sampleRate, mute: mute, say: say)
+        let (hears, speaks) = (MicPipe.node(pipe), VoiceQueue.node(queue))
         engine.attach(hears)
         engine.attach(speaks)
         engine.connect(input, to: hears, format: format)
         engine.connect(speaks, to: engine.mainMixerNode, format: Opus.pcm)
         engine.prepare()
-        try engine.start()
-        self.engine = engine
+        do { try engine.start() } catch {
+            pipe.stop()
+            throw error
+        }
+        (self.engine, self.pipe) = (engine, pipe)
     }
 
     private func halt() {
         engine?.stop()
-        engine = nil
+        pipe?.stop()
+        (engine, pipe) = (nil, nil)
     }
 
     /// Goes on with whatever microphone and speaker there are now. Ones still changing over aren't
     /// there for a moment, so they're tried for a few seconds.
     private func follow(tries: Int = 0) {
-        guard !over else { return }
+        guard !over, !reset else { return }
         do {
-            try AVAudioSession.sharedInstance().setActive(true)
             try again()
             lost?(nil)
         } catch {
@@ -273,8 +338,13 @@ final class PhoneSound: CallSounds {
         }
     }
 
-    func resume() {
+    private func goOn() {
         if !over, engine?.isRunning != true { follow() }
+    }
+
+    func resume() {
+        reset = false
+        goOn()
     }
 
     func stop() {
@@ -283,14 +353,14 @@ final class PhoneSound: CallSounds {
         notes.forEach(NotificationCenter.default.removeObserver)
         notes = []
         halt()
-        (microphone, lost) = (nil, nil)
+        (say, lost) = (nil, nil)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     nonisolated func voice(_ packet: Data, missed: UInt32) {
         let sound = unpacker.withLockUnchecked { $0.unpack(packet) }
         // What never came is as long a silence, a few packets of it at the most.
-        if missed > 0 { queue.add([Float](repeating: 0, count: Int(min(missed, 5)) * Int(Opus.frames))) }
+        if missed > 0 { queue.addSilence(Int(min(missed, 5)) * Int(Opus.frames)) }
         queue.add(sound)
     }
 }
@@ -323,8 +393,8 @@ final class ScriptedSound: CallSounds {
             while !Task.isCancelled {
                 if let one = AVAudioPCMBuffer(pcmFormat: Opus.pcm, frameCapacity: Opus.frames), let to = one.floatChannelData?[0], let data = sound.floatChannelData?[0] {
                     one.frameLength = Opus.frames
-                    for i in 0..<frames { to[i] = at + i >= 0 && at + i < Int(sound.frameLength) ? data[at + i] : 0 }
-                    line.say(packet: muted ? nil : packer.pack(one))
+                    for i in 0..<frames { to[i] = !muted && at + i >= 0 && at + i < Int(sound.frameLength) ? data[at + i] : 0 }
+                    if let packet = packer.pack(one) { line.say(packet: packet) }
                 }
                 at += frames
                 next += .milliseconds(20)
