@@ -121,17 +121,19 @@ pub(crate) fn project_version(feeds: &Feeds) -> u64 {
 
 /// The todos that are due where a Mac's queue has them, once each. Your Macs share their todos, and
 /// each has an ID of its own for one (the Mac's todos/sync.rs), so one another Mac has too is known
-/// by what it says: the same words, due the same day, in the same project. It's opened on the Mac
-/// that can answer.
+/// by what it says: the same words, due the same day, in the same project, one there for one here.
+/// It's opened on a Mac that can change it, or failing that, one that can answer.
 pub(crate) fn due_rows(feeds: &Feeds) -> Vec<DueRow> {
     let projects = Projects::of_feeds(feeds);
     let mut out: Vec<DueRow> = Vec::new();
-    let online_first = feeds.iter().filter(|(d, _)| d.online).chain(feeds.iter().filter(|(d, _)| !d.online));
-    for (d, feed) in online_first {
-        let others = out.len();
+    let mut macs: Vec<_> = feeds.iter().collect();
+    macs.sort_by_key(|(d, _)| (!d.online, !d.remote_control));
+    for (d, feed) in macs {
+        let mut others: Vec<usize> = (0..out.len()).collect();
         for (i, t) in feed.device.queue.iter().flat_map(|q| &q.due).enumerate() {
             let project = if t.project.is_empty() { ELSEWHERE.into() } else { projects.orchestrated(&feed.lanes, &t.project) };
-            if out[..others].iter().any(|o| (&o.title, &o.due, &o.project) == (&t.title, &t.due, &project)) {
+            if let Some(same) = others.iter().position(|o| (&out[*o].title, &out[*o].due, &out[*o].project) == (&t.title, &t.due, &project)) {
+                others.remove(same);
                 continue;
             }
             out.push(DueRow { key: format!("todo:{}", remote_key(&d.short, &t.id)), device: d.key.clone(), device_name: d.name.clone(), id: t.id.clone(), title: t.title.clone(), project, due: t.due.clone(), since: t.since + i as i64 });
@@ -358,7 +360,12 @@ mod tests {
         // With the first away, the shared one is the other's to open.
         let away = said(&[(Device { online: false, ..device("studio") }, &studio), (device("laptop"), &laptop)]);
         assert_eq!(away, [one("laptop", "t-1", "Northwind"), one("laptop", "t-3", ELSEWHERE), one("studio", "t-1", ELSEWHERE)]);
-        // Two a Mac has itself are two, in its order.
+        // A Mac that takes changes has it before one that doesn't.
+        let writable = Device { remote_control: true, ..device("laptop") };
+        assert_eq!(said(&[(device("studio"), &studio), (writable, &laptop)])[0], one("laptop", "t-1", "Northwind"));
+        // Two a Mac has itself are two, in its order, and one there is only one of them here.
+        let two = mac("Atlas", vec![due("t-5", "Reply to the auditors", ""), due("t-6", "Reply to the auditors", "")]);
+        assert_eq!(said(&[(device("studio"), &studio), (device("laptop"), &two)]).len(), 3);
         let twice = mac("Northwind", vec![due("t-1", "Call back", ""), due("t-0", "Call back", "")]);
         let rows = due_rows(&[(device("studio"), &twice)]);
         assert_eq!(rows.iter().map(|r| (r.id.as_str(), r.since)).collect::<Vec<_>>(), [("t-1", 40), ("t-0", 41)]);

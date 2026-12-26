@@ -224,6 +224,8 @@ struct GoOnBar<Pick: GoOnPick>: View {
     let go: (Pick?) -> Void
     @ScaledMetric(relativeTo: .subheadline) private var symbolWidth: CGFloat = 22
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(Store.self) private var store
+    @AppStorage("project") private var project = ""
 
     var body: some View {
         Group {
@@ -316,7 +318,10 @@ struct GoOnBar<Pick: GoOnPick>: View {
     /// before it's made, as the Mac's strip says it (SessionPanel.tsx `queueWords`, since
     /// e9dab5c2).
     private var count: String {
-        guard let after = next.waiting else { return "Nothing else waits on you" }
+        guard let after = next.waiting else {
+            let due = store.dueCount(project: project)
+            return due == 0 ? "Nothing else waits on you" : due == 1 ? "Last one · a todo is due" : "Last one · \(due) todos are due"
+        }
         return "\(left == 1 ? "1 more waits" : "\(left) more wait") · next: \(after.title)"
     }
 }

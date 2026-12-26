@@ -12,7 +12,8 @@ struct GlanceKind: Identifiable {
     var id: String { words }
 
     static func all(_ g: QueueGlance) -> [GlanceKind] {
-        let order = (g.line ?? []).map(\.kind)
+        // The reviews that go first are counted with the rest, where the first of them are.
+        let order = (g.line ?? []).map { $0.kind == .firstReviews ? .reviews : $0.kind }
         let place = { (k: GlanceKind) in k.kind.map { order.firstIndex(of: $0) ?? order.count } ?? .max }
         return [
             GlanceKind(count: g.needs, words: g.needs == 1 ? "needs you" : "need you", color: .orange, kind: .needs),

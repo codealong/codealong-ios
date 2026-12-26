@@ -99,7 +99,8 @@ final class HandsFree {
         await connected()
         left = waiting().count
         guard left > 0 else {
-            _ = await say("Nothing waits on you.")
+            let apart = waitsApart
+            _ = await say(apart.isEmpty ? "Nothing waits on you." : "No session waits on you." + apart)
             return phase = .finished
         }
         _ = await say(left == 1 ? "One session waits on you." : "\(left) sessions wait on you.")
@@ -118,11 +119,22 @@ final class HandsFree {
         row = nil
         left = waiting().count
         if left == 0 {
-            let reviews = store.queue(after: "", project: project).filter { if case .pr(let pr) = $0 { pr.queued != .merges } else { false } }.count
-            let due = store.dueCount(project: project)
-            _ = await say("That's everything." + (reviews == 0 ? "" : reviews == 1 ? " A PR waits on your review too." : " \(reviews) PRs wait on your review too.") + (due == 0 ? "" : due == 1 ? " A todo is due." : " \(due) todos are due."))
+            let apart = waitsApart
+            _ = await say(apart.isEmpty ? "That's everything." : "That's every session." + apart)
         }
         phase = .finished
+    }
+
+    /// What waits in Queue that isn't a session, which it doesn't go through, each a sentence.
+    private var waitsApart: String {
+        let prs = store.queue(after: "", project: project).compactMap { if case .pr(let pr) = $0 { pr } else { nil } }
+        let merges = prs.filter { $0.queued == .merges }.count, reviews = prs.count - merges
+        let due = store.dueCount(project: project)
+        return [
+            reviews == 0 ? "" : reviews == 1 ? " A PR waits on your review." : " \(reviews) PRs wait on your review.",
+            merges == 0 ? "" : merges == 1 ? " A PR is ready to merge." : " \(merges) PRs are ready to merge.",
+            due == 0 ? "" : due == 1 ? " A todo is due." : " \(due) todos are due.",
+        ].joined()
     }
 
     /// The Macs may still be connecting as it begins from outside the app.

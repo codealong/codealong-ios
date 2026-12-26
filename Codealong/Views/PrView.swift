@@ -187,13 +187,14 @@ struct PrView: View {
                 }
             }
             .sheet(isPresented: $merging) {
-                MergeSheet(pr: pr) { words, noted in
+                MergeSheet(pr: pr) { words, noted, merged in
                     said = words
                     // What it couldn't do after (a branch that stayed) goes on to the next as
                     // staying, as what's said after does.
                     actedSaid = noted ? nil : words
                     acted = true
-                    store.dealtWith(page)
+                    // Its branch brought up to date, say, it waits as it did.
+                    if merged { store.dealtWith(page) }
                     Task { await load() }
                 }
             }
@@ -1361,7 +1362,7 @@ private struct ReviewBoxView: View {
 private struct MergeSheet: View {
     let pr: PrRow
     /// What it did, and whether that says something it couldn't do after.
-    let done: (String, Bool) -> Void
+    let done: (_ words: String, _ noted: Bool, _ merged: Bool) -> Void
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -1572,7 +1573,7 @@ private struct MergeSheet: View {
         do {
             let result = try await store.prMerge(pr, id: box.id, act: act)
             let said = mergeDoneWords(act: act, number: pr.number, branch: box.branch)
-            done(result.note.map { "\(said) \($0)" } ?? said, result.note != nil)
+            done(result.note.map { "\(said) \($0)" } ?? said, result.note != nil, result.merged)
             dismiss()
         } catch {
             // Say what went wrong, over where it stands now.
