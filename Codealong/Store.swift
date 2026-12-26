@@ -1842,11 +1842,11 @@ final class Store {
                         // Back at the list, or on its bot's page, nothing else would say it.
                         notice = [notice, sent.message].compactMap { $0 }.joined(separator: "\n\n")
                     }
-                } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }), outgoing[key]?[j].read == true, sent.queued == nil {
+                } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }), outgoing[key]?[j].read == true, !(row(key)?.queued ?? []).contains(where: { $0.id == sent.queued }) {
                     outgoing[key]?.remove(at: j)
                 } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }) {
                     outgoing[key]?[j].state = .sent(sent.message, at: .now, held: sent.queued)
-                    // Held, it isn't in the record, whatever looked like it there.
+                    // Its harness lists it as held, so it isn't in the record, whatever looked like it.
                     outgoing[key]?[j].read = false
                     if next.starts, sent.queued == nil { outgoing[key]?[j].taken = .now }
                 }
@@ -1942,8 +1942,11 @@ final class Store {
     /// record has it. `at` is when the answer went.
     func answeredWith(_ words: String, answers: [AnswerLine] = [], key: String, at: Date) {
         guard !words.isEmpty || !answers.isEmpty else { return }
-        let went = Outgoing(id: UUID().uuidString, text: words, at: at, how: .answer(answers), state: .sent("", at: .now), taken: .now)
-        outgoing[key, default: []].append(went.seen(in: row(key), at: .now))
+        let row = row(key)
+        let went = Outgoing(id: UUID().uuidString, text: words, at: at, how: .answer(answers), state: .sent("", at: .now), taken: .now).seen(in: row, at: .now)
+        // Given back before its Mac answered, it's in the box again already.
+        guard !givenBack(went, in: row) else { return }
+        outgoing[key, default: []].append(went)
     }
 
     /// Sends a message the session's harness holds until its turn ends into the turn it's taking

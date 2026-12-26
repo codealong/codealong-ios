@@ -3001,11 +3001,13 @@ struct SessionView: View {
             let result = try await Task.detached { try conv.setAcceptAll(on: true) }.value
             acceptAllPicked = row?.acceptsAll == true ? nil : true
             said = result
+            pendingRead += 1
+            let read = pendingRead
             guard p.acceptAll, let left = await Task.detached(operation: { try? Left(pending: conv.pending()) }).value else { return }
-            if left.pending == nil, answeredHere(p) {
-                done(result, outcome: "Accept all is on for “\(title)”.")
-            } else {
-                await readPending()
+            if left.pending == nil {
+                if answeredHere(p) { done(result, outcome: "Accept all is on for “\(title)”.") }
+            } else if read == pendingRead {
+                pending = left.pending
             }
         } catch {
             said = words(error)
