@@ -120,7 +120,7 @@ final class Calling {
         do {
             // One that's hearing is ended, since you've asked for this.
             while store.listening.on != nil, !one.over { await store.listening.stop() }
-            await Dictation.stopAll()
+            if !one.over { await Dictation.stopAll() }
             await PhoneEar.gone()
             guard !one.over else { return }
             if ScriptedSound.scripted() == nil, !(await AVAudioApplication.requestRecordPermission()) {

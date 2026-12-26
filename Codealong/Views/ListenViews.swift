@@ -207,10 +207,8 @@ final class Dictation {
 
     /// Stops them all, their last words in their boxes: something else has the microphone next.
     static func stopAll() async {
-        while let one = going.first {
-            await one.stop()
-            going.removeAll { $0 === one }
-        }
+        // The ones there are now: one begun while they stop is somebody else's to stop.
+        for one in going { await one.stop() }
     }
 
     /// Hears until `stop`, putting what's said after what `box` holds (the core's `dictate`).
@@ -254,7 +252,9 @@ final class Dictation {
     func stop() async {
         guard let ear else { return }
         await ear.stop()
-        if self.ear === ear { (on, note, self.ear) = (false, nil, nil) }
+        // Left meanwhile, and maybe begun again, which is still going.
+        guard self.ear === ear else { return }
+        (on, note, self.ear) = (false, nil, nil)
         Self.going.removeAll { $0 === self }
     }
 

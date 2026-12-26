@@ -205,6 +205,12 @@ fn open(rtc: &mut Rtc, address: SocketAddr) -> Option<Way> {
     Some(Way { at, sock: Arc::new(sock), candidate, gone: Arc::default() })
 }
 
+/// Sends and hears by `way` no more.
+fn give_up(rtc: &mut Rtc, way: &Way) {
+    way.gone.store(true, Ordering::SeqCst);
+    rtc.direct_api().invalidate_candidate(&way.candidate);
+}
+
 /// Takes what comes by `way`, until it's given up on or the call is over.
 fn listens(inner: &Arc<Inner>, way: &Way) -> std::io::Result<()> {
     let (inner, at, sock, gone) = (Arc::downgrade(inner), way.at, way.sock.clone(), way.gone.clone());
@@ -278,12 +284,16 @@ impl Inner {
         }
         line.looked = Instant::now();
         for way in std::mem::take(&mut line.ways) {
-            way.gone.store(true, Ordering::SeqCst);
-            line.rtc.direct_api().invalidate_candidate(&way.candidate);
+            give_up(&mut line.rtc, &way);
         }
-        line.ways = (self.addresses)().into_iter().filter_map(|a| open(&mut line.rtc, a)).collect();
-        // One with nobody to listen by it is no way: the next look tries again.
-        line.ways.retain(|way| listens(self, way).is_ok());
+        for address in (self.addresses)() {
+            let Some(way) = open(&mut line.rtc, address) else { continue };
+            // One with nobody to listen by it is no way: the next look tries again.
+            match listens(self, &way) {
+                Ok(()) => line.ways.push(way),
+                Err(_) => give_up(&mut line.rtc, &way),
+            }
+        }
     }
 }
 

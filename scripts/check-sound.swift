@@ -7,7 +7,10 @@ import os
 struct CheckSound {
     static func main() {
         ring()
-        for rate in [48_000.0, 44_100.0, 24_000.0] { microphone(rate) }
+        for rate in [48_000.0, 44_100.0, 24_000.0] {
+            microphone(rate, onlyMuted: false)
+            microphone(rate, onlyMuted: true)
+        }
         voice()
         exit(failed.withLock { $0 } ? 1 : 0)
     }
@@ -42,8 +45,9 @@ struct CheckSound {
         check(whole, "sound goes from one thread to another whole and in order")
     }
 
-    /// Three seconds of a tone from a microphone at `rate`, muted for the second of them.
-    private static func microphone(_ rate: Double) {
+    /// Three seconds of a tone from a microphone at `rate`, muted for the second of them; or a tone in
+    /// that second alone, none of which may come out, then or after.
+    private static func microphone(_ rate: Double, onlyMuted: Bool) {
         let mute = MuteSwitch()
         let packets = OSAllocatedUnfairLock(initialState: [Data]())
         let pipe = MicPipe(rate: rate, mute: mute) { packet in packets.withLock { $0.append(packet) } }
@@ -56,8 +60,9 @@ struct CheckSound {
             for i in 0..<Int(rate * 3 / 480) {
                 if i == Int(rate / 480) { mute.muted = true }
                 if i == Int(rate * 2 / 480) { mute.muted = false }
+                let says = !onlyMuted || mute.muted
                 for k in 0..<480 {
-                    one.floatChannelData![0][k] = Float(sin(phase)) * 0.5
+                    one.floatChannelData![0][k] = says ? Float(sin(phase)) * 0.5 : 0
                     phase += 2 * .pi * 440 / rate
                 }
                 pipe.feed(one.audioBufferList, frames: 480)
@@ -75,9 +80,10 @@ struct CheckSound {
             return part.isEmpty ? 0 : (part.reduce(0) { $0 + $1 * $1 } / Float(part.count)).squareRoot()
         }
         let at = "a microphone at \(Int(rate)) Hz"
+        if onlyMuted { return check(!sound.isEmpty && loud(0, 3) < 0.0005, "\(at) lets out nothing said while you're muted, then or after") }
         check(abs(Double(sound.count) / 48_000 - 3) < 0.15, "\(at) loses nothing")
         check(loud(0.2, 0.9) > 0.2 && loud(2.2, 2.8) > 0.2, "\(at) is heard")
-        check(loud(1.15, 1.85) < 0.002, "\(at) isn't while you're muted, nor after")
+        check(loud(1.15, 1.85) < 0.002, "\(at) isn't while you're muted")
     }
 
     /// How the voice is played: `take` is 10 ms of it, as the one sample it's all of, or nil.
