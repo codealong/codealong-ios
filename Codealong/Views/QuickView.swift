@@ -207,6 +207,7 @@ struct QuickView: View {
                             // so the bar doesn't jump with each key.
                             VStack(spacing: 8) {
                                 ListeningPill { path.append($0) }
+                                CallPill { path.append($0) }
                                 if let note = dictation.note {
                                     Note(text: note, symbol: "waveform").padding(.horizontal, 24)
                                 }
@@ -746,12 +747,13 @@ struct QuickView: View {
     /// microphone, and what a session hears isn't cut off unasked.
     private func goHandsFree() {
         guard store.listening.on == nil else { return store.notice = "A session is listening through this phone. Stop that first." }
+        guard store.calling.on == nil else { return store.notice = "You're on a call, which has the microphone. Hang up first." }
         dictation.leave()
         Task {
             // The last words' model lets go of the app's audio as it ends.
             await PhoneEar.gone()
             // Something else can have the microphone by then.
-            if store.listening.on == nil, !dictation.on { handsFree = true }
+            if store.listening.on == nil, store.calling.on == nil, !dictation.on { handsFree = true }
         }
     }
 
@@ -760,6 +762,7 @@ struct QuickView: View {
     private func dictate() {
         Task {
             if dictation.on { return await dictation.stop() }
+            guard store.calling.on == nil else { return store.notice = "You're on a call, which has the microphone. Hang up first." }
             typing = false
             await dictation.start(into: $text, hints: store.listeningHints("")) { store.notice = $0 }
         }

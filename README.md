@@ -533,6 +533,18 @@ and *Voice* turned on (*Settings › Experimental* there). On *Queue* the same m
 what you say into the box, to start a new session with or send where its suggestions say: read it
 over first, since nothing goes by itself there.
 
+**Call.** *Call* in a session's or a bot's ⋯ menu, or by holding its microphone, has you talk with it
+out loud, both ways at once and hands free, as the Mac's *Call* does: ask how it's going or say what
+you want done, and a voice answers, reads out its replies as its turns end, and stops when you talk
+over it. The box says what they're doing and shows what's said, with *Mute* and *Hang up*. It goes on
+with the phone locked or in your pocket, with a line on the lock screen that hangs up, and from one
+network to the next. The voice is a model's, on an account of that Mac's that has one (today Codex's,
+on a ChatGPT plan with voice), so **what you say on a call leaves your phone**: the sound goes
+straight to OpenAI, and so do recent messages there and the replies it reads out. The first call says
+so and waits for your OK. It needs a Mac of 0.64 or later that's awake and connected, with remote
+control on and *Voice* turned on there; if the phone loses touch with that Mac for a minute, the call
+ends.
+
 **On the lock screen and your Watch.** What waits in *Queue* at a glance on the lock screen, in the
 Dynamic Island, at the top of an Apple Watch's Smart Stack, and in CarPlay. It's drawn as a
 line coming toward you: the one *Queue* opens on first and largest, the rest behind it by emblem
@@ -662,13 +674,14 @@ sessions here* on that Mac as well.
   it, bar listening for a session once you've asked it to here. It reads conversations by asking the
   Mac they're on; transcripts stay on that Mac.
 - **What it hears stays yours.** Listening turns speech into words on the phone. No sound leaves it,
-  only the words, to the session's Mac, and only while you have it listen.
+  only the words, to the session's Mac, and only while you have it listen. A *Call* is the one
+  exception: its sound goes to the voice's provider, straight from the phone, once you've said so.
 - **Your Macs decide.** Acting on a session needs remote control turned on at that Mac, and each
   request is logged there.
 - **Connected while it's open, and briefly after.** The app connects when you open it and disconnects 20
   seconds after you leave it (sooner when iOS wants that time back), so it's up to date at once
   when you come straight back. It stays connected behind a locked screen while a session listens
-  through it or while you go hands-free, and connects behind the scenes when you press Refresh on
+  through it, on a call or while you go hands-free, and connects behind the scenes when you press Refresh on
   the lock screen or use the Watch app.
 
 ## FAQ

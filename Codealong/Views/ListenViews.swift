@@ -26,6 +26,8 @@ struct MicMark: View {
 struct ListenButton: View {
     /// The session's key.
     let key: String
+    /// Whom Call in its menu calls: a bot by its address, for one's session.
+    var calls: String?
     let size: CGFloat
     @Environment(Store.self) private var store
     @State private var asking = false
@@ -33,6 +35,8 @@ struct ListenButton: View {
     var body: some View {
         Menu {
             // The menu opens up from the box: the nearest the finger is the first.
+            CallButton(key: calls ?? key)
+            Divider()
             ListenKinds(key: key, kinds: [.custom, .requests, .coach, .notes, .talk], asking: $asking)
         } label: {
             MicMark(size: size).contentShape(.circle.inset(by: -replyInset))

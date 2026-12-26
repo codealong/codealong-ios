@@ -28,6 +28,7 @@ mod github;
 mod archive;
 mod bots;
 mod briefs;
+mod calls;
 mod directives;
 mod done_after;
 mod files;
@@ -37,6 +38,7 @@ mod helpers;
 mod html;
 mod kept;
 mod limits;
+mod line;
 mod listening;
 mod live;
 mod md;
@@ -154,6 +156,9 @@ pub struct DeviceRow {
     /// Its sessions can listen through this phone (`listening`): it's here, takes remote control,
     /// and is new enough.
     pub takes_ears: bool,
+    /// Its sessions can be called from this phone (`calls`): it's here, takes remote control, and is
+    /// new enough.
+    pub takes_calls: bool,
     pub last_seen: Option<i64>,
     /// It still has this phone on its list.
     pub linked_back: bool,
@@ -2235,7 +2240,9 @@ impl Core {
 
     pub fn snapshot(&self) -> Snapshot {
         // Asked before the feeds are read, which holds the client.
-        let takes_ears: Vec<String> = self.client.devices().into_iter().map(|d| d.key).filter(|key| self.client.takes_ears(key)).collect();
+        let macs: Vec<String> = self.client.devices().into_iter().map(|d| d.key).collect();
+        let takes = |what: fn(&Client, &str) -> bool| -> Vec<String> { macs.iter().filter(|key| what(&self.client, key)).cloned().collect() };
+        let (takes_ears, takes_calls) = (takes(Client::takes_ears), takes(Client::takes_calls));
         self.client.with_feeds(|feeds| {
             let now = now_ms();
             // With the archived sessions read, which name what a listed one was started from;
@@ -2257,6 +2264,7 @@ impl Core {
                     online: d.online,
                     remote_control: d.remote_control,
                     takes_ears: d.remote_control && takes_ears.contains(&d.key),
+                    takes_calls: d.remote_control && takes_calls.contains(&d.key),
                     last_seen: d.last_seen,
                     linked_back: d.linked_back,
                     current: fed_since_connected(d),

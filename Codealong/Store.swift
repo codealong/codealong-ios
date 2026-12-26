@@ -233,10 +233,12 @@ final class Store {
     }
     /// A session listening through this phone, which goes on behind a locked screen too.
     @ObservationIgnored private(set) lazy var listening = Listening(store: self)
+    /// A call with a session or a bot, which goes on behind a locked screen too.
+    @ObservationIgnored private(set) lazy var calling = Calling(store: self)
     /// Reads and sends for the Watch app.
     @ObservationIgnored private lazy var wrist = WristDesk(store: self)
     /// The app stays connected behind a locked screen, for what goes on there.
-    private var staysBehind: Bool { goingHandsFree || listening.on != nil || wrist.busy }
+    private var staysBehind: Bool { goingHandsFree || listening.on != nil || calling.on != nil || wrist.busy }
 
     /// What went on behind a locked screen is over: it's let go of as when you leave the app.
     func leaveIfBehind() {
@@ -251,6 +253,20 @@ final class Store {
         guard let row = rows([key]).first, !row.archived, cannotReach(row) == nil else { return false }
         return devices.contains { $0.key == row.device && $0.takesEars }
     }
+    /// Whether `key`, a session's or a bot's address, can be called from this phone: its Mac's here and
+    /// takes it, and it isn't archived.
+    func canCall(_ key: String) -> Bool {
+        let mac: String
+        if let bot = bot(at: key) { mac = bot.device } else {
+            guard let row = rows([key]).first, !row.archived, cannotReach(row) == nil else { return false }
+            mac = row.device
+        }
+        return devices.contains { $0.key == mac && $0.takesCalls }
+    }
+    /// The bot whose address `key` is (`botAddress`), if it's one's.
+    func bot(at key: String) -> BotRow? { botAt(address: key).flatMap { bot($0) } }
+    /// The page of who's called by `key`, as the list's path has it.
+    func page(of key: String) -> String { botAt(address: key).map { BotView.prefix + $0 } ?? key }
     /// Whether a Mac is connected, by its key.
     func isHere(_ mac: String) -> Bool { devices.contains { $0.key == mac && $0.online } }
     /// Whether it's connected and lets this phone act there.
@@ -299,6 +315,7 @@ final class Store {
         makeCore()
         wrist.open()
         listening.tidy()
+        calling.tidy()
         Asked.take = { [weak self] in self?.take($0) }
         ShareKit.when(.connecting) { [weak self] in if ShareKit.isClaimed { self?.lend() } }
         ShareKit.when(.done) { [weak self] in if !ShareKit.isClaimed { self?.takeBack() } }
@@ -483,6 +500,7 @@ final class Store {
         guard let core else { return }
         inFront = true
         listening.cameToFront()
+        calling.cameToFront()
         // Back before the stop it was waiting to make: it's still connected.
         leaving?.cancel()
         leaving = nil

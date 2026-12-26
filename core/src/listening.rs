@@ -187,7 +187,7 @@ pub struct Begun {
 }
 
 /// Whether a request came to `error` with no word from the Mac it went to (`Client::ask`).
-fn unanswered(error: &str) -> bool {
+pub(crate) fn unanswered(error: &str) -> bool {
     error.ends_with(" isn't connected.") || error.ends_with(" went away.") || error.contains(" didn't answer in time")
 }
 

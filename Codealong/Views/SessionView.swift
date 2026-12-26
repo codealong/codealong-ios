@@ -441,6 +441,7 @@ struct SessionView: View {
         }
         .asksName($renaming) { name, ask in Task { await rename(name, ask) } }
         .asksWhatToHear(for: key, $listenAsking)
+        .asksToCall(key)
         .alert("New label", isPresented: $naming) {
             TextField("Name", text: $newLabel)
             Button("Add") { Task { await relabel(newLabel, on: true) } }
@@ -780,6 +781,7 @@ struct SessionView: View {
             Button("Ask on the side", systemImage: "bubble.left.and.text.bubble.right") { aside = SideAsk() }
                 .disabled(!online)
         }
+        CallButton(key: key)
         // While it works or you write, the box has no microphone: it listens from here then.
         if store.listening.on?.key == key {
             Button("Stop listening", systemImage: "mic.slash") { Task { await store.listening.stop() } }
@@ -1158,6 +1160,7 @@ struct SessionView: View {
             if store.listening.on?.key == key {
                 ListeningStrip()
             }
+            CallStrip(key: key)
             // It goes on as its copy, which its Mac sends to in its place: the copy's box is what
             // you write in, over this page, as the Mac's panel gives it the copy's box.
             // What was written here goes into the copy's box as it opens, where nothing is written
@@ -1324,7 +1327,7 @@ struct SessionView: View {
     /// The microphone is in send's place while there's nothing to send, where it can listen. While
     /// it does, the strip over the box has its Stop.
     private var listens: Bool {
-        !sending && pending == nil && draft.isEmpty && attached.isEmpty && loadingPhotos == 0 && store.listening.on?.key != key && store.canListen(key)
+        !sending && pending == nil && draft.isEmpty && attached.isEmpty && loadingPhotos == 0 && store.listening.on?.key != key && store.calling.on == nil && store.canListen(key)
     }
 
     /// The images attached to the reply, kept with its draft.
@@ -2568,6 +2571,12 @@ struct SessionView: View {
     /// presses Done after this turn, or Cancel done after turn.
     private func pressed(_ what: String) async {
         let held = heldShown.first
+        // Call in its menu, and then the list (`call:list`), which shows it too.
+        if what == "call" || what == "call:list" {
+            await store.calling.startForTest(key)
+            if what == "call:list" { store.open(Links.queue) }
+            return
+        }
         // The microphone in its box, or a kind in its menu (`listen:notes`, `listen:custom:<words>`).
         if what == "listen" || what.hasPrefix("listen:") {
             let asked = what.split(separator: ":", maxSplits: 2).map(String.init)

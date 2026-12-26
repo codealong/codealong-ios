@@ -37,7 +37,8 @@
 # Codealong holds for it while it waits on you; PRESS=allow and PRESS=deny press Allow (Deliver,
 # Resume & send, Move) or Deny on the card of what it waits on; PRESS=pin presses Pin or Unpin in its
 # menu, PRESS=listen the microphone in its box, or a kind in its menu (PRESS=listen:notes, coach,
-# requests or custom:<words>), hearing HEARD's words in turn, PRESS=doneafter Done after this turn or Cancel done after turn there, PRESS=fork its Fork, PRESS=fork:reply|prompt|first Fork from
+# requests or custom:<words>), hearing HEARD's words in turn, PRESS=call (PRESS=call:list goes back to the list then) Call in it (a real call, on that Mac's account with a voice), saying the
+# recording CALL_SAYS=<wav, 48 kHz> in place of the microphone and playing nothing, PRESS=doneafter Done after this turn or Cancel done after turn there, PRESS=fork its Fork, PRESS=fork:reply|prompt|first Fork from
 # here on the newest reply or prompt of yours that has it, or the first message, and PRESS=startedby its Started by, which opens the bot that started it;
 # PRESS=files opens Files in its menu, PRESS=files:<name> the file or folder so named there and
 # PRESS=files:<folder>/<name> one in a folder of it, PRESS=files:<folder>?<words> the folder with
@@ -50,7 +51,7 @@
 # bot's page OPEN=bot: opens, once its conversation is read: acts split by `;`, each send:<words>
 # (written to it as its box does), answer:<words>|<words> (its oldest open ask answered, each
 # question with its words in turn, as its buttons do), dismiss (that ask dismissed, as its Dismiss does),
-# earlier (the page before read), opens:<path> (the file it named so, as a tap on it does), rename (its Rename… opened), fresh, pause or resume (as its menu's Start
+# earlier (the page before read), opens:<path> (the file it named so, as a tap on it does), rename (its Rename… opened), call (as PRESS=call), fresh, pause or resume (as its menu's Start
 # afresh or Wake now, and Pause or Resume its schedules), past (its closed asks' lines opened), updates (its lines of updates along a turn opened), or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
 # New worktree on, where the account and place picked (`start.account`, `start.place`) take one.
 set -euo pipefail
@@ -59,4 +60,4 @@ APP=DerivedData/Build/Products/Debug-iphonesimulator/Codealong.app
 # The ID the build has (project.yml's), not one written here again.
 ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
 xcrun simctl install booted "$APP"
-SIMCTL_CHILD_CODEALONG_LINK_CODE="${LINK_CODE:-}" SIMCTL_CHILD_CODEALONG_QUERY="${QUERY:-}" SIMCTL_CHILD_CODEALONG_OPEN="${OPEN:-}" SIMCTL_CHILD_CODEALONG_LOOK_ONLY="${LOOK_ONLY:-}" SIMCTL_CHILD_CODEALONG_QUEUE="${QUEUE:-}" SIMCTL_CHILD_CODEALONG_IMPROVE="${IMPROVE:-}" SIMCTL_CHILD_CODEALONG_SIDE="${SIDE:-}" SIMCTL_CHILD_CODEALONG_PRESS="${PRESS:-}" SIMCTL_CHILD_CODEALONG_NEW_WORKTREE="${NEW_WORKTREE:-}" SIMCTL_CHILD_CODEALONG_HEARD="${HEARD:-}" xcrun simctl launch --terminate-running-process booted "$ID"
+SIMCTL_CHILD_CODEALONG_LINK_CODE="${LINK_CODE:-}" SIMCTL_CHILD_CODEALONG_QUERY="${QUERY:-}" SIMCTL_CHILD_CODEALONG_OPEN="${OPEN:-}" SIMCTL_CHILD_CODEALONG_LOOK_ONLY="${LOOK_ONLY:-}" SIMCTL_CHILD_CODEALONG_QUEUE="${QUEUE:-}" SIMCTL_CHILD_CODEALONG_IMPROVE="${IMPROVE:-}" SIMCTL_CHILD_CODEALONG_SIDE="${SIDE:-}" SIMCTL_CHILD_CODEALONG_PRESS="${PRESS:-}" SIMCTL_CHILD_CODEALONG_NEW_WORKTREE="${NEW_WORKTREE:-}" SIMCTL_CHILD_CODEALONG_HEARD="${HEARD:-}" SIMCTL_CHILD_CODEALONG_CALL_SAYS="${CALL_SAYS:-}" xcrun simctl launch --terminate-running-process booted "$ID"

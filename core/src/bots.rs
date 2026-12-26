@@ -28,6 +28,13 @@ pub fn bot_address(bot: String) -> String {
     split_remote(&bot).map(|(short, id)| remote_key(short, &format!("bot:{id}"))).unwrap_or(bot)
 }
 
+/// The bot (its key here) that `address` names (`bot_address`); none for a session's key.
+#[uniffi::export]
+pub fn bot_at(address: String) -> Option<String> {
+    let (short, id) = split_remote(&address)?;
+    Some(remote_key(short, id.strip_prefix("bot:")?))
+}
+
 /// How the files in what a bot said are found: whether its Mac finds them (`BOT_SAID_SINCE`), and
 /// which of the paths it names its Mac has said are there (`BotTalk::find_named`).
 #[derive(Clone, Copy, Default)]
@@ -2093,6 +2100,13 @@ mod tests {
         assert_eq!(of(Session { origin: from("claude:claude:now"), ..session("now") }), None);
         // A Mac that shares no bots names none.
         assert_eq!(started_by(&Session { origin: from("claude:claude:named"), ..session("h") }, &by_key, &[], "m1"), None);
+    }
+
+    #[test]
+    fn a_bots_address_names_it_and_a_sessions_key_none() {
+        let address = bot_address("@mini:b-1".into());
+        assert_eq!((address.as_str(), bot_at(address.clone()).as_deref()), ("@mini:bot:b-1", Some("@mini:b-1")));
+        assert_eq!((bot_at("@mini:claude:claude:s1".into()), bot_at("claude:claude:s1".into())), (None, None));
     }
 
     #[test]

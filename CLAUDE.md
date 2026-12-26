@@ -62,6 +62,7 @@ the core whenever `core/` isn't what it was last built from).
   `ear-stop`, by which a Mac has it hear for a listening you asked for here.
 - It reads with `session-page`, `session-newer`, `session-pending`, `session-way`,
   `session-stream`, `session-watch`, `start-options`, `route`, `search`, `session-task-output`, `session-tool-output`, `shell-commands`,
+  `call-plan`, `call-now` (how a call stands, asked all along it), `call-end`,
   `side-get`, `side-past`, `session-terminals`, `terminal-watch` (its screen then comes as `terminal`
   messages, from a Mac whose hello says `terminals`), `pr-detail`, `pr-merge-box`, `image-read`, `session-sent-file`, `session-files`,
   `session-file-stat`, `session-folder-list` and `session-folder-tree` (what a session showed you and
@@ -75,7 +76,7 @@ the core whenever `core/` isn't what it was last built from).
   `watcher_knows` has left that out since fa4fbbf1), and organizes
   (`mark-seen`, `mark-unread`, `session-archive`, `session-rename`, `session-raise`,
   `session-pin`, `session-snooze`, `session-quiet`, `session-label`, `session-suggest`,
-  `pr-snooze`) with any Mac. It can only act (`session-send`, `session-answer`,
+  `pr-snooze`) with any Mac. It can only act (`call-start`, `session-send`, `session-answer`,
   `session-cancel`, `session-steer`, `session-unqueue`, `session-discard-held`, `session-use-held`, `session-task-stop`, `session-run-command`, `session-listen`, `session-resume`,
   `session-model`, `session-effort`, `session-mode`, `session-accept-all`, `session-fork`, `session-edit`,
   `session-done`, `session-done-after`, `start`, `side-ask`, `side-stop`, `side-steer`, `side-unqueue`, `side-close`, `side-forget`, `bot-send`, `bot-answer`, `bot-pause`, `bot-fresh`, `bot-dismiss`, `pr-review`, `pr-merge`,

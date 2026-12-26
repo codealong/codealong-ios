@@ -168,6 +168,7 @@ struct BotView: View {
             }
         }
         .asksName($renaming) { name, ask in Task { await rename(name, ask) } }
+        .asksToCall(address)
         // Read again as it's added to (`said`), and once its Mac connects.
         .task(id: "\(key) \(bot?.said ?? 0) \(macOnline)") { await read() }
         // Run needs its session, which another can take over, and its Mac's remote control, which
@@ -191,7 +192,7 @@ struct BotView: View {
     /// it as the box does, `answer:<words>` answers its open question with them as a choice's
     /// button does, `dismiss` dismisses it as its Dismiss does, `earlier` reads the page before,
     /// `opens:<path>` opens a file it named, by its path as it wrote it, as a tap on it does,
-    /// `rename`, `fresh`, `pause` and `resume` do what its menu does, `past` opens its closed asks' lines,
+    /// `rename`, `fresh`, `pause`, `resume` and `call` do what its menu does, `past` opens its closed asks' lines,
     /// and `wait:<seconds>` waits.
     private func pressForTest() async {
         guard lines?.loaded == true, let press = store.pressWhenOpen, press.hasPrefix(Self.prefix) else { return }
@@ -224,6 +225,8 @@ struct BotView: View {
                 let named = { saidFiles.last { $0.written == path || $0.path == path } }
                 for _ in 0..<30 where named() == nil { try? await Task.sleep(for: .milliseconds(500)) }
                 if let file = named(), let url = URL(string: sentLinkTo(file: file)) { _ = openLink(url) }
+            } else if act == "call" {
+                await store.calling.startForTest(address)
             } else if act == "past" {
                 pastOpen = true
             } else if act == "updates" {
@@ -278,6 +281,7 @@ struct BotView: View {
 
     @ViewBuilder
     private var menu: some View {
+        CallButton(key: address)
         if let session = bot?.session ?? bot?.kept {
             Button("Open its session", systemImage: "text.bubble") { follow(session) }
         }
@@ -378,6 +382,7 @@ struct BotView: View {
             if let session = bot?.session, store.listening.on?.key == session {
                 ListeningStrip()
             }
+            CallStrip(key: address)
             // A photo picked or pasted goes with what you write, kept on its Mac as a session's box
             // keeps one, as the Mac's bot box takes one since 04b34b2a.
             ReplyBox(open: typing || !text.isEmpty || !attached.isEmpty, size: sendSize, attach: whyNot == nil ? { picking = true } : nil, took: { attach($0) }, attachDisabled: sending) {
@@ -405,8 +410,8 @@ struct BotView: View {
                 EmptyView()
             } action: {
                 // Its session is who listens: before its first, there's none to.
-                if let session = bot?.session, text.isEmpty, attached.isEmpty, !busy, whyNot == nil, store.listening.on?.key != session, store.canListen(session) {
-                    ListenButton(key: session, size: sendSize)
+                if let session = bot?.session, text.isEmpty, attached.isEmpty, !busy, whyNot == nil, store.listening.on?.key != session, store.calling.on == nil, store.canListen(session) {
+                    ListenButton(key: session, calls: address, size: sendSize)
                 } else {
                     Button {
                         Task { await send() }

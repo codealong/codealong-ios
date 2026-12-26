@@ -103,6 +103,7 @@ final class Listening {
     /// Has session `key` listen. The microphone comes on first, so nothing said meanwhile is missed.
     func start(_ key: String, as role: ListenRole, prompt: String = "") async {
         guard !store.goingHandsFree else { return store.notice = "You're going through Queue hands-free, which has the microphone. Stop that first." }
+        guard store.calling.on == nil else { return store.notice = "You're on a call, which has the microphone. Hang up first." }
         if let before = one {
             await finish(before)
             Task { await tell(before) }
@@ -448,11 +449,11 @@ final class Listening {
     }
 
     nonisolated private static func update(_ state: ListeningAttributes.ContentState) async {
-        for card in Activity<ListeningAttributes>.activities { await card.update(content(state)) }
+        for card in Activity<ListeningAttributes>.activities where card.attributes.call != true { await card.update(content(state)) }
     }
 
     nonisolated private static func endCards() async {
-        for card in Activity<ListeningAttributes>.activities { await card.end(nil, dismissalPolicy: .immediate) }
+        for card in Activity<ListeningAttributes>.activities where card.attributes.call != true { await card.end(nil, dismissalPolicy: .immediate) }
     }
 
     /// The last words said, now and then: iOS takes only so many changes. What it can't hear, and

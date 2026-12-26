@@ -3,7 +3,7 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-/// A session listening through this phone, for as long as it does: what it's doing, for how long,
+/// A session listening through this phone, or a call with one, for as long as it does: what it's doing, for how long,
 /// the last thing said, and Stop. On the Watch too, at the top of its Smart Stack.
 struct ListeningActivity: Widget {
     var body: some WidgetConfiguration {
@@ -13,14 +13,14 @@ struct ListeningActivity: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { ListeningFace(attributes: context.attributes, side: 38).padding(.leading, 4) }
                 DynamicIslandExpandedRegion(.center) { ListeningWords(attributes: context.attributes) }
-                DynamicIslandExpandedRegion(.trailing) { StopListeningButton(since: context.attributes.since, side: 38).padding(.trailing, 4) }
+                DynamicIslandExpandedRegion(.trailing) { StopListeningButton(attributes: context.attributes, side: 38).padding(.trailing, 4) }
                 DynamicIslandExpandedRegion(.bottom) { ListeningSaid(state: context.state).padding(.horizontal, 8) }
             } compactLeading: {
-                Image(systemName: "waveform").foregroundStyle(.red).accessibilityLabel(context.attributes.what)
+                Image(systemName: context.attributes.symbol).foregroundStyle(.red).accessibilityLabel(context.attributes.what)
             } compactTrailing: {
                 ListeningClock(since: context.attributes.since).frame(width: 44)
             } minimal: {
-                Image(systemName: "waveform").foregroundStyle(.red).accessibilityLabel(context.attributes.what)
+                Image(systemName: context.attributes.symbol).foregroundStyle(.red).accessibilityLabel(context.attributes.what)
             }
             .keylineTint(.red)
         }
@@ -46,7 +46,7 @@ private struct ListeningCard: View {
                     ListeningClock(since: context.attributes.since).font(.system(size: 13, weight: .semibold, design: .rounded))
                 }
                 Spacer(minLength: 0)
-                StopListeningButton(since: context.attributes.since, side: 34)
+                StopListeningButton(attributes: context.attributes, side: 34)
             }
             .padding(.horizontal, 12)
         } else {
@@ -56,7 +56,7 @@ private struct ListeningCard: View {
                     ListeningWords(attributes: context.attributes)
                     // A clock that counts asks for all the room there is.
                     ListeningClock(since: context.attributes.since).font(.system(.title3, design: .rounded, weight: .semibold)).frame(width: 74, alignment: .trailing)
-                    StopListeningButton(since: context.attributes.since, side: 40)
+                    StopListeningButton(attributes: context.attributes, side: 40)
                 }
                 ListeningSaid(state: context.state)
             }
@@ -75,7 +75,7 @@ private struct ListeningFace: View {
         Group {
             if let picture = attributes.picture.flatMap(GlancePictures.image) {
                 Image(uiImage: picture).resizable().scaledToFit().frame(width: side * 0.58, height: side * 0.58)
-            } else if let emoji = attributes.emoji { Text(emoji).font(.system(size: side * 0.5)) } else { Image(systemName: "waveform").font(.system(size: side * 0.42, weight: .semibold)).foregroundStyle(.red) }
+            } else if let emoji = attributes.emoji { Text(emoji).font(.system(size: side * 0.5)) } else { Image(systemName: attributes.symbol).font(.system(size: side * 0.42, weight: .semibold)).foregroundStyle(.red) }
         }
         .frame(width: side, height: side)
         .background(.red.opacity(0.18), in: .circle)
@@ -122,19 +122,23 @@ private struct ListeningClock: View {
     }
 }
 
+private extension ListeningAttributes {
+    var symbol: String { call == true ? "phone.fill" : "waveform" }
+}
+
 private struct StopListeningButton: View {
-    let since: Date
+    let attributes: ListeningAttributes
     let side: CGFloat
 
     var body: some View {
-        Button(intent: StopListening(since: since)) {
-            Image(systemName: "stop.fill")
+        Button(intent: StopListening(since: attributes.since)) {
+            Image(systemName: attributes.call == true ? "phone.down.fill" : "stop.fill")
                 .font(.system(size: side * 0.36, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: side, height: side)
                 .background(.red, in: .circle)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Stop listening")
+        .accessibilityLabel(attributes.call == true ? "Hang up" : "Stop listening")
     }
 }

@@ -2,7 +2,8 @@ import ActivityKit
 import AppIntents
 import Foundation
 
-/// The Live Activity while a session listens through this phone (`Listening`): iOS shows it for as
+/// The Live Activity while a session listens through this phone (`Listening`), or you're on a call with
+/// one (`Calling`): iOS shows it for as
 /// long as the microphone is on behind a locked screen, and it's what says so and stops it, here and
 /// on the Watch.
 struct ListeningAttributes: ActivityAttributes {
@@ -20,6 +21,8 @@ struct ListeningAttributes: ActivityAttributes {
     var picture: String?
     var what: String
     var since: Date
+    /// It's a call (`Calling`), which its button hangs up. None on a card from before there were any.
+    var call: Bool?
 }
 
 /// Stops listening, from the lock screen, the Dynamic Island or the Watch: iOS runs it in the app.
