@@ -202,10 +202,23 @@ final class Dictation {
     /// The microphone isn't heard now, whatever the words' model says of itself.
     @ObservationIgnored private var lost = false
 
+    /// The ones hearing, or about to: a window each, on an iPad.
+    private static var going: [Dictation] = []
+
+    /// Stops them all, their last words in their boxes: something else has the microphone next.
+    static func stopAll() async {
+        while let one = going.first {
+            await one.stop()
+            going.removeAll { $0 === one }
+        }
+    }
+
     /// Hears until `stop`, putting what's said after what `box` holds (the core's `dictate`).
     func start(into box: Binding<String>, hints: [String], failed: @escaping (String) -> Void) async {
         guard !on else { return }
         (on, note, lost) = (true, nil, false)
+        Self.going.append(self)
+        defer { if !on { Self.going.removeAll { $0 === self } } }
         let ear: any Hears = ScriptedEar.scripted().map { ScriptedEar($0) } ?? PhoneEar()
         self.ear = ear
         var last = Dictated(text: box.wrappedValue, stands: box.wrappedValue, taken: "", heard: "")
@@ -242,12 +255,14 @@ final class Dictation {
         guard let ear else { return }
         await ear.stop()
         if self.ear === ear { (on, note, self.ear) = (false, nil, nil) }
+        Self.going.removeAll { $0 === self }
     }
 
     /// Stops at once, the box as it stands: what you press then is for the words you see.
     func leave() {
         guard let ear else { return }
         (on, note, self.ear) = (false, nil, nil)
+        Self.going.removeAll { $0 === self }
         Task { await ear.stop() }
     }
 }

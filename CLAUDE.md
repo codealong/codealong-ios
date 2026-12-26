@@ -16,6 +16,7 @@ scripts/build.sh               # core if core/ changed since it was built (CORE=
 scripts/run.sh                 # install and launch on the booted simulator; LINK_CODE=<code> links it at launch
 scripts/install-device.sh      # a release build on a paired iPhone or iPad, signed by your team (README, Get it on your iPhone); DRY_RUN=1 says what it would use
 (cd core && cargo test)        # the core's tests
+scripts/check-sound.sh         # what a call's sound goes through (Codealong/CallPipes.swift), run on this Mac
 ```
 
 Rust builds go to `../codealong-ios-target` (`.cargo/config.toml`), shared by every worktree: cargo

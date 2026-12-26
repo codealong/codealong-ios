@@ -120,6 +120,7 @@ final class Calling {
         do {
             // One that's hearing is ended, since you've asked for this.
             while store.listening.on != nil, !one.over { await store.listening.stop() }
+            await Dictation.stopAll()
             await PhoneEar.gone()
             guard !one.over else { return }
             if ScriptedSound.scripted() == nil, !(await AVAudioApplication.requestRecordPermission()) {
@@ -139,8 +140,9 @@ final class Calling {
             // On before the line is up, so what you say first is heard.
             try sound.start(line) { [weak self, weak one] why in if let self, let one, one === self.one { lost = why } }
             sound.muted = muted
-            await showCard(with, one)
+            // Before the card, which iOS takes its time over.
             follow(one, core)
+            await showCard(with, one)
         } catch {
             guard !one.over else { return }
             end(one, why: nil)
@@ -156,7 +158,7 @@ final class Calling {
         muted.toggle()
         one?.sound.muted = muted
         // You're there: a microphone that waits for that has it.
-        if lost != nil { one?.sound.resume() }
+        if lost != nil { one?.sound.resume(byYou: true) }
     }
 
     /// Hang up on a card outside the app, of the call begun at `since`: whether that's the one on.
@@ -168,7 +170,7 @@ final class Calling {
 
     /// The app is open again, where iOS gives the microphone back.
     func cameToFront() {
-        if lost != nil { one?.sound.resume() }
+        if lost != nil { one?.sound.resume(byYou: false) }
     }
 
     /// It's over: the microphone is off at once, whatever its Mac says.
@@ -198,6 +200,7 @@ final class Calling {
 
     /// Asks its Mac how it stands, all along: each answer comes once something has changed.
     private func follow(_ one: One, _ core: Core) {
+        guard !one.over else { return }
         let (key, id) = (one.key, one.id)
         // By the clock, not by its answers: one that's asked for in vain takes its time to fail.
         one.heard = .now
@@ -210,7 +213,7 @@ final class Calling {
         }
         one.following = Task { [weak self, weak one] in
             var seen: UInt64 = 0
-            while !Task.isCancelled {
+            while !Task.isCancelled, one?.over == false {
                 let from = seen
                 let asked = await Task.detached { core.callNow(key: key, call: id, seen: from) }.value
                 guard let self, let one, !one.over else { return }
@@ -234,6 +237,8 @@ final class Calling {
         line = state
         one.down = nil
         guard state == .lost || state == .over else { return }
+        // There's nobody to hear you any more.
+        if state == .over { one.sound.stop() }
         let since = Date.now
         one.down = since
         Task { [weak self, weak one] in

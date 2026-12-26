@@ -185,9 +185,12 @@ impl VoiceLine {
         let (tell, told) = channel();
         let line = Line { rtc, offer: offer.to_sdp_string(), pending: Some(pending), mid, ways, state: LineState::Connecting, since: now, next: 0, last: None, looked: now, tell: Some(tell) };
         let inner = Arc::new(Inner { addresses, line: Mutex::new(line), over: AtomicBool::new(false) });
-        inner.lock().ways.iter().for_each(|way| listens(&inner, way));
-        ticks(&inner);
-        tells(&inner, told, on);
+        // One with none to move it on, or to say what comes of it, is no line.
+        let going = tells(&inner, told, on).and_then(|()| ticks(&inner)).and_then(|()| inner.lock().ways.iter().try_for_each(|way| listens(&inner, way)));
+        going.map_err(|e| {
+            inner.over.store(true, Ordering::SeqCst);
+            failed("This phone is too busy for a call:", e)
+        })?;
         Ok(Arc::new(VoiceLine(inner)))
     }
 }
@@ -203,9 +206,9 @@ fn open(rtc: &mut Rtc, address: SocketAddr) -> Option<Way> {
 }
 
 /// Takes what comes by `way`, until it's given up on or the call is over.
-fn listens(inner: &Arc<Inner>, way: &Way) {
+fn listens(inner: &Arc<Inner>, way: &Way) -> std::io::Result<()> {
     let (inner, at, sock, gone) = (Arc::downgrade(inner), way.at, way.sock.clone(), way.gone.clone());
-    let _ = std::thread::Builder::new().name("call-hears".into()).spawn(move || {
+    let started = std::thread::Builder::new().name("call-hears".into()).spawn(move || {
         let mut buf = vec![0u8; 2000];
         while !gone.load(Ordering::SeqCst) {
             let Some(inner) = on(&inner) else { return };
@@ -222,12 +225,13 @@ fn listens(inner: &Arc<Inner>, way: &Way) {
             line.go_on();
         }
     });
+    started.map(|_| ())
 }
 
 /// Moves the line on between what's said and what comes, until the call is over.
-fn ticks(inner: &Arc<Inner>) {
+fn ticks(inner: &Arc<Inner>) -> std::io::Result<()> {
     let inner = Arc::downgrade(inner);
-    let _ = std::thread::Builder::new().name("call-ticks".into()).spawn(move || {
+    let started = std::thread::Builder::new().name("call-ticks".into()).spawn(move || {
         while let Some(inner) = on(&inner) {
             std::thread::sleep(TICK);
             let mut line = inner.lock();
@@ -235,12 +239,13 @@ fn ticks(inner: &Arc<Inner>) {
             line.go_on();
         }
     });
+    started.map(|_| ())
 }
 
 /// Tells `hearer` what comes of the line, one thing at a time and in order, until the call is over.
-fn tells(inner: &Arc<Inner>, told: Receiver<Told>, hearer: Box<dyn Hearer>) {
+fn tells(inner: &Arc<Inner>, told: Receiver<Told>, hearer: Box<dyn Hearer>) -> std::io::Result<()> {
     let inner = Arc::downgrade(inner);
-    let _ = std::thread::Builder::new().name("call-tells".into()).spawn(move || {
+    let started = std::thread::Builder::new().name("call-tells".into()).spawn(move || {
         while let Ok(told) = told.recv() {
             if on(&inner).is_none() {
                 return;
@@ -251,6 +256,7 @@ fn tells(inner: &Arc<Inner>, told: Receiver<Told>, hearer: Box<dyn Hearer>) {
             }
         }
     });
+    started.map(|_| ())
 }
 
 /// The call, while it's on.
@@ -276,7 +282,8 @@ impl Inner {
             line.rtc.direct_api().invalidate_candidate(&way.candidate);
         }
         line.ways = (self.addresses)().into_iter().filter_map(|a| open(&mut line.rtc, a)).collect();
-        line.ways.iter().for_each(|way| listens(self, way));
+        // One with nobody to listen by it is no way: the next look tries again.
+        line.ways.retain(|way| listens(self, way).is_ok());
     }
 }
 
