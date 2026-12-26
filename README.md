@@ -164,7 +164,8 @@ with its command after what it was for, or what went wrong and the code it exite
 failed is on a line of its own until the agent goes on from it, the error that ended a turn shows as
 one under the agent's last words, and a turn still going, one that ended without a reply, and a
 call that made a page, handed you files (pictures up to 20 MB show in place, and a tap opens them
-or a film, recording, PDF or text file in Quick Look, read from its Mac and cached here;
+or a film, recording or PDF in Quick Look, and UTF-8 text files up to 4 MB on a page of their own
+scrolled to the line named if any, read from its Mac and cached here;
 local file links written in an agent's reply open the same way, and a picture a reply shows from
 its Mac, `![chart](/tmp/chart.png)`, in a paragraph, a list or a slide, shows in its place with what it's
 called under it, read from a Mac of 0.53 or later; an older one leaves its words, unless the reply
@@ -463,7 +464,7 @@ sessions that worked on it on every Mac (tap one to open it), the one its Mac te
 their diffs. The box at its foot reviews it, as the Mac's does: write what to say, then *Request
 changes*, *Comment* or *Approve* (only *Comment* on your own PR or a closed one), submitting your
 draft with it as GitHub's *Finish your review* does. Once your approval stands, *Approve* reads
-*Approved*. *Merge…*, beside its state, is its merge box
+*Approved*, or *Approve again* when your review is asked for again. *Merge…*, beside its state, is its merge box
 as on the Mac: the way to merge and the commit's words, auto-merge, the merge queue, updating the
 branch, ready for review and the branch's deletion. Your Mac's `gh` does it as you, so reviewing and merging need remote control on
 that Mac; reading and snoozing a review don't.
@@ -657,7 +658,8 @@ sessions here* on that Mac as well.
 - **Connected while it's open, and briefly after.** The app connects when you open it and disconnects 20
   seconds after you leave it (sooner when iOS wants that time back), so it's up to date at once
   when you come straight back. It stays connected behind a locked screen while a session listens
-  through it, or while you go hands-free.
+  through it or while you go hands-free, and connects briefly behind the scenes when you press
+  Refresh on the lock screen or talk from your Watch.
 
 ## FAQ
 
@@ -708,7 +710,7 @@ watch.yml           The same for the Watch app, where Xcode has watchOS
 To run it in the simulator:
 
 ```bash
-scripts/build.sh                    # the core for the simulator if core/ changed, then the app
+scripts/build.sh                    # the core for the simulator if core/ changed, then the app, its extensions and Watch targets (when watchOS is installed)
 CORE=1 scripts/build.sh             # rebuild the core too
 scripts/run.sh                      # install and launch on the booted simulator
 LINK_CODE=cal1… scripts/run.sh      # launch with a Mac's link code, as if entered

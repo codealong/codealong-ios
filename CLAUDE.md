@@ -12,7 +12,7 @@ projects or naming.
 ```bash
 scripts/build-core.sh          # Rust core → build/CodealongCore.xcframework + Codealong/Generated (SIM_ONLY=1: simulator only)
 swift scripts/make-sounds.swift  # the app's sounds → Codealong/Sounds (made from sine waves; checked in)
-scripts/build.sh               # core if core/ changed since it was built (CORE=1 forces it), xcodegen, then the app for the simulator
+scripts/build.sh               # core if core/ changed since it was built (CORE=1 forces it), xcodegen, then the app, its extensions and Watch targets (when watchOS is installed) for the simulator
 scripts/run.sh                 # install and launch on the booted simulator; LINK_CODE=<code> links it at launch
 scripts/install-device.sh      # a release build on a paired iPhone or iPad, signed by your team (README, Get it on your iPhone); DRY_RUN=1 says what it would use
 (cd core && cargo test)        # the core's tests
@@ -22,16 +22,18 @@ Rust builds go to `../codealong-ios-target` (`.cargo/config.toml`), shared by ev
 rebuilds the core when another worktree built it last, and build-core.sh runs take turns. Don't
 build in a target directory of your own (`CARGO_TARGET_DIR`) or a clone of the shared one: each
 costs gigabytes and nothing cleans it up while your session lives.
-`Codealong.xcodeproj` and `Codealong/Info.plist` are generated from `project.yml` by XcodeGen
-(`scripts/xcodeproj.sh`): change the spec, never a pbxproj. The Watch app's targets are in
+`Codealong.xcodeproj`, each target's `Info.plist` and the entitlements files are generated from
+`project.yml` (and `watch.yml`) by XcodeGen (`scripts/xcodeproj.sh`): change the spec, never a pbxproj. The Watch app's targets are in
 `watch.yml`, added where this Xcode has watchOS (`WATCH=0` leaves them out), and to a phone's build
 only with `WATCH=1`: a build with them fails where the team's profiles don't have the Watch.
 
 ## The main repo is the source of the protocol
 
 Everything the phone and the Macs say to each other is in the main repo's crate `codealong-peer`
-(`src-tauri/peer/`): the messages and key proofs (`proto`), link codes and iroh (`net`), feeds
-(`feed`), the worktree and session model (`model`), and the watching client (`client`). `core/`
+(`src-tauri/peer/`), with its plain data in `codealong-peer-types` (`src-tauri/peer/types/`,
+re-exported by `codealong-peer`): the messages and key proofs (`proto`), link codes and iroh
+(`net`), feeds (`feed`), the worktree, session and API data (`model`, `api`), and the watching
+client (`client`). `core/`
 here is only a UniFFI layer over that client plus what the phone shows (rows, sorted as the
 Mac's board sorts them). So:
 
@@ -93,7 +95,8 @@ the core whenever `core/` isn't what it was last built from).
   (`Store.leave`, on time iOS gives for it), for as long as a session listens through it or it goes
   hands-free, and for 20 seconds again when Refresh is pressed on the Live
   Activity, on the phone or the Watch (`RefreshGlance`, which iOS runs in the app without opening it:
-  `Store.refreshBehind`). It shows the last feeds it saved until the Macs answer.
+  `Store.refreshBehind`), or when the Watch app asks (`Store.reachBehind`, staying up while a Watch
+  send is on its way). It shows the last feeds it saved until the Macs answer.
 - What's in Queue and in what order is a Mac's `[queue]`, which its feed says (`DeviceInfo::queue`,
   with the todos that are due; a PR's card says when it's yours to merge): each Mac's own for what's
   on it (`Waits::waits_on`), and the first linked that says for the order (`queue::queue_order`, the
@@ -106,7 +109,9 @@ the core whenever `core/` isn't what it was last built from).
   folder of the App Group (`Shared/GlancePictures.swift`). iOS cuts the lock screen's card off past
   160 points. The Watch and CarPlay draw the same line smaller (`LineSize.wrist`). To see it on a
   Watch, pair a simulated one with a simulated phone (`simctl pair`) and swipe up on its face: the
-  card takes a minute to come the first time.
+  card takes a minute to come the first time. The same extension holds the listening Live Activity
+  (`Widgets/ListeningActivity.swift`, `Shared/ListeningAttributes.swift`, `StopListening`) and the
+  Control Center and Action button controls (`Widgets/QueueWidget.swift`, `Shared/OpenQueue.swift`).
 - The share sheet (`Share/`) connects to the Macs by itself, as this phone: a core of its own over
   copies of the app's links and feeds (`Shared/ShareKit.swift`) and the device key, in an App Group
   the widgets aren't in (`Shared/AppGroup.swift`). A Mac keeps one connection from a phone, the
@@ -123,7 +128,8 @@ the core whenever `core/` isn't what it was last built from).
 - iOS can start the app in the background (a Focus with its filter, `QueueFocus`), before the phone
   is first unlocked too: nothing made then may take what it can't read for what isn't there
   (`DeviceKey.loadOrCreate`).
-- The Watch app (Watch/) has no core and reaches no Mac: watchOS keeps apps off the connections
+- The Watch app (`Watch/`, with `WatchWidgets/` for watch faces, Control Center and the Action
+  button, both in `watch.yml`) has no core and reaches no Mac: watchOS keeps apps off the connections
   iroh makes. It asks the iPhone app over WatchConnectivity (`WristAsk`, `WristDesk`), which iOS
   runs behind for each ask, and that connects as Refresh does (`Store.reachBehind`). It takes your
   words with watchOS's own dictation, since the speech framework isn't there.
