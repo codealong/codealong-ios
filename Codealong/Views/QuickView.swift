@@ -1703,7 +1703,9 @@ struct QuickView: View {
             }
             // It opens once its Mac lists it; a start whose id the Mac doesn't know yet says what's next.
             if let key = begun.key {
-                store.startedWith(prompt, key: key, at: sentAt)
+                // What its Mac says of a start can be that the prompt waits in an app's box, or may
+                // not have got there: then it isn't shown as sent.
+                if begun.message == nil { store.startedWith(prompt, key: key, at: sentAt) }
                 store.openWhenListed = key
                 // One its Mac doesn't list (it went offline, or the terminal's command failed)
                 // says so, still opening if it turns up.

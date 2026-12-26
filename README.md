@@ -372,8 +372,9 @@ long.
   without, and *Decline* tells the agent, which goes on;
 - turn on *Accept all* for a session Codealong runs (a Mac of 0.63 or later), under the answers on
   the card of a call it waits on or in the menu beside send: its Mac allows that call and its tool
-  calls from then on for you, while plans, questions and links still ask. The menu says *Accepting
-  all* in red while it's on, and turns it off. A bot that's set to ask before it changes anything
+  calls from then on for you, while plans, questions and links still ask. While it's on the
+  menu says *Accepting all* in red, a line over the box does while the box is closed, and the menu
+  turns it off. A bot that's set to ask before it changes anything
   doesn't take it;
 - stop its turn, with the square that takes send's place while it runs, or a command its agent
   left running in the background, from the list above its box;

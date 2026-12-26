@@ -1046,8 +1046,8 @@ struct SessionView: View {
                     // text arrives separately, so resetting on both could erase a fresh draft.
                     .id(row?.statusSince)
             }
-            // Where the menu beside Send can't say it, not being there.
-            if row?.acceptsAll == true, !canAct { SessionNote(words: AcceptAll.on, symbol: "bolt.fill", tint: .red) }
+            // Where the menu beside Send doesn't say it, not being there while the box is closed.
+            if acceptsAll, !(canAct && replyOpen) { SessionNote(words: AcceptAll.on, symbol: "bolt.fill", tint: .red) }
             // Its terminal's screen, as read: plain words, not code or markdown.
             if let waits = row?.helperWaits {
                 SessionNote(words: waits, symbol: "terminal", tint: .orange)
@@ -1593,6 +1593,7 @@ struct SessionView: View {
     private var outgoingShown: [Outgoing] {
         let held = Set(heldShown.map(\.id))
         return (store.outgoing[key] ?? []).filter { o in
+            if o.read { return false }
             guard case .sent(_, _, let id?) = o.state else { return true }
             return !held.contains(id) && !removingHeld
         }
@@ -2968,6 +2969,11 @@ struct SessionView: View {
     /// Turns Accept all on or off from the menu beside Send: it shows at once, and as its Mac has it
     /// if it didn't go.
     private func setAcceptAll(_ on: Bool) async {
+        // On, it answers what it waits on too, so it goes as the card's own does.
+        if on, let pending {
+            await acceptAll(from: pending)
+            return
+        }
         guard let conv = conversation, !switching else { return }
         switching = true
         acceptAllPicked = on
@@ -2982,7 +2988,7 @@ struct SessionView: View {
         }
     }
 
-    /// Accept all on the card of the call it waits on: its Mac allows that one with what comes
+    /// Accept all as it waits on something, on the card of the call or in the menu: its Mac allows that one with what comes
     /// after. Read again rather than taken as answered, since what it waits on by then may be
     /// something Accept all leaves to you.
     private func acceptAll(from p: Pending) async {
@@ -6031,7 +6037,7 @@ struct SessionGlance: View {
                 ConversationRows(shown: Array(entries.suffix(shown)), open: .constant([])) { item in
                     ItemView(item: item, putBack: why == nil && item.kind == .you ? { _ in } : nil)
                 }
-                ForEach(store.outgoing[key] ?? []) { o in
+                ForEach((store.outgoing[key] ?? []).filter { !$0.read }) { o in
                     OutgoingView(outgoing: o, held: o.held(in: row), working: row?.status == .working) {}
                 }
                 if kept.items.isEmpty {
@@ -6080,7 +6086,7 @@ struct SessionGlance: View {
             if let asked = row?.inputAsked {
                 SessionNote(words: asked, symbol: "keyboard", tint: .orange, code: true)
             }
-            if row?.acceptsAll == true, !canAct { SessionNote(words: AcceptAll.on, symbol: "bolt.fill", tint: .red) }
+            if row?.acceptsAll == true, !(canAct && open) { SessionNote(words: AcceptAll.on, symbol: "bolt.fill", tint: .red) }
             if let waits = row?.helperWaits {
                 SessionNote(words: waits, symbol: "terminal", tint: .orange)
             }
@@ -6437,6 +6443,16 @@ private struct ModelMenu: View {
                 let why = rules.switchWaits
                 let waits = switching || why != nil
                 Menu {
+                    // First, so it's the nearest the button: on, it's what you'd open this to turn off.
+                    if rules.takesAcceptAll {
+                        Section {
+                            Toggle(isOn: Binding(get: { acceptsAll }, set: { on in setAcceptAll(on) })) {
+                                Label("Accept all", systemImage: "bolt.fill")
+                                Text("Allows its tool calls for you. \(AcceptAll.stillAsks)")
+                            }
+                        }
+                        .disabled(switching)
+                    }
                     if rules.switchesModel {
                         Section(!switching ? why.map { "Model, \($0)" } ?? "Model" : "Model") {
                             // Which of the names it's on isn't known for sure (a reply names the
@@ -6473,15 +6489,6 @@ private struct ModelMenu: View {
                                     }
                                     Text(m.detail)
                                 }
-                            }
-                        }
-                        .disabled(switching)
-                    }
-                    if rules.takesAcceptAll {
-                        Section {
-                            Toggle(isOn: Binding(get: { acceptsAll }, set: { on in setAcceptAll(on) })) {
-                                Label("Accept all", systemImage: "bolt.fill")
-                                Text("Allows its tool calls for you. \(AcceptAll.stillAsks)")
                             }
                         }
                         .disabled(switching)

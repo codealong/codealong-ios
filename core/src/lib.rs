@@ -4196,7 +4196,8 @@ pub struct Pending {
     pub form: bool,
     /// Its session's record keeps your answers to these questions as yours, so its conversation
     /// shows them as you give them (the Mac's SessionApproval.tsx `recordedQuestions`): not a dialog
-    /// of its harness's own, nor a form's to fill in, whose fields can take a secret.
+    /// of its harness's own, nor a form's to fill in, whose fields can take a secret, nor what Codex
+    /// asked without waiting (`ASKED_ASIDE`), whose answer goes as a prompt that quotes the question.
     pub keeps_answers: bool,
     /// What a form says it's for, in Markdown, to read above its questions, where it says more
     /// than they do (its `input`, the Mac's SessionReply.tsx `form.says`).
@@ -4477,17 +4478,23 @@ fn move_ask(m: &api::MoveAsk) -> MoveAsk {
 /// Whether Accept all answers `p` in a session Codealong runs: a tool call that can be allowed just
 /// this once, and none of what always waits on you, plans, questions, links and what Codealong
 /// itself asks you before it lets an agent do it (the Mac's SessionApproval.tsx
-/// `canOfferAcceptAll`).
+/// `canOfferAcceptAll`). A form its agent asks for ("Asks you \u{b7} Go on?", board.rs `asks_you`) can
+/// have no questions, only a yes or no, and waits as any form does (`auto_accept_eligible`).
 fn accept_all_answers(p: &api::Pending) -> bool {
-    let asks = matches!(p.label.split(" \u{b7} ").next(), Some("ask_question" | "AskUserQuestion"));
+    let asks = matches!(p.label.split(" \u{b7} ").next(), Some("ask_question" | "AskUserQuestion" | "Asks you"));
     p.cannot.is_none() && !p.no_once && !p.plan && p.link.is_none() && p.questions.is_empty() && !asks && p.terminal.is_none() && p.move_to.is_none() && p.read.is_none() && p.leaves.is_none() && p.wake.is_none() && !p.message
 }
+
+/// How the id of questions Codex asked without waiting on them starts (the main repo's
+/// codex/aside.rs `ASIDE_ID`).
+const ASKED_ASIDE: &str = "aside-";
 
 /// What a session waits on you for, as the card shows it; `hosted`: Codealong runs the session,
 /// whose agent's questions all come to Codealong (a form, or Codex's asked without waiting), and
 /// declining them tells it you didn't answer, and it goes on, as the Mac's SessionReply.tsx
 /// `form` goes by `Session::hosted`; `live`: it's running, which a held wake says (`WakeAsk`).
 fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pending {
+    let keeps_answers = !p.questions.is_empty() && !p.exiting && !p.dialog && !p.id.starts_with(ASKED_ASIDE) && p.questions.iter().all(|q| q.form.as_ref().is_none_or(|f| *f == api::FormField::default()));
     let form = !p.questions.is_empty() && (hosted || p.questions.iter().any(|q| q.form.is_some()));
     // As the Mac's engine takes it (actions/prompts.rs `is_answerable_question`), which refuses
     // any other: a form field with a hint at all, even a blank one, wants particular words.
@@ -4520,7 +4527,7 @@ fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pendin
         always_rule: p.always_rule,
         no_once: p.no_once,
         accept_all: false,
-        keeps_answers: !p.questions.is_empty() && !p.exiting && !p.dialog && p.questions.iter().all(|q| q.form.as_ref().is_none_or(|f| *f == api::FormField::default())),
+        keeps_answers,
         plan: p.plan,
         message: p.message,
         exiting: p.exiting,
@@ -7336,6 +7343,8 @@ mod tests {
             serde_json::json!({ "link": "https://example.com" }),
             serde_json::json!({ "label": "AskUserQuestion \u{b7} Which region?" }),
             serde_json::json!({ "label": "ask_question" }),
+            // An MCP server's confirmation: a form with nothing to fill in.
+            serde_json::json!({ "label": "Asks you \u{b7} Delete the old index?" }),
             serde_json::json!({ "questions": [{ "question": "Which region?", "options": [], "multiSelect": false }] }),
         ] {
             assert!(!accept_all_answers(&ask(never.clone())), "{never}");
@@ -7364,6 +7373,8 @@ mod tests {
         // Claude Code's in a session Codealong runs come as a form whose fields ask nothing more.
         assert!(keeps(serde_json::json!({})) && keeps(serde_json::json!({ "questions": [question(serde_json::json!({}))] })));
         assert!(!keeps(serde_json::json!({ "questions": [question(serde_json::json!({ "secret": true }))] })));
+        // What Codex asked without waiting is answered by a prompt that quotes it.
+        assert!(!keeps(serde_json::json!({ "id": "aside-7" })));
         assert!(!keeps(serde_json::json!({ "exiting": true })) && !keeps(serde_json::json!({ "dialog": true })) && !keeps(serde_json::json!({ "questions": [] })));
     }
 

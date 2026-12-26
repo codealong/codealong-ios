@@ -1842,6 +1842,8 @@ final class Store {
                         // Back at the list, or on its bot's page, nothing else would say it.
                         notice = [notice, sent.message].compactMap { $0 }.joined(separator: "\n\n")
                     }
+                } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }), outgoing[key]?[j].read == true {
+                    outgoing[key]?.remove(at: j)
                 } else if let j = outgoing[key]?.firstIndex(where: { $0.id == next.id }) {
                     outgoing[key]?[j].state = .sent(sent.message, at: .now, held: sent.queued)
                     if next.starts, sent.queued == nil { outgoing[key]?[j].taken = .now }
@@ -1884,11 +1886,21 @@ final class Store {
         let ms = { (at: Date) in Int64(at.timeIntervalSince1970 * 1000) }
         // One its harness lists as held can't be there. One that only holds something may hold a
         // later one, so this is looked for all the same, by its words.
-        let going = list.filter { $0.state != .queued && !($0.held(in: row) && $0.heldAs != nil) }
+        let going = list.filter { $0.state != .queued && !$0.read && !($0.held(in: row) && $0.heldAs != nil) }
             .map { SentAt(id: $0.id, at: ms($0.at), text: $0.text, sentAs: $0.sentAs, takenAt: $0.taken.map(ms), maybeHeld: $0.held(in: row)) }
         let found = going.isEmpty ? [] : Set(conv.sendsInRecord(sends: going))
         // A message goes after a while whatever the record says: its bubble has said what it knows.
-        let kept = list.filter { !found.contains($0.id) && !givenBack($0, in: row) && ($0.held(in: row) || Date.now.timeIntervalSince($0.at) < Outgoing.longest) }
+        // That's from when its session took it, however long its harness held it. One its Mac hasn't
+        // answered for is only kept out of sight: it goes back in the box if it didn't go after all.
+        let kept = list.compactMap { o -> Outgoing? in
+            if found.contains(o.id) {
+                guard o.state == .sending else { return nil }
+                var o = o
+                o.read = true
+                return o
+            }
+            return !givenBack(o, in: row) && (o.held(in: row) || Date.now.timeIntervalSince(o.taken ?? o.at) < Outgoing.longest) ? o : nil
+        }
         if kept != list { outgoing[key] = kept }
     }
 
@@ -1928,7 +1940,8 @@ final class Store {
     /// record has it. `at` is when the answer went.
     func answeredWith(_ words: String, answers: [AnswerLine] = [], key: String, at: Date) {
         guard !words.isEmpty || !answers.isEmpty else { return }
-        outgoing[key, default: []].append(Outgoing(id: UUID().uuidString, text: words, at: at, how: .answer(answers), state: .sent("", at: .now), taken: .now))
+        let went = Outgoing(id: UUID().uuidString, text: words, at: at, how: .answer(answers), state: .sent("", at: .now), taken: .now)
+        outgoing[key, default: []].append(went.seen(in: row(key), at: .now))
     }
 
     /// Sends a message the session's harness holds until its turn ends into the turn it's taking
@@ -1948,7 +1961,11 @@ final class Store {
         do {
             let said = try await Task.detached { try core.conversation(key: key).steer(id: message.id) }.value
             if let j = outgoing[key]?.firstIndex(where: { $0.id == o.id }) {
-                outgoing[key]?[j].state = .sent(said, at: .now)
+                if outgoing[key]?[j].read == true {
+                    outgoing[key]?.remove(at: j)
+                } else {
+                    outgoing[key]?[j].state = .sent(said, at: .now)
+                }
             }
             return nil
         } catch {
@@ -2141,6 +2158,8 @@ struct Outgoing: Identifiable, Equatable {
     /// When its session took it, where that's known (the core's `SentAt::taken_at`): the agent going
     /// on well past that with no sign of it in the record is the last of it.
     var taken: Date?
+    /// The record has it, though its Mac hasn't said yet that it went: out of sight till it does.
+    var read = false
     /// Its harness was seen holding it.
     private var wasHeld = false
 
@@ -2190,9 +2209,14 @@ struct Outgoing: Identifiable, Equatable {
 
     /// As its session's `row` has it now: held, or taken once it isn't any more.
     func seen(in row: SessionRow?, at now: Date) -> Outgoing {
-        guard case .sent = state, row != nil else { return self }
+        guard case .sent(let said, let went, let id) = state, let row else { return self }
         var o = self
-        if held(in: row) {
+        // The words of a No go as a message once the call is denied, which Codealong can hold until
+        // the turn ends, and the answer doesn't say under what id: it's the one that says them.
+        if id == nil, sentAs == .words, let m = row.queued.first(where: { $0.text == text && Double($0.at) >= at.timeIntervalSince1970 * 1000 - Self.slack }) {
+            o.state = .sent(said, at: went, held: m.id)
+        }
+        if o.held(in: row) {
             (o.wasHeld, o.taken) = (true, nil)
         } else if wasHeld, taken == nil {
             o.taken = now
