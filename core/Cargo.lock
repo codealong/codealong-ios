@@ -427,7 +427,7 @@ dependencies = [
 [[package]]
 name = "codealong-peer"
 version = "0.1.0"
-source = "git+https://github.com/codealong/codealong.git?rev=3410d20f2731598f9f60af47de31e0592b514c76#3410d20f2731598f9f60af47de31e0592b514c76"
+source = "git+https://github.com/codealong/codealong.git?rev=201ed6b7bd1c2d49ea5f80a563c824c7034c78e3#201ed6b7bd1c2d49ea5f80a563c824c7034c78e3"
 dependencies = [
  "anyhow",
  "codealong-peer-types",
@@ -443,7 +443,7 @@ dependencies = [
 [[package]]
 name = "codealong-peer-types"
 version = "0.1.0"
-source = "git+https://github.com/codealong/codealong.git?rev=3410d20f2731598f9f60af47de31e0592b514c76#3410d20f2731598f9f60af47de31e0592b514c76"
+source = "git+https://github.com/codealong/codealong.git?rev=201ed6b7bd1c2d49ea5f80a563c824c7034c78e3#201ed6b7bd1c2d49ea5f80a563c824c7034c78e3"
 dependencies = [
  "serde",
  "serde_json",

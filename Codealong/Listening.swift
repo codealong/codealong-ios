@@ -56,6 +56,8 @@ final class Listening {
         var unasked: Date?
         /// Settled words that Mac hasn't got: hours of them, for a meeting with it asleep.
         var words: [Words] = []
+        /// Some of them are in the file, for the next run of the app.
+        var filed = false
         /// Why the microphone isn't heard now.
         var lost: String?
         /// It's ending, and has: nothing more is heard for it.
@@ -111,7 +113,7 @@ final class Listening {
         guard !asking.contains(key), !owed.contains(where: { $0.key == key }) else {
             return store.notice = "The last thing it heard is still on its way to its Mac. Try again in a moment."
         }
-        guard one == nil, let core = store.listeningCore, let row = store.rows([key]).first else { return }
+        guard one == nil, !store.goingHandsFree, let core = store.listeningCore, let row = store.rows([key]).first else { return }
         let one = One(mac: row.device, key: key, role: role, since: .now)
         self.one = one
         (on, starting, finishing, saying, said, level, note, cue) = (On(key: key, role: role, since: one.since), true, false, "", "", 0, nil, nil)
@@ -187,6 +189,8 @@ final class Listening {
     private func owe(_ one: One) {
         guard !one.id.isEmpty, !owed.contains(where: { $0.id == one.id }) else { return }
         owed.append(Owed(mac: one.mac, key: one.key, id: one.id, words: one.words))
+        // Its Mac asks for the ear to be handed them, which a start that failed took back.
+        if !one.words.isEmpty { store.listeningCore?.lendAgain(key: one.key, listening: one.id) }
         one.words = []
         save()
     }
@@ -267,7 +271,10 @@ final class Listening {
     private func save() {
         guard loaded else { return }
         var all = owed
-        if let one, !one.id.isEmpty, !all.contains(where: { $0.id == one.id }) { all.append(Owed(mac: one.mac, key: one.key, id: one.id, words: one.words)) }
+        if let one, !one.id.isEmpty, !all.contains(where: { $0.id == one.id }) {
+            all.append(Owed(mac: one.mac, key: one.key, id: one.id, words: one.words))
+            one.filed = !one.words.isEmpty
+        }
         guard !all.isEmpty else { return void(try? FileManager.default.removeItem(at: Self.file)) }
         try? PropertyListEncoder().encode(all).write(to: Self.file, options: AppGroup.writing)
     }
@@ -409,11 +416,10 @@ final class Listening {
     private func flush(_ one: One) {
         guard !one.words.isEmpty else { return }
         if one.asked, let core = store.listeningCore {
-            let many = one.words.count
             one.words = Self.hand(one.words, to: one.mac, one.id, core)
             if !one.words.isEmpty { one.asked = false }
-            // Only what was kept before is in the file.
-            if one.words.isEmpty, many == 1 { return }
+            // There's nothing of it in the file to take out.
+            if one.words.isEmpty, !one.filed { return }
         }
         save()
     }

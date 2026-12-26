@@ -1860,7 +1860,8 @@ final class Store {
             return true
         }
         outgoing[key] = list.filter { o in !back.contains { $0.id == o.id } }
-        for o in back where fates[o.id] != nil { fates[o.id] = .not("Your message to \(title) didn't go: \(why) It's back in its box.") }
+        // Its Mac was asked, and never said: it may have it.
+        for o in back where fates[o.id] != nil { fates[o.id] = o.id == id && mayBeDone(error: why) ? .unsure(why) : .not("Your message to \(title) didn't go: \(why) It's back in its box.") }
         // Send took it off Queue at once. If the message came back, its question still waits.
         if !back.isEmpty { comeRound(key) }
         drafts[key] = putBack(sends: back.map { PutBack(text: $0.text, doneAfter: $0.doneAfter) }, draft: drafts[key] ?? "")
