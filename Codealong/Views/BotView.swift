@@ -218,7 +218,8 @@ struct BotView: View {
     /// scripts/run.sh`, with `OPEN=bot:<slug>`): acts split by `;`, `send:<words>` writes those to
     /// it as the box does, `answer:<words>` answers the ask over the box with them as a choice's
     /// button does, `dismiss` dismisses it as its Dismiss does, `ask:<n>` brings up the nth of its
-    /// open asks and `fold` folds them, as taps on them do, `earlier` reads the page before,
+    /// open asks and `fold` folds them, as taps on them do, `question:<n>` shows the nth question of the
+    /// one over the box and `pick:<label>` picks that choice of the one showing, `earlier` reads the page before,
     /// `opens:<path>` opens a file it named, by its path as it wrote it, as a tap on it does,
     /// `rename`, `fresh`, `pause`, `resume` and `call` do what its menu does, `past` opens its closed asks' lines,
     /// and `wait:<seconds>` waits.
@@ -235,6 +236,12 @@ struct BotView: View {
                 withAnimation(.snappy) { store.foldAsks(of: key) }
             } else if act.hasPrefix("ask:"), let n = Int(act.dropFirst("ask:".count)), let asks, asks.asks.indices.contains(n - 1) {
                 bringUp(asks.asks[n - 1].key)
+            } else if act.hasPrefix("question:"), let n = Int(act.dropFirst("question:".count)), let ask = asks?.shown(store.askTrays[key]) {
+                withAnimation(.snappy) { store.askDrafts[AskDraft.key(bot: key, ask: ask.key), default: AskDraft()].at = n - 1 }
+            } else if act.hasPrefix("pick:"), let ask = asks?.shown(store.askTrays[key]) {
+                var kept = store.askDrafts[AskDraft.key(bot: key, ask: ask.key)] ?? AskDraft()
+                kept.pick(String(act.dropFirst("pick:".count)), for: ask.questions[kept.shown(of: ask)], in: ask)
+                withAnimation(.snappy) { store.askDrafts[AskDraft.key(bot: key, ask: ask.key)] = kept }
             } else if act.hasPrefix("answer:"), let ask = asks?.shown(store.askTrays[key]) {
                 // `answer:<words>|<words>`: each question's in turn.
                 let given = act.dropFirst("answer:".count).split(separator: "|").map(String.init)
@@ -1219,27 +1226,76 @@ private struct QuietLine: View {
     }
 }
 
-/// Your picks and words so far for one bot ask: each question's, by its words.
+/// Your picks and words so far for one bot ask: each question's, by its words, and which question
+/// you're on where it has several, so it's the same one on the bot's page and its session's, and
+/// when you come back.
 struct AskDraft: Equatable {
     var picks: [String: [String]] = [:]
     var own: [String: String] = [:]
+    /// The question showing, by its place.
+    var at = 0
 
     /// Where one is kept (`Store.askDrafts`): by its bot's key and its ask's.
     static func key(bot: String, ask: String) -> String { "\(bot) \(ask)" }
 
     /// Nothing's picked nor written, or what was has been taken back.
     var isEmpty: Bool { picks.values.allSatisfy(\.isEmpty) && own.values.allSatisfy { $0.allSatisfy(\.isWhitespace) } }
+
+    /// The place of the question showing.
+    func shown(of ask: BotAskView) -> Int { max(0, min(at, ask.questions.count - 1)) }
+
+    /// Each question's answer as it stands: its picks, then words of your own.
+    func answers(to ask: BotAskView) -> [BotPick] {
+        ask.questions.map { q in
+            let typed = (own[q.question] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let picked = picks[q.question] ?? []
+            if !q.multiSelect { return BotPick(question: q.question, picks: typed.isEmpty ? Array(picked.prefix(1)) : [typed]) }
+            return BotPick(question: q.question, picks: picked + (typed.isEmpty ? [] : [typed]))
+        }
+    }
+
+    /// Which of its questions have a pick or words.
+    func answered(of ask: BotAskView) -> [Bool] { answers(to: ask).map { !$0.picks.isEmpty } }
+
+    /// Where Next goes from the one showing, or none, where Answer takes its place (the core's
+    /// `askQuestionAfter`).
+    func next(in ask: BotAskView) -> Int? {
+        askQuestionAfter(answered: answered(of: ask), at: UInt32(shown(of: ask))).map(Int.init)
+    }
+
+    /// A choice tapped: picked or taken back where the question takes several. Where it takes one, it's
+    /// in place of the last and of words of your own, as the last you gave is the answer, and is all the
+    /// question takes, so the next without an answer shows, as on the Mac.
+    mutating func pick(_ label: String, for q: BotAskQuestion, in ask: BotAskView) {
+        if q.multiSelect {
+            var now = picks[q.question] ?? []
+            if let i = now.firstIndex(of: label) { now.remove(at: i) } else { now.append(label) }
+            picks[q.question] = now
+        } else {
+            picks[q.question] = [label]
+            own[q.question] = nil
+            if let next = next(in: ask) { at = next }
+        }
+    }
+
+    /// Words of your own: in place of a pick where it takes one, beside them where it takes several.
+    mutating func write(_ words: String, for q: BotAskQuestion) {
+        own[q.question] = words
+        if !q.multiSelect && !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { picks[q.question] = nil }
+    }
 }
 
 /// A bot's ask to you (BotAsk.tsx, QuestionSteps): its title, the words ahead of its questions,
-/// each question with the choices it offers as buttons (the one it recommends marked) and a box for
-/// words of your own, and what it's about. One question with plain choices is answered with a tap
-/// on one; several, or one that takes more than one pick, are picked and then answered together,
-/// every question needing a pick or words. It goes to the bot as yours. It shows over a box, its
-/// session's or its page's (`BotAskTray`), out of the page's scroll: it scrolls past a point, so a
-/// long ask leaves the page its room, but for one question with plain choices, whose question and
-/// choices stay in sight under what's said ahead of it (`inSight`). Answered or dismissed, it goes
-/// from there, and in the bot's conversation it's a line (`PastAskLine`).
+/// a question with the choices it offers as buttons (the one it recommends marked) and a box for
+/// words of your own, and what it's about. One question is answered with a tap on a choice, or, where
+/// it takes several, with Answer once they're picked. Several questions show one at a time, as a
+/// session's do (`QuestionsCard`), with a strip of them to go between them: a choice goes on to the
+/// next without an answer, or Next does, and once each has a pick or words, Answer sends them
+/// together. It goes to the bot as yours. It shows over a box, its session's or its page's
+/// (`BotAskTray`), out of the page's scroll: it scrolls past a point, so a long ask leaves the page its
+/// room, but the question showing and how it's answered keep their place under what's said ahead of
+/// them, where there's the room (`inSight`). Answered or dismissed, it goes from there, and in the
+/// bot's conversation it's a line (`PastAskLine`).
 struct AskCard: View {
     let name: String
     /// Where its draft is kept (`Store.askDrafts`): its bot's key and its own.
@@ -1263,26 +1319,40 @@ struct AskCard: View {
     @FocusState private var ownFocused: String?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var tall
+    /// The question showing, among what scrolls with it.
+    private static let question = "question"
 
     private var draft: AskDraft { store.askDrafts[draftKey] ?? AskDraft() }
     /// Its answer is on its way, from this card or another of the same ask.
     private var busy: Bool { store.askSending.contains(draftKey) }
     /// A tap on a choice answers it: one question, one pick.
     private var quick: Bool { ask.questions.count == 1 && ask.questions.first?.multiSelect == false }
-    /// Its one question, where that and how it's answered can stay in sight without scrolling: its
-    /// choices a few plain words each, on a screen with the height for them.
-    private var inSight: BotAskQuestion? {
-        guard quick, let q = ask.questions.first, ask.merge == nil, q.options.count <= 4, !FlowChoices.detailed(q.options), !typeSize.isAccessibilitySize, tall != .compact else { return nil }
-        return q
+    /// It has several questions, which show one at a time.
+    private var stepped: Bool { ask.questions.count > 1 }
+    /// The question showing stays in sight, with how it's answered, while what's said ahead of it
+    /// scrolls, on a screen with the height for that: one of several, or the only one where its choices
+    /// are a few plain words each.
+    private var inSight: Bool {
+        guard !typeSize.isAccessibilitySize, tall != .compact else { return false }
+        if stepped { return true }
+        guard quick, let q = ask.questions.first else { return false }
+        return ask.merge == nil && q.options.count <= 4 && !FlowChoices.detailed(q.options)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
-                Label("\(name) asks you", systemImage: "questionmark.bubble.fill")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.orange)
-                    .lineLimit(1)
+                // On its side, a phone hasn't the height for the questions' strip under it.
+                if stepped, tall == .compact {
+                    Image(systemName: "questionmark.bubble.fill").foregroundStyle(.orange)
+                        .accessibilityLabel("\(name) asks you")
+                    steps
+                } else {
+                    Label("\(name) asks you", systemImage: "questionmark.bubble.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 8)
                 Button(action: fold) {
                     Image(systemName: "chevron.down")
@@ -1295,15 +1365,18 @@ struct AskCard: View {
                 .accessibilityLabel("Fold it away")
                 .accessibilityHint("To read the conversation")
             }
-            if let q = inSight {
+            let q = ask.questions[draft.shown(of: ask)]
+            if inSight {
                 if ask.title != nil || !ask.text.isEmpty || !ask.about.isEmpty {
-                    scrolling(most: 150) {
+                    // Less of it with several, whose strip takes some room, and which it's read once for.
+                    scrolling(most: stepped ? 110 : 150) {
                         VStack(alignment: .leading, spacing: 8) {
                             ahead
                             after
                         }
                     }
                 }
+                if stepped { steps.layoutPriority(2) }
                 // First to the room there is: how it's answered. What it asks comes before what's ahead of
                 // it only while you write, with the keyboard up; else each has its share, so neither is
                 // out of reach. Long choices scroll with it rather than push it off.
@@ -1313,20 +1386,32 @@ struct AskCard: View {
                         choices(q)
                     }
                 }
+                // Another question starts at its top.
+                .id(q.question)
                 .layoutPriority(ownFocused == nil ? 0 : 1)
                 own(q).layoutPriority(2)
             } else {
-                scrolling(most: 320) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ahead
-                        ForEach(Array(ask.questions.enumerated()), id: \.offset) { _, q in
+                if stepped, tall != .compact { steps }
+                ScrollViewReader { page in
+                    scrolling(most: 320) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ahead
                             VStack(alignment: .leading, spacing: 8) {
                                 asks(q)
                                 choices(q)
                                 own(q)
                             }
+                            .id(Self.question)
+                            after
                         }
-                        after
+                    }
+                    // Gone on to another, or come back to one, that's what shows, not what's said ahead
+                    // of them all.
+                    .onChange(of: draft.shown(of: ask)) { _, _ in
+                        withAnimation(.snappy) { page.scrollTo(Self.question, anchor: .top) }
+                    }
+                    .onAppear {
+                        if draft.shown(of: ask) > 0 { page.scrollTo(Self.question, anchor: .top) }
                     }
                 }
             }
@@ -1345,8 +1430,13 @@ struct AskCard: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// Its questions, to go between them.
+    private var steps: some View {
+        QuestionStrip(headers: ask.questions.map(\.header), answered: draft.answered(of: ask), shown: draft.shown(of: ask), go: step)
+    }
+
     /// That it doesn't wait for you, or what's going on with it, beside Dismiss and, where a tap on a
-    /// choice doesn't answer it, Answer.
+    /// choice doesn't answer it, Next while another question has no answer, then Answer.
     private var foot: some View {
         // Its words over the buttons at the largest text sizes, where they left each a few letters.
         let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
@@ -1362,8 +1452,13 @@ struct AskCard: View {
                     .buttonStyle(.bordered)
                     .disabled(busy || whyNot != nil)
                     .accessibilityHint("Closes the ask and tells \(name) you're dropping it")
-                if !quick {
-                    Button(ask.questions.count > 1 ? "Answer all" : "Answer") { Task { await go(collected) } }
+                if let next = draft.next(in: ask) {
+                    // Its Mac away, the rest can still be read.
+                    Button("Next") { step(next) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(busy)
+                } else if !quick {
+                    Button("Answer") { Task { await go(collected) } }
                         .buttonStyle(.borderedProminent)
                         .disabled(busy || whyNot != nil || !complete)
                 }
@@ -1408,10 +1503,15 @@ struct AskCard: View {
     /// What one of its questions asks.
     private func asks(_ q: BotAskQuestion) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let header = q.header {
+            // Among several, the strip names it.
+            if let header = q.header, !stepped {
                 Text(header.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             }
             MarkdownText(text: q.question, files: ask.files)
+            // Said, as a tap on one doesn't answer it or go on to the next.
+            if q.multiSelect {
+                Text("Pick one or more").font(.caption).foregroundStyle(.secondary)
+            }
             // The choice that merges a PR, apart from the others, as the Mac's tray leads with it.
             if let merge = ask.merge {
                 BotMergeCard(merge: merge)
@@ -1427,7 +1527,9 @@ struct AskCard: View {
                 if quick {
                     Task { await go([BotPick(question: q.question, picks: [label])]) }
                 } else {
-                    toggle(label, in: q)
+                    var kept = draft
+                    kept.pick(label, for: q, in: ask)
+                    show(kept)
                 }
             }
         }
@@ -1436,14 +1538,17 @@ struct AskCard: View {
     /// The field for words of your own, with Answer beside it where they answer the whole ask.
     private func own(_ q: BotAskQuestion) -> some View {
         HStack(spacing: 8) {
-            TextField(q.options.isEmpty ? "Write your answer" : "Or write an answer of your own", text: Binding(get: { draft.own[q.question] ?? "" }, set: { type($0, in: q) }), axis: .vertical)
+            TextField(q.options.isEmpty ? "Write your answer" : "Or write an answer of your own", text: Binding(get: { draft.own[q.question] ?? "" }, set: { words in
+                if Self.returned(words, after: draft.own[q.question] ?? "") {
+                    entered()
+                } else {
+                    store.askDrafts[draftKey, default: AskDraft()].write(words, for: q)
+                }
+            }), axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(1...4)
-                .submitLabel(quick ? .send : .done)
+                .submitLabel(quick ? .send : draft.next(in: ask) != nil ? .next : .done)
                 .focused($ownFocused, equals: q.question)
-                .onSubmit {
-                    if quick { Task { await go(collected) } }
-                }
             if quick {
                 Button("Answer") { Task { await go(collected) } }
                     .buttonStyle(.borderedProminent)
@@ -1454,40 +1559,42 @@ struct AskCard: View {
         .disabled(whyNot != nil || busy)
     }
 
-    /// A pick made or taken back: one of several where it takes several, else in place of the last,
-    /// and of words of your own, as the last you gave is the answer.
-    private func toggle(_ label: String, in q: BotAskQuestion) {
-        var kept = draft
-        var now = kept.picks[q.question] ?? []
-        if let i = now.firstIndex(of: label) {
-            now.remove(at: i)
-        } else if q.multiSelect {
-            now.append(label)
+    /// Return was pressed in the field, which one that grows with its words takes as a new line rather
+    /// than as `onSubmit`: a line break and nothing else came. Words pasted with one in them are words.
+    private static func returned(_ words: String, after: String) -> Bool {
+        words.count == after.count + 1 && words.count(where: \.isNewline) == after.count(where: \.isNewline) + 1
+    }
+
+    /// What Return in the field does, as its key says: sends the answer to the one question it has; among
+    /// several, goes on to the next without an answer, as on the Mac, and never answers them all; else
+    /// puts the keyboard away.
+    private func entered() {
+        if quick, complete {
+            Task { await go(collected) }
+        } else if let next = draft.next(in: ask) {
+            step(next)
         } else {
-            now = [label]
-            kept.own[q.question] = nil
+            ownFocused = nil
         }
-        kept.picks[q.question] = now
-        store.askDrafts[draftKey] = kept
     }
 
-    /// Words of your own: in place of a pick where it takes one, beside them where it takes several.
-    private func type(_ words: String, in q: BotAskQuestion) {
+    /// Goes to another of its questions.
+    private func step(_ i: Int) {
         var kept = draft
-        kept.own[q.question] = words
-        if !q.multiSelect && !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { kept.picks[q.question] = nil }
-        store.askDrafts[draftKey] = kept
+        kept.at = i
+        show(kept)
     }
 
-    /// Each question's answer as it stands: its picks, then words of your own.
-    private var collected: [BotPick] {
-        ask.questions.map { q in
-            let typed = (draft.own[q.question] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let picked = draft.picks[q.question] ?? []
-            if !q.multiSelect { return BotPick(question: q.question, picks: typed.isEmpty ? Array(picked.prefix(1)) : [typed]) }
-            return BotPick(question: q.question, picks: picked + (typed.isEmpty ? [] : [typed]))
-        }
+    /// Keeps a draft that may have gone on to another question. With the keyboard up for the last one's
+    /// words, it stays up for one that takes only words, and goes for one with choices, which it would
+    /// leave little room.
+    private func show(_ kept: AskDraft) {
+        let q = ask.questions[kept.shown(of: ask)].question
+        if let writing = ownFocused, writing != q { ownFocused = ask.questions[kept.shown(of: ask)].options.isEmpty ? q : nil }
+        withAnimation(.snappy) { store.askDrafts[draftKey] = kept }
     }
+
+    private var collected: [BotPick] { draft.answers(to: ask) }
 
     /// Every question has a pick or words.
     private var complete: Bool { collected.allSatisfy { !$0.picks.isEmpty } }

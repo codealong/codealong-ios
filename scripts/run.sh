@@ -55,6 +55,7 @@
 # (written to it as its box does), answer:<words>|<words> (the ask over its box answered, each
 # question with its words in turn, as its buttons do), dismiss (that ask dismissed, as its Dismiss does),
 # ask:<n> (the nth of its open asks brought up over the box), fold (them folded to a line),
+# question:<n> (the nth question of the one over the box), pick:<label> (that choice of the question showing),
 # earlier (the page before read), opens:<path> (the file it named so, as a tap on it does), rename (its Rename… opened), call (as PRESS=call), fresh, pause or resume (as its menu's Start
 # afresh or Wake now, and Pause or Resume its schedules), past (its closed asks' lines opened), updates (its lines of updates along a turn opened), or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
 # New worktree on, where the account and place picked (`start.account`, `start.place`) take one.

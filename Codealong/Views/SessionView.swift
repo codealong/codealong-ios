@@ -3794,36 +3794,11 @@ private struct QuestionsCard: View {
         }
     }
 
-    /// The questions by their headers, the one showing filled, a tick on each answered.
+    /// The questions by their headers, to go between them.
     private func steps(showing shown: Int) -> some View {
         // The answers worked out once for the strip, not once a step: a form can have many fields.
         let given = Set(answers.map(\.question))
-        return ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                ForEach(Array(pending.questions.enumerated()), id: \.offset) { i, q in
-                    let on = i == shown
-                    let done = given.contains(q.question)
-                    Button { go(i) } label: {
-                        HStack(spacing: 4) {
-                            if done {
-                                Image(systemName: "checkmark").font(.caption2.weight(.bold))
-                            }
-                            Text(q.header ?? "Question \(i + 1)").font(.caption.weight(.semibold)).lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                        .background(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.background), in: .capsule)
-                        .contentShape(.capsule)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(q.header ?? "Question \(i + 1)")
-                    .accessibilityValue(done ? "Answered" : "")
-                    .accessibilityAddTraits(on ? .isSelected : [])
-                }
-            }
-        }
-        .scrollIndicators(.hidden)
+        return QuestionStrip(headers: pending.questions.map(\.header), answered: pending.questions.map { given.contains($0.question) }, shown: shown, go: go)
     }
 
     /// A question, Markdown as agents write it (paragraphs, a list, links to look at), and its

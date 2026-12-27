@@ -4823,15 +4823,24 @@ pub(crate) fn question_with(q: &api::Question, answers: Option<&std::collections
 #[uniffi::export]
 pub fn question_after(questions: Vec<Question>, answered: Vec<bool>, at: u32, form: bool) -> Option<u32> {
     let n = questions.len().min(answered.len());
+    if !form {
+        return ask_question_after(answered[..n].to_vec(), at);
+    }
     let at = at as usize;
     if n < 2 {
         return None;
     }
     let open = |i: usize| !answered[i];
-    if !form {
-        return (1..n).map(|k| (at + k) % n).find(|&i| open(i)).map(|i| i as u32);
-    }
     (at + 1..n).find(|&i| open(i)).or_else(|| (1..n).map(|k| (at + k) % n).find(|&i| open(i) && questions[i].required)).map(|i| i as u32)
+}
+
+/// The same for a bot's ask, none of whose questions can be left (BotAsk.tsx, whose Answer waits for
+/// all of them): the next without an answer after the one showing (`at`), coming round from the
+/// first, or none, where Answer takes Next's place.
+#[uniffi::export]
+pub fn ask_question_after(answered: Vec<bool>, at: u32) -> Option<u32> {
+    let n = answered.len();
+    (1..n).map(|k| (at as usize + k) % n).find(|&i| !answered[i]).map(|i| i as u32)
 }
 
 /// What holds Answer back for a form's questions, as a sentence, or none: the fields it can't go
@@ -7507,6 +7516,19 @@ mod tests {
         assert_eq!(question_after(three.clone(), vec![false, true, false], 2, true), Some(0));
         assert_eq!(question_after(three.clone(), vec![false, false, false], 1, true), Some(2));
         assert_eq!(question_after(vec![q(true)], vec![false], 0, true), None);
+    }
+
+    /// A bot's ask is gone through a question at a time: on to the next without an answer, round from
+    /// the first past those that have one, and then Answer, whether or not the one showing has its.
+    #[test]
+    fn next_goes_round_a_bots_questions_until_only_the_one_showing_is_left() {
+        assert_eq!(ask_question_after(vec![false, false, false], 0), Some(1));
+        assert_eq!(ask_question_after(vec![true, true, false], 0), Some(2));
+        assert_eq!(ask_question_after(vec![false, true, true], 2), Some(0));
+        assert_eq!(ask_question_after(vec![true, false, true], 1), None);
+        assert_eq!(ask_question_after(vec![true, true, true], 1), None);
+        assert_eq!(ask_question_after(vec![false], 0), None);
+        assert_eq!(ask_question_after(vec![], 0), None);
     }
 
     /// Questions a session Codealong runs asks are a form for what Decline does, whether or not

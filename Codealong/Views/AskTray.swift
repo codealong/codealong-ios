@@ -38,8 +38,13 @@ struct BotAskTray: View {
     /// Every other ask is listed, past `most`.
     @State private var allListed = false
 
+    @Environment(\.verticalSizeClass) private var tall
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// There's hardly the height for the open one: a phone on its side, or the largest text.
+    private var cramped: Bool { tall == .compact || typeSize.isAccessibilitySize }
     /// How many of the others are listed before the rest are counted.
-    private static let most = 2
+    private var most: Int { cramped ? 0 : 2 }
 
     private var tray: AskTray { store.askTrays[over.key] ?? AskTray() }
 
@@ -106,7 +111,7 @@ struct BotAskTray: View {
     /// scroll through where there are many, since a bot can have any number open.
     private func queue(_ others: [BotAskView]) -> some View {
         // One more than that is listed too: the line counting it would take the room it does.
-        let listed = allListed || others.count <= Self.most + 1 ? others : Array(others.prefix(Self.most))
+        let listed = allListed || others.count <= most + 1 ? others : Array(others.prefix(most))
         return VStack(alignment: .leading, spacing: 0) {
             Divider().padding(.bottom, 4)
             UpTo(most: 144) {
@@ -147,12 +152,15 @@ struct BotAskTray: View {
         .accessibilityHint("Shows it here, to answer")
     }
 
-    /// How far you are with an ask: its answer didn't go or is on its way, or you've begun one.
+    /// How far you are with an ask: its answer didn't go or is on its way, or you've begun one, and
+    /// how many of its questions have theirs where it has several, as the Mac's rows say it.
     private func under(_ ask: BotAskView) -> String? {
         let key = draftKey(ask)
         if store.askFailed[key] != nil { return "Didn't go" }
         if store.askSending.contains(key) { return "Sending…" }
-        return store.askDrafts[key]?.isEmpty == false ? "Draft saved" : nil
+        guard let draft = store.askDrafts[key], !draft.isEmpty else { return nil }
+        guard ask.questions.count > 1 else { return "Draft saved" }
+        return "\(draft.answered(of: ask).count { $0 }) of \(ask.questions.count) answered"
     }
 
     /// What an ask's line says at its end: how far you are with it, or how many questions it has where
