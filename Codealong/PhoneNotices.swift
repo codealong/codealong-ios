@@ -24,6 +24,9 @@ final class PhoneNotices {
     @ObservationIgnored var changed: () -> Void = {}
     /// Some may be up still in Notification Center.
     @ObservationIgnored private var mayBeUp = true
+    /// They're being looked at (`tidy`), and are to be again.
+    @ObservationIgnored private var tidying = false
+    @ObservationIgnored private var again = false
 
     /// Turned on or off here.
     func turn(_ on: Bool) async {
@@ -80,8 +83,10 @@ final class PhoneNotices {
     /// Takes down the ones that are over, their sessions no longer needing you (the core's
     /// `noticesOver`).
     func tidy(_ core: Core) {
-        guard mayBeUp else { return }
-        mayBeUp = false
+        // Asked meanwhile, it looks once more when it's done, by what the Macs have said since.
+        if tidying { again = true }
+        guard mayBeUp, !tidying else { return }
+        (tidying, again, mayBeUp) = (true, false, false)
         Task {
             let center = UNUserNotificationCenter.current()
             let up = await center.deliveredNotifications().map { note in
@@ -92,6 +97,8 @@ final class PhoneNotices {
             if !over.isEmpty { center.removeDeliveredNotifications(withIdentifiers: over) }
             // The rest go as their sessions are answered.
             if over.count < up.count { mayBeUp = true }
+            tidying = false
+            if again { tidy(core) }
         }
     }
 }

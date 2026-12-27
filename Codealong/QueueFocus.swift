@@ -18,15 +18,23 @@ struct QueueFocus: SetFocusFilterIntent {
     /// Which notifications iOS lets through while it's on: the ones of these projects, by what their
     /// Macs call them, and those of sessions in several.
     var appContext: FocusFilterAppContext {
-        let known = UserDefaults.standard.dictionary(forKey: Self.saidKey) as? [String: [String]] ?? [:]
-        let said = (projects ?? []).flatMap { known[$0.id] ?? [] }
-        return FocusFilterAppContext(notificationFilterPredicate: said.isEmpty ? nil : NSPredicate(format: "SELF IN %@", said))
+        let picked = (projects ?? []).map(\.id)
+        guard !picked.isEmpty else { return FocusFilterAppContext(notificationFilterPredicate: nil) }
+        let known = Self.known
+        // One no Mac has listed here yet goes by its name on any.
+        let rules = picked.map { project in known[project].map { NSPredicate(format: "SELF IN %@", $0) } ?? NSPredicate(format: "SELF ENDSWITH %@", " \(project)") }
+        return FocusFilterAppContext(notificationFilterPredicate: NSCompoundPredicate(orPredicateWithSubpredicates: rules))
     }
+    private static var known: [String: [String]] { UserDefaults.standard.dictionary(forKey: saidKey) as? [String: [String]] ?? [:] }
     private static let saidKey = "projects.said"
 
     /// Keeps what each project's notifications go by, for iOS to ask with the app closed.
     static func know(_ projects: [NoticeProject]) {
-        UserDefaults.standard.set(Dictionary(projects.map { ($0.project, $0.said) }) { first, _ in first }, forKey: saidKey)
+        let now = Dictionary(projects.map { ($0.project, $0.said) }) { first, _ in first }
+        guard now != known else { return }
+        UserDefaults.standard.set(now, forKey: saidKey)
+        // A Focus that's on asks again.
+        invalidateFocusFilterAppContext()
     }
 
     @MainActor func perform() async throws -> some IntentResult {

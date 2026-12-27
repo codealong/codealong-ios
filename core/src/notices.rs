@@ -8,7 +8,7 @@ use codealong_peer::api::params;
 use codealong_peer::client::{Client, Device};
 use codealong_peer::feed::{remote_key, split_remote};
 
-use crate::{fed_since_connected, md, project_names, session_projects, session_rows_with, Core, Feeds, InboxSection, SessionRow};
+use crate::{fed_since_connected, md, session_rows_with, Core, Feeds, InboxSection, Projects, SessionRow};
 
 /// Where one Mac's notifications reach this phone.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -89,8 +89,9 @@ impl Core {
 }
 
 /// Whether what `n` is about no longer needs you, as its Mac says now: the session it opens, or for
-/// one about several, or that couldn't be opened, any session there. A bot's session can work on with
-/// its asks open, so those count by themselves. A Mac that's away, or still looking through its own
+/// one about several, or that couldn't be opened, any session there. A bot's asks count by themselves,
+/// since its session can work on with them open, and another can take over from the one it names while
+/// they are. A Mac that's away, or still looking through its own
 /// sessions, hasn't said; one that isn't linked any more has nothing to say.
 fn over(feeds: &Feeds, rows: &[SessionRow], n: &NoticeUp) -> bool {
     let Some((mac, feed)) = feeds.iter().find(|(d, _)| d.short == n.mac) else { return true };
@@ -100,13 +101,29 @@ fn over(feeds: &Feeds, rows: &[SessionRow], n: &NoticeUp) -> bool {
     let one = md::session_link_name(&n.link).filter(|name| split_remote(name).is_some_and(|(short, _)| short == n.mac));
     let about = |key: &str| one.as_deref().is_none_or(|one| one == key);
     let needs = rows.iter().any(|r| r.device == mac.key && !r.archived && r.section == InboxSection::NeedsYou && about(&r.key));
-    let asks = feed.bots.iter().any(|b| !crate::bots::asks_of(b).is_empty() && b.session.as_deref().is_some_and(|key| about(&remote_key(&mac.short, key))));
+    let asks = feed.bots.iter().filter(|b| !crate::bots::asks_of(b).is_empty()).any(|b| {
+        let had = b.session.iter().chain(&b.kept).chain(b.past.iter().map(|p| &p.key)).chain(crate::bots::asks_of(b).iter().map(|a| &a.session));
+        one.is_none() || had.into_iter().any(|key| about(&remote_key(&mac.short, key)))
+    });
     !needs && !asks
 }
 
+/// By every worktree the Macs have, one with no session yet too, so it changes only as they do
+/// (`todos::project_version`). Where a Mac has two of this phone's projects in one of its own, or in
+/// none, what it says is let through for either.
 fn said_of(feeds: &Feeds) -> Vec<NoticeProject> {
-    let named = |project: &str| feeds.iter().flat_map(|(d, _)| project_names(feeds, &d.short, project).into_iter().map(|name| format!("{} {name}", d.short))).collect();
-    session_projects(feeds, &[]).into_iter().map(|project| NoticeProject { said: named(&project), project }).collect()
+    let projects = Projects::of_feeds(feeds);
+    let mut all: Vec<NoticeProject> = Vec::new();
+    for (mac, lane) in feeds.iter().flat_map(|(d, r)| r.lanes.iter().map(move |l| (d, l))) {
+        let project = projects.lane(lane).unwrap_or_else(|| lane.project.clone());
+        let said = format!("{} {}", mac.short, lane.project);
+        match all.iter_mut().find(|p| p.project == project) {
+            Some(p) if p.said.contains(&said) => {}
+            Some(p) => p.said.push(said),
+            None => all.push(NoticeProject { project, said: vec![said] }),
+        }
+    }
+    all
 }
 
 /// Why `mac` tells this phone nothing, for its line where notifications are turned on: what it said,
@@ -123,7 +140,7 @@ pub(crate) fn why_none(client: &Client, mac: &Device) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use codealong_peer::api::{BotAsk, BotCard};
+    use codealong_peer::api::{BotAsk, BotCard, BotEnded, BotPast};
     use codealong_peer::feed::Replica;
     use codealong_peer::model::{Harness, Lane, Session, Status};
 
@@ -169,6 +186,13 @@ mod tests {
         assert!(!said(mac("one"), &feed, &of("asks")));
         assert!(said(mac("one"), &feed, &of("done")) && said(mac("one"), &feed, &of("gone")), "answered there, or not listed any more");
         assert!(!said(mac("one"), &feed, &of("bots")), "a bot's session works on with its ask open");
+        // Nor once another session has taken over with it open, or while one starts.
+        for (session, past) in [(Some("claude:atlas:next"), "claude:atlas:done"), (None, "claude:atlas:done")] {
+            let bots = vec![BotCard { session: session.map(String::from), past: vec![BotPast { key: past.into(), n: 1, from: 0, to: 1, ended: BotEnded::Stale }], ..feed.bots[0].clone() }];
+            let taken = Replica { bots, ..quiet.clone() };
+            assert!(!said(mac("one"), &taken, &of("done")) && !said(mac("one"), &taken, "codealong://queue"));
+            assert!(said(mac("one"), &taken, &of("other")), "but one that isn't the bot's goes by itself");
+        }
         // One about several, or that couldn't be opened, stays while anything there needs you.
         for link in ["codealong://queue", ""] {
             assert!(!said(mac("one"), &feed, link) && said(mac("one"), &quiet, link));
@@ -188,6 +212,11 @@ mod tests {
         let said = said_of(&[(mac("one"), &here), (mac("two"), &other)]);
         let of = |project: &str| said.iter().find(|p| p.project == project).unwrap().said.clone();
         assert_eq!(of("Atlas"), ["one Atlas", "two Alpha"]);
-        assert_eq!(of("Kestrel"), ["one Kestrel", "two Kestrel"]);
+        assert_eq!(of("Kestrel"), ["two Kestrel"]);
+        // The same name on two Macs for different work lets through only what the phone lists there,
+        // by a worktree nothing runs in yet too.
+        let first = Replica { lanes: vec![lane("/m", "Atlas", "maps", vec![]), lane("/k", "Kestrel", "wings", vec![])], ..Replica::default() };
+        let other = Replica { lanes: vec![lane("/k", "Atlas", "wings", vec![])], ..Replica::default() };
+        assert_eq!(said_of(&[(mac("one"), &first), (mac("two"), &other)]), [NoticeProject { project: "Atlas".into(), said: vec!["one Atlas".into()] }, NoticeProject { project: "Kestrel".into(), said: vec!["one Kestrel".into(), "two Atlas".into()] }]);
     }
 }
