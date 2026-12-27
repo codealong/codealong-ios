@@ -283,7 +283,7 @@ struct QuickView: View {
                 if id != nil, let target = store.improving?.target { takeUpImprove(target) } else { composer.pick(worktree: nil) }
             }
             .task(id: query) { await searchSaid() }
-            .task(id: "\(query)\u{1}\(startProject)\u{1}\(routeDevice ?? "")") { await suggest() }
+            .task(id: "\(query)\u{1}\(startProject)\u{1}\(routeDevice ?? "")\u{1}\(composer.isolatesIn)") { await suggest() }
             .onAppear {
                 // Text typed for a test at launch (`QUERY=<text> scripts/run.sh`), the cursor in
                 // the box as it would be, so the keyboard is up as it is while you write.
@@ -1619,7 +1619,8 @@ struct QuickView: View {
             return
         }
         // What was suggested for another project or Mac isn't kept while this one answers.
-        let place = "\(startProject)\u{1}\(device)"
+        // Nor, at a place that moves sessions out of a checkout or doesn't, where the other starts.
+        let place = "\(startProject)\u{1}\(device)\u{1}\(composer.isolatesIn)"
         if routedWhere != place { route = nil }
         try? await Task.sleep(for: .milliseconds(350))
         if Task.isCancelled { return }

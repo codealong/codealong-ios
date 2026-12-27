@@ -968,14 +968,7 @@ struct SessionView: View {
             if row?.keptByOrchestrator != true {
                 // Where its Mac ends what it archives, as its own Archive does, it goes as Mark as
                 // done goes, the worktree made for it removed now; an older Mac only archives it.
-                Button(archiving ? "Archiving…" : "Archive", systemImage: "archivebox") {
-                    if store.archiveEnds(key) {
-                        Task { await markDone(cleanUp: true) }
-                    } else {
-                        store.archive(key)
-                        dismiss()
-                    }
-                }
+                Button(archiving ? "Archiving…" : "Archive", systemImage: "archivebox") { archive() }
                 .disabled(archiving || finishing)
             }
         }
@@ -2705,6 +2698,8 @@ struct SessionView: View {
         }
         switch what {
         case "raise": await raise()
+        // Archive in its menu, to put away what a check started.
+        case "archive": if online, row?.archived == false, row?.keptByOrchestrator != true { archive() }
         // Urgent in its menu, once its Mac has said it takes it.
         case "urgent": if row?.takesUrgent == true { await setUrgent(row?.urgent != true) }
         // What Auto snooze, first in its Snooze menu, picks for it now.
@@ -2830,6 +2825,16 @@ struct SessionView: View {
             said = on ? "Moved to the top: every queue goes to it first." : "Back in line."
         } catch {
             said = words(error)
+        }
+    }
+
+    /// Archives it, as its menu's Archive does.
+    private func archive() {
+        if store.archiveEnds(key) {
+            Task { await markDone(cleanUp: true) }
+        } else {
+            store.archive(key)
+            dismiss()
         }
     }
 

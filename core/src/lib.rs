@@ -3380,6 +3380,43 @@ impl Projects {
     }
 }
 
+/// What the Mac `short` calls the project this phone lists as `project`: the names its worktrees in
+/// it are in there, the latest active first. Its own name for it where it has none in it.
+pub(crate) fn project_names(feeds: &Feeds, short: &str, project: &str) -> Vec<String> {
+    let projects = Projects::of_feeds(feeds);
+    let mut lanes: Vec<&Lane> = feeds.iter().filter(|(d, _)| d.short == short).flat_map(|(_, r)| r.lanes.iter()).filter(|l| projects.lane(l).as_deref() == Some(project)).collect();
+    lanes.sort_by_key(|l| std::cmp::Reverse(l.last_activity));
+    let mut names: Vec<String> = Vec::new();
+    for l in lanes {
+        if !names.contains(&l.project) {
+            names.push(l.project.clone());
+        }
+    }
+    if names.is_empty() { vec![project.to_string()] } else { names }
+}
+
+/// The projects a bot is of, as the Mac `short` calls them (quickBots.ts `botInProject`): the one it
+/// starts in, the one its session is in, and the one that keeps watch over; none for one that keeps
+/// watch over all of them. A Mac's own bots are told by its own names, and another's by what the
+/// phone lines them up with.
+pub(crate) fn bot_projects(feeds: &Feeds, short: &str, bot: &bots::BotRow) -> Option<Vec<String>> {
+    let Some((d, replica)) = feeds.iter().find(|(d, _)| d.key == bot.device) else { return Some(Vec::new()) };
+    let own = bot.session.as_deref().and_then(split_remote).map(|(_, key)| key);
+    let home = replica.lanes.iter().flat_map(|l| l.sessions.iter().map(move |s| (l, s))).find(|(_, s)| own == Some(&s.key) && s.visitor.is_none());
+    let mut theirs: Vec<String> = replica.bots.iter().find(|b| b.id == bot.id).and_then(|b| b.project.clone()).into_iter().collect();
+    if let Some((lane, session)) = home {
+        theirs.extend(Some(lane.project.clone()).filter(|_| !lane.starts_chats));
+        if let Some(o) = &session.orchestrator {
+            theirs.push(o.project.clone().filter(|p| !p.trim().is_empty())?);
+        }
+    }
+    if d.short == short {
+        return Some(theirs);
+    }
+    let projects = Projects::of_feeds(feeds);
+    Some(theirs.iter().flat_map(|p| project_names(feeds, short, &projects.orchestrated(&replica.lanes, p))).collect())
+}
+
 /// The pills must also reach projects whose only sessions are older than the inbox keeps, or that
 /// have only a PR or a todo in Queue.
 fn session_projects(feeds: &Feeds, prs: &[PrRow]) -> Vec<String> {

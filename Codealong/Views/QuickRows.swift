@@ -669,7 +669,7 @@ struct SuggestionRow: View {
         }
         if let bot = suggestion.bot {
             let place = [showDevice ? Names.short(bot.deviceName) : nil, "bot:\(bot.slug)"].compactMap { $0 }.joined(separator: " · ")
-            return ("person.crop.circle", "Hand to \(bot.name)", suggestion.botWhy, place)
+            return ("cpu", "Hand to \(bot.name)", suggestion.botWhy, place)
         }
         guard let w = suggestion.worktree else { return ("plus", "Start a new session", "", "") }
         if w.chat {
