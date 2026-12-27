@@ -60,7 +60,10 @@ final class Store {
     /// Sessions you replied to or answered here, with the time of the status each had then: one is
     /// left out of what's next until it waits on you anew, since the Mac's feed takes a moment to
     /// show an answer.
-    private var handled: [String: Int64] = [:]
+    private var handled: [String: Int64] = [:] {
+        // Dealt with here, or back again, it's so on the lock screen before its Mac says anything.
+        didSet { if handled != oldValue { showStatus() } }
+    }
     /// Where the page shown stood the last time it waited on you (queue.ts `QueueView.was`):
     /// answered, it can stop waiting before you go on from it, and what's next goes on from where
     /// it stood rather than from the top (the core's `leftAfter`). Only the page shown's, as the
@@ -531,6 +534,8 @@ final class Store {
         }
         guard let core else { return }
         inFront = true
+        // What came to want the lock screen's line while the app was behind couldn't start it there.
+        showStatus()
         listening.cameToFront()
         calling.cameToFront()
         notices.cameToFront()

@@ -65,6 +65,13 @@ final class LiveStatus {
         case saved(SessionsGlance, heard: Date?)
         /// No Mac is linked: there's nothing of yours to show.
         case unlinked
+
+        var sessions: SessionsGlance? {
+            switch self {
+            case .live(let sessions), .saved(let sessions, _): sessions
+            case .unlinked: nil
+            }
+        }
     }
 
     private let source: Source
@@ -78,6 +85,9 @@ final class LiveStatus {
     private var renewing: Task<Void, Never>?
     /// How Refresh goes, until a Mac answers.
     private var refreshing: QueueGlance.Refreshing?
+    /// Refresh was pressed on what's up, and no Mac has said since how things are. What the core saved
+    /// can be from before it, where iOS ended the app first, so that doesn't take it down.
+    private var asked = false
     /// A Mac answered Refresh: iOS lets what its button runs start a Live Activity from behind.
     private var answered = false
     /// The pictures of what's shown, there or on their way.
@@ -111,6 +121,7 @@ final class LiveStatus {
         switch read {
         case .unlinked: clear()
         case .live(let read):
+            asked = false
             let glance = glance(read)
             pictures = Set(Self.emblems(read).compactMap { Self.picture($0.emblem) })
             keep(glance)
@@ -128,7 +139,7 @@ final class LiveStatus {
             // before what's up now: it goes by its own time then, never by a later one.
             (glance.at, glance.letGo, glance.refreshing) = (min(kept?.at ?? KeptGlance.read()?.at ?? heard, heard), true, refreshing)
             keep(glance)
-            if Self.isUp(read) { show(glance) } else { end() }
+            if Self.isUp(read) || (asked && Self.shows != .never) { show(glance) } else { end() }
         }
         await sending?.value
     }
@@ -137,7 +148,7 @@ final class LiveStatus {
     /// shows them, or for a moment that none answered.
     func refresh(_ hear: () async -> Bool) async {
         guard refreshing != .asking else { return }
-        refreshing = .asking
+        (refreshing, asked) = (.asking, true)
         await now()
         answered = await hear()
         refreshing = answered ? nil : .noAnswer
@@ -206,8 +217,7 @@ final class LiveStatus {
 
     private func show(_ glance: QueueGlance) {
         let up = Activity<GlanceAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
-        var state = glance
-        state.rows = Array(glance.rows.prefix(GlanceAttributes.rows))
+        let state = Self.onLockScreen(glance)
         // Let go, it says so itself.
         let content = ActivityContent(state: state, staleDate: Self.staleDate(state))
         if state.letGo { stopRenewing() }
@@ -240,6 +250,13 @@ final class LiveStatus {
         }
     }
 
+    /// As much of it as the lock screen has room for.
+    private static func onLockScreen(_ glance: QueueGlance) -> QueueGlance {
+        var state = glance
+        state.rows = Array(glance.rows.prefix(GlanceAttributes.rows))
+        return state
+    }
+
     /// When what's shown is out of date, should the app not say so first: never, for what says so
     /// itself.
     private static func staleDate(_ state: QueueGlance) -> Date? {
@@ -249,6 +266,12 @@ final class LiveStatus {
     /// The Macs were let go at `at`: what's up says from when it is, until the app is back. Done
     /// once iOS has it. With one still connected then (`online`), that's when.
     func leave(online: Bool, at: Date) async {
+        // What came in the last moment is yet to be shown.
+        if gathering != nil, online, let read = source.read()?.sessions {
+            let glance = glance(read)
+            keep(glance)
+            if !Self.isUp(read) { end() } else if shown != nil { shown = Self.onLockScreen(glance) }
+        }
         gathering?.cancel()
         gathering = nil
         askedAt = [:]
@@ -259,7 +282,10 @@ final class LiveStatus {
             widgetsBehind = true
         }
         drawWidgets()
-        guard var state = shown else { return }
+        guard var state = shown else {
+            await sending?.value
+            return
+        }
         // Back, it's told anew even if nothing changed, so it no longer says from when it was.
         shown = nil
         // Let go for the share sheet, Refresh goes on asking once that's done.
