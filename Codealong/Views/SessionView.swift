@@ -484,6 +484,8 @@ struct SessionView: View {
         .task(id: "\(row?.returned.map(\.id) ?? [])\(canAct)\(conversation != nil)\(sending)") { takeReturned() }
         // Its bot, if it's the session one keeps going, whose asks to you show over its box.
         .onChange(of: store.tick, initial: true) { _, _ in readBotAsk() }
+        // One answered or dismissed on its bot's page, or in another window, goes from here too.
+        .onChange(of: store.asksClosed) { _, _ in readBotAsk() }
         .task(id: "\(botAsk?.asks.map(\.key) ?? []) \(online)") { await findNamedInAsk() }
         // A reply being written comes as a change the core reports.
         .onChange(of: store.tick) { _, _ in
@@ -2633,7 +2635,7 @@ struct SessionView: View {
         // Its bot's question over the box, answered as a choice's button does.
         if what.hasPrefix("botanswer:") {
             for _ in 0..<20 where botAsk == nil { try? await Task.sleep(for: .milliseconds(500)) }
-            if let over = botAsk, let ask = over.asks.first {
+            if let over = botAsk, let ask = over.shown(store.askTrays[over.key]) {
                 // `botanswer:<words>|<words>`: each question's in turn.
                 let given = what.dropFirst("botanswer:".count).split(separator: "|").map(String.init)
                 let picks = zip(ask.questions, given).map { BotPick(question: $0.question, picks: [$1]) }
@@ -2654,7 +2656,7 @@ struct SessionView: View {
         // Its bot's ask over the box, dismissed as its Dismiss does.
         if what == "botdismiss" {
             for _ in 0..<20 where botAsk == nil { try? await Task.sleep(for: .milliseconds(500)) }
-            if let over = botAsk, let ask = over.asks.first {
+            if let over = botAsk, let ask = over.shown(store.askTrays[over.key]) {
                 do { try await dismissBot(over, ask) } catch { said = words(error) }
             }
             return

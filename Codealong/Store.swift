@@ -103,7 +103,7 @@ final class Store {
     /// Asks answered or dismissed here, by the keys their drafts go by: they leave the box at once,
     /// the next taking their place, as the Mac's tray goes on to it, before the feed brings the bot
     /// without them.
-    private var asksClosed: Set<String> = []
+    private(set) var asksClosed: Set<String> = []
     /// The images attached to each session's reply and not sent, by key, kept as its draft is.
     var attached: [String: [AttachedImage]] = [:]
     /// Your picks and words so far for the questions each session waits on you to answer, by key,
@@ -1823,9 +1823,10 @@ final class Store {
     }
 
     /// An ask answered or dismissed here goes from the box now, for its bot's oldest still open.
+    /// Another brought up while its answer was on its way stays up, and folded they stay folded.
     func closedAsk(_ ask: String, of bot: String) {
         asksClosed.insert(AskDraft.key(bot: bot, ask: ask))
-        askTrays[bot] = nil
+        if askTrays[bot]?.selected == ask { askTrays[bot]?.selected = nil }
     }
 
     /// A bot's conversation, read from its Mac and kept while the app runs.

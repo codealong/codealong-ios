@@ -50,7 +50,7 @@
 # `;`, each ask:<words> (asked as Ask does), now:<words> (Send now), steer, edit or remove (Send now,
 # Edit or Remove beside the first queued question), stop, or wait:<seconds>. PRESS=bot:<acts> acts on the
 # bot's page OPEN=bot: opens, once its conversation is read: acts split by `;`, each send:<words>
-# (written to it as its box does), answer:<words>|<words> (its oldest open ask answered, each
+# (written to it as its box does), answer:<words>|<words> (the ask over its box answered, each
 # question with its words in turn, as its buttons do), dismiss (that ask dismissed, as its Dismiss does),
 # ask:<n> (the nth of its open asks brought up over the box), fold (them folded to a line),
 # earlier (the page before read), opens:<path> (the file it named so, as a tap on it does), rename (its Rename… opened), call (as PRESS=call), fresh, pause or resume (as its menu's Start

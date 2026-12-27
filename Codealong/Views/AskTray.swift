@@ -9,6 +9,13 @@ struct AskTray: Equatable {
     var folded = false
 }
 
+extension BotAskOver {
+    /// The one that shows: the one picked, or the oldest without one or once it's closed.
+    func shown(_ tray: AskTray?) -> BotAskView? {
+        asks.first { $0.key == tray?.selected } ?? asks.first
+    }
+}
+
 /// A bot's open asks over a box, its session's or its own page's, as the Mac docks them over its
 /// composer (BotAsk.tsx `BotAskOver`): one of them to answer, the oldest until another's picked,
 /// and each of the others a line under it that a tap brings up in its place. However much is said
@@ -36,8 +43,7 @@ struct BotAskTray: View {
     private var tray: AskTray { store.askTrays[over.key] ?? AskTray() }
 
     var body: some View {
-        let shown = over.asks.first { $0.key == tray.selected } ?? over.asks.first
-        if let shown {
+        if let shown = over.shown(tray) {
             let others = over.asks.filter { $0.key != shown.key }
             VStack(alignment: .leading, spacing: 10) {
                 if tray.folded {
@@ -89,29 +95,21 @@ struct BotAskTray: View {
         .accessibilityHint("Opens it, to answer")
     }
 
-    /// The others, the oldest first: a couple, and past that how many more, which lists them all.
+    /// The others, the oldest first: a couple, and past that how many more, which lists them all, to
+    /// scroll through where there are many, since a bot can have any number open.
     private func queue(_ others: [BotAskView]) -> some View {
         // One more than that is listed too: the line counting it would take the room it does.
         let listed = allListed || others.count <= Self.most + 1 ? others : Array(others.prefix(Self.most))
         return VStack(alignment: .leading, spacing: 0) {
             Divider().padding(.bottom, 4)
-            ForEach(listed, id: \.key) { ask in
-                Button {
-                    opened()
-                    withAnimation(.snappy) { store.showAsk(ask.key, of: over.key) }
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: "questionmark.bubble").foregroundStyle(.orange)
-                        Text(Self.headline(ask)).lineLimit(1)
-                        Spacer(minLength: 8)
-                        stands(ask)
+            UpTo(most: 144) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(listed, id: \.key) { line($0) }
                     }
-                    .font(.subheadline)
-                    .frame(minHeight: 32)
-                    .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
-                .accessibilityHint("Shows it here, to answer")
+                .scrollBounceBehavior(.basedOnSize)
+                .modifier(FadesWhereCut())
             }
             if listed.count < others.count {
                 Button("+\(others.count - listed.count) more asks") { withAnimation(.snappy) { allListed = true } }
@@ -120,6 +118,26 @@ struct BotAskTray: View {
                     .frame(minHeight: 32)
             }
         }
+    }
+
+    /// One of the others, which a tap brings up.
+    private func line(_ ask: BotAskView) -> some View {
+        Button {
+            opened()
+            withAnimation(.snappy) { store.showAsk(ask.key, of: over.key) }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "questionmark.bubble").foregroundStyle(.orange)
+                Text(Self.headline(ask)).lineLimit(1)
+                Spacer(minLength: 8)
+                stands(ask)
+            }
+            .font(.subheadline)
+            .frame(minHeight: 32)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows it here, to answer")
     }
 
     /// How far an ask's line is with it: its answer is on its way or didn't go, you've begun one, or
@@ -147,6 +165,23 @@ struct BotAskTray: View {
     /// What it asks, on a line: its bold and code kept, its links only words, as the line's a button.
     static func headline(_ ask: BotAskView) -> AttributedString {
         MarkdownText.label(markdownLineMarked(text: ask.headline))
+    }
+}
+
+/// Fades the foot of a scroll view while there's more under it: cut off just under a choice, it
+/// looked like all of them.
+struct FadesWhereCut: ViewModifier {
+    @State private var more = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 4 } action: { _, now in more = now }
+            .mask {
+                VStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, more ? .clear : .black], startPoint: .top, endPoint: .bottom).frame(height: 28)
+                }
+            }
     }
 }
 
