@@ -865,12 +865,16 @@ fn ask_state<'a>(e: &BotEntry, after: &'a [BotEntry], all: &'a [BotEntry]) -> (B
     }
 }
 
-/// The asks in `read` that it says are no longer open, by their keys, as their lines do.
+/// The asks `read` says are no longer open, by their keys, as their lines do: those what it has of
+/// yours answers or closes by name, though it was asked further back than what's read, and those from
+/// before asks had ids that gave way to what came after.
 fn closed_in(read: &[BotEntry]) -> std::collections::HashSet<String> {
     let mut entries = read.to_vec();
     entries.sort_by_key(|e| e.at);
+    let named = entries.iter().filter(|e| matches!(e.kind, BotEntryKind::You | BotEntryKind::Dismiss)).filter_map(|e| e.reply_to.clone());
     let asked = entries.iter().enumerate().filter(|(_, e)| e.kind == BotEntryKind::Ask);
-    asked.filter(|(i, e)| ask_state(e, &entries[i + 1..], &entries).0 != BotAskState::Open).filter_map(|(_, e)| BotAsk::from_entry(e)).map(|a| a.target_key()).collect()
+    let gave_way = asked.filter(|(i, e)| ask_state(e, &entries[i + 1..], &entries).0 != BotAskState::Open).filter_map(|(_, e)| BotAsk::from_entry(e)).map(|a| a.target_key());
+    named.chain(gave_way).collect()
 }
 
 /// One of the turns a quiet line folds.
@@ -2253,8 +2257,11 @@ mod tests {
         assert_eq!(left(&read), Some(vec!["ask-1".to_string(), "ask-2".to_string()]));
         read.push(reply(BotEntryKind::You, "ask-1", 4));
         assert_eq!(left(&read), Some(vec!["ask-2".to_string()]));
+        // By the reply alone, where the ask is further back than what's read.
+        assert_eq!(left(&read[3..]), Some(vec!["ask-2".to_string()]));
         read.push(reply(BotEntryKind::Dismiss, "ask-2", 5));
         assert_eq!(left(&read), None);
+        assert_eq!(left(&read[4..]), Some(vec!["ask-1".to_string()]));
         assert_eq!(bot_rows(&both, &[])[0].stands, "Asks you 2 things");
         assert_eq!(open_ask_refs(&both), [BotAskRef { bot: "@m1:b-3".into(), ask: "ask-1".into() }, BotAskRef { bot: "@m1:b-3".into(), ask: "ask-2".into() }]);
         assert_eq!(ask_over(&feeds, "@m1:claude:atlas:s", "b-2", None, &[]), None);

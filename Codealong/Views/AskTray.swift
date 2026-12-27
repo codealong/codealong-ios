@@ -64,8 +64,10 @@ struct BotAskTray: View {
             .onChange(of: crowded, initial: true) { _, now in
                 if now { withAnimation(.snappy) { store.foldAsks(of: over.key) } }
             }
-            .onChange(of: tray.folded) { _, now in
-                if !now, crowded { opened() }
+            // As kept, not as `tray` has it: once the last is closed, on its Mac say, nothing's kept, and
+            // that opens none.
+            .onChange(of: store.askTrays[over.key]?.folded) { _, now in
+                if now == false, crowded { opened() }
             }
         }
     }
