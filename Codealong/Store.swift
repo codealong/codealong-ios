@@ -534,8 +534,9 @@ final class Store {
         }
         guard let core else { return }
         inFront = true
-        // What came to want the lock screen's line while the app was behind couldn't start it there.
-        showStatus()
+        // What came to want the lock screen's line while the app was behind couldn't start it there,
+        // and you may be gone again in a moment.
+        Task { await liveStatus.now() }
         listening.cameToFront()
         calling.cameToFront()
         notices.cameToFront()

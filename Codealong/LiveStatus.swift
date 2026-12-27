@@ -85,9 +85,6 @@ final class LiveStatus {
     private var renewing: Task<Void, Never>?
     /// How Refresh goes, until a Mac answers.
     private var refreshing: QueueGlance.Refreshing?
-    /// Refresh was pressed on what's up, and no Mac has said since how things are. What the core saved
-    /// can be from before it, where iOS ended the app first, so that doesn't take it down.
-    private var asked = false
     /// A Mac answered Refresh: iOS lets what its button runs start a Live Activity from behind.
     private var answered = false
     /// The pictures of what's shown, there or on their way.
@@ -121,12 +118,13 @@ final class LiveStatus {
         switch read {
         case .unlinked: clear()
         case .live(let read):
-            asked = false
             let glance = glance(read)
             pictures = Set(Self.emblems(read).compactMap { Self.picture($0.emblem) })
             keep(glance)
             if Self.isUp(read) { show(glance) } else { end() }
             bring(read)
+        // Until that's answered, what's up stays as it is.
+        case .saved where refreshing != nil: say()
         case .saved(let read, let heard):
             // Nothing any Mac said was ever saved, so there's nothing to show in place of what's up.
             guard let heard else {
@@ -137,9 +135,9 @@ final class LiveStatus {
             pictures = Set(Self.emblems(read).compactMap { Self.picture($0.emblem) })
             // Where iOS ended the app before the core saved what the Macs last said, this is from
             // before what's up now: it goes by its own time then, never by a later one.
-            (glance.at, glance.letGo, glance.refreshing) = (min(kept?.at ?? KeptGlance.read()?.at ?? heard, heard), true, refreshing)
+            (glance.at, glance.letGo) = (min(kept?.at ?? KeptGlance.read()?.at ?? heard, heard), true)
             keep(glance)
-            if Self.isUp(read) || (asked && Self.shows != .never) { show(glance) } else { end() }
+            if Self.isUp(read) { show(glance) } else { end() }
         }
         await sending?.value
     }
@@ -148,16 +146,32 @@ final class LiveStatus {
     /// shows them, or for a moment that none answered.
     func refresh(_ hear: () async -> Bool) async {
         guard refreshing != .asking else { return }
-        (refreshing, asked) = (.asking, true)
-        await now()
+        refreshing = .asking
+        say()
         answered = await hear()
-        refreshing = answered ? nil : .noAnswer
-        await now()
-        guard !answered else { return answered = false }
+        if answered {
+            refreshing = nil
+            await now()
+            return answered = false
+        }
+        refreshing = .noAnswer
+        say()
         try? await Task.sleep(for: Self.saysNoAnswer)
         guard refreshing == .noAnswer else { return }
         refreshing = nil
-        await now()
+        say()
+        await sending?.value
+    }
+
+    /// Says on what's up how Refresh goes, and leaves the rest of it: what the core saved can be from
+    /// before it, where iOS ended the app first, and would take away what's asked about.
+    private func say() {
+        guard var state = Self.up.first?.content.state else { return }
+        (state.letGo, state.refreshing) = (true, refreshing)
+        stopRenewing()
+        shown = state
+        let content = ActivityContent(state: state, staleDate: Self.staleDate(state))
+        send { await Self.update(content) }
     }
 
     /// The last Mac was unlinked: nothing of what it had stays outside the app.
@@ -216,7 +230,7 @@ final class LiveStatus {
     }
 
     private func show(_ glance: QueueGlance) {
-        let up = Activity<GlanceAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
+        let up = Self.up
         let state = Self.onLockScreen(glance)
         // Let go, it says so itself.
         let content = ActivityContent(state: state, staleDate: Self.staleDate(state))
@@ -250,6 +264,11 @@ final class LiveStatus {
         }
     }
 
+    /// The one there is, unless it's over.
+    private static var up: [Activity<GlanceAttributes>] {
+        Activity<GlanceAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
+    }
+
     /// As much of it as the lock screen has room for.
     private static func onLockScreen(_ glance: QueueGlance) -> QueueGlance {
         var state = glance
@@ -266,11 +285,12 @@ final class LiveStatus {
     /// The Macs were let go at `at`: what's up says from when it is, until the app is back. Done
     /// once iOS has it. With one still connected then (`online`), that's when.
     func leave(online: Bool, at: Date) async {
-        // What came in the last moment is yet to be shown.
-        if gathering != nil, online, let read = source.read()?.sessions {
-            let glance = glance(read)
+        // What came last may not be shown yet.
+        if shown != nil, let last = kept?.at, let read = source.read()?.sessions {
+            var glance = glance(read)
+            glance.at = last
             keep(glance)
-            if !Self.isUp(read) { end() } else if shown != nil { shown = Self.onLockScreen(glance) }
+            if Self.isUp(read) { shown = Self.onLockScreen(glance) } else { end() }
         }
         gathering?.cancel()
         gathering = nil
