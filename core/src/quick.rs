@@ -3056,6 +3056,13 @@ pub(crate) mod tests {
         let feeds = [(mac("one"), &here_mac), (mac("two"), &other)];
         assert_eq!(crate::project_names(&feeds, "two", "Atlas"), ["Beta", "Alpha"], "the latest active first");
         assert_eq!((crate::project_names(&feeds, "one", "Atlas"), crate::project_names(&feeds, "two", "Osprey")), (vec!["Atlas".to_string()], vec!["Osprey".to_string()]));
+        // One that has the project goes by it, whatever else of it was active since; and one that has a
+        // repo of it in no project isn't asked for that.
+        let split = Replica { lanes: vec![lane("/m", "Atlas", "maps", 1), lane("/s", "Beta", "site", 9), lane("/t", crate::ELSEWHERE, "tools", 10)], ..Replica::default() };
+        let whole = Replica { lanes: vec![lane("/m", "Atlas", "maps", 1), lane("/s", "Atlas", "site", 1), lane("/t", "Atlas", "tools", 1)], ..Replica::default() };
+        assert_eq!(crate::project_names(&[(mac("one"), &whole), (mac("two"), &split)], "two", "Atlas"), ["Atlas", "Beta"]);
+        let loose = Replica { lanes: vec![lane("/t", crate::ELSEWHERE, "tools", 10)], ..Replica::default() };
+        assert_eq!(crate::project_names(&[(mac("one"), &whole), (mac("two"), &loose)], "two", "Atlas"), ["Atlas"]);
         let rows = crate::bots::bot_rows(&feeds, &crate::session_rows(&feeds, true));
         let of = |id: &str| crate::bot_projects(&feeds, "two", rows.iter().find(|b| b.id == id).unwrap());
         assert_eq!((of("alpha"), of("beta")), (Some(vec!["Alpha".to_string()]), Some(vec!["Beta".to_string(), "Beta".into()])));

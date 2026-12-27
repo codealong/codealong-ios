@@ -2698,8 +2698,9 @@ struct SessionView: View {
         }
         switch what {
         case "raise": await raise()
-        // Archive in its menu, to put away what a check started.
-        case "archive": if online, row?.archived == false, row?.keptByOrchestrator != true { archive() }
+        // Archive in its menu, to put away what a check started: only the session OPEN named, since a
+        // press waits for the next page opened where that one never shows.
+        case "archive": if ProcessInfo.processInfo.environment["CODEALONG_OPEN"] == key, online, row?.archived == false, row?.keptByOrchestrator != true { archive() }
         // Urgent in its menu, once its Mac has said it takes it.
         case "urgent": if row?.takesUrgent == true { await setUrgent(row?.urgent != true) }
         // What Auto snooze, first in its Snooze menu, picks for it now.

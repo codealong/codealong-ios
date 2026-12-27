@@ -3381,11 +3381,12 @@ impl Projects {
 }
 
 /// What the Mac `short` calls the project this phone lists as `project`: the names its worktrees in
-/// it are in there, the latest active first. Its own name for it where it has none in it.
+/// it are in there, the same name first, then the latest active, and never those it has in no
+/// project, whose settings aren't that project's. The phone's own where it has no other.
 pub(crate) fn project_names(feeds: &Feeds, short: &str, project: &str) -> Vec<String> {
     let projects = Projects::of_feeds(feeds);
-    let mut lanes: Vec<&Lane> = feeds.iter().filter(|(d, _)| d.short == short).flat_map(|(_, r)| r.lanes.iter()).filter(|l| projects.lane(l).as_deref() == Some(project)).collect();
-    lanes.sort_by_key(|l| std::cmp::Reverse(l.last_activity));
+    let mut lanes: Vec<&Lane> = feeds.iter().filter(|(d, _)| d.short == short).flat_map(|(_, r)| r.lanes.iter()).filter(|l| l.project != ELSEWHERE && projects.lane(l).as_deref() == Some(project)).collect();
+    lanes.sort_by_key(|l| (!l.project.eq_ignore_ascii_case(project), std::cmp::Reverse(l.last_activity)));
     let mut names: Vec<String> = Vec::new();
     for l in lanes {
         if !names.contains(&l.project) {
