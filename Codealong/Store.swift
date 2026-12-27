@@ -261,7 +261,7 @@ final class Store {
     /// back where it's archived.
     func canListen(_ key: String) -> Bool {
         // A bot's session can be in a worktree the list leaves out.
-        guard let row = rows([key]).first, row.talks, cannotReach(row) == nil else { return false }
+        guard let row = rows([key]).first, row.listens, cannotReach(row) == nil else { return false }
         return devices.contains { $0.key == row.device && $0.takesEars }
     }
     /// Whether `key`, a session's or a bot's address, can be called from this phone: its Mac's here and
@@ -269,7 +269,7 @@ final class Store {
     func canCall(_ key: String) -> Bool {
         let mac: String
         if let bot = bot(at: key) { mac = bot.device } else {
-            guard let row = rows([key]).first, row.talks, cannotReach(row) == nil else { return false }
+            guard let row = rows([key]).first, row.calls, cannotReach(row) == nil else { return false }
             mac = row.device
         }
         return devices.contains { $0.key == mac && $0.takesCalls }

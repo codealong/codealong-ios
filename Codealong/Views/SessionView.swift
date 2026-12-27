@@ -3975,7 +3975,8 @@ private struct AheadNote: View {
                     Text(raised.until).font(.caption).foregroundStyle(.secondary)
                 }
             } icon: {
-                Image(systemName: raised.symbol).foregroundStyle(raised.tint)
+                // One width for both, so that their words line up.
+                Image(systemName: raised.symbol).foregroundStyle(raised.tint).frame(width: 24)
             }
             .font(.footnote)
             .frame(maxWidth: .infinity, alignment: .leading)

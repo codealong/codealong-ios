@@ -11,6 +11,9 @@ use crate::{Item, ItemKind, Pending, Question, RaisedAs, SessionRow, Status};
 pub struct SpokenTurn {
     /// Which it is, and how it waits: "Offline maps, in Atlas. It needs you, for 12 minutes."
     pub lead: String,
+    /// Why it goes ahead of the rest, which `lead` says too: that it paged you, or its work is urgent.
+    /// Empty for neither, and where `pieces` says it.
+    pub ahead: String,
     /// What it says, a piece at a time, so one can be said again and a long one stopped.
     pub pieces: Vec<String>,
     pub wants: SpokenWants,
@@ -35,16 +38,19 @@ pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, 
     let title = ended_off(&words(&row.title)).to_string();
     // One that paged you with its turn still going has said nothing yet but why, and what it's told
     // goes into that turn: it's for the screen.
+    // Its chip's own words, since a page may not have rung.
+    let paged_you = |a: &crate::Raised| format!("It {}", a.label.replacen(|c: char| c.is_uppercase(), &a.label.chars().take(1).collect::<String>().to_lowercase(), 1));
     if row.paged_midturn {
         let paged = row.ahead.iter().find(|a| a.kind == RaisedAs::Paged);
+        let how = paged.map(paged_you).unwrap_or_else(|| "It paged you".into());
         let why = paged.and_then(|a| a.note.as_deref()).map(spoken).filter(|p| !p.is_empty()).unwrap_or_else(|| spoken(&times_out(&row.headline)));
-        return SpokenTurn { lead: format!("{title}{place}. It paged you{waited}."), pieces: why, wants: SpokenWants::Look };
+        return SpokenTurn { lead: format!("{title}{place}. {how}{waited}."), ahead: String::new(), pieces: why, wants: SpokenWants::Look };
     }
     // Why it goes ahead of the rest is why you'd hear it now.
-    let ahead: String = row.ahead.iter().filter(|a| a.kind != RaisedAs::Move).map(|a| {
+    let ahead = row.ahead.iter().filter(|a| a.kind != RaisedAs::Move).map(|a| {
         let why = a.note.as_deref().map(|n| format!(": {}", ended_off(&words(n)))).unwrap_or_default();
-        format!("{}{why}. ", if a.kind == RaisedAs::Paged { "It paged you" } else { "It's urgent" })
-    }).collect();
+        format!("{}{why}.", if a.kind == RaisedAs::Paged { paged_you(a) } else { "It's urgent".into() })
+    }).collect::<Vec<_>>().join(" ");
     let (reply, error) = last_words(&items);
     let how = match (&pending, row.status) {
         (Some(p), _) if !p.questions.is_empty() => "It has a question for you",
@@ -53,22 +59,22 @@ pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, 
         (None, Status::Needs) => "It needs you",
         _ => "Its turn ended",
     };
-    let lead = format!("{title}{place}. {ahead}{how}{waited}.");
+    let lead = [format!("{title}{place}."), ahead.clone(), format!("{how}{waited}.")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     let Some(pending) = pending else {
         // The error under what it said before it, as its conversation has them.
         let mut said: Vec<String> = [reply, error].into_iter().flatten().flat_map(spoken).collect();
         if said.is_empty() {
             said = spoken(&times_out(&row.headline));
         }
-        return SpokenTurn { lead, pieces: said, wants: SpokenWants::Reply };
+        return SpokenTurn { lead, ahead, pieces: said, wants: SpokenWants::Reply };
     };
     // What its harness itself asks (whether to delete the worktree it leaves, whether to stop asking
     // before it runs things) is a decision to look at, and not in its agent's words.
     if !pending.questions.is_empty() && pending.cannot.is_none() && !pending.exiting && !pending.dialog && !pending.questions.iter().any(|q| q.secret) {
         // What it said as it asked is what the questions are about, where it's a form's own words.
-        return SpokenTurn { lead, pieces: pending.says.as_deref().map(spoken).unwrap_or_default(), wants: SpokenWants::Answers };
+        return SpokenTurn { lead, ahead, pieces: pending.says.as_deref().map(spoken).unwrap_or_default(), wants: SpokenWants::Answers };
     }
-    SpokenTurn { lead, pieces: vec![sentence(&words(&pending.label))], wants: SpokenWants::Look }
+    SpokenTurn { lead, ahead, pieces: vec![sentence(&words(&pending.label))], wants: SpokenWants::Look }
 }
 
 /// The agent's last words, since what it was last told, by you or anyone (a helper's report, a
@@ -453,12 +459,17 @@ mod tests {
 
     #[test]
     fn one_that_paged_you_or_is_urgent_says_why_first() {
-        let ahead = |kind: RaisedAs, note: &str| crate::Raised { note: Some(note.into()), ..crate::Raised::moved(NOW - 300_000, true).as_a(kind) };
+        let ahead = |kind: RaisedAs, note: &str| crate::Raised { label: if kind == RaisedAs::Paged { "Paged you" } else { "Urgent" }.into(), note: Some(note.into()), ..crate::Raised::moved(NOW - 300_000, true).as_a(kind) };
         let base = SessionRow { project: "Atlas".into(), ..row("maps", "Offline maps", Status::Working, NOW - 300_000) };
         // Its turn goes on: why it paged you, and it's left for the screen.
         let mid = SessionRow { paged_midturn: true, ahead: vec![ahead(RaisedAs::Paged, "Customers can't pay."), ahead(RaisedAs::Urgent, "Down")], ..base.clone() };
         let got = spoken_turn(mid.clone(), None, vec![item(ItemKind::Agent, "Looking.")], NOW);
         assert_eq!((got.lead.as_str(), got.pieces, got.wants), ("Offline maps, in Atlas. It paged you, 5 minutes ago.", vec!["Customers can't pay.".to_string()], SpokenWants::Look));
+        assert!(got.ahead.is_empty(), "its pieces say it");
+        // Where the phone may not have rung, it's said so, as its chip does.
+        let tried = crate::Raised { label: "Tried to page you".into(), ..ahead(RaisedAs::Paged, "Customers can't pay.") };
+        assert_eq!(spoken_turn(SessionRow { ahead: vec![tried.clone()], ..mid.clone() }, None, vec![], NOW).lead, "Offline maps, in Atlas. It tried to page you, 5 minutes ago.");
+        assert_eq!(spoken_turn(SessionRow { status: Status::Unread, ahead: vec![tried], ..base.clone() }, None, vec![], NOW).ahead, "It tried to page you: Customers can't pay.");
         // With no why, what its Mac says of it.
         let bare = SessionRow { ahead: vec![], headline: "`claude` paged you · Offline maps".into(), ..mid };
         assert_eq!(spoken_turn(bare, None, vec![], NOW).pieces, ["claude paged you, Offline maps."]);
@@ -466,6 +477,7 @@ mod tests {
         let over = SessionRow { status: Status::Unread, ahead: vec![ahead(RaisedAs::Paged, "Customers can't pay."), ahead(RaisedAs::Urgent, "Checkout is down")], ..base };
         let got = spoken_turn(over, None, vec![item(ItemKind::Agent, "Fixed.")], NOW);
         assert_eq!((got.lead.as_str(), got.pieces, got.wants), ("Offline maps, in Atlas. It paged you: Customers can't pay. It's urgent: Checkout is down. Its turn ended, 5 minutes ago.", vec!["Fixed.".to_string()], SpokenWants::Reply));
+        assert_eq!(got.ahead, "It paged you: Customers can't pay. It's urgent: Checkout is down.");
     }
 
     #[test]

@@ -554,15 +554,20 @@ pub struct SessionRow {
     /// It paged you while its turn goes on (`Session::paged_midturn`): it's with what needs you, since
     /// when it paged you, though its status is working and it can be steered or stopped as any.
     pub paged_midturn: bool,
-    /// It can be called, or listen, as far as it goes: it isn't archived, or it is and its Mac takes it
-    /// out of the archive for that (`talks`).
-    pub talks: bool,
+    /// It can be called, as far as it goes: it isn't archived, or it is and its Mac takes it out of the
+    /// archive for that (`talks`).
+    pub calls: bool,
+    /// The same, for it to listen, which one that waits on an answer from you doesn't begin to.
+    pub listens: bool,
     /// Its work is urgent (`Session::urgent`), by its agent's word or yours.
     pub urgent: bool,
     /// Urgent can be said of it, or cleared, from here (`Core::urgent`): not of a helper's, which goes
     /// by the session it works for, nor an archived one's, and only on a Mac that knows of it
     /// (`URGENT_SINCE`).
     pub takes_urgent: bool,
+    /// It works for another session rather than you (`Session::helps_an_agent`): not a helper you made
+    /// your own, whose `helper_of` still says where it came from.
+    pub helps_an_agent: bool,
     /// The labels you put on it, in the order they were put on, as its Mac has them
     /// (`Session::labels`). Unlike `agent_seen` or a Mac's read of a turn, they stay until you take
     /// them off. None from Macs before 2026-11-09.
@@ -2944,7 +2949,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 prs: linked.page(&s.key, lane, on_branch),
                 row_prs: linked.row(&s.key, lane),
                 prs_in_worktree: linked.row_in_worktree(&s.key, lane),
-                seenable: status == Status::Unread || s.asks || paged_at.is_some(),
+                seenable: status == Status::Unread || s.asks || paged_at.is_some() || (status == Status::Error && s.cut_off.is_some()),
                 unreadable: !s.asks && !s.archived && matches!(status, Status::Idle | Status::Stopped),
                 // Macs before 2026-09-29 don't say, and stop only the sessions Codealong runs.
                 stoppable: s.stoppable || (s.hosted && status == Status::Working),
@@ -3006,8 +3011,10 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 out_of_line: raised.as_ref().is_some_and(|r| r.kind != RaisedAs::Urgent),
                 raised,
                 paged_midturn: paged_at.is_some(),
-                talks: talks(s, &d.app),
+                calls: talks(s, &d.app, &replica.bots),
+                listens: talks(s, &d.app, &replica.bots) && !(s.archived && s.waits_at_a_prompt()),
                 urgent: s.urgent.is_some(),
+                helps_an_agent: s.helps_an_agent(),
                 takes_urgent: !s.archived && !s.helps_an_agent() && builds_since(&d.app, URGENT_SINCE),
                 labels: s.labels.iter().map(SessionLabel::from).collect(),
                 agent_seen: s.agent_seen.as_ref().map(agent_seen_words),
@@ -8914,11 +8921,13 @@ const URGENT_SINCE: (u32, u32, u32) = (0, 64, 0);
 /// listen: one before calls or hears for none.
 const TALKS_ARCHIVED_SINCE: (u32, u32, u32) = (0, 64, 0);
 
-/// Whether `s`, on a Mac of build `app`, can be called or listen (`SessionRow::talks`). One archived
-/// that went on as another, was a bot's or waits on an answer stays there, as its Mac refuses each
-/// (actions/device.rs `unarchive_to_listen_with`, call.rs `called_in`).
-fn talks(s: &Session, app: &str) -> bool {
-    !s.archived || (builds_since(app, TALKS_ARCHIVED_SINCE) && s.moved_to.is_none() && s.bot.is_none() && !s.waits_at_a_prompt())
+/// Whether `s`, on a Mac of build `app` that shares `bots`, can be called (`SessionRow::calls`). One
+/// archived that went on as another stays there, and so does one a bot has gone on from, which can say
+/// nothing of the bot itself: its Mac refuses both (call.rs `called_in`, actions/device.rs
+/// `unarchive_to_listen_with`).
+fn talks(s: &Session, app: &str, bots: &[codealong_peer::api::BotCard]) -> bool {
+    let gone_on = || bots.iter().any(|b| b.kept.as_deref() == Some(&s.key) || b.past.iter().any(|p| p.key == s.key));
+    !s.archived || (builds_since(app, TALKS_ARCHIVED_SINCE) && s.moved_to.is_none() && s.bot.is_none() && !gone_on())
 }
 
 /// Whether Accept all can be turned on or off for `s`, on a Mac of build `app`
@@ -9413,9 +9422,11 @@ mod order_tests {
             ahead: Vec::new(),
             out_of_line: false,
             paged_midturn: false,
-            talks: true,
+            calls: true,
+            listens: true,
             urgent: false,
             takes_urgent: false,
+            helps_an_agent: false,
             labels: vec![],
             agent_seen: None,
             side_answer: None,
@@ -9620,6 +9631,11 @@ mod order_tests {
         assert_eq!(row("helper").ahead[0].says, "Urgent, as is the work it helps with in \u{201c}Fix checkout\u{201d}. It goes ahead until that work isn\u{2019}t.");
         assert!(row("helper").urgent && !row("helper").takes_urgent, "a helper goes by the session it works for");
         assert_eq!((chips("plain"), row("plain").takes_urgent, row("plain").out_of_line), (vec![], true, false));
+        // One cut off mid-turn is seen as a finished one is, which takes its page up.
+        let mut cut = codealong_peer::model::Lane::new("/src/app", "App", "app");
+        cut.sessions = vec![Session { cut_off: Some(5), paged: paged(None), ..s("cut", PeerStatus::Error) }, s("failed", PeerStatus::Error)];
+        let cut = all_rows(&[(mac("0.64.0"), &Replica { lanes: vec![cut], ..Replica::default() })]);
+        assert_eq!(cut.iter().map(|r| (r.id.as_str(), r.seenable)).collect::<Vec<_>>(), [("cut", true), ("failed", false)]);
         // A Mac from before it can't be told.
         assert!(all_rows(&[(mac("0.63.0"), &replica)]).iter().all(|r| !r.takes_urgent));
     }
@@ -10308,11 +10324,23 @@ mod order_tests {
             change(&mut s);
             s
         };
+        let talks = |s: &Session, app: &str| super::talks(s, app, &[]);
         assert!(talks(&of(|_| ()), "0.64.0") && !talks(&of(|_| ()), "0.63.0"));
         assert!(talks(&of(|s| s.archived = false), "0.61.0"));
-        // What went on elsewhere, and what waits on an answer, aren't brought back for it.
+        // What went on elsewhere isn't brought back for it, nor what a bot has gone on from, whether
+        // or not it says it was the bot's.
         assert!(!talks(&of(|s| s.moved_to = Some("claude:claude:b".into())), "0.64.0"));
-        assert!(!talks(&of(|s| s.status = PeerStatus::Needs), "0.64.0"));
+        let kept = |key: &str| codealong_peer::api::BotCard { id: "b-1".into(), kept: Some(key.into()), ..Default::default() };
+        assert!(!super::talks(&of(|_| ()), "0.64.0", &[kept("claude:claude:a")]) && super::talks(&of(|_| ()), "0.64.0", &[kept("claude:claude:b")]));
+        let past: codealong_peer::api::BotCard = serde_json::from_value(serde_json::json!({ "id": "b-1", "past": [{ "key": "claude:claude:a" }] })).unwrap();
+        assert!(!super::talks(&of(|_| ()), "0.64.0", &[past]));
+        // One that waits on an answer can be called, but begins to listen only once it has it.
+        let lane = |s: Session| { let mut l = codealong_peer::model::Lane::new("/src/app", "App", "app"); l.sessions = vec![s]; l };
+        let mac = codealong_peer::client::Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.64.0".into(), loading: false, linked_back: true };
+        let row = |s: Session| session_rows(&[(mac.clone(), &codealong_peer::feed::Replica { lanes: vec![lane(s)], ..Default::default() })], true).remove(0);
+        let waits = row(of(|s| s.status = PeerStatus::Needs));
+        assert!(waits.archived && waits.calls && !waits.listens);
+        assert!(row(of(|_| ())).listens);
         assert!(!talks(&of(|s| s.bot = Some(codealong_peer::model::SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), current: false, n: 1, emoji: None, paused: false, asks_first: false })), "0.64.0"));
     }
 

@@ -184,7 +184,8 @@ final class WristDesk: NSObject {
         let asks = pending.map { p in turn.wants == .answers && p.questions.count <= 6 && p.questions.allSatisfy { $0.options.count <= 10 && $0.hint == nil } ? p.questions : [] } ?? []
         return .success(WristTurn(
             row: Self.row(now),
-            says: Self.short(turn.pieces),
+            // Why it goes ahead of the rest first, which its row there has no room for.
+            says: Self.short((turn.ahead.isEmpty ? [] : [turn.ahead]) + turn.pieces),
             asks: asks.map { q in
                 WristQuestion(question: Self.cut(q.question, to: 600), choices: q.options.map { .init(label: Self.cut($0.label, to: 120), about: $0.description.map { Self.cut($0, to: 240) }) }, many: q.multiSelect, onlyChoices: q.onlyChoices, needed: q.required || pending?.form != true)
             },
