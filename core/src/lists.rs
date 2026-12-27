@@ -930,7 +930,7 @@ mod tests {
         let before = SessionRow { branch: Some("before".into()), ..on("a", "app-1") };
         let rows = [before, on("b", "app-1"), in_worktree("c", "App", "app-2", Status::Idle, NOW - HOUR)];
         // It's on another branch than its first session ran on, whose PR this is.
-        let now = Worktree { id: "/src/app-1".into(), project: "App".into(), repo: "app".into(), name: "app-1".into(), branch: Some("now".into()), last_activity: NOW, device: "d".into(), main: false, folder: false, chat: false, reuse: None, codealong: false, codealong_ios: false };
+        let now = Worktree { id: "/src/app-1".into(), project: "App".into(), repo: "app".into(), name: "app-1".into(), branch: Some("now".into()), last_activity: NOW, device: "d".into(), main: false, folder: false, chat: false, reuse: None, joins_work: false, codealong: false, codealong_ios: false };
         let worktrees = HashMap::from([("@dshort:/src/app-1".to_string(), now)]);
         let out = project_groups(&rows, &worktrees, &HashMap::from([("d", "dshort")]), "", NOW);
         assert_eq!(out[0].worktrees[0].branch.as_deref(), Some("now"));
@@ -945,7 +945,7 @@ mod tests {
             in_worktree("c", "App", "app-2", Status::Unread, NOW - 2 * HOUR),
             in_worktree("d", "Site", "site", Status::Working, NOW - 10 * 60 * 1000),
         ];
-        let start = Worktree { id: "/src/app-2".into(), project: "App".into(), repo: "app".into(), name: "app-2".into(), branch: None, last_activity: NOW, device: "d".into(), main: false, folder: false, chat: false, reuse: None, codealong: false, codealong_ios: false };
+        let start = Worktree { id: "/src/app-2".into(), project: "App".into(), repo: "app".into(), name: "app-2".into(), branch: None, last_activity: NOW, device: "d".into(), main: false, folder: false, chat: false, reuse: None, joins_work: false, codealong: false, codealong_ios: false };
         let worktrees = HashMap::from([("@dshort:/src/app-2".to_string(), start.clone())]);
         let shorts = HashMap::from([("d", "dshort")]);
         let out = project_groups(&rows, &worktrees, &shorts, "", NOW);

@@ -17,8 +17,8 @@ pub(crate) struct Working {
     held: HashMap<String, HashMap<String, i64>>,
     /// The project the list is narrowed to, whose places `order` and `at` go by.
     project: String,
-    /// What waits on you is listed the latest first, as the queue goes (`QueueOrder::newest_first`).
-    pub(crate) newest_first: bool,
+    /// How the queue goes through what waits on you, which the list goes by.
+    pub(crate) queue: crate::queue::QueueOrder,
 }
 
 impl Working {
@@ -59,7 +59,7 @@ impl Working {
     /// by (`helpers::lead_by`), those under Working by when they came there.
     pub(crate) fn order(&self, (a, a_lead): (&SessionRow, &SessionRow), (b, b_lead): (&SessionRow, &SessionRow)) -> Ordering {
         if a_lead.section != InboxSection::Working || b_lead.section != InboxSection::Working {
-            return inbox_order_by(a_lead, b_lead, self.newest_first);
+            return inbox_order_by(a_lead, b_lead, self.queue.newest_first);
         }
         raised_order(a_lead.raised.as_ref(), b_lead.raised.as_ref()).then_with(|| self.at(a, a_lead).cmp(&self.at(b, b_lead))).then_with(|| a.key.cmp(&b.key))
     }

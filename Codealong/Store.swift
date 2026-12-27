@@ -1864,9 +1864,9 @@ final class Store {
     }
 
     /// Where typed text goes, as `device` suggests it.
-    func route(device: String, project: String, text: String) async throws -> RouteAnswer {
+    func route(device: String, project: String, text: String, isolatesIn: [String]) async throws -> RouteAnswer {
         let core = try running()
-        return try await Task.detached { try core.route(device: device, project: project, text: text) }.value
+        return try await Task.detached { try core.route(device: device, project: project, text: text, isolatesIn: isolatesIn) }.value
     }
 
     /// Sends a session a message, or goes on with one that isn't running on it (`how`), without

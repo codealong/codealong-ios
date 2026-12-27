@@ -661,7 +661,7 @@ struct SuggestionRow: View {
             // How old it is leads, so an old session isn't mistaken for the one you started this morning.
             let age = x.startedAt.map { "Started \(Clock.ago($0, now: .now)) ago. " } ?? ""
             if suggestion.kind == .open {
-                return x.status == .needs
+                return x.atAPrompt
                     ? ("arrow.up.forward", "Answer “\(x.title)”", "\(age)It’s waiting on you, so it opens and you answer there.", place)
                     : ("arrow.up.forward", "Open “\(x.title)”", age + (x.detail.map { String(Clock.text($0, now: .now).characters) } ?? ""), place)
             }

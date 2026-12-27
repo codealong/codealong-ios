@@ -12,7 +12,7 @@ pub struct SpokenTurn {
     /// Which it is, and how it waits: "Offline maps, in Atlas. It needs you, for 12 minutes."
     pub lead: String,
     /// Why it goes ahead of the rest, which `lead` says too: that it paged you, or its work is urgent.
-    /// Empty for neither, and where `pieces` says it.
+    /// Empty for neither. Without its why where `pieces` is that.
     pub ahead: String,
     /// What it says, a piece at a time, so one can be said again and a long one stopped.
     pub pieces: Vec<String>,
@@ -43,8 +43,9 @@ pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, 
     if row.paged_midturn {
         let paged = row.ahead.iter().find(|a| a.kind == RaisedAs::Paged);
         let how = paged.map(paged_you).unwrap_or_else(|| "It paged you".into());
-        let why = paged.and_then(|a| a.note.as_deref()).map(spoken).filter(|p| !p.is_empty()).unwrap_or_else(|| spoken(&times_out(&row.headline)));
-        return SpokenTurn { lead: format!("{title}{place}. {how}{waited}."), ahead: String::new(), pieces: why, wants: SpokenWants::Look };
+        // With no why, what its Mac says it's at: its headline says it paged you, rung or not.
+        let why = paged.and_then(|a| a.note.as_deref()).map(spoken).filter(|p| !p.is_empty()).or_else(|| row.detail.as_deref().map(|d| spoken(&times_out(d)))).unwrap_or_default();
+        return SpokenTurn { lead: format!("{title}{place}. {how}{waited}."), ahead: format!("{how}."), pieces: why, wants: SpokenWants::Look };
     }
     // Why it goes ahead of the rest is why you'd hear it now.
     let ahead = row.ahead.iter().filter(|a| a.kind != RaisedAs::Move).map(|a| {
@@ -465,14 +466,17 @@ mod tests {
         let mid = SessionRow { paged_midturn: true, ahead: vec![ahead(RaisedAs::Paged, "Customers can't pay."), ahead(RaisedAs::Urgent, "Down")], ..base.clone() };
         let got = spoken_turn(mid.clone(), None, vec![item(ItemKind::Agent, "Looking.")], NOW);
         assert_eq!((got.lead.as_str(), got.pieces, got.wants), ("Offline maps, in Atlas. It paged you, 5 minutes ago.", vec!["Customers can't pay.".to_string()], SpokenWants::Look));
-        assert!(got.ahead.is_empty(), "its pieces say it");
+        assert_eq!(got.ahead, "It paged you.", "its pieces say why");
         // Where the phone may not have rung, it's said so, as its chip does.
         let tried = crate::Raised { label: "Tried to page you".into(), ..ahead(RaisedAs::Paged, "Customers can't pay.") };
         assert_eq!(spoken_turn(SessionRow { ahead: vec![tried.clone()], ..mid.clone() }, None, vec![], NOW).lead, "Offline maps, in Atlas. It tried to page you, 5 minutes ago.");
         assert_eq!(spoken_turn(SessionRow { status: Status::Unread, ahead: vec![tried], ..base.clone() }, None, vec![], NOW).ahead, "It tried to page you: Customers can't pay.");
         // With no why, what its Mac says of it.
-        let bare = SessionRow { ahead: vec![], headline: "`claude` paged you · Offline maps".into(), ..mid };
-        assert_eq!(spoken_turn(bare, None, vec![], NOW).pieces, ["claude paged you, Offline maps."]);
+        let tried = crate::Raised { note: None, label: "Tried to page you".into(), ..ahead(RaisedAs::Paged, "") };
+        let bare = SessionRow { ahead: vec![tried], headline: "`claude` paged you · Offline maps".into(), detail: Some("Rolling back {ago:1700000000000}".into()), ..mid };
+        let got = spoken_turn(bare.clone(), None, vec![], NOW);
+        assert_eq!((got.ahead.as_str(), got.pieces), ("It tried to page you.", vec!["Rolling back.".to_string()]));
+        assert!(spoken_turn(SessionRow { detail: None, ..bare }, None, vec![], NOW).pieces.is_empty());
         // Its turn over, it's read as any, once it's said why it goes first.
         let over = SessionRow { status: Status::Unread, ahead: vec![ahead(RaisedAs::Paged, "Customers can't pay."), ahead(RaisedAs::Urgent, "Checkout is down")], ..base };
         let got = spoken_turn(over, None, vec![item(ItemKind::Agent, "Fixed.")], NOW);

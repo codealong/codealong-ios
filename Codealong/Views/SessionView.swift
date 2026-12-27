@@ -3956,10 +3956,12 @@ struct SessionNote: View {
 }
 
 /// That a session goes ahead of the rest, over the box: that it paged you or its work is urgent, how
-/// long ago and why, which is what you decide by, then whose word that is and what ends it. A move of
-/// yours to the top has nothing more to it than its sentence.
+/// long ago and why, which is what you decide by. Long, that's cut to a few lines, so the conversation
+/// keeps its room; a tap shows it whole, with whose word it is and what ends it, as the Mac's chip
+/// says as you point at it. A move of yours to the top has nothing more to it than its sentence.
 private struct AheadNote: View {
     let raised: Raised
+    @State private var whole = false
 
     var body: some View {
         if raised.kind == .move {
@@ -3968,11 +3970,23 @@ private struct AheadNote: View {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
                     TimelineView(.everyMinute) { context in
-                        Text("\(Text(raised.label).fontWeight(.semibold).foregroundStyle(raised.tint)) \(Text("· \(Clock.ago(raised.at, now: context.date))").foregroundStyle(.secondary))")
+                        // The chevron says there's more to it.
+                        Text("\(Text(raised.label).fontWeight(.semibold).foregroundStyle(raised.tint)) \(Text("· \(Clock.ago(raised.at, now: context.date))").foregroundStyle(.secondary))  \(Text(Image(systemName: whole ? "chevron.up" : "chevron.down")).font(.caption2.weight(.semibold)).foregroundStyle(.tertiary))")
                     }
-                    // As written: an agent's `*` and `_` aren't emphasis here.
-                    if let note = raised.note { Text(verbatim: note) }
-                    Text(raised.until).font(.caption).foregroundStyle(.secondary)
+                    if whole {
+                        UpTo(most: 220) {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    why
+                                    Text(raised.until).font(.caption).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                        }
+                    } else {
+                        why.lineLimit(2)
+                    }
                 }
             } icon: {
                 // One width for both, so that their words line up.
@@ -3980,9 +3994,16 @@ private struct AheadNote: View {
             }
             .font(.footnote)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+            .onTapGesture { withAnimation(.snappy) { whole.toggle() } }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(raised.says)
         }
+    }
+
+    /// As written: an agent's `*` and `_` aren't emphasis here.
+    @ViewBuilder private var why: some View {
+        if let note = raised.note { Text(verbatim: note).fixedSize(horizontal: false, vertical: true) }
     }
 }
 

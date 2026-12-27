@@ -434,8 +434,8 @@ device, and listed under *First in line*, until you send it something or see its
 *Back in line* undoes it; one an agent moved, an orchestrator say, has its comment above the box:
 who moved it and why, which × hides without moving the session), *Urgent* (from a Mac of 0.64 or
 later: its work goes ahead of the rest each time it waits on you, until the work is finished or you
-clear it there, whether you or its agent said so; its row and the line above the box say who and
-why), *Snooze*
+clear it there, whether you or its agent said so; its row says so, and above its box, as for one
+that paged you, is why, with whose word it is and what ends it a tap away), *Snooze*
 (off what waits on you until the time you pick, on every device; a session whose last reply says its
 work goes on later is offered a snooze until then, above its box and first in its menu, saying
 who read the reply so (Jev, or the agent that tagged it) and never beside a question it asks you,

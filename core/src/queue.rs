@@ -165,7 +165,7 @@ pub fn queue_sections(places: Vec<QueuePlace>) -> Vec<QueueSection> {
 /// kind is a stack instead, the latest to wait first, and everything else as above. The list by
 /// what needs you goes the same way (`inbox_order_by`); the others have orders of their own, which
 /// this doesn't follow.
-fn by_place(order: &QueueOrder, a: &QueuePlace, b: &QueuePlace) -> Ordering {
+pub(crate) fn by_place(order: &QueueOrder, a: &QueuePlace, b: &QueuePlace) -> Ordering {
     let wait = |p: &QueuePlace| if order.newest(p) { -p.since } else { p.since };
     raised_order(a.raised.as_ref(), b.raised.as_ref()).then_with(|| (order.rank(a), a.finished, wait(a), &a.key).cmp(&(order.rank(b), b.finished, wait(b), &b.key)))
 }

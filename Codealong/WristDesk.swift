@@ -198,9 +198,9 @@ final class WristDesk: NSObject {
 
     /// What one at work is doing; or that it paged you, and why.
     private static func doing(_ row: SessionRow) -> [String] {
-        let says = [cut(spokenHeadline(headline: row.headline), to: 400)].filter { !$0.isEmpty }
-        guard row.pagedMidturn, row.ahead.contains(where: { $0.kind == .paged && $0.note != nil }) else { return says }
-        return says + short(spokenTurn(row: row, pending: nil, items: [], now: Date.now.ms).pieces)
+        guard row.pagedMidturn else { return [cut(spokenHeadline(headline: row.headline), to: 400)].filter { !$0.isEmpty } }
+        let turn = spokenTurn(row: row, pending: nil, items: [], now: Date.now.ms)
+        return short([turn.ahead] + turn.pieces)
     }
 
     /// Which turn it's working on, as its `mark`.

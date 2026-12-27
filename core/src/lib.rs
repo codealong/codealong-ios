@@ -11,7 +11,7 @@ use std::time::Duration;
 use codealong_peer::api::{self, params};
 use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
-use codealong_peer::model::{BackgroundTask, Harness, Lane, Need, OriginHow, Reuse, Session, SessionLimit, Status as PeerStatus, Surface, ELSEWHERE, START_WAITS, TERMINAL_ASKS};
+use codealong_peer::model::{BackgroundTask, Harness, Lane, Need, OriginHow, PrState, Reuse, Session, SessionLimit, Status as PeerStatus, Surface, ELSEWHERE, START_WAITS, TERMINAL_ASKS};
 use codealong_peer::{net, proto};
 
 use sent::SentAt;
@@ -8121,6 +8121,8 @@ pub struct Worktree {
     /// What it holds, for a worktree that takes one piece of work after another; none for one
     /// kept for a single piece of work.
     pub reuse: Option<WorktreeReuse>,
+    /// It holds work under way that new work could join (`joins_work`).
+    pub joins_work: bool,
     /// Codealong's own source (the Mac's improve.rs): Improve Codealong starts its sessions here.
     /// Macs before 2026-10-12 mark none.
     pub codealong: bool,
@@ -8271,6 +8273,7 @@ pub(crate) fn all_worktrees(feeds: &Feeds) -> Vec<Worktree> {
                     Reuse::Review => WorktreeReuse::Review,
                     Reuse::Landed => WorktreeReuse::Landed,
                 }),
+                joins_work: joins_work(l),
                 codealong: l.codealong,
                 codealong_ios: is_ios_source(l),
             })
@@ -8400,7 +8403,7 @@ mod improve_tests {
     use super::*;
 
     fn wt(id: &str, device: &str, main: bool, codealong: bool) -> Worktree {
-        Worktree { id: id.into(), project: "Codealong".into(), repo: "codealong".into(), name: id.into(), branch: None, last_activity: 0, device: device.into(), main, folder: false, chat: false, reuse: None, codealong, codealong_ios: false }
+        Worktree { id: id.into(), project: "Codealong".into(), repo: "codealong".into(), name: id.into(), branch: None, last_activity: 0, device: device.into(), main, folder: false, chat: false, reuse: None, joins_work: false, codealong, codealong_ios: false }
     }
 
     fn ios(id: &str, device: &str, main: bool) -> Worktree {
@@ -8501,24 +8504,46 @@ fn first_place(a: &api::StartAccount, among: &[api::Place], order: [api::Place; 
         .map(|p| p.word().to_string())
 }
 
-/// How sure a Mac's suggestion must be of a reusable worktree with work under way for new work
-/// to join that work: less sure, it matched the repo more than the work (reusable.ts `JOIN_AT`).
-pub(crate) const JOIN_AT: f64 = 0.5;
+/// How sure a Mac's suggestion must be of one worktree for new work to join the work there, rather
+/// than start where new work starts in its repo: new work is new work in a repo far more often than
+/// it joins a worktree's, and less sure, it matched the repo more than the work (reusable.ts
+/// `JOIN_AT`).
+pub(crate) const JOIN_AT: f64 = 0.75;
 
-/// Where new work goes from the worktree `picked` (at likelihood `p`, by the ids `ranked` most
-/// likely first), as the Mac's reusable.ts `newWorkIn` has it: a reusable worktree that holds no
-/// work, as picked; one with work under way when the pick is sure of it and it isn't the main
-/// checkout; otherwise the repo's reusable worktree that holds no work, the one ranked highest,
-/// then free before landed, then the latest active; with none free, the main checkout if it's
-/// reusable, then the repo's reusable one ranked highest. None when the repo has none reusable.
-pub(crate) fn new_work_in<'a>(picked: &'a Worktree, p: f64, all: &'a [Worktree], ranked: &[String]) -> Option<&'a Worktree> {
-    if picked.takes_new_work() || (picked.reuse.is_some() && !picked.main && p >= JOIN_AT) {
+/// Whether new work a Mac is sure belongs in a worktree joins the work there (reusable.ts
+/// `joinsWork`): it isn't the main checkout, where any of the repo's work may be under way, and it
+/// holds work under way. A reusable one says so by what it holds; one kept for its own piece of work
+/// has its PR open, an agent at work there or changes not committed yet, or, unless its PR merged,
+/// commits not on the default branch. Chats have none to join.
+fn joins_work(l: &Lane) -> bool {
+    if l.origin == codealong_peer::model::Origin::Main || l.starts_chats || l.chats {
+        return false;
+    }
+    if let Some(reuse) = l.reuse {
+        return matches!(reuse, Reuse::Open | Reuse::Review);
+    }
+    let pr = l.pr.as_ref().map(|p| p.state);
+    let at_work = || l.sessions.iter().any(|s| s.visitor.is_none() && !s.archived && !s.earlier && matches!(s.status, PeerStatus::Working | PeerStatus::Needs | PeerStatus::Error));
+    match pr {
+        Some(PrState::Draft | PrState::Open | PrState::Approved | PrState::Changes) => true,
+        _ if at_work() || l.git.as_ref().is_some_and(|g| g.dirty > 0) => true,
+        Some(PrState::Merged) => false,
+        _ => l.git.as_ref().and_then(|g| g.base_ahead).is_some_and(|n| n > 0),
+    }
+}
+
+/// Where new work goes in the repo of `picked`, starting from it, as the Mac's reusable.ts
+/// `newWorkIn` has it: `picked`, when it's a reusable worktree that holds no work; otherwise the
+/// repo's reusable one that holds none, free before landed, then the latest active; with none free,
+/// the main checkout if it's reusable, then the repo's latest reusable one. None when the repo has
+/// none reusable.
+pub(crate) fn new_work_in<'a>(picked: &'a Worktree, all: &'a [Worktree]) -> Option<&'a Worktree> {
+    if picked.takes_new_work() {
         return Some(picked);
     }
-    let rank = |w: &Worktree| ranked.iter().position(|id| *id == w.id).unwrap_or(usize::MAX);
     let repo: Vec<&Worktree> = all.iter().filter(|w| w.reuse.is_some() && w.device == picked.device && w.project == picked.project && w.repo == picked.repo).collect();
-    let free = repo.iter().filter(|w| w.takes_new_work()).min_by_key(|w| (rank(w), w.reuse != Some(WorktreeReuse::Free), std::cmp::Reverse(w.last_activity)));
-    free.or_else(|| repo.iter().find(|w| w.main)).or_else(|| repo.iter().min_by_key(|w| (rank(w), std::cmp::Reverse(w.last_activity)))).copied()
+    let free = repo.iter().filter(|w| w.takes_new_work()).min_by_key(|w| (w.reuse != Some(WorktreeReuse::Free), std::cmp::Reverse(w.last_activity)));
+    free.or_else(|| repo.iter().find(|w| w.main)).or_else(|| repo.iter().max_by_key(|w| w.last_activity)).copied()
 }
 
 /// A repo a new session can start in on a Mac, for the start bar's repo list (the Mac's quick.ts
@@ -8555,7 +8580,7 @@ fn repo_of<'a>(worktrees: &'a [Worktree], project: &str, repo: &str) -> Vec<&'a 
 }
 
 /// The checkout a new worktree is made from among a repo's (`RepoWorktrees::from`).
-fn made_from<'a>(of: &[&'a Worktree]) -> Option<&'a Worktree> {
+pub(crate) fn made_from<'a>(of: &[&'a Worktree]) -> Option<&'a Worktree> {
     of.iter().find(|w| w.main).or_else(|| of.iter().find(|w| !w.folder)).copied()
 }
 
@@ -8573,7 +8598,7 @@ fn repo_worktrees(of: &[&Worktree]) -> RepoWorktrees {
 /// whatever is under way; else where new work goes from the main checkout (`new_work_in`, as the
 /// Mac's suggestions go), never joining work under way; else the main checkout, else the latest
 /// worktree. `of` is the repo's, among `all`.
-fn start_worktree_in<'a>(of: &[&'a Worktree], all: &'a [Worktree], new_worktree: bool, isolates_in: &[String]) -> Option<&'a Worktree> {
+pub(crate) fn start_worktree_in<'a>(of: &[&'a Worktree], all: &'a [Worktree], new_worktree: bool, isolates_in: &[String]) -> Option<&'a Worktree> {
     if new_worktree {
         if let Some(from) = made_from(of) {
             return Some(from);
@@ -8583,7 +8608,7 @@ fn start_worktree_in<'a>(of: &[&'a Worktree], all: &'a [Worktree], new_worktree:
         return Some(main);
     }
     let first = of.iter().find(|w| w.main).or_else(|| of.first()).copied()?;
-    Some(new_work_in(first, 0.0, all, &[]).filter(|to| to.takes_new_work() || to.main).unwrap_or(first))
+    Some(new_work_in(first, all).filter(|to| to.takes_new_work() || to.main).unwrap_or(first))
 }
 
 /// The repos a new session can start in on a Mac, in `project` (empty for any), the most recently
@@ -11465,6 +11490,33 @@ mod start_tests {
         assert_eq!(model("codealong", None).as_deref(), Some("gpt-6.3-astra"));
         assert_eq!(model("terminal", None).as_deref(), Some("gpt-6.1-luna"));
         assert_eq!(model("codealong", Some("gpt-5.5")).as_deref(), Some("gpt-5.5"));
+    }
+
+    /// The main repo's reusable.test.ts, for `joinsWork`.
+    #[test]
+    fn new_work_joins_only_a_worktree_that_holds_some() {
+        use codealong_peer::model::{GitInfo, Origin};
+        let kept = |change: &dyn Fn(&mut Lane)| {
+            let mut l = Lane::new("/src/app-1", "App", "app");
+            l.origin = Origin::Script;
+            change(&mut l);
+            joins_work(&l)
+        };
+        let pr = |state: &str| serde_json::from_value::<codealong_peer::model::Pr>(serde_json::json!({ "number": 1, "title": "T", "url": "u", "state": state, "checks": { "passed": 0, "failed": 0, "pending": 0, "skipped": 0, "failing": [] }, "merge": "unknown", "updatedAt": 0, "mergedAt": null, "closedAt": null })).unwrap();
+        let git = |dirty: u32, base_ahead: u32| Some(GitInfo { dirty, base_ahead: Some(base_ahead), ..GitInfo::default() });
+        // A reusable one says so by what it holds.
+        for (reuse, joins) in [(Reuse::Open, true), (Reuse::Review, true), (Reuse::Free, false), (Reuse::Landed, false)] {
+            assert_eq!(kept(&|l| l.reuse = Some(reuse)), joins);
+        }
+        // One kept for its own work: its PR open, an agent at it, changes or commits of its own.
+        assert!(!kept(&|_| ()));
+        assert!(kept(&|l| l.pr = Some(pr("draft"))) && !kept(&|l| l.pr = Some(pr("merged"))));
+        assert!(kept(&|l| l.sessions = vec![Session { status: PeerStatus::Working, ..Session::new(Harness::Claude, "claude", "a") }]));
+        assert!(!kept(&|l| l.sessions = vec![Session { status: PeerStatus::Working, visitor: Some("worked here".into()), ..Session::new(Harness::Claude, "claude", "a") }]));
+        assert!(kept(&|l| l.git = git(2, 0)) && kept(&|l| l.git = git(0, 1)));
+        assert!(!kept(&|l| (l.git, l.pr) = (git(0, 1), Some(pr("merged")))), "merged, its commits landed");
+        // Never the main checkout, nor chats.
+        assert!(!kept(&|l| (l.origin, l.git) = (Origin::Main, git(2, 1))) && !kept(&|l| (l.chats, l.git) = (true, git(2, 1))));
     }
 
     #[test]

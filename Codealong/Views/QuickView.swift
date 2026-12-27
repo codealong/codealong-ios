@@ -1626,7 +1626,7 @@ struct QuickView: View {
         routing = true
         let asked = query
         do {
-            let got = try await store.route(device: device, project: startProject, text: asked)
+            let got = try await store.route(device: device, project: startProject, text: asked, isolatesIn: composer.isolatesIn)
             if Task.isCancelled { return }
             route = got
             routedFor = asked
@@ -1640,13 +1640,13 @@ struct QuickView: View {
         routing = false
     }
 
-    /// Takes the suggestion a test asked for (`QUERY=<text> SUGGEST=<n> scripts/run.sh`), once.
+    /// Takes the suggestion a test named (`QUERY=<text> SUGGEST=<key> scripts/run.sh`), once: by name,
+    /// so that one that isn't listed starts nothing in its place.
     private func takeForTest() {
-        guard let n = ProcessInfo.processInfo.environment["CODEALONG_SUGGEST"].flatMap(Int.init), !Self.tookForTest else { return }
-        let listed = suggestions(route)
-        guard listed.indices.contains(n - 1) else { return }
+        guard let asked = ProcessInfo.processInfo.environment["CODEALONG_SUGGEST"], !asked.isEmpty, !Self.tookForTest,
+              let named = suggestions(route).first(where: { s in s.key == asked || s.bot.map { "bot:\($0.slug)" == asked } == true }) else { return }
         Self.tookForTest = true
-        Task { await act(listed[n - 1]) }
+        Task { await act(named) }
     }
     private static var tookForTest = false
 
