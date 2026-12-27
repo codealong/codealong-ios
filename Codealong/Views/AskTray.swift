@@ -20,16 +20,17 @@ extension BotAskOver {
 /// composer (BotAsk.tsx `BotAskOver`): one of them to answer, the oldest until another's picked,
 /// and each of the others a line under it that a tap brings up in its place. However much is said
 /// after it asks, they stay at the foot of the page rather than where they were asked. They fold to
-/// a line, so the conversation can be read above them, and starting to write in the box folds them,
-/// as both don't fit with the keyboard up; opening them puts that keyboard away (`opened`).
+/// a line, so the conversation can be read above them, and what they don't fit beside folds them as it
+/// opens (`crowded`): the box's keyboard, or another card over the box. Opening them, here or in
+/// another window, closes that (`opened`).
 struct BotAskTray: View {
     let over: BotAskOver
-    /// The box under it has the keyboard.
-    var writing = false
+    /// The box under it has the keyboard, or another card there is open.
+    var crowded = false
     /// Words of your own for an ask have the keyboard: the page's, which leaves the bar to the next
     /// out meanwhile.
     var writingOwn: Binding<Bool> = .constant(false)
-    /// They were opened, or one was picked: the page puts its box's keyboard away.
+    /// They were opened, or one was picked: the page puts away what crowds them.
     var opened: () -> Void = {}
     let dismiss: (BotAskView) async throws -> Void
     let answer: (BotAskView, [BotPick]) async throws -> Void
@@ -60,8 +61,11 @@ struct BotAskTray: View {
                 }
             }
             .modifier(WaitingCard())
-            .onChange(of: writing, initial: true) { _, now in
+            .onChange(of: crowded, initial: true) { _, now in
                 if now { withAnimation(.snappy) { store.foldAsks(of: over.key) } }
+            }
+            .onChange(of: tray.folded) { _, now in
+                if !now, crowded { opened() }
             }
         }
     }
@@ -92,6 +96,7 @@ struct BotAskTray: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(over.name) asks you: \(String(Self.headline(ask).characters))\(others > 0 ? ", and \(others) more" : "")")
+        .accessibilityValue(under(ask) ?? "")
         .accessibilityHint("Opens it, to answer")
     }
 
@@ -140,17 +145,20 @@ struct BotAskTray: View {
         .accessibilityHint("Shows it here, to answer")
     }
 
-    /// How far an ask's line is with it: its answer is on its way or didn't go, you've begun one, or
-    /// it has more than one question; else how long it's waited.
-    private func stands(_ ask: BotAskView) -> some View {
+    /// How far you are with an ask: its answer didn't go or is on its way, or you've begun one.
+    private func under(_ ask: BotAskView) -> String? {
         let key = draftKey(ask)
-        return Group {
-            if store.askFailed[key] != nil {
-                Text("Didn't go").foregroundStyle(.red)
-            } else if store.askSending.contains(key) {
-                Text("Sending…")
-            } else if store.askDrafts[key]?.isEmpty == false {
-                Text("Draft saved")
+        if store.askFailed[key] != nil { return "Didn't go" }
+        if store.askSending.contains(key) { return "Sending…" }
+        return store.askDrafts[key]?.isEmpty == false ? "Draft saved" : nil
+    }
+
+    /// What an ask's line says at its end: how far you are with it, or how many questions it has where
+    /// that's more than one; else how long it's waited.
+    private func stands(_ ask: BotAskView) -> some View {
+        Group {
+            if let under = under(ask) {
+                Text(under).foregroundStyle(store.askFailed[draftKey(ask)] != nil ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
             } else if ask.questions.count > 1 {
                 Text("\(ask.questions.count) questions")
             } else {

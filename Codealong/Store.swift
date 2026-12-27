@@ -470,7 +470,7 @@ final class Store {
         // dropped one, what it says of it after is what stands.
         if !asksClosed.isSubset(of: open) { asksClosed.formIntersection(open) }
         // A bot that asks again after all its asks closed starts unfolded, at its oldest.
-        let asking = Set(asks.map(\.bot))
+        let asking = Set(asks.filter { !asksClosed.contains(AskDraft.key(bot: $0.bot, ask: $0.ask)) }.map(\.bot))
         if !asking.isSuperset(of: askTrays.keys) { askTrays = askTrays.filter { asking.contains($0.key) } }
         if let ended = endedFrom, !queue(after: EndView.key, project: "").contains(where: { $0.key == ended.key }) {
             endedFrom = nil
@@ -1823,10 +1823,12 @@ final class Store {
     }
 
     /// An ask answered or dismissed here goes from the box now, for its bot's oldest still open.
-    /// Another brought up while its answer was on its way stays up, and folded they stay folded.
+    /// Another brought up while its answer was on its way stays up, and folded they stay folded, but
+    /// for the last, after which what it asks next starts afresh.
     func closedAsk(_ ask: String, of bot: String) {
         asksClosed.insert(AskDraft.key(bot: bot, ask: ask))
-        if askTrays[bot]?.selected == ask { askTrays[bot]?.selected = nil }
+        let left = core?.openAsks().contains { $0.bot == bot && !asksClosed.contains(AskDraft.key(bot: bot, ask: $0.ask)) } == true
+        if !left { askTrays[bot] = nil } else if askTrays[bot]?.selected == ask { askTrays[bot]?.selected = nil }
     }
 
     /// A bot's conversation, read from its Mac and kept while the app runs.

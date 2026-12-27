@@ -73,9 +73,11 @@ struct BotView: View {
         let offset: CGFloat
         let bottom: CGFloat
     }
-    /// The end went out of view with nothing scrolled nor added: what's over the box is growing over
-    /// it, and by how much comes next, as on a session's page (`ScrollSpot.covered`).
-    @State private var covered = false
+    /// Where it was scrolled to as the end went out of view with nothing scrolled nor added: what's
+    /// over the box is growing over it, and by how much comes next, as on a session's page
+    /// (`ScrollSpot.covered`). By where it was, not since the last frame, as a slow drag moves less
+    /// than a point in one.
+    @State private var coveredAt: CGFloat?
 
     private var page: String { Self.prefix + key }
     /// What its files are asked for by.
@@ -128,13 +130,15 @@ struct BotView: View {
                 let grew = now.bottom > was.bottom + 0.5
                 if was.shown, now.shown, now.bottom < was.bottom - 0.5 {
                     proxy.scrollTo("end", anchor: .bottom)
-                } else if was.shown || covered, !now.shown, was.height != now.height || grew {
-                    covered = false
+                } else if was.shown || coveredAt != nil, !now.shown, was.height != now.height || grew {
+                    coveredAt = nil
                     proxy.scrollTo("end", anchor: .bottom)
                 } else {
-                    let under = (was.shown || covered) && !now.shown && abs(now.offset - was.offset) < 1
-                    if covered != under { covered = under }
-                    if atBottom != now.shown || under { atBottom = now.shown || under }
+                    let from = coveredAt ?? (was.shown ? was.offset : nil)
+                    let under = now.shown ? nil : from.flatMap { abs(now.offset - $0) < 1 ? $0 : nil }
+                    if coveredAt != under { coveredAt = under }
+                    let end = now.shown || under != nil
+                    if atBottom != end { atBottom = end }
                 }
             }
             // What's added comes into view while you're at the end, as the Mac's does.
@@ -405,7 +409,7 @@ struct BotView: View {
             }
             // What it asks you, however far up it asked, as over its session's box.
             if let asks {
-                BotAskTray(over: asks, writing: typing, writingOwn: $writingAsk, opened: { typing = false }, dismiss: dismiss, answer: answer)
+                BotAskTray(over: asks, crowded: typing, writingOwn: $writingAsk, opened: { typing = false }, dismiss: dismiss, answer: answer)
                     .padding(.vertical, 4)
             }
             if let session = bot?.session, store.listening.on?.key == session {
@@ -575,6 +579,7 @@ struct BotView: View {
             problem = words(error)
         }
         lines = talk.lines()
+        readAsks()
         await learnCommands()
         await findNamed()
     }
@@ -1299,15 +1304,16 @@ struct AskCard: View {
                         }
                     }
                 }
-                // First to the room there is, with the keyboard up: how it's answered, then what it asks,
-                // then what's ahead of it. Long choices scroll with it rather than push it off.
+                // First to the room there is: how it's answered. What it asks comes before what's ahead of
+                // it only while you write, with the keyboard up; else each has its share, so neither is
+                // out of reach. Long choices scroll with it rather than push it off.
                 scrolling(most: 260) {
                     VStack(alignment: .leading, spacing: 8) {
                         asks(q)
                         choices(q)
                     }
                 }
-                .layoutPriority(1)
+                .layoutPriority(ownFocused == nil ? 0 : 1)
                 own(q).layoutPriority(2)
             } else {
                 scrolling(most: 320) {

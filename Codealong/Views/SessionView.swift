@@ -685,7 +685,6 @@ struct SessionView: View {
             .onChange(of: raisedOpen) { _, open in
                 guard open else { return }
                 (typing, questionsOpen) = (false, false)
-                foldBotAsk()
                 // Its bot's question has a field of its own (`AskCard`), whose focus isn't kept here.
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }
@@ -696,10 +695,7 @@ struct SessionView: View {
             // stays: it would decline them, and with the keyboard up the card had only the room
             // between it and the top, a line or two of the question and none of its choices.
             .onChange(of: questionsOpen) { _, open in
-                if open {
-                    (typing, raisedOpen) = (false, false)
-                    foldBotAsk()
-                }
+                if open { (typing, raisedOpen) = (false, false) }
             }
             // Takes no room: it floats over the top of the conversation while it has a prompt.
             .overlay(alignment: .top) {
@@ -1135,7 +1131,7 @@ struct SessionView: View {
             // `BotAskOver`): answered here as on the bot's page. It, the raised comment and the
             // session's own questions don't fit open together.
             if let over = botAsk, !boxless {
-                BotAskTray(over: over, writing: typing, writingOwn: $writingAsk, opened: { (typing, raisedOpen, questionsOpen) = (false, false, false) }, dismiss: { try await dismissBot(over, $0) }) { ask, picks in
+                BotAskTray(over: over, crowded: typing || raisedOpen || questionsOpen, writingOwn: $writingAsk, opened: { (typing, raisedOpen, questionsOpen) = (false, false, false) }, dismiss: { try await dismissBot(over, $0) }) { ask, picks in
                     try await answerBot(over, ask, picks)
                 }
             }
@@ -1694,11 +1690,6 @@ struct SessionView: View {
     private func readBotAsk() {
         let now = row?.bot.flatMap { $0.current ? store.sessionBotAsk(key, bot: $0.id) : nil }
         if now != botAsk { botAsk = now }
-    }
-
-    /// Folds its bot's asks over the box, as something else over it opens.
-    private func foldBotAsk() {
-        if let botAsk { store.foldAsks(of: botAsk.key) }
     }
 
     private func refresh() async {

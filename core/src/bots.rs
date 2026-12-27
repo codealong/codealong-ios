@@ -710,11 +710,15 @@ pub struct BotAskOver {
 
 /// `Core::session_bot_ask`: the open asks of the bot `bot` (its id) on the Mac of `page`, a
 /// session's key here or the bot's own, read from its card alone.
-pub(crate) fn ask_over(feeds: &Feeds, page: &str, bot: &str, looks: Option<&named::Looks>) -> Option<BotAskOver> {
+/// But those `read`, what's read of its conversation, says are closed: it can be ahead of the card,
+/// whose ask would be offered again though its line says what you answered.
+pub(crate) fn ask_over(feeds: &Feeds, page: &str, bot: &str, looks: Option<&named::Looks>, read: &[BotEntry]) -> Option<BotAskOver> {
     let (short, _) = split_remote(page)?;
     let (d, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
     let card = replica.bots.iter().find(|b| b.id == bot)?;
-    let asks = open_asks(card, SaidFiles { looks, home: home_on(replica), ..SaidFiles::on(&d.app) });
+    let closed = closed_in(read);
+    let mut asks = open_asks(card, SaidFiles { looks, home: home_on(replica), ..SaidFiles::on(&d.app) });
+    asks.retain(|a| !closed.contains(&a.key));
     if asks.is_empty() {
         return None;
     }
@@ -859,6 +863,14 @@ fn ask_state<'a>(e: &BotEntry, after: &'a [BotEntry], all: &'a [BotEntry]) -> (B
         Some(_) => (BotAskState::Superseded, None, None),
         None => (BotAskState::Open, None, None),
     }
+}
+
+/// The asks in `read` that it says are no longer open, by their keys, as their lines do.
+fn closed_in(read: &[BotEntry]) -> std::collections::HashSet<String> {
+    let mut entries = read.to_vec();
+    entries.sort_by_key(|e| e.at);
+    let asked = entries.iter().enumerate().filter(|(_, e)| e.kind == BotEntryKind::Ask);
+    asked.filter(|(i, e)| ask_state(e, &entries[i + 1..], &entries).0 != BotAskState::Open).filter_map(|(_, e)| BotAsk::from_entry(e)).map(|a| a.target_key()).collect()
 }
 
 /// One of the turns a quiet line folds.
@@ -1450,8 +1462,9 @@ impl Core {
     /// `page` is, for over the box on its page, with a session or without. None without one.
     pub fn session_bot_ask(&self, page: String, bot: String) -> Option<BotAskOver> {
         let talk = split_remote(&page).and_then(|(short, _)| self.bot_talks.lock().unwrap_or_else(|e| e.into_inner()).get(&remote_key(short, &bot)).cloned());
+        let read = talk.as_ref().and_then(|t| t.shown.lock().unwrap_or_else(|e| e.into_inner()).shown()).map(|r| r.entries).unwrap_or_default();
         let looks = talk.as_ref().map(|t| t.looks.lock().unwrap_or_else(|e| e.into_inner()));
-        self.client.with_feeds(|feeds| ask_over(feeds, &page, &bot, looks.as_deref()))
+        self.client.with_feeds(|feeds| ask_over(feeds, &page, &bot, looks.as_deref(), &read))
     }
 
     /// Every bot's asks still open, by their bots' keys and their own: what you've begun to answer
@@ -2223,20 +2236,30 @@ mod tests {
         let one = Replica { bots: vec![asks, BotCard { id: "b-2".into(), name: "Quiet".into(), ..BotCard::default() }], ..Replica::default() };
         let other = Replica::default();
         let feeds = [(device("m1", "Studio"), &one), (device("m2", "Air"), &other)];
-        let over = ask_over(&feeds, "@m1:claude:atlas:moved", "b-1", None).unwrap();
+        let over = ask_over(&feeds, "@m1:claude:atlas:moved", "b-1", None, &[]).unwrap();
         assert_eq!((over.key.as_str(), over.name.as_str(), over.device.as_str()), ("@m1:b-1", "Watch", "key-m1"));
         // The same on its own page, by the bot's key, which has no session here.
-        assert_eq!(ask_over(&feeds, "@m1:b-1", "b-1", None).as_ref(), Some(&over));
+        assert_eq!(ask_over(&feeds, "@m1:b-1", "b-1", None, &[]).as_ref(), Some(&over));
         assert_eq!((over.asks[0].at, over.asks[0].headline.as_str(), over.asks[0].questions[0].options.len()), (7, "Merge it?", 2));
         // All its open asks, the oldest first, from a Mac that sends them all.
         let two = Replica { bots: vec![BotCard { id: "b-3".into(), asks: vec![BotAsk { id: "ask-1".into(), at: 1, question: "One?".into(), ..BotAsk::default() }, BotAsk { id: "ask-2".into(), at: 2, question: "Two?".into(), ..BotAsk::default() }], ask: Some(BotAsk { id: "ask-1".into(), at: 1, question: "One?".into(), ..BotAsk::default() }), ..BotCard::default() }], ..Replica::default() };
         let both = [(device("m1", "Studio"), &two)];
-        assert_eq!(ask_over(&both, "@m1:k", "b-3", None).unwrap().asks.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(), ["ask-1", "ask-2"]);
+        assert_eq!(ask_over(&both, "@m1:k", "b-3", None, &[]).unwrap().asks.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(), ["ask-1", "ask-2"]);
+        // Less one its conversation, read since, has your answer to, and one it has dismissed.
+        let asked = |id: &str, at: i64| BotEntry { id: id.into(), ..entry(BotEntryKind::Ask, at, "One?") };
+        let reply = |kind: BotEntryKind, to: &str, at: i64| BotEntry { reply_to: Some(to.into()), ..entry(kind, at, "Yes") };
+        let left = |read: &[BotEntry]| ask_over(&both, "@m1:k", "b-3", None, read).map(|o| o.asks.iter().map(|a| a.key.clone()).collect::<Vec<_>>());
+        let mut read = vec![asked("ask-1", 1), asked("ask-2", 2), entry(BotEntryKind::You, 3, "How's it going?")];
+        assert_eq!(left(&read), Some(vec!["ask-1".to_string(), "ask-2".to_string()]));
+        read.push(reply(BotEntryKind::You, "ask-1", 4));
+        assert_eq!(left(&read), Some(vec!["ask-2".to_string()]));
+        read.push(reply(BotEntryKind::Dismiss, "ask-2", 5));
+        assert_eq!(left(&read), None);
         assert_eq!(bot_rows(&both, &[])[0].stands, "Asks you 2 things");
         assert_eq!(open_ask_refs(&both), [BotAskRef { bot: "@m1:b-3".into(), ask: "ask-1".into() }, BotAskRef { bot: "@m1:b-3".into(), ask: "ask-2".into() }]);
-        assert_eq!(ask_over(&feeds, "@m1:claude:atlas:s", "b-2", None), None);
-        assert_eq!(ask_over(&feeds, "@m2:claude:atlas:s", "b-1", None), None);
-        assert_eq!(ask_over(&feeds, "not-a-key", "b-1", None), None);
+        assert_eq!(ask_over(&feeds, "@m1:claude:atlas:s", "b-2", None, &[]), None);
+        assert_eq!(ask_over(&feeds, "@m2:claude:atlas:s", "b-1", None, &[]), None);
+        assert_eq!(ask_over(&feeds, "not-a-key", "b-1", None, &[]), None);
     }
 
     /// Its face says what its session's row draws (bots.ts `botBadge`), its question to you and its
