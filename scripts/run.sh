@@ -1,7 +1,8 @@
 #!/bin/bash
 # Installs the last build on the booted simulator and launches it. LINK_CODE=<code> hands it a
 # link code, as if entered, so a test can link it with a Mac (`codealong devices code` there),
-# QUERY=<text> types it into the quick search (the keyboard up, as while you write), and OPEN=<key> opens that session
+# QUERY=<text> types it into the quick search (the keyboard up, as while you write; SUGGEST=<n> then
+# takes the nth of the suggestions for it, as a tap on it does), and OPEN=<key> opens that session
 # (`@<Mac short id>:<key there>`) once its Mac lists it, as a `codealong://session/` link does
 # without the system asking first. OPEN=queue, sessions, prs, bots or todos
 # opens that page of the list, which otherwise is the one it was last on.
@@ -10,7 +11,8 @@
 # goes through in place of what waits on you, IMPROVE=1 presses Improve Codealong a few
 # seconds in, once the Macs have answered, SIDE='/side [question]' types that into the box of
 # the session OPEN opens and sends it, opening its side conversations, and PRESS=raise|remove|edit
-# presses Move to top (or Back in line) there, or Remove or Edit beside the first message it holds
+# presses Move to top (or Back in line) there, or Remove or Edit beside the first message it holds,
+# PRESS=urgent its Urgent, on or off,
 # (PRESS=sendnow its Send now);
 # PRESS=send:<words> sends those to it, as the box does, PRESS=type:<words> writes them in its box
 # and presses Send (a command led by `!` runs on its Mac), PRESS=tryagain presses Try again beside an
@@ -62,4 +64,4 @@ APP=DerivedData/Build/Products/Debug-iphonesimulator/Codealong.app
 # The ID the build has (project.yml's), not one written here again.
 ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
 xcrun simctl install booted "$APP"
-SIMCTL_CHILD_CODEALONG_LINK_CODE="${LINK_CODE:-}" SIMCTL_CHILD_CODEALONG_QUERY="${QUERY:-}" SIMCTL_CHILD_CODEALONG_OPEN="${OPEN:-}" SIMCTL_CHILD_CODEALONG_LOOK_ONLY="${LOOK_ONLY:-}" SIMCTL_CHILD_CODEALONG_QUEUE="${QUEUE:-}" SIMCTL_CHILD_CODEALONG_IMPROVE="${IMPROVE:-}" SIMCTL_CHILD_CODEALONG_SIDE="${SIDE:-}" SIMCTL_CHILD_CODEALONG_PRESS="${PRESS:-}" SIMCTL_CHILD_CODEALONG_NEW_WORKTREE="${NEW_WORKTREE:-}" SIMCTL_CHILD_CODEALONG_HEARD="${HEARD:-}" SIMCTL_CHILD_CODEALONG_CALL_SAYS="${CALL_SAYS:-}" xcrun simctl launch --terminate-running-process booted "$ID"
+SIMCTL_CHILD_CODEALONG_LINK_CODE="${LINK_CODE:-}" SIMCTL_CHILD_CODEALONG_QUERY="${QUERY:-}" SIMCTL_CHILD_CODEALONG_SUGGEST="${SUGGEST:-}" SIMCTL_CHILD_CODEALONG_OPEN="${OPEN:-}" SIMCTL_CHILD_CODEALONG_LOOK_ONLY="${LOOK_ONLY:-}" SIMCTL_CHILD_CODEALONG_QUEUE="${QUEUE:-}" SIMCTL_CHILD_CODEALONG_IMPROVE="${IMPROVE:-}" SIMCTL_CHILD_CODEALONG_SIDE="${SIDE:-}" SIMCTL_CHILD_CODEALONG_PRESS="${PRESS:-}" SIMCTL_CHILD_CODEALONG_NEW_WORKTREE="${NEW_WORKTREE:-}" SIMCTL_CHILD_CODEALONG_HEARD="${HEARD:-}" SIMCTL_CHILD_CODEALONG_CALL_SAYS="${CALL_SAYS:-}" xcrun simctl launch --terminate-running-process booted "$ID"

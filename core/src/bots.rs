@@ -123,6 +123,9 @@ pub struct BotRow {
     /// What it shows beside its name: its picture, read from its Mac as a session's emblem is, with
     /// its emoji while that comes, else its emoji; none for neither.
     pub face: Option<Emblem>,
+    /// What work it's to be handed from a start box, where its settings say (`Bot::takes`). None from
+    /// Macs before 0.64, and from one that keeps the bot inside a boundary.
+    pub takes: Option<String>,
     /// Its one-line status, as its session last set it (`codealong bot status`), and when.
     pub status: Option<String>,
     pub status_at: Option<i64>,
@@ -480,6 +483,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 slug: b.slug.clone(),
                 name: name_of(b),
                 face: face(b),
+                takes: b.takes.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string),
                 status: b.status.as_ref().map(|s| s.line.clone()).filter(|l| !l.trim().is_empty()),
                 status_at: b.status.as_ref().filter(|s| !s.line.trim().is_empty()).map(|s| s.at),
                 asks: open_asks(b, SaidFiles::on(&d.app)),

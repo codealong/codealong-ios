@@ -10,6 +10,7 @@ use codealong_peer::api;
 use codealong_peer::feed::{remote_key, split_remote};
 use codealong_peer::model::{Merge, PrState};
 
+use crate::bots::BotRow;
 use crate::queue::Waits;
 use crate::todos::DueRow;
 use crate::working::Working;
@@ -22,6 +23,8 @@ const FOUND_PRS: usize = 4;
 const SUGGESTIONS: usize = 3;
 /// A runner-up gets a row when it's at least this likely.
 const RUNNER_UP: f64 = 0.15;
+/// A bot this likely, by all that's for it, is what its session is suggested as (route.ts `MORE_AT`).
+const MORE_AT: f64 = 0.05;
 /// New work gets its own worktree when Jev is at least this sure it wants one.
 const OWN_WORKTREE: f64 = 0.6;
 /// Typed text shorter than this is a search, not worth asking about.
@@ -36,9 +39,10 @@ pub enum QuickGroup {
     Listening,
     /// Pinned on their Macs, in each Mac's order, as the Mac's Sessions view leads with them.
     Pinned,
-    /// Moved to the top of what waits on you, here or from a Mac: every queue goes to them first,
-    /// whatever they wait as, so they're listed apart, as the Mac's quick panel lists them under
-    /// Moved to top. One still running stays with Working until its turn ends.
+    /// Ahead of the rest of what waits on you, here or from a Mac: moved to the top, having paged
+    /// you, or on urgent work (`SessionRow::raised`). Every queue goes to them first, whatever they
+    /// wait as, so they're listed apart, as the Mac's quick panel lists them under First in line.
+    /// One still running stays with Working until its turn ends, but for one that paged you.
     Top,
     NeedsYou,
     YourTurn,
@@ -686,6 +690,8 @@ pub enum SuggestKind {
     Open,
     /// Start a session with what's typed.
     Start,
+    /// Hand it to a bot, which does it or starts a helper on it.
+    Bot,
 }
 
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -707,6 +713,10 @@ pub struct Suggestion {
     pub worktree: Option<Worktree>,
     /// Claude Code makes a worktree of its own from the worktree's repo.
     pub new_worktree: bool,
+    /// The bot to hand it to.
+    pub bot: Option<BotRow>,
+    /// What handing it to the bot does, or what it's on (`bot_why`).
+    pub bot_why: String,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -842,9 +852,9 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
             shown.extend(pinned.iter().map(|r| r.key.clone()));
             sections.push(QuickSection { group: QuickGroup::Pinned, count: pinned.len() as u32, rows: pinned.into_iter().map(session).collect() });
         }
-        // What's moved to the top, in the order the queue takes it (`raised_order`), ahead of the
-        // rest whatever it waits as: under their statuses' headings, one waiting as Your turn
-        // went first while those under Needs you were listed before it.
+        // What's moved to the top, paged you or is on urgent work, in the order the queue takes it
+        // (`raised_order`), ahead of the rest whatever it waits as: under their statuses' headings,
+        // one waiting as Your turn went first while those under Needs you were listed before it.
         let mut top: Vec<_> = attention.iter().copied().filter(|(r, lead)| lead.raised.is_some() && lead.section != InboxSection::Working && !shown.contains(&r.key)).collect();
         if !top.is_empty() {
             top.sort_by(|(_, a), (_, b)| crate::raised_order(a.raised.as_ref(), b.raised.as_ref()).then_with(|| inbox_order(a, b)));
@@ -910,7 +920,7 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
     if !archived {
         found.retain(|f| !f.3.archived || f.3.done);
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.3.archived.cmp(&b.3.archived)).then(b.3.done.cmp(&a.3.done)).then(status_rank(a.3.status).cmp(&status_rank(b.3.status))).then(b.3.last_activity.cmp(&a.3.last_activity)).then_with(|| a.3.key.cmp(&b.3.key)));
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.3.archived.cmp(&b.3.archived)).then(b.3.done.cmp(&a.3.done)).then(status_rank(a.3.listed_status()).cmp(&status_rank(b.3.listed_status()))).then(b.3.last_activity.cmp(&a.3.last_activity)).then_with(|| a.3.key.cmp(&b.3.key)));
     let count = found.len() as u32;
     // The ones Jev scored lead, in its order; the rest keep theirs. Before the list is cut: a bot
     // found by its name comes after every session found by its title.
@@ -1325,6 +1335,104 @@ fn here(short: &str, id: &str) -> String {
     }
 }
 
+/// A bot's id alone, however a Mac writes it (`b-1`, `bot:b-1`, `@mini:b-1`, `@mini:bot:b-1`), which
+/// stays the same as the bot moves between Macs (quickBots.ts `bareBotId`).
+fn bare_bot(id: &str) -> &str {
+    let own = split_remote(id).map_or(id, |(_, own)| own);
+    own.strip_prefix("bot:").unwrap_or(own)
+}
+
+/// Whether a session a Mac weighed is a bot without one (route.ts `isBotSessionId`), named so by a
+/// Mac of 0.64 or later.
+fn is_bot(id: &str) -> bool {
+    split_remote(id).map_or(id, |(_, own)| own).starts_with("bot:")
+}
+
+/// What handing a bot what's typed does, or what the bot is on, as the Mac's row for it says
+/// (quickBots.ts `botRowWhy`). `session` is its session's row.
+fn bot_why(bot: &BotRow, session: Option<&SessionRow>) -> String {
+    let live = session.filter(|r| r.live);
+    let ahead = bot.waiting + u32::from(live.is_some_and(|r| r.status == Status::Working));
+    let held = live.is_some_and(|r| r.status == Status::Needs && !r.asks);
+    let first = match (held, ahead) {
+        (true, 0) => Some("Queues until its prompt is answered".to_string()),
+        (true, n) => Some(format!("Queues until its prompt is answered \u{b7} {n} ahead of this")),
+        (false, 0) => None,
+        (false, n) => Some(format!("{n} ahead of this")),
+    };
+    let detail = bot.status.as_deref().or(bot.takes.as_deref()).map(str::to_string).or_else(|| match session {
+        None => Some("Starts a session out of sight".into()),
+        Some(r) if !r.live => Some("Resumes out of sight".into()),
+        Some(_) if first.is_none() => Some("Coordinates this or hands off to a helper".into()),
+        Some(_) => None,
+    });
+    first.into_iter().chain(detail).collect::<Vec<_>>().join(" \u{b7} ")
+}
+
+/// The bots a Mac weighed for what's typed, as the Mac's panel scores them (route.ts `scoreBots`).
+#[derive(Default)]
+struct WeighedBots<'a> {
+    /// The likeliest first, each with how likely it is.
+    bots: Vec<(&'a BotRow, f64)>,
+    /// How likely new work is to belong in a session of its own rather than with one of them.
+    standalone: f64,
+    /// Their sessions, by key here: each is handed to as the bot, and not sent to apart.
+    covered: std::collections::HashSet<&'a str>,
+}
+
+/// Scores each of `bots` by what would send to its session and what would give it new work. With
+/// `top` (the likeliest repo's project, asked in no project), only a bot of that project takes new
+/// work there; what's weighed for a bot that isn't here to hand it to goes to a session of its own.
+/// A project's default bot (its Mac's `default_bot`) isn't in the feed, so one that's in no other
+/// way of the project isn't taken for its own here.
+fn weigh_bots<'a>(route: &api::Route, short: &str, bots: &'a [BotRow], rows: &HashMap<String, SessionRow>, top: Option<&str>) -> WeighedBots<'a> {
+    // A Mac from before 0.64 weighs no bots, whose sessions are then sent to as any are.
+    let weighed = !route.bots.is_empty();
+    if route.action == api::Action::Find || bots.is_empty() || !(weighed || route.sessions.iter().any(|s| is_bot(&s.id))) {
+        return WeighedBots { standalone: 1.0, ..WeighedBots::default() };
+    }
+    let prob = |a: api::Action| route.actions.iter().find(|(x, _)| *x == a).map_or(0.0, |x| x.1);
+    let mut out = WeighedBots::default();
+    let mut kept = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    // One on its way from a Mac to another is on both: it's one bot.
+    for bot in bots.iter().filter(|b| seen.insert(b.id.as_str())) {
+        let session = bot.session.as_deref();
+        let row = session.and_then(|k| rows.get(k));
+        let sent: f64 = route.sessions.iter().filter(|s| session == Some(here(short, &s.id).as_str()) || (is_bot(&s.id) && bare_bot(&s.id) == bot.id)).map(|s| s.p).sum();
+        let scoped = top.is_none_or(|project| {
+            let is = |p: &str| p.eq_ignore_ascii_case(project);
+            is(&bot.project) || row.is_some_and(|r| is(&r.project) || r.orchestrator.as_ref().is_some_and(|o| o.project.as_deref().is_none_or(is)))
+        });
+        let given = route.bots.iter().find(|b| bare_bot(&b.id) == bot.id).map_or(0.0, |b| b.p);
+        if scoped && given > 0.0 {
+            kept.insert(bot.id.as_str());
+        }
+        let p = (prob(api::Action::Send) * sent + if scoped { prob(api::Action::Start) * given } else { 0.0 }).min(1.0);
+        if p >= MORE_AT {
+            out.bots.push((bot, p));
+            out.covered.extend(session);
+        }
+    }
+    let dropped: f64 = route.bots.iter().filter(|b| !kept.contains(bare_bot(&b.id))).map(|b| b.p).sum();
+    out.standalone = if weighed { (route.standalone + dropped).min(1.0) } else { 1.0 };
+    out.bots.sort_by(|(a, x), (b, y)| y.total_cmp(x).then_with(|| a.id.cmp(&b.id)));
+    out
+}
+
+/// The bot whose helper `row` is, at any depth: work a helper is on already is its bot's to hear
+/// more of (route.ts `helperParentBot`).
+fn bot_helped<'a>(row: &SessionRow, bots: &'a [BotRow], rows: &HashMap<String, SessionRow>) -> Option<&'a BotRow> {
+    let mut at = row.helper_of.clone()?;
+    for _ in 0..8 {
+        if let Some(bot) = bots.iter().find(|b| b.key == at || b.session.as_deref() == Some(&at) || b.kept.as_deref() == Some(&at) || b.past.iter().any(|p| p.key == at)) {
+            return Some(bot);
+        }
+        at = rows.get(&at)?.helper_of.clone()?;
+    }
+    None
+}
+
 /// The rows for a Mac's answer, as the Mac's panel makes them (route.ts `suggestions`). The
 /// likeliest action on its likeliest target leads; runners-up follow, so a wrong guess is one
 /// row away from the right one. A session that waits on you for a prompt is opened, never sent
@@ -1332,8 +1440,10 @@ fn here(short: &str, id: &str) -> String {
 /// nothing. One whose reply asks you something is sent to.
 /// New work goes where the Mac's panel would start it (`new_work_in`), and work that belongs in
 /// none of the worktrees, a question about nothing in them, to a chat in no project.
-/// `short` is the answering Mac's short id; `worktrees` are this phone's, keyed `@<short>:<id>`.
-pub(crate) fn suggestions(route: &api::Route, short: &str, rows: &HashMap<String, SessionRow>, worktrees: &HashMap<String, Worktree>) -> Vec<Suggestion> {
+/// A bot the Mac weighed for it is handed it, whichever way that comes out likelier (`weigh_bots`).
+/// `short` is the answering Mac's short id; `worktrees` are this phone's, keyed `@<short>:<id>`;
+/// `bots` the ones that can be written to from here; `any_project`, that it was asked in none.
+pub(crate) fn suggestions(route: &api::Route, short: &str, rows: &HashMap<String, SessionRow>, worktrees: &HashMap<String, Worktree>, bots: &[BotRow], any_project: bool) -> Vec<Suggestion> {
     use api::Action;
     let prob = |a: Action| route.actions.iter().find(|(x, _)| *x == a).map_or(0.0, |x| x.1);
     let pp = |p: Option<&api::Pick>| p.map_or(0.0, |p| p.p);
@@ -1345,14 +1455,19 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, rows: &HashMap<String
             }
         }
     };
+    // The answering Mac's worktrees, for where new work goes in a repo; ids as it has them.
+    let theirs: Vec<Worktree> = worktrees.iter().filter(|(k, _)| split_remote(k).is_some_and(|(d, _)| d == short)).map(|(_, w)| w.clone()).collect();
+    let top = route.lanes.first().filter(|_| any_project).and_then(|l| theirs.iter().find(|w| here(short, &w.id) == here(short, &l.id))).map(|w| w.project.as_str());
+    let WeighedBots { bots: weighed, standalone, covered } = weigh_bots(route, short, bots, rows, top);
+    let row_of = |b: &BotRow| b.session.as_ref().and_then(|k| rows.get(k));
+    let to_bot = |b: &BotRow, p: f64| Suggestion { kind: SuggestKind::Bot, key: format!("bot:{}", b.id), p, sureness: sureness(p), session: None, worktree: None, new_worktree: false, bot: Some(b.clone()), bot_why: bot_why(b, row_of(b)) };
+    let bot = |i: usize, least: f64| weighed.get(i).filter(|(_, p)| *p >= least).map(|(b, p)| to_bot(b, *p));
     let to_session = |pick: Option<&api::Pick>, p: f64, find: bool| -> Option<Suggestion> {
         let row = rows.get(&here(short, &pick?.id))?;
         let open = find || row.host_app.is_some() || (row.status == Status::Needs && !row.asks);
         let kind = if open { SuggestKind::Open } else { SuggestKind::Send };
-        Some(Suggestion { kind, key: format!("{}:{}", if open { "open" } else { "send" }, row.key), p, sureness: sureness(p), session: Some(row.clone()), worktree: None, new_worktree: false })
+        Some(Suggestion { kind, key: format!("{}:{}", if open { "open" } else { "send" }, row.key), p, sureness: sureness(p), session: Some(row.clone()), worktree: None, new_worktree: false, bot: None, bot_why: String::new() })
     };
-    // The answering Mac's worktrees, for where new work goes in a repo; ids as it has them.
-    let theirs: Vec<Worktree> = worktrees.iter().filter(|(k, _)| split_remote(k).is_some_and(|(d, _)| d == short)).map(|(_, w)| w.clone()).collect();
     let ranked: Vec<String> = route.lanes.iter().map(|l| l.id.clone()).collect();
     let start_in = |pick: Option<&api::Pick>, action_p: f64| -> Option<Suggestion> {
         let pick = pick?;
@@ -1367,7 +1482,7 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, rows: &HashMap<String
         let repo_p = route.repos.iter().find(|r| r.id.ends_with(&format!("/{}", picked.repo))).map(|r| r.p);
         let p = action_p * if !new_worktree && w.id == picked.id { pick.p } else { repo_p.unwrap_or(pick.p) };
         let key = if new_worktree { format!("start:new:{}:{}/{}", w.device, w.project, w.repo) } else { format!("start:{}:{}", w.device, w.id) };
-        Some(Suggestion { kind: SuggestKind::Start, key, p, sureness: sureness(p), session: None, worktree: Some(w.clone()), new_worktree })
+        Some(Suggestion { kind: SuggestKind::Start, key, p, sureness: sureness(p), session: None, worktree: Some(w.clone()), new_worktree, bot: None, bot_why: String::new() })
     };
     // New work that needs none of the worktrees goes to a chat of its own, in no project, when the
     // Mac thinks so more than it thinks of any one worktree.
@@ -1375,9 +1490,11 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, rows: &HashMap<String
     let start_chat = |action_p: f64| -> Option<Suggestion> {
         let w = chats.filter(|_| route.no_repo > 0.0)?;
         let p = action_p * route.no_repo;
-        Some(Suggestion { kind: SuggestKind::Start, key: format!("start:chat:{}", w.device), p, sureness: sureness(p), session: None, worktree: Some(w.clone()), new_worktree: false })
+        Some(Suggestion { kind: SuggestKind::Start, key: format!("start:chat:{}", w.device), p, sureness: sureness(p), session: None, worktree: Some(w.clone()), new_worktree: false, bot: None, bot_why: String::new() })
     };
-    let (s1, s2) = (route.sessions.first(), route.sessions.get(1));
+    // A bot's session is the bot's, unless you look for it.
+    let mut picks = route.sessions.iter().filter(|s| route.action == Action::Find || !(is_bot(&s.id) || covered.contains(here(short, &s.id).as_str())));
+    let (s1, s2) = (picks.next(), picks.next());
     let (l1, l2) = (route.lanes.first(), route.lanes.get(1));
     let in_chat = chats.is_some() && route.no_repo > pp(l1);
     let start_new = |action_p: f64| if in_chat { start_chat(action_p) } else { start_in(l1, action_p) };
@@ -1385,20 +1502,43 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, rows: &HashMap<String
         Action::Send | Action::Find => {
             let find = route.action == Action::Find;
             let p = prob(route.action);
-            add(to_session(s1, p * pp(s1), find));
+            let first = to_session(s1, p * pp(s1), find);
+            let bot_first = weighed.first().is_some_and(|(_, b)| first.as_ref().is_none_or(|s| *b >= s.p));
+            if bot_first {
+                add(bot(0, 0.0));
+            }
+            add(first);
+            if !bot_first {
+                add(bot(0, RUNNER_UP));
+            }
             if pp(s2) >= RUNNER_UP {
                 add(to_session(s2, p * pp(s2), find));
             }
-            if prob(Action::Start) >= RUNNER_UP || route.no_session >= RUNNER_UP {
-                add(start_new(prob(Action::Start).max(route.no_session)));
+            let start_p = standalone * prob(Action::Start).max(route.no_session);
+            if start_p >= RUNNER_UP {
+                add(start_new(start_p));
             }
         }
         Action::Start => {
-            let p = prob(Action::Start);
-            add(start_new(p));
+            let p = prob(Action::Start) * standalone;
+            let own = start_new(p);
+            let bot_first = weighed.first().is_some_and(|(_, b)| own.as_ref().is_none_or(|o| *b > o.p));
+            if bot_first {
+                add(bot(0, 0.0));
+            }
+            if !bot_first || p >= RUNNER_UP {
+                add(own);
+            }
+            if !bot_first {
+                add(bot(0, RUNNER_UP));
+            }
+            add(bot(1, RUNNER_UP));
             // The session that may already be doing it comes next: sending there may be what's meant.
+            // A bot's helper is on it for its bot, which is told instead.
             if let Some(d) = &route.duplicate {
-                add(to_session(Some(d), prob(Action::Send) * d.p, false));
+                let p = prob(Action::Send) * d.p;
+                let parent = rows.get(&here(short, &d.id)).and_then(|r| bot_helped(r, bots, rows));
+                add(parent.map(|b| to_bot(b, p)).or_else(|| to_session(Some(d), p, false).filter(|s| s.session.as_ref().is_none_or(|r| !covered.contains(r.key.as_str())))));
             }
             // The worktree the Mac liked best after a chat, or a chat after it, when either is likely.
             if in_chat && pp(l1) >= RUNNER_UP {
@@ -1415,7 +1555,7 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, rows: &HashMap<String
             }
         }
         // The prompt bar starts sessions. A todo is added explicitly on the Todos page.
-        Action::Todo => add(start_in(l1, prob(Action::Start).max(prob(Action::Todo)))),
+        Action::Todo => add(start_in(l1, standalone * prob(Action::Start).max(prob(Action::Todo)))),
     }
     out
 }
@@ -1515,11 +1655,20 @@ impl Core {
         let short = device.get(..10).unwrap_or(&device).to_string();
         let route = self.client.route(&device, &project, &text)?;
         Ok(self.client.with_feeds(|feeds| {
-            let rows: HashMap<String, SessionRow> = all_rows(feeds).into_iter().map(|r| (r.key.clone(), r)).collect();
+            let mut rows: HashMap<String, SessionRow> = all_rows(feeds).into_iter().map(|r| (r.key.clone(), r)).collect();
             let shorts: HashMap<&str, &str> = feeds.iter().map(|(d, _)| (d.key.as_str(), d.short.as_str())).collect();
             let worktrees: HashMap<String, Worktree> = all_worktrees(feeds).into_iter().filter_map(|w| Some((remote_key(shorts.get(w.device.as_str())?, &w.id), w))).collect();
+            let mut bots = Vec::new();
+            if feeds.iter().any(|(_, r)| !r.bots.is_empty()) {
+                // A bot's session can be in a worktree the list leaves out.
+                let every = crate::session_rows(feeds, true);
+                bots = crate::bots::bot_rows(feeds, &every);
+                // The ones that can be written to from here, on a Mac that's here and takes remote control.
+                bots.retain(|b| feeds.iter().any(|(d, _)| d.key == b.device && d.online && d.remote_control));
+                rows.extend(every.into_iter().filter(|r| bots.iter().any(|b| b.session.as_ref() == Some(&r.key))).map(|r| (r.key.clone(), r)));
+            }
             RouteAnswer {
-                suggestions: suggestions(&route, &short, &rows, &worktrees),
+                suggestions: suggestions(&route, &short, &rows, &worktrees, &bots, project.is_empty()),
                 ranked: route.sessions.iter().map(|s| here(&short, &s.id)).collect(),
                 duplicate: route.duplicate.as_ref().and_then(|d| rows.get(&here(&short, &d.id)).cloned()),
                 model: route.model.clone(),
@@ -1630,6 +1779,12 @@ pub(crate) mod tests {
             arms_done: false,
             sends_done: false,
             raised: None,
+            ahead: Vec::new(),
+            out_of_line: false,
+            paged_midturn: false,
+            talks: true,
+            urgent: false,
+            takes_urgent: false,
             labels: vec![],
             agent_seen: None,
             side_answer: None,
@@ -1749,7 +1904,7 @@ pub(crate) mod tests {
     fn whats_moved_to_the_top_is_listed_apart_in_the_order_the_queue_takes_it() {
         let hour = 3600 * 1000;
         let up = |mut r: SessionRow, at: i64, agent: bool| {
-            r.raised = Some(crate::Raised { at, agent, says: String::new(), by: None });
+            r.raised = Some(crate::Raised::moved(at, agent));
             r
         };
         let rows = vec![
@@ -2602,20 +2757,117 @@ pub(crate) mod tests {
             agents: vec![],
             project_agents: Default::default(),
             needs: None,
+            bots: vec![],
+            standalone: 1.0,
             model: "jev".into(),
             ms: 1,
             input_tokens: 0,
         };
-        let s = suggestions(&route, short, &rows, &worktrees);
+        let s = suggestions(&route, short, &rows, &worktrees, &[], true);
         assert_eq!(s.iter().map(|s| s.kind).collect::<Vec<_>>(), [SuggestKind::Open, SuggestKind::Start]);
         assert_eq!(s[0].sureness, Sureness::Likely);
         assert!(s[1].new_worktree);
         // One that's idle is sent to; one another app runs is opened, as its Mac sends it nothing.
         let kinds = |host_app: Option<String>| {
             let idle = SessionRow { host_app, ..row(&remote_key(short, "s1"), "Idle", Status::Idle, NOW) };
-            suggestions(&route, short, &[(idle.key.clone(), idle)].into_iter().collect(), &worktrees)[0].kind
+            suggestions(&route, short, &[(idle.key.clone(), idle)].into_iter().collect(), &worktrees, &[], true)[0].kind
         };
         assert_eq!((kinds(None), kinds(Some("Atlas Desktop".into()))), (SuggestKind::Send, SuggestKind::Open));
+    }
+
+    fn a_bot(id: &str, project: &str, session: Option<&str>) -> BotRow {
+        BotRow {
+            key: format!("@abcdef0123:{id}"),
+            device: "abcdef0123ffff".into(),
+            device_name: "Mac".into(),
+            named_twice: false,
+            id: id.into(),
+            slug: id.into(),
+            name: id.to_uppercase(),
+            face: None,
+            takes: None,
+            status: None,
+            status_at: None,
+            asks: vec![],
+            standing: Status::Idle,
+            badge: None,
+            stands: String::new(),
+            paused: false,
+            paused_apart: false,
+            starting: false,
+            waiting: 0,
+            queued: vec![],
+            wakes_at: None,
+            session: session.map(|s| format!("@abcdef0123:{s}")),
+            kept: None,
+            n: 1,
+            fresh: None,
+            since: None,
+            schedules: 0,
+            past: vec![],
+            prs: vec![],
+            problem: None,
+            said: None,
+            project: project.into(),
+        }
+    }
+
+    /// The main repo's route.test.ts, for what a phone shows of it.
+    #[test]
+    fn whats_typed_is_handed_to_a_bot_a_mac_weighed_for_it() {
+        let short = "abcdef0123";
+        let pick = |id: &str, p: f64| api::Pick { id: id.into(), p };
+        let worktrees: HashMap<String, Worktree> = [(remote_key(short, "/app"), worktree("/app", true, Some(crate::WorktreeReuse::Free), NOW))].into_iter().collect();
+        let of = |r: SessionRow| (r.key.clone(), r);
+        let rows: HashMap<String, SessionRow> = [
+            of(row(&remote_key(short, "s1"), "Tiles", Status::Idle, NOW)),
+            of(SessionRow { live: true, project: "App".into(), ..row(&remote_key(short, "keeps"), "Triage", Status::Working, NOW) }),
+            of(SessionRow { helper_of: Some(remote_key(short, "keeps")), ..row(&remote_key(short, "helps"), "Fix the tiles", Status::Working, NOW) }),
+        ].into_iter().collect();
+        let bots = [a_bot("triage", "App", Some("keeps")), a_bot("docs", "Site", None)];
+        let shown = |r: &api::Route, any: bool| suggestions(r, short, &rows, &worktrees, &bots, any).into_iter().map(|s| (s.kind, s.key, (s.p * 100.0).round() as u32)).collect::<Vec<_>>();
+        let start = |bots: Vec<api::Pick>, standalone: f64| api::Route { bots, standalone, ..route(&[("/app", 1.0)], 0.1, 0.0) };
+        let kinds = |got: Vec<(SuggestKind, String, u32)>| got.into_iter().map(|(k, key, p)| (k, key.split(':').take(2).collect::<Vec<_>>().join(":"), p)).collect::<Vec<_>>();
+        let hand = |id: &str, p: u32| (SuggestKind::Bot, format!("bot:{id}"), p);
+        let own = |p: u32| (SuggestKind::Start, "start:abcdef0123ffff".to_string(), p);
+        // New work likelier a bot's than its own: the bot leads, and its own session follows.
+        assert_eq!(kinds(shown(&start(vec![pick("triage", 0.7)], 0.3), false)), [hand("triage", 70), own(30)]);
+        assert_eq!(kinds(shown(&start(vec![pick("triage", 0.3)], 0.7), false)), [own(70), hand("triage", 30)]);
+        // One of another project isn't handed work of this one, asked in none; what was weighed for
+        // it is its own session's. Asked in a project, its Mac has weighed that already.
+        assert_eq!(kinds(shown(&start(vec![pick("docs", 0.8)], 0.2), true)), [own(100)]);
+        assert_eq!(kinds(shown(&start(vec![pick("docs", 0.8)], 0.2), false)), [hand("docs", 80), own(20)]);
+        // Nor is one that can't be written to from here, however sure its Mac is of it.
+        assert_eq!(kinds(shown(&start(vec![pick("@far:gone", 0.9)], 0.1), true)), [own(100)]);
+        // A bot's session is handed to as the bot, by both that's for it, and isn't there twice.
+        let sent = api::Route { action: api::Action::Send, actions: vec![(api::Action::Send, 0.8), (api::Action::Start, 0.2)], sessions: vec![pick("keeps", 0.75), pick("s1", 0.2)], no_session: 0.05, ..start(vec![pick("triage", 0.5)], 0.5) };
+        assert_eq!(kinds(shown(&sent, true)), [hand("triage", 70), (SuggestKind::Send, "send:@abcdef0123".into(), 16)]);
+        // One without a session is weighed among them by its own name.
+        let named = api::Route { sessions: vec![pick("bot:docs", 0.9)], bots: vec![], standalone: 0.0, ..sent.clone() };
+        assert_eq!(kinds(shown(&named, true)), [hand("docs", 72), own(20)]);
+        // Looked for, or from a Mac that weighs no bots, its session is a session.
+        let found = api::Route { action: api::Action::Find, actions: vec![(api::Action::Find, 0.9)], ..sent.clone() };
+        assert_eq!(shown(&found, true)[0].0, SuggestKind::Open);
+        let before = api::Route { bots: vec![], standalone: 0.0, ..sent };
+        assert_eq!(kinds(shown(&before, true)), [(SuggestKind::Send, "send:@abcdef0123".into(), 60), (SuggestKind::Send, "send:@abcdef0123".into(), 16), own(20)]);
+        // Work a bot's helper is on already is its bot's to hear of.
+        let dup = api::Route { actions: vec![(api::Action::Start, 0.8), (api::Action::Send, 0.2)], duplicate: Some(pick("helps", 0.9)), ..start(vec![], 0.0) };
+        assert_eq!(kinds(shown(&dup, true)), [own(80), hand("triage", 18)]);
+    }
+
+    #[test]
+    fn a_bots_row_says_what_handing_to_it_does() {
+        let bot = a_bot("triage", "App", Some("keeps"));
+        let at = |status: Status, live: bool| SessionRow { live, ..row("@abcdef0123:keeps", "Triage", status, NOW) };
+        assert_eq!(bot_why(&bot, None), "Starts a session out of sight");
+        assert_eq!(bot_why(&bot, Some(&at(Status::Idle, false))), "Resumes out of sight");
+        assert_eq!(bot_why(&bot, Some(&at(Status::Idle, true))), "Coordinates this or hands off to a helper");
+        assert_eq!(bot_why(&BotRow { waiting: 1, ..bot.clone() }, Some(&at(Status::Working, true))), "2 ahead of this");
+        assert_eq!(bot_why(&bot, Some(&at(Status::Needs, true))), "Queues until its prompt is answered");
+        // Its status line leads what it takes, after what's ahead.
+        let takes = BotRow { takes: Some("Small fixes".into()), ..bot };
+        assert_eq!(bot_why(&takes, Some(&at(Status::Working, true))), "1 ahead of this \u{b7} Small fixes");
+        assert_eq!(bot_why(&BotRow { status: Some("2 PRs wait on you".into()), ..takes }, None), "2 PRs wait on you");
     }
 
     #[test]
@@ -2713,6 +2965,8 @@ pub(crate) mod tests {
             agents: vec![],
             project_agents: Default::default(),
             needs: None,
+            bots: vec![],
+            standalone: 1.0,
             model: "jev".into(),
             ms: 1,
             input_tokens: 0,
@@ -2729,7 +2983,7 @@ pub(crate) mod tests {
         let all = [worktree("/app", true, Some(Open), NOW), worktree("/app-2", false, Some(Landed), NOW - 10), worktree("/app-3", false, Some(Free), NOW - 20), worktree("/app-old", false, None, NOW - 30), chats];
         let worktrees: HashMap<String, Worktree> = all.iter().map(|w| (remote_key(short, &w.id), w.clone())).collect();
         let rows = HashMap::new();
-        let start = |r: &api::Route| suggestions(r, short, &rows, &worktrees).into_iter().map(|s| (s.worktree.unwrap().id, s.new_worktree)).collect::<Vec<_>>();
+        let start = |r: &api::Route| suggestions(r, short, &rows, &worktrees, &[], true).into_iter().map(|s| (s.worktree.unwrap().id, s.new_worktree)).collect::<Vec<_>>();
         // Picked, the main checkout with work under way: new work goes to the free one, not the
         // landed one, though that was active since.
         assert_eq!(start(&route(&[("/app", 0.9)], 0.1, 0.0)), [("/app-3".to_string(), false)]);

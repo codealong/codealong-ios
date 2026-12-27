@@ -299,6 +299,8 @@ pub struct SessionRow {
     pub branch: Option<String>,
     pub last_prompt_at: i64,
     pub last_activity: i64,
+    /// When its status began, as it's listed: when it paged you, where its turn goes on
+    /// (`paged_midturn`; the Mac's lanes.ts `statusAt`).
     pub status_since: Option<i64>,
     /// What its time in the list counts from: while it's listed with what's working, when it
     /// began on what you last asked (the Mac's lanes.ts `workingSince`, which its row's time says
@@ -540,9 +542,27 @@ pub struct SessionRow {
     /// Send can mark it done after the turn it starts (`done_after::sends_done`), and `/done` in
     /// its box is that.
     pub sends_done: bool,
-    /// Moved to the top of what waits on you, here or from a Mac, by you or by an agent: every
-    /// queue goes to it first until you take it up. None from Macs before 2026-10-29.
+    /// What has it ahead of the rest of what waits on you, the one the queues go by
+    /// (`raised_order`): moved to the top, here or from a Mac, by you or by an agent; having paged
+    /// you; or on urgent work. None from Macs before 2026-10-29.
     pub raised: Option<Raised>,
+    /// Everything it's ahead for, a chip for each (`ahead`).
+    pub ahead: Vec<Raised>,
+    /// It's out of its place for a turn, moved to the top or having paged you, which Back in line
+    /// undoes (raised.ts `outOfLine`). Urgent work is where it belongs.
+    pub out_of_line: bool,
+    /// It paged you while its turn goes on (`Session::paged_midturn`): it's with what needs you, since
+    /// when it paged you, though its status is working and it can be steered or stopped as any.
+    pub paged_midturn: bool,
+    /// It can be called, or listen, as far as it goes: it isn't archived, or it is and its Mac takes it
+    /// out of the archive for that (`talks`).
+    pub talks: bool,
+    /// Its work is urgent (`Session::urgent`), by its agent's word or yours.
+    pub urgent: bool,
+    /// Urgent can be said of it, or cleared, from here (`Core::urgent`): not of a helper's, which goes
+    /// by the session it works for, nor an archived one's, and only on a Mac that knows of it
+    /// (`URGENT_SINCE`).
+    pub takes_urgent: bool,
     /// The labels you put on it, in the order they were put on, as its Mac has them
     /// (`Session::labels`). Unlike `agent_seen` or a Mac's read of a turn, they stay until you take
     /// them off. None from Macs before 2026-11-09.
@@ -1074,7 +1094,8 @@ pub enum Mark {
 
 /// What a session's status mark draws (`Mark`). A snoozed one waits apart, unmarked, as on the
 /// Mac's list, and one set aside, or waiting on its reporting helpers (`helpers_waited_on`), is
-/// drawn as it's listed: waiting, with what's working. One whose reply its Mac waits to have read
+/// drawn as it's listed: waiting, with what's working; so is one that paged you while its turn goes
+/// on, which needs you. One whose reply its Mac waits to have read
 /// (`reading`) is drawn working, as it's listed (glyphs.tsx).
 fn mark_of(s: &Session, status: Status, snoozed: bool, aside: bool, reading: bool, done: bool) -> Mark {
     let helpers = helpers_waited_on(s).is_some();
@@ -1086,6 +1107,7 @@ fn mark_of(s: &Session, status: Status, snoozed: bool, aside: bool, reading: boo
         _ if archived => Mark::Archived,
         _ if snoozed => Mark::Quiet,
         _ if s.stalled_since.is_some() => Mark::Stuck,
+        _ if s.paged_midturn() => Mark::Needs,
         _ if aside || helpers || s.waits_in_background() => Mark::Waiting,
         _ if reading => Mark::Working,
         Status::Needs => Mark::Needs,
@@ -1224,21 +1246,51 @@ fn waits_on(s: &Session) -> Option<WaitsOn> {
     Some(WaitsOn { lead: lead.into(), command, written: written(background), agents: Vec::new(), then: None, waiting, since: None })
 }
 
-/// A session moved to the top of what waits on you (`Session::raised`).
+/// What has a session ahead of the rest of what waits on you, one kind of mark for each.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RaisedAs {
+    /// Moved to the top, by you or by an agent: used once, until you take the session up.
+    Move,
+    /// It paged you: used once, as a move is.
+    Paged,
+    /// Its work is urgent, until that ends.
+    Urgent,
+}
+
+impl From<codealong_peer::model::RaisedAs> for RaisedAs {
+    fn from(k: codealong_peer::model::RaisedAs) -> RaisedAs {
+        match k {
+            codealong_peer::model::RaisedAs::Move => RaisedAs::Move,
+            codealong_peer::model::RaisedAs::Paged => RaisedAs::Paged,
+            codealong_peer::model::RaisedAs::Urgent => RaisedAs::Urgent,
+        }
+    }
+}
+
+/// What has a session ahead of the rest of what waits on you (`Session::raised`, `Session::paged`,
+/// `Session::urgent`), in the words of the Mac's chips (raised.ts).
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct Raised {
-    /// When it was moved, by the clock of its Mac.
+    /// When it was moved, paged you or was marked urgent, by the clock of its Mac.
     pub at: i64,
-    /// An agent moved it, not you: it goes after every one you moved.
+    pub kind: RaisedAs,
+    /// An agent did it, not you: one it moved goes after every one you moved.
     pub agent: bool,
-    /// Who moved it there, why and until when, as the Mac's Top chip says it (LaneRow.tsx
-    /// `RaisedChip`).
+    /// What its chip says: "Top", "Paged you" (or that it tried to) or "Urgent".
+    pub label: String,
+    /// Why, as it was written, when that was said.
+    pub note: Option<String>,
+    /// Whose word it is where that isn't said elsewhere, how a page went when it may not have rung,
+    /// and what ends it.
+    pub until: String,
+    /// All of it in a sentence or two, as the chip's tooltip on the Mac has it.
     pub says: String,
-    /// The agent that moved it, as its page's comment over the box has it. None for one you moved.
+    /// The agent that moved it, as its page's comment over the box has it. None for one you moved,
+    /// and for a page and urgent work, which are the session's own to say.
     pub by: Option<RaisedBy>,
 }
 
-/// An agent's word on a session it moved to the top, drawn as a comment of its: who it is and why.
+/// An agent's word on a session it moved to the top, drawn as a comment of its: who it is.
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct RaisedBy {
     /// Its session's title when it moved it, else "An agent".
@@ -1250,31 +1302,86 @@ pub struct RaisedBy {
     /// Its session's key here, where a Mac lists it still, which the comment opens. None for one
     /// that moved itself: its page is the one that says so.
     pub session: Option<String>,
-    /// Why, as it wrote it, when it said.
-    pub note: Option<String>,
-    /// How long it stays at the top.
-    pub until: String,
 }
 
 /// How long a session moved to the top stays there, as the Mac's Top chip says it.
 const RAISED_UNTIL: &str = "It\u{2019}s first in every queue until you send it something or see its finished turn.";
+/// How long one that paged you does (raised.ts `pagedWords`).
+const PAGED_UNTIL: &str = "It\u{2019}s at the top until you send it something or mark it seen.";
 
 impl Raised {
     /// `from` is the agent's session, where a Mac lists it still (`raiser`), and `key` the raised
     /// session's own on its Mac: one that raised itself has no other session to open.
     fn of(r: &codealong_peer::model::Raised, from: Option<Raiser>, key: &str) -> Raised {
         let title = r.by_title.as_deref().filter(|t| !t.is_empty());
-        let by = if r.agent { format!(" by {}", title.unwrap_or("an agent")) } else { String::new() };
-        let says = format!("Moved to the top{by}{}. {RAISED_UNTIL}", because(r.note.as_deref()));
-        let by = r.agent.then(|| RaisedBy {
+        let why = because(r.note.as_deref());
+        let (label, says, until) = match r.kind {
+            codealong_peer::model::RaisedAs::Move => {
+                let by = if r.agent { format!(" by {}", title.unwrap_or("an agent")) } else { String::new() };
+                ("Top", format!("Moved to the top{by}{why}. {RAISED_UNTIL}"), RAISED_UNTIL.to_string())
+            }
+            codealong_peer::model::RaisedAs::Paged => {
+                use codealong_peer::model::PageWent;
+                // One that didn't go says it was tried, so a silent phone is no surprise; one on its
+                // way counts as gone until its answer says otherwise.
+                let (label, how) = match r.went {
+                    None | Some(PageWent::Sent) => ("Paged you", ""),
+                    Some(PageWent::Held) => ("Tried to page you", "Your phone wasn\u{2019}t rung: another page had gone out in the five minutes before. "),
+                    Some(PageWent::Unsure) => ("Tried to page you", "Your phone may not have rung: the paging service didn\u{2019}t confirm it. "),
+                };
+                let until = format!("{how}{PAGED_UNTIL}");
+                (label, format!("{label}{why}. {until}"), until)
+            }
+            codealong_peer::model::RaisedAs::Urgent => {
+                // Whose word it is: yours, its own agent's, or, on a helper, the session it works for,
+                // which `by` names and whose work ends it.
+                let (short, whole, ends) = if r.by.is_some() {
+                    let work = format!("the work it helps with in \u{201c}{}\u{201d}", title.unwrap_or("another session"));
+                    (format!(", as is {work}"), format!("So is {work}."), "It goes ahead until that work isn\u{2019}t.")
+                } else {
+                    let ends = "It goes ahead of the rest each time it waits on you, until its work is finished or you clear Urgent in its menu.";
+                    if r.agent { (", its agent says".into(), "Its agent says so.".into(), ends) } else { (", you said".into(), "You said so.".into(), ends) }
+                };
+                ("Urgent", format!("Urgent{short}{why}. {ends}"), format!("{whole} {ends}"))
+            }
+        };
+        let by = (r.agent && r.kind == codealong_peer::model::RaisedAs::Move).then(|| RaisedBy {
             name: title.unwrap_or("An agent").to_string(),
             face: from.as_ref().and_then(|f| bots::face_of(f.session, f.bots).or_else(|| f.session.emblem.as_ref().map(Emblem::from))),
             mac: from.as_ref().map(|f| f.device.key.clone()).unwrap_or_default(),
             session: from.as_ref().filter(|f| f.session.key != key).map(|f| remote_key(&f.device.short, &f.session.key)),
-            note: r.note.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string),
-            until: RAISED_UNTIL.to_string(),
         });
-        Raised { at: r.at, agent: r.agent, says, by }
+        let note = r.note.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+        Raised { at: r.at, kind: r.kind.into(), agent: r.agent, label: label.into(), note, until, says, by }
+    }
+}
+
+#[cfg(test)]
+impl Raised {
+    /// One moved to the top, with nothing said of it.
+    pub(crate) fn moved(at: i64, agent: bool) -> Raised {
+        Raised { at, kind: RaisedAs::Move, agent, label: "Top".into(), note: None, until: String::new(), says: String::new(), by: None }
+    }
+
+    pub(crate) fn as_a(self, kind: RaisedAs) -> Raised {
+        Raised { kind, ..self }
+    }
+}
+
+/// What a session is ahead of the rest for, a chip for each, as the Mac's row has them
+/// (RaisedChips.tsx `AheadChips`): a move only where the queues go by it, then a page, then urgent
+/// work.
+fn ahead(s: &Session, raised: Option<&Raised>) -> Vec<Raised> {
+    let moved = raised.filter(|r| r.kind == RaisedAs::Move).cloned();
+    let own = |r: &codealong_peer::model::Raised| Raised::of(r, None, &s.key);
+    moved.into_iter().chain(s.paged.as_ref().map(own)).chain(s.urgent.as_ref().map(own)).collect()
+}
+
+impl SessionRow {
+    /// The status it's listed and counted by (lanes.ts `listedStatus`): one that paged you while its
+    /// turn goes on needs you. One held back under Working says so by its section.
+    pub(crate) fn listed_status(&self) -> Status {
+        if self.paged_midturn { Status::Needs } else { self.status }
     }
 }
 
@@ -1358,11 +1465,17 @@ fn agent_seen_words(seen: &codealong_peer::model::AgentSeen) -> String {
     format!("Seen by its agent, which said this turn needs nothing from you{}. Mark as unread makes it Your turn again.", because(seen.note.as_deref()))
 }
 
-/// The order of sessions moved to the top, ahead of the rest (the Mac's board.rs `raised_order`):
-/// the ones you moved, then the ones agents did, so an agent's never goes over yours, each the
-/// latest first. Two that weren't moved are equal, and go by their status and wait.
+/// The order of sessions ahead of the rest (the Mac's board.rs `raised_order`): the ones you moved
+/// to the top, then the ones that paged you, then the ones on urgent work, then the ones agents
+/// moved, so an agent's never goes over yours. Each is the latest first but urgent ones, which are
+/// equal, so they go by what they wait as and for how long, as two that are none of these do.
 pub(crate) fn raised_order(a: Option<&Raised>, b: Option<&Raised>) -> std::cmp::Ordering {
-    let rank = |r: &Raised| (r.agent, std::cmp::Reverse(r.at));
+    let rank = |r: &Raised| match (r.kind, r.agent) {
+        (RaisedAs::Move, false) => (0, std::cmp::Reverse(r.at)),
+        (RaisedAs::Paged, _) => (1, std::cmp::Reverse(r.at)),
+        (RaisedAs::Urgent, _) => (2, std::cmp::Reverse(0)),
+        (RaisedAs::Move, true) => (3, std::cmp::Reverse(r.at)),
+    };
     match (a, b) {
         (Some(a), Some(b)) => rank(a).cmp(&rank(b)),
         (Some(_), None) => std::cmp::Ordering::Less,
@@ -2178,6 +2291,13 @@ impl Core {
         each_mac(&keys, |device, keys| self.client.raise(device, keys, raised).map_err(|e| older_mac(e, &self.client, device, "move a session to the top from here")))
     }
 
+    /// Says the work of sessions is urgent, or clears it, on the Macs they're on: each goes ahead of
+    /// the rest every time it waits on you, there and here, until its work is finished. Macs before
+    /// 0.64 refuse it (`SessionRow::takes_urgent`).
+    pub fn urgent(&self, keys: Vec<String>, urgent: bool) -> Result<(), CoreError> {
+        each_mac(&keys, |device, keys| self.client.urgent(device, keys, urgent).map_err(|e| older_mac(e, &self.client, device, "mark a session's work urgent from here")))
+    }
+
     /// Pins sessions at the top of their Macs' pins, or unpins them.
     pub fn pin(&self, keys: Vec<String>, pinned: bool) -> Result<(), CoreError> {
         each_mac(&keys, |device, keys| self.client.pin(device, keys, pinned))
@@ -2754,6 +2874,9 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
             let aside = s.aside.is_some() && status == Status::Needs;
             let reading = s.reading.is_some() && status == Status::Unread;
             let helpers = helpers_waited_on(s);
+            // It paged you with its turn still going: listed with what needs you, since then.
+            let paged_at = s.paged.as_ref().filter(|_| s.paged_midturn()).map(|p| p.at);
+            let raised = s.raised.as_ref().map(|r| Raised::of(r, r.by.as_deref().and_then(|k| raiser(feeds, feed, &by_key, k)), &s.key));
             let (done, kept) = done_stage(s, builds_since(&d.app, DONE_KEPT_SINCE), week_start, now);
             // Signed out, its account is signed in from beside that, where its Mac can for the phone.
             let sign_in = s
@@ -2766,6 +2889,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
             // worked on what you last asked, which its detail no longer leads with; waiting on its
             // helpers, how long since the earliest began (`workingSince`).
             let working_since = match helpers {
+                _ if paged_at.is_some() => None,
                 Some(w) => Some(w.since).filter(|t| *t > 0),
                 None => s.status_since.map(|t| t.max(s.last_prompt_at)).filter(|_| status == Status::Working || aside || reading),
             };
@@ -2798,12 +2922,12 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 branch: s.branch.clone().or_else(|| lane.branch.clone()),
                 last_prompt_at: s.last_prompt_at,
                 last_activity: s.last_activity,
-                status_since: s.status_since,
-                since: working_since.or(s.status_since).unwrap_or(s.last_activity),
+                status_since: paged_at.or(s.status_since),
+                since: working_since.or(paged_at).or(s.status_since).unwrap_or(s.last_activity),
                 waits_on_helpers: helpers.is_some(),
                 at_work: working_since.is_some(),
                 hosted: s.hosted,
-                section: section(status, snoozed_until, aside || reading || helpers.is_some()),
+                section: if paged_at.is_some() { InboxSection::NeedsYou } else { section(status, snoozed_until, aside || reading || helpers.is_some()) },
                 snoozed_until,
                 snoozed_for_room: s.snoozed_for_room && snoozed_until.is_some(),
                 snoozed: snoozed_now,
@@ -2820,7 +2944,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 prs: linked.page(&s.key, lane, on_branch),
                 row_prs: linked.row(&s.key, lane),
                 prs_in_worktree: linked.row_in_worktree(&s.key, lane),
-                seenable: status == Status::Unread || s.asks,
+                seenable: status == Status::Unread || s.asks || paged_at.is_some(),
                 unreadable: !s.asks && !s.archived && matches!(status, Status::Idle | Status::Stopped),
                 // Macs before 2026-09-29 don't say, and stop only the sessions Codealong runs.
                 stoppable: s.stoppable || (s.hosted && status == Status::Working),
@@ -2878,7 +3002,13 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 done_after: done_after::note(s),
                 arms_done: done_after::offered(s, &d.app),
                 sends_done: done_after::sends_done(s, &d.app),
-                raised: s.raised.as_ref().map(|r| Raised::of(r, r.by.as_deref().and_then(|k| raiser(feeds, feed, &by_key, k)), &s.key)),
+                ahead: ahead(s, raised.as_ref()),
+                out_of_line: raised.as_ref().is_some_and(|r| r.kind != RaisedAs::Urgent),
+                raised,
+                paged_midturn: paged_at.is_some(),
+                talks: talks(s, &d.app),
+                urgent: s.urgent.is_some(),
+                takes_urgent: !s.archived && !s.helps_an_agent() && builds_since(&d.app, URGENT_SINCE),
                 labels: s.labels.iter().map(SessionLabel::from).collect(),
                 agent_seen: s.agent_seen.as_ref().map(agent_seen_words),
                 side_answer: s.side_answer.as_ref().map(|a| SideAnswer { id: a.id.clone(), open: a.open, at: a.at }),
@@ -2924,8 +3054,8 @@ fn count_runs(rows: &mut [SessionRow]) {
                 let c = runs.entry(parent).or_default();
                 c.0 += 1;
                 // At work as it's listed: one waiting on its own reporting helpers too.
-                c.1 += u32::from(r.status == Status::Working || r.waits_on_helpers);
-                c.2 += u32::from(matches!(r.status, Status::Needs | Status::Error));
+                c.1 += u32::from(r.listed_status() == Status::Working || r.waits_on_helpers);
+                c.2 += u32::from(matches!(r.listed_status(), Status::Needs | Status::Error));
             }
             None => r.unattended = false,
         }
@@ -3284,7 +3414,7 @@ fn section(status: Status, snoozed_until: Option<i64>, held: bool) -> InboxSecti
 }
 
 /// The inbox's order, the Mac's Sessions view's (SessionsView.tsx `timeSections`): section by
-/// section, the ones moved to the top first in theirs (`raised_order`), then the finished turns
+/// section, the ones ahead of the rest first in theirs (`raised_order`), then the finished turns
 /// that are only yours to read after the rest (lanes.ts `finishedLast`), then Needs you, Your turn
 /// and Working each the longest first (`byStatusTime`), so a new one joins the end and can't keep
 /// pushing an old one down, and what waits on you is listed as the queue goes through it
@@ -3313,7 +3443,8 @@ pub(crate) fn inbox_order_by(a: &SessionRow, b: &SessionRow, newest_first: bool)
         .then_with(|| a.key.cmp(&b.key))
 }
 
-/// When a session's status began, or while it waits on its reporting helpers, when the earliest of
+/// When a session's status began, or when it paged you while its turn goes on
+/// (`SessionRow::status_since`), or while it waits on its reporting helpers, when the earliest of
 /// them did, as its time says (lanes.ts `statusAt`).
 pub(crate) fn status_at(s: &SessionRow) -> i64 {
     if s.waits_on_helpers { s.since } else { s.status_since.unwrap_or(s.last_activity) }
@@ -8776,6 +8907,20 @@ const MOVED_TO_READS: u32 = 34;
 /// The first build that takes `api::SESSION_ACCEPT_ALL`: one before doesn't know it.
 const ACCEPT_ALL_SINCE: (u32, u32, u32) = (0, 63, 0);
 
+/// The first build that takes `api::SESSION_URGENT`, and says what paged you and what's urgent.
+const URGENT_SINCE: (u32, u32, u32) = (0, 64, 0);
+
+/// The first build that takes an archived session out of the archive as you call it or have it
+/// listen: one before calls or hears for none.
+const TALKS_ARCHIVED_SINCE: (u32, u32, u32) = (0, 64, 0);
+
+/// Whether `s`, on a Mac of build `app`, can be called or listen (`SessionRow::talks`). One archived
+/// that went on as another, was a bot's or waits on an answer stays there, as its Mac refuses each
+/// (actions/device.rs `unarchive_to_listen_with`, call.rs `called_in`).
+fn talks(s: &Session, app: &str) -> bool {
+    !s.archived || (builds_since(app, TALKS_ARCHIVED_SINCE) && s.moved_to.is_none() && s.bot.is_none() && !s.waits_at_a_prompt())
+}
+
 /// Whether Accept all can be turned on or off for `s`, on a Mac of build `app`
 /// (`SessionRow::takes_accept_all`).
 fn takes_accept_all(s: &Session, app: &str) -> bool {
@@ -9265,6 +9410,12 @@ mod order_tests {
             arms_done: false,
             sends_done: false,
             raised: None,
+            ahead: Vec::new(),
+            out_of_line: false,
+            paged_midturn: false,
+            talks: true,
+            urgent: false,
+            takes_urgent: false,
             labels: vec![],
             agent_seen: None,
             side_answer: None,
@@ -9390,7 +9541,7 @@ mod order_tests {
         let mac = Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
         let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
         let mine = Session { raised: Some(Sent { at: 5, ..Sent::default() }), ..Session::new(Harness::Claude, "claude", "mine") };
-        let agents = Session { raised: Some(Sent { at: 6, agent: true, by: Some("claude:claude:boss".into()), by_title: Some("Orchestrator".into()), note: Some(" The deploy waits on it. ".into()) }), ..Session::new(Harness::Claude, "claude", "agents") };
+        let agents = Session { raised: Some(Sent { at: 6, agent: true, by: Some("claude:claude:boss".into()), by_title: Some("Orchestrator".into()), note: Some(" The deploy waits on it. ".into()), ..Sent::default() }), ..Session::new(Harness::Claude, "claude", "agents") };
         // One whose agent Codealong found no session for, or none its Mac lists still.
         let unnamed = Session { raised: Some(Sent { at: 6, agent: true, by: Some("claude:claude:gone".into()), note: Some(" ".into()), ..Sent::default() }), ..Session::new(Harness::Claude, "claude", "unnamed") };
         let compass = codealong_peer::model::Emblem { emoji: Some("\u{1f9ed}".into()), name: "compass".into(), ..Default::default() };
@@ -9408,14 +9559,69 @@ mod order_tests {
         // An agent's is a comment of its: who, why, and its session to open. Yours is none.
         assert_eq!(row("mine").raised.as_ref().and_then(|r| r.by.clone()), None);
         let by = up.by.unwrap();
-        assert_eq!((by.name.as_str(), by.note.as_deref(), by.session.as_deref()), ("Orchestrator", Some("The deploy waits on it."), Some(row("boss").key.as_str())));
+        assert_eq!((by.name.as_str(), up.note.as_deref(), by.session.as_deref()), ("Orchestrator", Some("The deploy waits on it."), Some(row("boss").key.as_str())));
         assert_eq!(by.face.and_then(|f| f.emoji).as_deref(), Some("\u{1f9ed}"));
-        let by = row("unnamed").raised.clone().unwrap().by.unwrap();
-        assert_eq!((by.name.as_str(), by.note, by.session, by.face), ("An agent", None, None, None));
+        let up = row("unnamed").raised.clone().unwrap();
+        let by = up.by.unwrap();
+        assert_eq!((by.name.as_str(), up.note, by.session, by.face), ("An agent", None, None, None));
         assert_eq!(row("seen").agent_seen.as_deref(), Some("Seen by its agent, which said this turn needs nothing from you: Nothing new. Mark as unread makes it Your turn again."));
         assert_eq!(row("side").side_answer, Some(SideAnswer { id: "1793-4".into(), open: true, at: 8 }));
         // From a Mac before these, a row says none of it.
         assert_eq!((row("side").raised.clone(), row("side").agent_seen.clone(), row("seen").side_answer.clone()), (None, None, None));
+    }
+
+    /// Paged and urgent, as a Mac of 0.64 tells of them.
+    #[test]
+    fn a_row_says_it_paged_you_and_that_its_work_is_urgent_and_is_listed_by_it() {
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::{Helper, PageWent, Raised as Sent, RaisedAs as As};
+        let mac = |app: &str| Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: app.into(), loading: false, linked_back: true };
+        let paged = |went: Option<PageWent>| Some(Sent { at: 700, kind: As::Paged, went, agent: true, note: Some("Customers can\u{2019}t pay.".into()), ..Sent::default() });
+        let urgent = Some(Sent { at: 300, kind: As::Urgent, agent: true, note: Some("Checkout is down".into()), ..Sent::default() });
+        let s = |id: &str, status: PeerStatus| Session { status, status_since: Some(100), last_prompt_at: 90, last_activity: 900, ..Session::new(Harness::Claude, "claude", id) };
+        let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![
+            Session { raised: paged(Some(PageWent::Sent)), paged: paged(Some(PageWent::Sent)), urgent: urgent.clone(), detail: Some("Customers can\u{2019}t pay.".into()), ..s("midturn", PeerStatus::Working) },
+            Session { raised: paged(Some(PageWent::Held)), paged: paged(Some(PageWent::Held)), ..s("held", PeerStatus::Unread) },
+            Session { raised: paged(Some(PageWent::Unsure)), paged: paged(Some(PageWent::Unsure)), ..s("unsure", PeerStatus::Unread) },
+            Session { raised: urgent.clone(), urgent: urgent.clone(), ..s("urgent", PeerStatus::Working) },
+            Session { raised: Some(Sent { kind: As::Urgent, ..Sent::default() }), urgent: Some(Sent { kind: As::Urgent, ..Sent::default() }), ..s("yours", PeerStatus::Unread) },
+            Session {
+                raised: Some(Sent { kind: As::Urgent, agent: true, by: Some("claude:claude:urgent".into()), by_title: Some("Fix checkout".into()), ..Sent::default() }),
+                urgent: Some(Sent { kind: As::Urgent, agent: true, by: Some("claude:claude:urgent".into()), by_title: Some("Fix checkout".into()), ..Sent::default() }),
+                helper: Some(Helper { parent: Some("claude:claude:urgent".into()), ..Helper::default() }),
+                ..s("helper", PeerStatus::Needs)
+            },
+            s("plain", PeerStatus::Working),
+        ];
+        let replica = Replica { lanes: vec![lane], ..Replica::default() };
+        let rows = all_rows(&[(mac("0.64.0"), &replica)]);
+        let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        // With its turn going, it's with what needs you, since it paged you, and drawn so.
+        let mid = row("midturn");
+        assert_eq!((mid.section, mid.status, mid.listed_status(), mid.mark), (InboxSection::NeedsYou, Status::Working, Status::Needs, Mark::Needs));
+        assert_eq!((mid.since, mid.status_since, mid.at_work, mid.seenable, mid.paged_midturn, mid.mid_turn), (700, Some(700), false, true, true, true));
+        assert_eq!(status_at(mid), 700);
+        // A chip for each of what it's ahead for, and the queues go by the first.
+        let chips = |id: &str| row(id).ahead.iter().map(|a| a.label.clone()).collect::<Vec<_>>();
+        assert_eq!((chips("midturn"), mid.raised.as_ref().map(|r| r.kind)), (vec!["Paged you".into(), "Urgent".into()], Some(RaisedAs::Paged)));
+        assert!(mid.out_of_line && mid.urgent && mid.raised.as_ref().is_some_and(|r| r.by.is_none()), "a page is its own to say, and no comment of another's");
+        assert_eq!(mid.ahead[0].says, "Paged you: Customers can\u{2019}t pay. It\u{2019}s at the top until you send it something or mark it seen.");
+        // One that may not have rung says so, and what ended its turn is as any's.
+        assert_eq!((chips("held"), row("held").section), (vec!["Tried to page you".to_string()], InboxSection::YourTurn));
+        assert!(row("held").ahead[0].until.starts_with("Your phone wasn\u{2019}t rung: another page"));
+        assert!(row("unsure").ahead[0].until.starts_with("Your phone may not have rung"));
+        // Urgent work is where it belongs, working or not, and says whose word it is.
+        let work = row("urgent");
+        assert_eq!((work.section, work.at_work, work.out_of_line, work.urgent, work.takes_urgent), (InboxSection::Working, true, false, true, true));
+        assert!(work.ahead[0].says.starts_with("Urgent, its agent says: Checkout is down. It goes ahead of the rest"), "{}", work.ahead[0].says);
+        assert!(row("yours").ahead[0].says.starts_with("Urgent, you said. It goes ahead of the rest"));
+        assert_eq!(row("helper").ahead[0].says, "Urgent, as is the work it helps with in \u{201c}Fix checkout\u{201d}. It goes ahead until that work isn\u{2019}t.");
+        assert!(row("helper").urgent && !row("helper").takes_urgent, "a helper goes by the session it works for");
+        assert_eq!((chips("plain"), row("plain").takes_urgent, row("plain").out_of_line), (vec![], true, false));
+        // A Mac from before it can't be told.
+        assert!(all_rows(&[(mac("0.63.0"), &replica)]).iter().all(|r| !r.takes_urgent));
     }
 
     /// The comment's face and link: a bot's face before its session's emblem, an agent's on another
@@ -10081,7 +10287,7 @@ mod order_tests {
 
     #[test]
     fn moved_to_the_top_goes_first_in_its_section_and_stays_in_it() {
-        let raised = |row: SessionRow, at: i64, agent: bool| SessionRow { raised: Some(Raised { at, agent, says: String::new(), by: None }), ..row };
+        let raised = |row: SessionRow, at: i64, agent: bool| SessionRow { raised: Some(Raised::moved(at, agent)), ..row };
         let mut rows = [
             row("older", Status::Needs, 10, None, 0),
             row("newer", Status::Needs, 20, None, 0),
@@ -10096,12 +10302,48 @@ mod order_tests {
     }
 
     #[test]
+    fn an_archived_session_is_called_where_its_mac_brings_it_back() {
+        let of = |change: fn(&mut Session)| {
+            let mut s = Session { archived: true, status: PeerStatus::Idle, ..Session::new(Harness::Claude, "claude", "a") };
+            change(&mut s);
+            s
+        };
+        assert!(talks(&of(|_| ()), "0.64.0") && !talks(&of(|_| ()), "0.63.0"));
+        assert!(talks(&of(|s| s.archived = false), "0.61.0"));
+        // What went on elsewhere, and what waits on an answer, aren't brought back for it.
+        assert!(!talks(&of(|s| s.moved_to = Some("claude:claude:b".into())), "0.64.0"));
+        assert!(!talks(&of(|s| s.status = PeerStatus::Needs), "0.64.0"));
+        assert!(!talks(&of(|s| s.bot = Some(codealong_peer::model::SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), current: false, n: 1, emoji: None, paused: false, asks_first: false })), "0.64.0"));
+    }
+
+    /// The main repo's overlays.rs `everything_ahead_of_the_rest_goes_in_one_order`.
+    #[test]
+    fn everything_ahead_of_the_rest_goes_in_one_order() {
+        let up = |key: &str, since: i64, kind: RaisedAs, at: i64, agent: bool| SessionRow { raised: Some(Raised::moved(at, agent).as_a(kind)), ..row(key, Status::Needs, since, None, 0) };
+        let mut rows = [
+            row("rest-new", Status::Needs, 999, None, 0),
+            row("rest-old", Status::Needs, 1, None, 0),
+            up("moved-by-agent-old", 2, RaisedAs::Move, 930, true),
+            up("moved-by-agent", 990, RaisedAs::Move, 995, true),
+            // Urgent ones are equal, whoever said so and whenever: the longest wait first.
+            up("urgent-new", 980, RaisedAs::Urgent, 100, true),
+            up("urgent-old", 3, RaisedAs::Urgent, 995, false),
+            up("paged-old", 4, RaisedAs::Paged, 700, true),
+            up("paged", 970, RaisedAs::Paged, 900, true),
+            up("yours-old", 5, RaisedAs::Move, 600, false),
+            up("yours", 960, RaisedAs::Move, 800, false),
+        ];
+        rows.sort_by(inbox_order);
+        assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["yours", "yours-old", "paged", "paged-old", "urgent-old", "urgent-new", "moved-by-agent", "moved-by-agent-old", "rest-old", "rest-new"]);
+    }
+
+    #[test]
     fn a_finished_turn_comes_after_the_rest_of_your_turn_but_not_ahead_of_one_moved_up() {
         let finished = |row: SessionRow| SessionRow { waits_finished: true, ..row };
         let mut rows = [
             finished(row("done-new", Status::Unread, 90, None, 0)),
             row("ended", Status::Unread, 50, None, 0),
-            finished(SessionRow { raised: Some(Raised { at: 1, agent: false, says: String::new(), by: None }), ..row("done-up", Status::Unread, 10, None, 0) }),
+            finished(SessionRow { raised: Some(Raised::moved(1, false)), ..row("done-up", Status::Unread, 10, None, 0) }),
             row("older", Status::Unread, 20, None, 0),
         ];
         rows.sort_by(inbox_order);

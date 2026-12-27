@@ -895,8 +895,12 @@ struct SessionView: View {
         // An archived one is in no list to wait in or lead: unarchived, it can be.
         if row?.archived != true {
             // It joins the top of what waits on you rather than leaving it, so you stay here.
-            Button(row?.raised == nil ? "Move to top" : "Back in line", systemImage: row?.raised == nil ? "arrow.up.to.line" : "arrow.uturn.down") { Task { await raise() } }
+            Button(row?.outOfLine == true ? "Back in line" : "Move to top", systemImage: row?.outOfLine == true ? "arrow.uturn.down" : "arrow.up.to.line") { Task { await raise() } }
                 .disabled(!online)
+            if row?.takesUrgent == true {
+                Toggle("Urgent", systemImage: "light.beacon.max", isOn: Binding(get: { row?.urgent == true }, set: { on in Task { await setUrgent(on) } }))
+                    .disabled(!online)
+            }
             if let raised = row?.raised, let by = raised.by, store.commentHidden(key, raised) {
                 Button("Show \(by.name)’s comment", systemImage: "text.bubble") { hideComment(raised, false) }
             }
@@ -1088,13 +1092,13 @@ struct SessionView: View {
             if row?.flagged == true {
                 SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)
             }
-            if let raised = row?.raised {
+            ForEach(row?.ahead ?? [], id: \.kind) { raised in
                 if let by = raised.by {
                     if !store.commentHidden(key, raised) {
                         RaisedCard(raised: raised, by: by, whole: $raisedOpen, open: follow) { hideComment(raised, true) }
                     }
                 } else {
-                    SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: .orange)
+                    AheadNote(raised: raised)
                 }
             }
             if row?.aside == true {
@@ -2701,6 +2705,8 @@ struct SessionView: View {
         }
         switch what {
         case "raise": await raise()
+        // Urgent in its menu, once its Mac has said it takes it.
+        case "urgent": if row?.takesUrgent == true { await setUrgent(row?.urgent != true) }
         // What Auto snooze, first in its Snooze menu, picks for it now.
         case "autosnooze":
             if online, let auto = store.autoSnooze(key) { await snooze(until: Date(ms: auto.until), wake: auto.wake) }
@@ -2818,10 +2824,20 @@ struct SessionView: View {
 
     /// Moves it to the top of what waits on you, or back in line.
     private func raise() async {
-        let on = row?.raised == nil
+        let on = row?.outOfLine != true
         do {
             try await store.raise(key, on)
             said = on ? "Moved to the top: every queue goes to it first." : "Back in line."
+        } catch {
+            said = words(error)
+        }
+    }
+
+    /// Says its work is urgent, or that it isn't any more.
+    private func setUrgent(_ on: Bool) async {
+        do {
+            try await store.urgent(key, on)
+            said = on ? "Urgent: it goes ahead of the rest each time it waits on you." : "Not urgent any more."
         } catch {
             said = words(error)
         }
@@ -3939,6 +3955,36 @@ struct SessionNote: View {
     }
 }
 
+/// That a session goes ahead of the rest, over the box: that it paged you or its work is urgent, how
+/// long ago and why, which is what you decide by, then whose word that is and what ends it. A move of
+/// yours to the top has nothing more to it than its sentence.
+private struct AheadNote: View {
+    let raised: Raised
+
+    var body: some View {
+        if raised.kind == .move {
+            SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: raised.tint)
+        } else {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    TimelineView(.everyMinute) { context in
+                        Text("\(Text(raised.label).fontWeight(.semibold).foregroundStyle(raised.tint)) \(Text("· \(Clock.ago(raised.at, now: context.date))").foregroundStyle(.secondary))")
+                    }
+                    // As written: an agent's `*` and `_` aren't emphasis here.
+                    if let note = raised.note { Text(verbatim: note) }
+                    Text(raised.until).font(.caption).foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: raised.symbol).foregroundStyle(raised.tint)
+            }
+            .font(.footnote)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(raised.says)
+        }
+    }
+}
+
 /// Why an agent (an orchestrator, say) moved a session to the top, as a comment of its over the
 /// box: its face, its name, Top as the session's row has it, when, and what it wrote. Long, it's cut
 /// to a few lines, so the conversation keeps its room; a tap shows it whole, with how long it stays
@@ -3965,7 +4011,7 @@ private struct RaisedCard: View {
                         }
                         .scrollBounceBehavior(.basedOnSize)
                     }
-                    Text(by.until)
+                    Text(raised.until)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -3986,7 +4032,7 @@ private struct RaisedCard: View {
         .onTapGesture { toggle() }
         .modifier(WaitingCard(tint: nil, padding: 12))
         .contextMenu {
-            if let note = by.note {
+            if let note = raised.note {
                 Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = note }
             }
             if let session = by.session {
@@ -4008,10 +4054,10 @@ private struct RaisedCard: View {
                 .lineLimit(whole || typeSize.isAccessibilitySize ? 2 : 1)
             HStack(spacing: 2) {
                 Image(systemName: "arrow.up")
-                Text("Top")
+                Text(raised.label)
             }
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(.orange)
+            .foregroundStyle(raised.tint)
             .fixedSize()
             Spacer(minLength: 4)
             TimelineView(.everyMinute) { context in
@@ -4038,9 +4084,9 @@ private struct RaisedCard: View {
 
     /// What it wrote, as written: an agent's `*` and `_` aren't emphasis here.
     private var said: some View {
-        Text(verbatim: by.note ?? "Moved this to the top.")
+        Text(verbatim: raised.note ?? "Moved this to the top.")
             .font(.subheadline)
-            .foregroundStyle(by.note == nil ? .secondary : .primary)
+            .foregroundStyle(raised.note == nil ? .secondary : .primary)
             .multilineTextAlignment(.leading)
     }
 
@@ -6106,13 +6152,13 @@ struct SessionGlance: View {
             if row?.flagged == true {
                 SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)
             }
-            if let raised = row?.raised {
+            ForEach(row?.ahead ?? [], id: \.kind) { raised in
                 if let by = raised.by {
                     if !store.commentHidden(key, raised) {
                         RaisedCard(raised: raised, by: by, whole: .constant(false), open: { _ in }) {}
                     }
                 } else {
-                    SessionNote(words: raised.says, symbol: "arrow.up.to.line", tint: .orange)
+                    AheadNote(raised: raised)
                 }
             }
             if row?.aside == true {
@@ -6439,8 +6485,8 @@ private struct ModelMenu: View {
                     if rules.takesAcceptAll {
                         Section {
                             Toggle(isOn: Binding(get: { acceptsAll }, set: { on in setAcceptAll(on) })) {
-                                Label("Accept all", systemImage: "bolt.fill")
-                                Text("Allows its tool calls for you. \(AcceptAll.stillAsks)")
+                                Label("Dangerously accept all", systemImage: "bolt.fill")
+                                Text("Its Mac allows its tool calls for you. \(AcceptAll.stillAsks)")
                             }
                         }
                         .disabled(switching)

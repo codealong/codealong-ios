@@ -1318,10 +1318,14 @@ struct QuickView: View {
                 }
             }
             if !r.archived {
-                Button(r.raised == nil ? "Move to top" : "Back in line", systemImage: r.raised == nil ? "arrow.up.to.line" : "arrow.uturn.down") {
-                    act { try await store.raise(r.key, r.raised == nil) }
+                Button(r.outOfLine ? "Back in line" : "Move to top", systemImage: r.outOfLine ? "arrow.uturn.down" : "arrow.up.to.line") {
+                    act { try await store.raise(r.key, !r.outOfLine) }
                 }
                 .disabled(!online)
+                if r.takesUrgent {
+                    Toggle("Urgent", systemImage: "light.beacon.max", isOn: Binding(get: { r.urgent }, set: { on in act { try await store.urgent(r.key, on) } }))
+                        .disabled(!online)
+                }
             }
             if !r.archived, !orchestrating {
                 Menu("Snooze", systemImage: "moon.zzz") {
@@ -1627,6 +1631,7 @@ struct QuickView: View {
             route = got
             routedFor = asked
             routedWhere = place
+            takeForTest()
         } catch {
             if Task.isCancelled { return }
             route = nil
@@ -1634,6 +1639,16 @@ struct QuickView: View {
         }
         routing = false
     }
+
+    /// Takes the suggestion a test asked for (`QUERY=<text> SUGGEST=<n> scripts/run.sh`), once.
+    private func takeForTest() {
+        guard let n = ProcessInfo.processInfo.environment["CODEALONG_SUGGEST"].flatMap(Int.init), !Self.tookForTest else { return }
+        let listed = suggestions(route)
+        guard listed.indices.contains(n - 1) else { return }
+        Self.tookForTest = true
+        Task { await act(listed[n - 1]) }
+    }
+    private static var tookForTest = false
 
     /// A Mac's suggestions for what's typed, but the start the capsule under them makes already:
     /// listed over it, the same start was there twice.
@@ -1680,6 +1695,27 @@ struct QuickView: View {
         case .start:
             guard let w = s.worktree else { return }
             await start(in: w, newWorktree: s.newWorktree)
+        case .bot:
+            // Its page opens once its Mac has it, where what's written shows with the rest it was
+            // told: until then the words stay in the box here.
+            guard let bot = s.bot, !acting else { return }
+            let asked = query
+            let improving = store.improving
+            let box = writing
+            acting = true
+            problem = nil
+            defer { acting = false }
+            guard let prompt = await makePrompt(asked, improving: improving, on: bot.device) else { return }
+            do {
+                _ = try await store.hand(prompt, to: bot.key)
+            } catch {
+                problem = words(error)
+                return
+            }
+            went(asked, from: box)
+            typing = false
+            leaveImproving(improving)
+            path.append(BotView.prefix + bot.key)
         }
     }
 
@@ -1949,7 +1985,7 @@ extension QuickGroup {
         switch self {
         case .listening: "Listening"
         case .pinned: "Pinned"
-        case .top: "Moved to top"
+        case .top: "First in line"
         case .needsYou: "Needs you"
         case .yourTurn: "Your turn"
         case .reviews, .firstReviews: "Review requested"

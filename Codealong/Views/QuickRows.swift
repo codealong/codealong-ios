@@ -88,11 +88,13 @@ struct QuickSessionRow: View {
                     // A compact row has no line for its chips: its PR is beside its time, and its
                     // title gives way to it.
                     if compact && helper == nil { PrBadges(prs: prs) }
-                    if compact && row.raised != nil {
-                        Image(systemName: "arrow.up")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.orange)
-                            .accessibilityLabel("Moved to the top")
+                    if compact {
+                        ForEach(row.ahead, id: \.kind) { ahead in
+                            Image(systemName: ahead.symbol)
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(ahead.tint)
+                                .accessibilityLabel(ahead.kind == .move ? "Moved to the top" : ahead.label)
+                        }
                     }
                     TimelineView(.periodic(from: .now, by: 30)) { context in
                         if let until = row.snoozedUntil, row.snoozedForRoom {
@@ -166,7 +168,7 @@ struct QuickSessionRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Its marks (Moved to, Started by, Top, On the side, Finished, Seen by agent, back and forth
+    /// Its marks (Moved to, Started by, what it's ahead for, On the side, Finished, Seen by agent, back and forth
     /// with another), its labels with `labels`, and where it is.
     private func whereLine(labels: Bool) -> some View {
         HStack(spacing: 6) {
@@ -184,8 +186,10 @@ struct QuickSessionRow: View {
                 Chip(words: app, symbol: "macwindow", tint: .secondary)
                     .accessibilityLabel("Runs in \(app)")
             }
-            if row.raised != nil {
-                Chip(words: "Top", symbol: "arrow.up", tint: .orange)
+            // What it's ahead of the rest for: Top, Paged you, Urgent.
+            ForEach(row.ahead, id: \.kind) { ahead in
+                Chip(words: ahead.label, symbol: ahead.symbol, tint: ahead.tint, ringed: ahead.kind == .paged)
+                    .accessibilityLabel(ahead.says)
             }
             if row.aside {
                 Chip(words: "On the side", symbol: "bubble.left.and.bubble.right", tint: .blue)
@@ -279,6 +283,8 @@ private struct Chip: View {
     let words: String
     let symbol: String
     let tint: Color
+    /// Louder than any other, a ring goes round it.
+    var ringed = false
 
     var body: some View {
         // A label's icon keeps a width of its own, which leaves a gap wider than the word here.
@@ -290,7 +296,23 @@ private struct Chip: View {
         .foregroundStyle(tint)
         .lineLimit(1)
         .fixedSize()
+        .padding(.horizontal, ringed ? 5 : 0)
+        .padding(.vertical, ringed ? 1 : 0)
+        .background { if ringed { Capsule().strokeBorder(tint, lineWidth: 1) } }
     }
+}
+
+extension Raised {
+    var symbol: String {
+        switch kind {
+        case .move: "arrow.up"
+        case .paged: "bell.and.waves.left.and.right.fill"
+        case .urgent: "light.beacon.max.fill"
+        }
+    }
+
+    /// A move is quiet, as on the Mac (RaisedChips.css): the other two are why you'd look now.
+    var tint: Color { kind == .move ? .secondary : .orange }
 }
 
 /// "Started by" and the bot's face, or its name where it has none (or its picture can't be had),
@@ -590,11 +612,15 @@ struct SuggestionRow: View {
     var body: some View {
         let said = describe
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: said.symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color(.systemBackground))
-                .frame(width: 28, height: 28)
-                .background(Color(.label), in: .circle)
+            if let bot = suggestion.bot, let face = bot.face {
+                EmblemView(emblem: face, mac: bot.device, size: 28)
+            } else {
+                Image(systemName: said.symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(.systemBackground))
+                    .frame(width: 28, height: 28)
+                    .background(Color(.label), in: .circle)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(said.title)
@@ -640,6 +666,10 @@ struct SuggestionRow: View {
                     : ("arrow.up.forward", "Open “\(x.title)”", age + (x.detail.map { String(Clock.text($0, now: .now).characters) } ?? ""), place)
             }
             return ("paperplane", "Send to “\(x.title)”", age + x.sendWhy, place)
+        }
+        if let bot = suggestion.bot {
+            let place = [showDevice ? Names.short(bot.deviceName) : nil, "bot:\(bot.slug)"].compactMap { $0 }.joined(separator: " · ")
+            return ("person.crop.circle", "Hand to \(bot.name)", suggestion.botWhy, place)
         }
         guard let w = suggestion.worktree else { return ("plus", "Start a new session", "", "") }
         if w.chat {

@@ -257,19 +257,19 @@ final class Store {
     }
 
     var listeningCore: Core? { core }
-    /// Whether session `key` can listen through this phone: its Mac's here and takes it, and it isn't
-    /// archived.
+    /// Whether session `key` can listen through this phone: its Mac's here and takes it, and brings it
+    /// back where it's archived.
     func canListen(_ key: String) -> Bool {
         // A bot's session can be in a worktree the list leaves out.
-        guard let row = rows([key]).first, !row.archived, cannotReach(row) == nil else { return false }
+        guard let row = rows([key]).first, row.talks, cannotReach(row) == nil else { return false }
         return devices.contains { $0.key == row.device && $0.takesEars }
     }
     /// Whether `key`, a session's or a bot's address, can be called from this phone: its Mac's here and
-    /// takes it, and it isn't archived.
+    /// takes it, and brings it back where it's archived.
     func canCall(_ key: String) -> Bool {
         let mac: String
         if let bot = bot(at: key) { mac = bot.device } else {
-            guard let row = rows([key]).first, !row.archived, cannotReach(row) == nil else { return false }
+            guard let row = rows([key]).first, row.talks, cannotReach(row) == nil else { return false }
             mac = row.device
         }
         return devices.contains { $0.key == mac && $0.takesCalls }
@@ -977,6 +977,8 @@ final class Store {
     /// can't be had, `stale` says why, in a sentence. `last` is the last thing in it, by its id.
     func spoken(_ row: SessionRow) async -> (row: SessionRow, turn: SpokenTurn, pending: Pending?, last: String?, stale: String?) {
         var row = self.row(row.key) ?? row
+        // One that paged you with its turn still going has why to say, and nothing to wait for.
+        if row.pagedMidturn { return (row, spokenTurn(row: row, pending: nil, items: [], now: Date.now.ms), nil, nil, nil) }
         var why = cannotRead(row)
         if why == nil, let conv = conversation(row.key) {
             // Once more, or twice, when it changed as it was read.
@@ -1380,6 +1382,19 @@ final class Store {
     func raise(_ key: String, _ on: Bool) async throws {
         let core = try running()
         try await Task.detached { try core.raise(keys: [key], raised: on) }.value
+    }
+
+    /// Says a session's work is urgent, or clears it, on its Mac: it goes ahead of the rest each time
+    /// it waits on you, there and here, until its work is finished.
+    func urgent(_ key: String, _ on: Bool) async throws {
+        let core = try running()
+        try await Task.detached { try core.urgent(keys: [key], urgent: on) }.value
+    }
+
+    /// Hands a bot what's written, from outside its page.
+    func hand(_ text: String, to bot: String) async throws -> String {
+        guard let talk = botTalk(bot) else { throw CoreError.Failed(message: "That bot isn't on a linked Mac any more.") }
+        return try await Task.detached { try talk.send(text: text) }.value
     }
 
     /// Whether what a side conversation answered comes up now: once for each answer, however you

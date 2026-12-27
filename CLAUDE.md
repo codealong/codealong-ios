@@ -76,7 +76,7 @@ the core whenever `core/` isn't what it was last built from).
   feed, which it does only for a phone whose hello says `archived`, and the client's
   `watcher_knows` has left that out since fa4fbbf1), and organizes
   (`mark-seen`, `mark-unread`, `session-archive`, `session-rename`, `session-raise`,
-  `session-pin`, `session-snooze`, `session-quiet`, `session-label`, `session-suggest`,
+  `session-urgent`, `session-pin`, `session-snooze`, `session-quiet`, `session-label`, `session-suggest`,
   `pr-snooze`) with any Mac. It can only act (`call-start`, `session-send`, `session-answer`,
   `session-cancel`, `session-steer`, `session-unqueue`, `session-discard-held`, `session-use-held`, `session-task-stop`, `session-run-command`, `session-listen`, `session-resume`,
   `session-model`, `session-effort`, `session-mode`, `session-accept-all`, `session-fork`, `session-edit`,

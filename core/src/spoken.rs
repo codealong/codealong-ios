@@ -4,7 +4,7 @@
 //! only where they're nothing but one ("next"), since everything else is what the session is told.
 
 use crate::md::{self, MdBlock};
-use crate::{Item, ItemKind, Pending, Question, SessionRow, Status};
+use crate::{Item, ItemKind, Pending, Question, RaisedAs, SessionRow, Status};
 
 /// What a session that waits on you comes to aloud.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -32,6 +32,19 @@ pub enum SpokenWants {
 pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, now: i64) -> SpokenTurn {
     let place = if row.project.is_empty() || row.project == "Elsewhere" || row.project == row.title { String::new() } else { format!(", in {}", row.project) };
     let waited = waited(now - crate::status_at(&row));
+    let title = ended_off(&words(&row.title)).to_string();
+    // One that paged you with its turn still going has said nothing yet but why, and what it's told
+    // goes into that turn: it's for the screen.
+    if row.paged_midturn {
+        let paged = row.ahead.iter().find(|a| a.kind == RaisedAs::Paged);
+        let why = paged.and_then(|a| a.note.as_deref()).map(spoken).filter(|p| !p.is_empty()).unwrap_or_else(|| spoken(&times_out(&row.headline)));
+        return SpokenTurn { lead: format!("{title}{place}. It paged you{waited}."), pieces: why, wants: SpokenWants::Look };
+    }
+    // Why it goes ahead of the rest is why you'd hear it now.
+    let ahead: String = row.ahead.iter().filter(|a| a.kind != RaisedAs::Move).map(|a| {
+        let why = a.note.as_deref().map(|n| format!(": {}", ended_off(&words(n)))).unwrap_or_default();
+        format!("{}{why}. ", if a.kind == RaisedAs::Paged { "It paged you" } else { "It's urgent" })
+    }).collect();
     let (reply, error) = last_words(&items);
     let how = match (&pending, row.status) {
         (Some(p), _) if !p.questions.is_empty() => "It has a question for you",
@@ -40,7 +53,7 @@ pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, 
         (None, Status::Needs) => "It needs you",
         _ => "Its turn ended",
     };
-    let lead = format!("{}{place}. {how}{waited}.", ended_off(&words(&row.title)));
+    let lead = format!("{title}{place}. {ahead}{how}{waited}.");
     let Some(pending) = pending else {
         // The error under what it said before it, as its conversation has them.
         let mut said: Vec<String> = [reply, error].into_iter().flatten().flat_map(spoken).collect();
@@ -436,6 +449,23 @@ mod tests {
         assert_eq!(words("in ~/projects/atlas/README.md, then ./run.sh"), "in README.md, then run.sh");
         assert_eq!(words("3/4 of the and/or cases"), "3/4 of the and/or cases");
         assert_eq!(words("a — b · c"), "a, b, c");
+    }
+
+    #[test]
+    fn one_that_paged_you_or_is_urgent_says_why_first() {
+        let ahead = |kind: RaisedAs, note: &str| crate::Raised { note: Some(note.into()), ..crate::Raised::moved(NOW - 300_000, true).as_a(kind) };
+        let base = SessionRow { project: "Atlas".into(), ..row("maps", "Offline maps", Status::Working, NOW - 300_000) };
+        // Its turn goes on: why it paged you, and it's left for the screen.
+        let mid = SessionRow { paged_midturn: true, ahead: vec![ahead(RaisedAs::Paged, "Customers can't pay."), ahead(RaisedAs::Urgent, "Down")], ..base.clone() };
+        let got = spoken_turn(mid.clone(), None, vec![item(ItemKind::Agent, "Looking.")], NOW);
+        assert_eq!((got.lead.as_str(), got.pieces, got.wants), ("Offline maps, in Atlas. It paged you, 5 minutes ago.", vec!["Customers can't pay.".to_string()], SpokenWants::Look));
+        // With no why, what its Mac says of it.
+        let bare = SessionRow { ahead: vec![], headline: "`claude` paged you · Offline maps".into(), ..mid };
+        assert_eq!(spoken_turn(bare, None, vec![], NOW).pieces, ["claude paged you, Offline maps."]);
+        // Its turn over, it's read as any, once it's said why it goes first.
+        let over = SessionRow { status: Status::Unread, ahead: vec![ahead(RaisedAs::Paged, "Customers can't pay."), ahead(RaisedAs::Urgent, "Checkout is down")], ..base };
+        let got = spoken_turn(over, None, vec![item(ItemKind::Agent, "Fixed.")], NOW);
+        assert_eq!((got.lead.as_str(), got.pieces, got.wants), ("Offline maps, in Atlas. It paged you: Customers can't pay. It's urgent: Checkout is down. Its turn ended, 5 minutes ago.", vec!["Fixed.".to_string()], SpokenWants::Reply));
     }
 
     #[test]

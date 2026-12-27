@@ -93,15 +93,15 @@ pub(crate) fn queue_order(feeds: &Feeds) -> QueueOrder {
     feeds.iter().find_map(|(_, replica)| replica.device.queue.as_ref()).map(QueueOrder::of).unwrap_or_default()
 }
 
-/// Where something that waits on you stands in the queue (queue.ts `Place`): whether it was moved
-/// to the top, what it waits as, since when, and its key, for a tie.
+/// Where something that waits on you stands in the queue (queue.ts `Place`): what has it ahead of
+/// the rest, what it waits as, since when, and its key, for a tie.
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct QueuePlace {
     pub key: String,
     pub waits: Waits,
     /// When it began waiting as it does: a session's status, the latest request for a review.
     pub since: i64,
-    /// A session moved to the top of what waits on you, as its row says.
+    /// What has a session ahead of the rest of what waits on you, as its row says.
     pub raised: Option<Raised>,
     /// A finished turn that's only yours to read (`SessionRow::waits_finished`): after the rest of
     /// its kind.
@@ -156,8 +156,8 @@ pub fn queue_sections(places: Vec<QueuePlace>) -> Vec<QueueSection> {
     sections
 }
 
-/// The order what waits on you is gone through in (queue.ts `byPlace`): the ones moved to the top
-/// first, whatever they wait as; then by kind in your order (`QueueOrder`), each the longest wait first,
+/// The order what waits on you is gone through in (queue.ts `byPlace`): the ones moved to the top,
+/// that paged you or on urgent work first (`raised_order`), whatever they wait as; then by kind in your order (`QueueOrder`), each the longest wait first,
 /// with the finished turns that are only yours to read after the ones that want something, so
 /// one that comes to wait, or comes back after you answered it, joins the end of its kind and
 /// never goes ahead of the ones that have waited longer, unless it's moved to the top. Its wait
@@ -176,8 +176,8 @@ fn by_place(order: &QueueOrder, a: &QueuePlace, b: &QueuePlace) -> Ordering {
 /// dealt with began) until they wait on you anew. One `places` no longer has goes on from where it
 /// stood (`was`, while that's its own: answered, its Mac can show it working before the answer's
 /// in); one that never waited goes from the top. One moved to the top since you came to `key`
-/// (`came`) goes in among those after it, though it's ahead of where you are: you haven't passed
-/// it. One moved there before, which you went past, comes round as any you went on from does, so
+/// (`came`), or already there (on urgent work, say) and come to wait since, goes in among those after
+/// it, though it's ahead of where you are: you haven't passed it. One moved there before, which you went past, comes round as any you went on from does, so
 /// going from one moved to the top to another never comes back round to the first. The latest first,
 /// one that came to wait since you came to `key` goes in there too: it would come round last of all
 /// otherwise. Gone on to, it stands ahead of the ones you went on from to get there, so those
@@ -190,7 +190,7 @@ pub fn left_after(places: Vec<QueuePlace>, key: String, handled: HashMap<String,
     let from = places.iter().find(|p| p.key == key).cloned().or(was.filter(|w| w.key == key));
     let at = from.map_or(0, |f| places.iter().position(|p| by_place(&order, p, &f) == Ordering::Greater).unwrap_or(places.len()));
     let after = places.split_off(at);
-    let fresh = |p: &QueuePlace| came.is_some_and(|c| p.raised.as_ref().is_some_and(|r| r.at > c) || (order.newest(p) && p.since > c));
+    let fresh = |p: &QueuePlace| came.is_some_and(|c| p.raised.as_ref().is_some_and(|r| r.at.max(p.since) > c) || (order.newest(p) && p.since > c));
     let (mut ahead, before): (Vec<QueuePlace>, Vec<QueuePlace>) = places.into_iter().partition(fresh);
     // In the queue's order: one an agent moved up still waits behind one you moved there.
     ahead.extend(after);
@@ -264,7 +264,7 @@ mod tests {
     }
 
     fn raised(key: &str, waits: Waits, since: i64, at: i64, agent: bool) -> QueuePlace {
-        QueuePlace { raised: Some(Raised { at, agent, says: String::new(), by: None }), ..place(key, waits, since) }
+        QueuePlace { raised: Some(Raised::moved(at, agent)), ..place(key, waits, since) }
     }
 
     #[test]
@@ -285,7 +285,7 @@ mod tests {
         let mut places = waiting();
         places.push(finished(place("F", Waits::Unread, 5)));
         assert_eq!(after(places.clone(), ""), ["A", "B", "C", "D", "F"]);
-        places.push(QueuePlace { raised: Some(Raised { at: 1, agent: false, says: String::new(), by: None }), ..finished(place("G", Waits::Unread, 6)) });
+        places.push(QueuePlace { raised: Some(Raised::moved(1, false)), ..finished(place("G", Waits::Unread, 6)) });
         assert_eq!(after(places, ""), ["G", "A", "B", "C", "D", "F"]);
     }
 
@@ -487,5 +487,16 @@ mod tests {
         assert_eq!(left_after(places.clone(), "C".into(), none(), None, Some(100)), ["since", "agent", "D", "before", "A", "B"]);
         // Nothing moved since you came: it comes round as any you went on from does.
         assert_eq!(left_after(places, "C".into(), none(), None, Some(1_000)), ["D", "since", "before", "agent", "A", "B"]);
+    }
+
+    /// One already ahead of the rest that comes to wait hasn't been passed either (queue.ts
+    /// `leftAfter`): urgent work was marked long before its turn ended.
+    #[test]
+    fn goes_next_to_urgent_work_that_came_to_wait_since_you_came() {
+        let urgent = |key: &str, since: i64| QueuePlace { raised: Some(Raised::moved(1, true).as_a(crate::RaisedAs::Urgent)), ..place(key, Waits::Unread, since) };
+        let mut places = waiting();
+        places.push(urgent("passed", 60));
+        places.push(urgent("since", 150));
+        assert_eq!(left_after(places, "C".into(), none(), None, Some(100)), ["since", "D", "passed", "A", "B"]);
     }
 }

@@ -44,8 +44,8 @@ other: directly, encrypted end to end, with no Codealong server in between.
 ## What you can do
 
 **See what needs you.** The app opens on *Queue* the first time, and after that on the page you
-were last on. In *Queue*, anything moved to the top comes first, then *Needs you*, *Review
-requested*, *Ready to merge*, *Due* and *Your turn*, in the same order you swipe through them. A
+were last on. In *Queue*, what goes ahead of the rest comes first, under *First in line* (anything
+moved to the top, that paged you or on urgent work), then *Needs you*, *Review requested*, *Ready to merge*, *Due* and *Your turn*, in the same order you swipe through them. A
 helper with a question has its own row here. When nothing waits, you see how many sessions are
 working. Switch to *Sessions* to see them.
 
@@ -268,7 +268,7 @@ account is signed in again on its Mac, with *Sign in* beside it where its Mac ca
 here, on a Mac of 0.42 or later (`/login` in its box signs in nothing from the phone, and says so).
 
 **Work through what's waiting.** Sessions that need you, PRs waiting on your review or ready to
-merge and finished turns come one after another, in the Mac's order: the ones moved to the top
+merge and finished turns come one after another, in the Mac's order: the ones ahead of the rest
 first, then each kind the longest waiting first, or the most recent first if you picked that there (a todo that's due opens from the list instead), and the ones you go on from come round again after the rest. While something else waits on you, a bar over the
 reply box says how many more do, which comes next, and what swiping left does to the session you're reading: marks it
 seen and goes on, or marks it done where its Mac says its work is finished (a PR of its merged, a
@@ -375,7 +375,7 @@ long.
   choices, words its field names ("A whole number from 1 to 5"), or a key or password, hidden as
   you type it; what the form is for shows above them, *Answer* waits for the fields it can't go
   without, and *Decline* tells the agent, which goes on;
-- turn on *Accept all* for a session Codealong runs (a Mac of 0.63 or later), under the answers on
+- turn on *Accept all* (*Dangerously accept all* in the menu) for a session Codealong runs (a Mac of 0.63 or later), under the answers on
   the card of a call it waits on or in the menu beside send: its Mac allows that call and its tool
   calls from then on for you, while plans, questions and links still ask. While it's on the
   menu says *Accepting all* in red, a line over the box does while the box is closed, and the menu
@@ -430,9 +430,12 @@ later), saying where and when: a web page opens here, and one on its Mac itself 
 only named.
 
 Renaming, archiving, marking seen, *Mark as unread*, *Move to top* (first in every queue, on every
-device, and listed under *Moved to top*, until you send it something or see its finished turn;
+device, and listed under *First in line*, until you send it something or see its finished turn;
 *Back in line* undoes it; one an agent moved, an orchestrator say, has its comment above the box:
-who moved it and why, which × hides without moving the session), *Snooze*
+who moved it and why, which × hides without moving the session), *Urgent* (from a Mac of 0.64 or
+later: its work goes ahead of the rest each time it waits on you, until the work is finished or you
+clear it there, whether you or its agent said so; its row and the line above the box say who and
+why), *Snooze*
 (off what waits on you until the time you pick, on every device; a session whose last reply says its
 work goes on later is offered a snooze until then, above its box and first in its menu, saying
 who read the reply so (Jev, or the agent that tagged it) and never beside a question it asks you,
@@ -501,8 +504,9 @@ into a worktree of its own before it changes anything (a Claude Code background 
 since 0.24), it starts in the main checkout whatever work is under way there. The + beside the box attaches
 photos, from your library or the camera, and an image pasted into it attaches too; they go with the prompt as they go with a reply. As you type, it finds sessions by what was said in them, and the Mac you pick suggests
 where the prompt belongs when it has Jev's suggestions on, over the capsule so the keyboard never
-covers them (send it to a session, open one, or start it in another worktree), and says when a
-session may already be doing it.
+covers them (send it to a session, hand it to a bot, open one, or start it in another worktree), and
+says when a session may already be doing it. A bot is suggested by what it's on and what its settings
+on a Mac of 0.64 or later say it takes, and its page opens once it has your words.
 
 **Improve Codealong.** The lightbulb on every screen (the list, a conversation, a PR, the Macs
 sheet) takes a picture of that screen, brings the list back onto this app's own source on one of
@@ -533,7 +537,8 @@ the Mac had listened. While that Mac is away or asleep, the phone keeps the word
 until it's back or you stop, and hands them over then. The
 microphone gives way to *Send* as you type and to *Stop* while the session works: *Listen* in its ⋯
 menu starts it then. It needs a Mac of 0.63 or later with remote control on
-and *Voice* turned on (*Settings › Experimental* there). On *Queue* the same microphone writes
+and *Voice* turned on (*Settings › Experimental* there). An archived session can listen too, and be
+called, on a Mac of 0.64 or later, which takes it out of the archive as it begins. On *Queue* the same microphone writes
 what you say into the box, to start a new session with or send where its suggestions say: read it
 over first, since nothing goes by itself there.
 
@@ -552,7 +557,7 @@ ends.
 **On the lock screen and your Watch.** What waits in *Queue* at a glance on the lock screen, in the
 Dynamic Island, at the top of an Apple Watch's Smart Stack, and in CarPlay. It's drawn as a
 line coming toward you: the one *Queue* opens on first and largest, the rest behind it by emblem
-under *Queue*'s own headings (moved to the top, needs you, reviews, your turn…), and a light further
+under *Queue*'s own headings (first in line, needs you, reviews, your turn…), and a light further
 back for each that's working, with how many there are of each. One that comes to need you moves up the
 line. The first three are under it by name, with how long each has waited. A tap opens *Queue*; a
 prompt you'd begun is kept above the list, with *Go on*. It's on glass, your wallpaper showing

@@ -311,7 +311,7 @@ pub(crate) fn listening_of<'a>(rows: &[&'a SessionRow]) -> Vec<&'a SessionRow> {
 }
 
 /// What needs you first, the longest wait first, then what's working, then the turns that ended,
-/// the finished ones that are only yours to read last; in each, the ones moved to the top, then the
+/// the finished ones that are only yours to read last; in each, the ones ahead of the rest, then the
 /// one you last sent a prompt first (lanes.ts `bySession`).
 fn by_session(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
     let urgency = |s: Status| match s {
@@ -321,9 +321,9 @@ fn by_session(a: &SessionRow, b: &SessionRow) -> std::cmp::Ordering {
         Status::Unread => 3,
         Status::Idle | Status::Stopped => 4,
     };
-    let waiting_since = |r: &SessionRow| if matches!(r.status, Status::Needs | Status::Error) { r.status_since.unwrap_or(r.last_activity) } else { 0 };
-    urgency(a.status)
-        .cmp(&urgency(b.status))
+    let waiting_since = |r: &SessionRow| if matches!(r.listed_status(), Status::Needs | Status::Error) { r.status_since.unwrap_or(r.last_activity) } else { 0 };
+    urgency(a.listed_status())
+        .cmp(&urgency(b.listed_status()))
         .then_with(|| crate::raised_order(a.raised.as_ref(), b.raised.as_ref()))
         .then_with(|| a.waits_finished.cmp(&b.waits_finished))
         .then_with(|| waiting_since(a).cmp(&waiting_since(b)))
@@ -432,7 +432,7 @@ pub(crate) fn project_groups(rows: &[SessionRow], worktrees: &HashMap<String, Wo
     for (project, mut group) in by_worktree.into_values() {
         group.sessions.sort_by(|a, b| {
             let (first, second) = (helpers::lead(a), helpers::lead(b));
-            status_rank(first.status).cmp(&status_rank(second.status)).then_with(|| crate::raised_order(first.raised.as_ref(), second.raised.as_ref())).then_with(|| by_activity(a, b))
+            status_rank(first.listed_status()).cmp(&status_rank(second.listed_status())).then_with(|| crate::raised_order(first.raised.as_ref(), second.raised.as_ref())).then_with(|| by_activity(a, b))
         });
         match projects.iter_mut().find(|p| p.project == project) {
             Some(p) => p.worktrees.push(group),
@@ -912,7 +912,7 @@ mod tests {
 
     #[test]
     fn in_a_worktree_the_ones_moved_to_the_top_lead_their_kind() {
-        let up = SessionRow { raised: Some(crate::Raised { at: NOW, agent: false, says: String::new(), by: None }), ..in_worktree("up", "App", "app", Status::Unread, NOW - 5 * HOUR) };
+        let up = SessionRow { raised: Some(crate::Raised::moved(NOW, false)), ..in_worktree("up", "App", "app", Status::Unread, NOW - 5 * HOUR) };
         let rows = [in_worktree("new", "App", "app", Status::Unread, NOW - HOUR), up, in_worktree("needs", "App", "app", Status::Needs, NOW - 9 * HOUR)];
         let out = project_groups(&rows, &HashMap::new(), &HashMap::new(), "", NOW);
         // What needs you still comes first, as a lane sorts them on the Mac.

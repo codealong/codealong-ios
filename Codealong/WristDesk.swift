@@ -129,6 +129,8 @@ final class WristDesk: NSObject {
 
     private static func row(_ row: SessionRow) -> WristRow {
         let state: WristRow.State = switch row.status {
+        // It paged you while its turn goes on: it needs you, as Queue has it.
+        case _ where row.pagedMidturn: .needs
         case .needs: .needs
         case .error: .error
         case .unread: .turn
@@ -170,7 +172,7 @@ final class WristDesk: NSObject {
             (now.state, now.since) = (.working, .now)
             return .success(WristTurn(row: now, says: ["It has your message."], cannot: cannot))
         }
-        let working = { (row: SessionRow) in WristTurn(row: Self.row(row), says: [Self.cut(spokenHeadline(headline: row.headline), to: 400)].filter { !$0.isEmpty }, mark: Self.atWork(row), cannot: cannot) }
+        let working = { (row: SessionRow) in WristTurn(row: Self.row(row), says: Self.doing(row), mark: Self.atWork(row), cannot: cannot) }
         guard row.status != .working else {
             read[key] = nil
             return .success(working(row))
@@ -191,6 +193,13 @@ final class WristDesk: NSObject {
             mark: last,
             cannot: cannot ?? (stale == nil ? nil : "Its Mac didn't say what it said last.")
         ))
+    }
+
+    /// What one at work is doing; or that it paged you, and why.
+    private static func doing(_ row: SessionRow) -> [String] {
+        let says = [cut(spokenHeadline(headline: row.headline), to: 400)].filter { !$0.isEmpty }
+        guard row.pagedMidturn, row.ahead.contains(where: { $0.kind == .paged && $0.note != nil }) else { return says }
+        return says + short(spokenTurn(row: row, pending: nil, items: [], now: Date.now.ms).pieces)
     }
 
     /// Which turn it's working on, as its `mark`.

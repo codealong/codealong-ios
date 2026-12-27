@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn the_line_has_queues_headings_in_its_order_with_what_queue_opens_on_first() {
-        let up = Raised { at: NOW - 10, agent: false, says: String::new(), by: None };
+        let up = Raised::moved(NOW - 10, false);
         let rows = [
             row("t", "Saved routes", Status::Unread, NOW - 800),
             row("n", "Trip sharing", Status::Needs, NOW - 100),
