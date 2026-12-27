@@ -21,6 +21,9 @@ const PR_PAGE: &str = "pr:";
 /// where a session counts once with its helpers.
 #[derive(uniffi::Record, Clone, Debug, Default, PartialEq)]
 pub struct SessionsGlance {
+    /// Whether the line on the lock screen has a reason to be there, where it's kept to that: a
+    /// session needs you.
+    pub wanted: bool,
     pub needs: u32,
     /// PRs waiting on your review.
     pub reviews: u32,
@@ -167,6 +170,7 @@ fn glance_of(queue: &[SessionRow], rows: &[SessionRow], prs: &[PrRow], due: &[Du
         } += 1;
         out.rows.push(row);
     }
+    out.wanted = out.needs > 0;
     let rows: Vec<&SessionRow> = rows.iter().filter(|r| !r.archived && listed(&r.project)).collect();
     let families = helpers::families(&rows, |r| crate::in_inbox(r, now));
     let mut working: Vec<(&SessionRow, &SessionRow)> = families.iter().map(|r| (r.as_ref(), helpers::lead(r))).filter(|(_, lead)| lead.section == InboxSection::Working).collect();
@@ -303,6 +307,23 @@ mod tests {
         assert_eq!((got.needs, got.turns, got.working), (0, 0, 2));
         assert_eq!(keys(&got), [("a", GlanceState::Working), ("b", GlanceState::Working)]);
         assert_eq!(glance(&[row("i", "I", Status::Idle, NOW - 10)]), SessionsGlance::default());
+    }
+
+    #[test]
+    fn the_line_is_wanted_only_while_a_session_needs_you() {
+        let wanted = |status: Status| glance(&[row("s", "S", status, NOW - 10)]).wanted;
+        assert!(wanted(Status::Needs) && wanted(Status::Error));
+        assert!(!wanted(Status::Unread) && !wanted(Status::Working) && !wanted(Status::Idle));
+        // A page asks for you while its turn goes on, and is listed under Needs you.
+        let paged = SessionRow { paged_midturn: true, section: InboxSection::NeedsYou, ..row("p", "P", Status::Working, NOW - 10) };
+        assert!(glance(&[paged]).wanted);
+        // A PR waits in Queue without a session needing you.
+        let reviews = [review("o/app#4", "App", NOW - 5)];
+        let with = |rows: &[SessionRow], handled: HashMap<String, i64>| glance_of(rows, rows, &reviews, &[], QueueOrder::default(), &[], handled, &Working::default(), NOW);
+        let asks = [row("a", "A", Status::Needs, NOW - 40)];
+        assert!(!with(&[], HashMap::new()).wanted && with(&asks, HashMap::new()).wanted);
+        // Dealt with here, it's gone before its Mac says so.
+        assert!(!with(&asks, HashMap::from([("a".to_string(), NOW - 40)])).wanted);
     }
 
     #[test]

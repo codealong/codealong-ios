@@ -117,7 +117,9 @@ the core whenever `core/` isn't what it was last built from).
   one place that picks a Mac's settings for the whole list).
 - The lock screen's Live Activity and the widgets (`Widgets/`, kept up by `LiveStatus`) show what
   the core's `glance` sums up: Queue's own count, order and headings (which the Live Activity draws
-  as a line, `Widgets/QueueLine.swift`), so a change to what Queue lists goes there too. The
+  as a line, `Widgets/QueueLine.swift`), so a change to what Queue lists goes there too. The Live
+  Activity is there only while the core's `SessionsGlance.wanted` says so, unless the Macs sheet has
+  it always or never (`LiveStatus.Shows`). The
   extension has no core and no network: `Shared/QueueGlance.swift` is all it's handed (within the
   4 KB iOS takes for the Live Activity), and the emblems' pictures, which the app leaves in the
   folder of the App Group (`Shared/GlancePictures.swift`). iOS cuts the lock screen's card off past

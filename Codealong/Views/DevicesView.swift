@@ -8,7 +8,7 @@ struct DevicesView: View {
     @State private var code = ""
     @AppStorage(Sounds.needsYouKey) private var needsYouSound = true
     @AppStorage(Sounds.yourTurnKey) private var yourTurnSound = true
-    @AppStorage(LiveStatus.key) private var liveStatus = true
+    @AppStorage(LiveStatus.key) private var liveStatus = LiveStatus.shows
     /// A Mac (its short id) whose accounts it opens to, for a check of them (`OPEN=macs:<short>`).
     var opening: String?
     @State private var opened: String?
@@ -68,9 +68,15 @@ struct DevicesView: View {
                 .onChange(of: needsYouSound) { _, on in if on { Sounds.play(.needsYou) } }
                 .onChange(of: yourTurnSound) { _, on in if on { Sounds.play(.yourTurn) } }
                 Section {
-                    Toggle("Show on the lock screen", isOn: $liveStatus)
+                    Picker("Show", selection: $liveStatus) {
+                        Text("When a session needs me").tag(LiveStatus.Shows.needed)
+                        Text("Always").tag(LiveStatus.Shows.always)
+                        Text("Never").tag(LiveStatus.Shows.never)
+                    }
+                } header: {
+                    Text("On the lock screen")
                 } footer: {
-                    Text("Your sessions at a glance on the lock screen and in the Dynamic Island: how many need you, whose turn is yours and how many are working.")
+                    Text("Your sessions at a glance on the lock screen and in the Dynamic Island: how many need you, whose turn is yours and how many are working. iOS lets it come up only while Codealong is open.")
                 }
                 .onChange(of: liveStatus) { store.showStatus() }
                 if let problem = store.problem {

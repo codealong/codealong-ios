@@ -4,13 +4,34 @@ import WidgetKit
 
 /// Keeps your sessions at a glance outside the app: on the lock screen and in the Dynamic Island
 /// (the Live Activity `GlanceAttributes`), and in the widgets (`KeptGlance`), all drawn by the
-/// widget extension. The app starts the Live Activity when it's opened, as iOS has it, and changes
-/// them for as long as it's connected; after that they say when they were last so.
+/// widget extension. The app starts the Live Activity while it's open, as iOS has it, and changes
+/// them for as long as it's connected; after that they say when they were last so. By default the
+/// Live Activity is there only while a session needs you (`Shows`).
 @MainActor
 final class LiveStatus {
-    /// Where the Macs sheet keeps whether the lock screen shows it.
-    static let key = "liveStatus"
-    static var on: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+    /// When the lock screen has it.
+    enum Shows: String, CaseIterable {
+        /// Only while there's a reason to (the core's `SessionsGlance.wanted`).
+        case needed
+        case always, never
+    }
+
+    /// Where the Macs sheet keeps which.
+    static let key = "liveStatus.shows"
+    static var shows: Shows {
+        let defaults = UserDefaults.standard
+        if let kept = defaults.string(forKey: key).flatMap(Shows.init) { return kept }
+        // Builds before had only on and off.
+        return defaults.object(forKey: "liveStatus") as? Bool == false ? .never : .needed
+    }
+
+    private static func isUp(_ read: SessionsGlance) -> Bool {
+        switch shows {
+        case .needed: read.wanted
+        case .always: true
+        case .never: false
+        }
+    }
 
     /// iOS ends one after eight hours: one this old is replaced the next time the app is open.
     private static let replaceAfter: TimeInterval = 4 * 60 * 60
@@ -93,12 +114,12 @@ final class LiveStatus {
             let glance = glance(read)
             pictures = Set(Self.emblems(read).compactMap { Self.picture($0.emblem) })
             keep(glance)
-            if Self.on { show(glance) } else { end() }
+            if Self.isUp(read) { show(glance) } else { end() }
             bring(read)
         case .saved(let read, let heard):
             // Nothing any Mac said was ever saved, so there's nothing to show in place of what's up.
             guard let heard else {
-                if !Self.on { end() }
+                if Self.shows == .never { end() }
                 break
             }
             var glance = glance(read)
@@ -107,7 +128,7 @@ final class LiveStatus {
             // before what's up now: it goes by its own time then, never by a later one.
             (glance.at, glance.letGo, glance.refreshing) = (min(kept?.at ?? KeptGlance.read()?.at ?? heard, heard), true, refreshing)
             keep(glance)
-            if Self.on { show(glance) } else { end() }
+            if Self.isUp(read) { show(glance) } else { end() }
         }
         await sending?.value
     }
@@ -249,7 +270,7 @@ final class LiveStatus {
         await sending?.value
     }
 
-    /// Takes the Live Activity down: it was turned off. The widgets stay.
+    /// Takes the Live Activity down: it was turned off, or nothing wants it there. The widgets stay.
     private func end() {
         shown = nil
         stopRenewing()

@@ -581,11 +581,13 @@ under *Queue*'s own headings (ahead of the rest, needs you, reviews, your turnâ€
 back for each that's working, with how many there are of each. One that comes to need you moves up the
 line. The first three are under it by name, with how long each has waited. A tap opens *Queue*; a
 prompt you'd begun is kept above the list, with *Go on*. It's on glass, your wallpaper showing
-through, unless you've turned on Reduce Transparency. It starts when you open the app and never
-sounds. It changes while the app is connected, and after that says when it was last so, with an arrow
-beside the time: press it, on the phone or the Watch, and your Macs are asked again without the app
-opening. The Watch needs no app of its own for this line, only the iPhone in reach.
-*Show on the lock screen* in the Macs sheet turns it off.
+through, unless you've turned on Reduce Transparency. It's there only while a session needs you (it
+asks you something, waits on a call to allow, stopped with an error or paged you), and gone once
+none does, whatever else waits. *On the lock screen* in the Macs sheet can keep it there always, or
+never. iOS lets it come up only while the app is open, and it never sounds. It changes while the app
+is connected, and after that says when it was last so, with an arrow beside the time: press it, on
+the phone or the Watch, and your Macs are asked again without the app opening. The Watch needs no
+app of its own for this line, only the iPhone in reach.
 
 **On your Watch.** Codealong's own app there talks to a session, a bot or a new session: tap a
 microphone, say it, read it over and send it. It lists what waits in *Queue* first, then your bots
