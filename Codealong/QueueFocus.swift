@@ -15,11 +15,18 @@ struct QueueFocus: SetFocusFilterIntent {
         return DisplayRepresentation(title: "Queue's projects", subtitle: names.isEmpty ? "All" : "\(names.map(projectTitle).formatted())")
     }
 
-    /// Which notifications iOS lets through while it's on: the ones of these projects, which each says
-    /// for itself (`PushNotice.project`), and those of sessions in several.
+    /// Which notifications iOS lets through while it's on: the ones of these projects, by what their
+    /// Macs call them, and those of sessions in several.
     var appContext: FocusFilterAppContext {
-        let names = (projects ?? []).map(\.id)
-        return FocusFilterAppContext(notificationFilterPredicate: names.isEmpty ? nil : NSPredicate(format: "SELF IN %@", names))
+        let known = UserDefaults.standard.dictionary(forKey: Self.saidKey) as? [String: [String]] ?? [:]
+        let said = (projects ?? []).flatMap { known[$0.id] ?? [] }
+        return FocusFilterAppContext(notificationFilterPredicate: said.isEmpty ? nil : NSPredicate(format: "SELF IN %@", said))
+    }
+    private static let saidKey = "projects.said"
+
+    /// Keeps what each project's notifications go by, for iOS to ask with the app closed.
+    static func know(_ projects: [NoticeProject]) {
+        UserDefaults.standard.set(Dictionary(projects.map { ($0.project, $0.said) }) { first, _ in first }, forKey: saidKey)
     }
 
     @MainActor func perform() async throws -> some IntentResult {

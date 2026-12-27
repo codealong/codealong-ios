@@ -436,7 +436,7 @@ fn open_asks(b: &BotCard, files: SaidFiles) -> Vec<BotAskView> {
 }
 
 /// The same, as its Mac sends them.
-fn asks_of(b: &BotCard) -> &[BotAsk] {
+pub(crate) fn asks_of(b: &BotCard) -> &[BotAsk] {
     if b.asks.is_empty() { b.ask.as_slice() } else { &b.asks }
 }
 

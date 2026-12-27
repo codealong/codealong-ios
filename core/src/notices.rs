@@ -1,12 +1,14 @@
 //! This phone told by your Macs what asks you something there, by itself and with the app closed
 //! (the main repo's phonepush.rs): each Mac sends through Apple's push service, and the app's
-//! notification extension opens what it says (Shared/PushNotice.swift). Here is only where each Mac
-//! is to send, which it's told as it connects.
+//! notification extension opens what it says (Shared/PushNotice.swift). Here is where each Mac is to
+//! send, which it's told as it connects; which of the ones up are over; and what a Focus that narrows
+//! Queue to some projects lets through.
 
 use codealong_peer::api::params;
 use codealong_peer::client::{Client, Device};
+use codealong_peer::feed::{remote_key, split_remote};
 
-use crate::Core;
+use crate::{fed_since_connected, md, project_names, session_projects, session_rows_with, Core, Feeds, InboxSection, SessionRow};
 
 /// Where one Mac's notifications reach this phone.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -30,6 +32,26 @@ pub trait Notices: Send + Sync {
     fn at(&self, mac: String) -> Option<NoticesAt>;
 }
 
+/// A notification still up on this phone.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct NoticeUp {
+    /// iOS's name for it.
+    pub id: String,
+    /// The Mac it's from, by its short id.
+    pub mac: String,
+    /// What a tap on it opens; empty for one that couldn't be opened.
+    pub link: String,
+}
+
+/// What a project's notifications go by in a Focus's filter (`PushNotice.project`): each Mac says a
+/// project as it calls it there, so it's the Mac's short id and that name.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct NoticeProject {
+    /// The project as this phone lists it.
+    pub project: String,
+    pub said: Vec<String>,
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -51,6 +73,40 @@ impl Core {
     pub fn notices_changed(&self) {
         self.client.notices_changed();
     }
+
+    /// The ones among `up` to take down, by iOS's names for them (`over`).
+    pub fn notices_over(&self, up: Vec<NoticeUp>) -> Vec<String> {
+        self.client.with_feeds(|feeds| {
+            let rows = session_rows_with(feeds, true, &self.kept_archive());
+            up.into_iter().filter(|n| over(feeds, &rows, n)).map(|n| n.id).collect()
+        })
+    }
+
+    /// What each project's notifications go by, for a Focus's filter.
+    pub fn notice_projects(&self) -> Vec<NoticeProject> {
+        self.client.with_feeds(said_of)
+    }
+}
+
+/// Whether what `n` is about no longer needs you, as its Mac says now: the session it opens, or for
+/// one about several, or that couldn't be opened, any session there. A bot's session can work on with
+/// its asks open, so those count by themselves. A Mac that's away, or still looking through its own
+/// sessions, hasn't said; one that isn't linked any more has nothing to say.
+fn over(feeds: &Feeds, rows: &[SessionRow], n: &NoticeUp) -> bool {
+    let Some((mac, feed)) = feeds.iter().find(|(d, _)| d.short == n.mac) else { return true };
+    if !fed_since_connected(mac) || mac.loading {
+        return false;
+    }
+    let one = md::session_link_name(&n.link).filter(|name| split_remote(name).is_some_and(|(short, _)| short == n.mac));
+    let about = |key: &str| one.as_deref().is_none_or(|one| one == key);
+    let needs = rows.iter().any(|r| r.device == mac.key && !r.archived && r.section == InboxSection::NeedsYou && about(&r.key));
+    let asks = feed.bots.iter().any(|b| !crate::bots::asks_of(b).is_empty() && b.session.as_deref().is_some_and(|key| about(&remote_key(&mac.short, key))));
+    !needs && !asks
+}
+
+fn said_of(feeds: &Feeds) -> Vec<NoticeProject> {
+    let named = |project: &str| feeds.iter().flat_map(|(d, _)| project_names(feeds, &d.short, project).into_iter().map(|name| format!("{} {name}", d.short))).collect();
+    session_projects(feeds, &[]).into_iter().map(|project| NoticeProject { said: named(&project), project }).collect()
 }
 
 /// Why `mac` tells this phone nothing, for its line where notifications are turned on: what it said,
@@ -67,6 +123,10 @@ pub(crate) fn why_none(client: &Client, mac: &Device) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use codealong_peer::api::{BotAsk, BotCard};
+    use codealong_peer::feed::Replica;
+    use codealong_peer::model::{Harness, Lane, Session, Status};
+
     use super::*;
 
     #[test]
@@ -75,5 +135,59 @@ mod tests {
         let told: params::NotifyMe = at.clone().into();
         assert_eq!((told.token.as_str(), told.seal.as_str(), told.sandbox), ("c0ff0e", "07".repeat(32).as_str(), true));
         assert_eq!(params::NotifyMe::from(NoticesAt { token: Vec::new(), ..at }).token, "", "it takes none");
+    }
+
+    fn mac(short: &str) -> Device {
+        Device { key: format!("{short}-key"), short: short.into(), name: short.into(), online: true, since: Some(1), last_seen: Some(2), remote_control: true, app: String::new(), loading: false, linked_back: true }
+    }
+
+    fn lane(id: &str, project: &str, repo: &str, sessions: Vec<Session>) -> Lane {
+        let mut l = Lane::new(id, project, repo);
+        (l.repo_slug, l.sessions) = (Some(format!("northwind/{repo}")), sessions);
+        l
+    }
+
+    fn session(id: &str, status: Status) -> Session {
+        let mut s = Session::new(Harness::Claude, "atlas", id);
+        s.status = status;
+        s
+    }
+
+    #[test]
+    fn one_is_over_once_its_mac_says_its_session_no_longer_needs_you() {
+        let feed = Replica {
+            lanes: vec![lane("/m", "Atlas", "maps", vec![session("asks", Status::Needs), session("done", Status::Idle), session("bots", Status::Working)])],
+            bots: vec![BotCard { id: "b-1".into(), session: Some("claude:atlas:bots".into()), asks: vec![BotAsk { at: 7, question: "Merge it?".into(), ..BotAsk::default() }], ..BotCard::default() }],
+            ..Replica::default()
+        };
+        let quiet = Replica { lanes: vec![lane("/m", "Atlas", "maps", vec![session("done", Status::Idle)])], ..Replica::default() };
+        let said = |one: Device, feed: &Replica, link: &str| {
+            let feeds = [(one, feed), (mac("two"), &quiet)];
+            over(&feeds, &crate::session_rows(&feeds, true), &NoticeUp { id: "n".into(), mac: "one".into(), link: link.into() })
+        };
+        let of = |id: &str| format!("codealong://session/@one:claude:atlas:{id}");
+        assert!(!said(mac("one"), &feed, &of("asks")));
+        assert!(said(mac("one"), &feed, &of("done")) && said(mac("one"), &feed, &of("gone")), "answered there, or not listed any more");
+        assert!(!said(mac("one"), &feed, &of("bots")), "a bot's session works on with its ask open");
+        // One about several, or that couldn't be opened, stays while anything there needs you.
+        for link in ["codealong://queue", ""] {
+            assert!(!said(mac("one"), &feed, link) && said(mac("one"), &quiet, link));
+        }
+        // Not by what a Mac said before it was away, nor before it has looked through its sessions.
+        for waits in [Device { online: false, ..mac("one") }, Device { since: Some(3), ..mac("one") }, Device { loading: true, ..mac("one") }] {
+            assert!(!said(waits, &quiet, &of("done")));
+        }
+        assert!(said(mac("three"), &feed, &of("asks")), "its Mac isn't linked any more");
+    }
+
+    /// A Focus on a project lets through each Mac's notifications of it, whatever that Mac calls it.
+    #[test]
+    fn a_projects_notifications_go_by_what_each_mac_calls_it() {
+        let here = Replica { lanes: vec![lane("/m", "Atlas", "maps", vec![session("a", Status::Idle)])], ..Replica::default() };
+        let other = Replica { lanes: vec![lane("/m", "Alpha", "maps", vec![session("b", Status::Idle)]), lane("/k", "Kestrel", "wings", vec![session("c", Status::Idle)])], ..Replica::default() };
+        let said = said_of(&[(mac("one"), &here), (mac("two"), &other)]);
+        let of = |project: &str| said.iter().find(|p| p.project == project).unwrap().said.clone();
+        assert_eq!(of("Atlas"), ["one Atlas", "two Alpha"]);
+        assert_eq!(of("Kestrel"), ["one Kestrel", "two Kestrel"]);
     }
 }

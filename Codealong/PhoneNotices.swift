@@ -41,8 +41,10 @@ final class PhoneNotices {
     }
 
     private func look() async {
-        // Never turned on, there's nothing to ask iOS or tell the Macs.
-        guard UserDefaults.standard.object(forKey: Self.key) != nil else { return }
+        // Never turned on, there's nothing to ask iOS or tell the Macs. Read again: launched in the
+        // background before the phone was first unlocked, the app couldn't read it.
+        guard let kept = UserDefaults.standard.object(forKey: Self.key) as? Bool else { return }
+        on = kept
         let center = UNUserNotificationCenter.current()
         // iOS asks you the first time only: on this phone, for one set up from another's backup.
         if on { _ = try? await center.requestAuthorization(options: [.alert, .sound]) }
@@ -72,18 +74,24 @@ final class PhoneNotices {
         }
     }
 
-    /// Takes down the ones you've come to: of a session that no longer asks anything, as its Mac says
-    /// now (`settled`), and of several, once the app is open on Queue.
-    func tidy(_ settled: @escaping (String) -> Bool) {
+    /// One may have come up since they were last looked at.
+    func cameUp() { mayBeUp = true }
+
+    /// Takes down the ones that are over, their sessions no longer needing you (the core's
+    /// `noticesOver`).
+    func tidy(_ core: Core) {
         guard mayBeUp else { return }
         mayBeUp = false
         Task {
             let center = UNUserNotificationCenter.current()
-            let up = await center.deliveredNotifications().map { (id: $0.request.identifier, link: $0.request.content.userInfo["link"] as? String) }
-            let done = up.filter { note in note.link.map { $0 == "codealong://queue" || settled($0) } ?? true }
-            if !done.isEmpty { center.removeDeliveredNotifications(withIdentifiers: done.map(\.id)) }
+            let up = await center.deliveredNotifications().map { note in
+                let info = note.request.content.userInfo
+                return NoticeUp(id: note.request.identifier, mac: info["mac"] as? String ?? "", link: info["link"] as? String ?? "")
+            }
+            let over = up.isEmpty ? [] : await Task.detached { core.noticesOver(up: up) }.value
+            if !over.isEmpty { center.removeDeliveredNotifications(withIdentifiers: over) }
             // The rest go as their sessions are answered.
-            if done.count < up.count { mayBeUp = true }
+            if over.count < up.count { mayBeUp = true }
         }
     }
 }
@@ -163,6 +171,7 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
     /// While the app is open and connected to the Mac it's from, the app has said so already, with its
     /// sound and in Queue.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler show: @escaping (UNNotificationPresentationOptions) -> Void) {
+        Store.shared.notices.cameUp()
         let mac = notification.request.content.userInfo["mac"] as? String
         show(Store.shared.devices.contains { $0.short == mac && $0.online } ? [] : [.banner, .list, .sound])
     }

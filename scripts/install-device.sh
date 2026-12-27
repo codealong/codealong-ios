@@ -133,7 +133,11 @@ IFS=$'\t' read -r device_id udid device_name model state devmode <<<"$(head -n1 
 other_devices="$(tail -n +2 <<<"$picked" | awk '{ printf "%s%s", (n++ ? ", " : ""), $0 }')"
 
 echo "Team: $team${team_name:+ \"$team_name\"}, so the app is $bundle_id. CODEALONG_TEAM_ID=<team ID> signs with another${other_teams:+ (Xcode also has $other_teams)}."
-if [ "$PUSH" = 0 ]; then echo "Without notifications, which a free Personal Team can't sign for."; fi
+if [ "$PUSH" = 0 ]; then
+  echo "Without notifications, which a free Personal Team can't sign for."
+elif [ -z "$team_name" ] && [ "$team" != "$own_team" ]; then
+  echo "  Xcode doesn't list that team. If it's a free Personal Team, which can't sign for notifications, run this with PUSH=0."
+fi
 echo "Device: $device_name ($model, $state). DEVICE=<name> picks another${other_devices:+ (also paired: $other_devices)}."
 if [ "$state" != connected ]; then
   echo "  Unlock it, and connect it with a cable or keep it on this Mac's network."

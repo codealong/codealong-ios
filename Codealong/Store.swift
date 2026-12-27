@@ -465,7 +465,10 @@ final class Store {
         if listening.on != nil { listening.stands(core.listenings()) }
         listening.settleOwed()
         if snap.queueOrder != queueOrder { queueOrder = snap.queueOrder }
-        if snap.todoProjectVersion != todoProjectVersion { todoProjectVersion = snap.todoProjectVersion }
+        if snap.todoProjectVersion != todoProjectVersion {
+            todoProjectVersion = snap.todoProjectVersion
+            QueueFocus.know(core.noticeProjects())
+        }
         if snap.prProjects != prProjects { prProjects = snap.prProjects }
         if snap.github != github { github = snap.github }
         // What was begun of answers to asks the feed listed open and has closed since (answered on
@@ -489,19 +492,9 @@ final class Store {
         // Asked at every change, so what came meanwhile isn't news later; behind another app with
         // none on, so a sound that wouldn't play doesn't hold back the next one.
         if let sound = core.sound(on: inFront ? Sounds.on : []) { Sounds.play(sound) }
-        if inFront { tidyNotices() }
+        if inFront { notices.tidy(core) }
         showStatus()
         sessionSearch.changed { [weak self] in self?.sessions }
-    }
-
-    /// Takes down the notifications of sessions their Macs say, as they are now, no longer need you.
-    private func tidyNotices() {
-        notices.tidy { [weak self] link in
-            guard let self, let core else { return false }
-            // One that isn't listed is over, once every Mac has said how things are.
-            guard let key = core.sessionNamed(url: link, on: nil), let row = row(key) else { return devices.allSatisfy(\.current) }
-            return row.section != .needsYou && devices.contains { $0.key == row.device && $0.current }
-        }
     }
 
     /// Has the lock screen, the Dynamic Island and the widgets show the sessions as they are now,

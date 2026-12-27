@@ -18,22 +18,28 @@ enum NoticeKeys {
     }
 
     /// The key made for a Mac, if one was.
-    static func find(_ mac: String) -> Data? {
-        guard var query = item(mac) else { return nil }
+    static func find(_ mac: String) -> Data? { read(mac).key }
+
+    /// And whether the Keychain says there's none, which it doesn't while it's locked.
+    private static func read(_ mac: String) -> (key: Data?, none: Bool) {
+        guard var query = item(mac) else { return (nil, false) }
         query[kSecReturnData as String] = true
         var out: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let key = out as? Data, key.count == 32 else { return nil }
-        return key
+        switch SecItemCopyMatching(query as CFDictionary, &out) {
+        case errSecSuccess: return ((out as? Data).flatMap { $0.count == 32 ? $0 : nil }, false)
+        case errSecItemNotFound: return (nil, true)
+        default: return (nil, false)
+        }
     }
 
-    /// The key for a Mac, made the first time: none when the Keychain won't keep it.
+    /// The key for a Mac, made the first time, and only where there surely is none: another in its
+    /// place would leave unread what that Mac sends until it next connects. None when the Keychain
+    /// doesn't say, or won't keep it.
     static func findOrMake(_ mac: String) -> Data? {
-        if let key = find(mac) { return key }
-        guard let item = item(mac) else { return nil }
+        let there = read(mac)
+        if let key = there.key { return key }
+        guard there.none, let item = item(mac) else { return nil }
         let key = SymmetricBytes.random(32)
-        // One there that doesn't read as a key is of no use to anyone. A locked Keychain, which has
-        // nothing to say of what's there, takes nothing away either.
-        SecItemDelete(item as CFDictionary)
         // Read behind a locked screen, where notifications come.
         SecItemAdd(item.merging([
             kSecValueData as String: key,

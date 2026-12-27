@@ -253,7 +253,8 @@ struct QuickView: View {
             // the Macs send, since one that isn't in the list (an older or archived session)
             // changes neither its sessions nor its PRs as it comes.
             .onChange(of: store.tick) { _, _ in openListed() }
-            .onChange(of: store.openWhenListed) { _, _ in openListed() }
+            // Asked for before there was a list, by a tap on a notification that opened the app, too.
+            .onChange(of: store.openWhenListed, initial: true) { _, _ in openListed() }
             .onChange(of: store.queueAsked && !store.writingTodo, initial: true) { _, asked in if asked { showQueue() } }
             // A Focus come on narrows Queue, and a project picked before it isn't one picked past it.
             .onChange(of: store.focus, initial: true) { _, focus in

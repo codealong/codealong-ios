@@ -11,8 +11,9 @@ final class NotifyService: UNNotificationServiceExtension {
               let content = request.content.mutableCopy() as? UNMutableNotificationContent else { return show(request.content) }
         (content.title, content.body) = (notice.title, notice.body)
         content.userInfo = ["mac": mac, "link": notice.link]
-        // A Focus that narrows Queue to some projects silences the others' (`QueueFocus`).
-        content.filterCriteria = notice.project
+        // A Focus that narrows Queue to some projects silences the others' (`QueueFocus`), which it
+        // knows by the Mac and its own name for each (the core's `NoticeProject`).
+        content.filterCriteria = notice.project.map { "\(mac) \($0)" }
         show(content)
     }
 }
