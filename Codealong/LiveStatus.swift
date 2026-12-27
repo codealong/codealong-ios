@@ -25,6 +25,13 @@ final class LiveStatus {
         return defaults.object(forKey: "liveStatus") as? Bool == false ? .never : .needed
     }
 
+    /// What says whether it's there, and of what, besides the sessions themselves.
+    @MainActor private struct Chosen: Equatable {
+        var shows = LiveStatus.shows
+        /// The projects a Focus narrows Queue to.
+        var projects = QueueFocus.on
+    }
+
     private static func isUp(_ read: SessionsGlance) -> Bool {
         switch shows {
         case .needed: read.wanted
@@ -83,8 +90,9 @@ final class LiveStatus {
     /// When what's up was last told to iOS, and what tells it again while nothing changes.
     private var toldAt: Date?
     private var renewing: Task<Void, Never>?
-    /// How Refresh goes, until a Mac answers.
+    /// How Refresh goes, until a Mac answers, and what was chosen as it was pressed.
     private var refreshing: QueueGlance.Refreshing?
+    private var refreshedBy: Chosen?
     /// A Mac answered Refresh: iOS lets what its button runs start a Live Activity from behind.
     private var answered = false
     /// The pictures of what's shown, there or on their way.
@@ -123,8 +131,8 @@ final class LiveStatus {
             keep(glance)
             if Self.isUp(read) { show(glance) } else { end() }
             bring(read)
-        // Until that's answered, what's up stays as it is.
-        case .saved where refreshing != nil: say()
+        // Until that's answered, what's up stays as it is, unless you'd have something else there.
+        case .saved where refreshing != nil && refreshedBy == Chosen(): say()
         case .saved(let read, let heard):
             // Nothing any Mac said was ever saved, so there's nothing to show in place of what's up.
             guard let heard else {
@@ -146,7 +154,7 @@ final class LiveStatus {
     /// shows them, or for a moment that none answered.
     func refresh(_ hear: () async -> Bool) async {
         guard refreshing != .asking else { return }
-        refreshing = .asking
+        (refreshing, refreshedBy) = (.asking, Chosen())
         say()
         answered = await hear()
         if answered {
@@ -159,6 +167,7 @@ final class LiveStatus {
         try? await Task.sleep(for: Self.saysNoAnswer)
         guard refreshing == .noAnswer else { return }
         refreshing = nil
+        guard refreshedBy == Chosen() else { return await now() }
         say()
         await sending?.value
     }
