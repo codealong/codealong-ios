@@ -2554,7 +2554,7 @@ struct SessionView: View {
     /// presses Done after this turn, or Cancel done after turn.
     private func pressed(_ what: String) async {
         let held = heldShown.first
-        // Call in its menu, and then the list (`call:list`), which shows it too.
+        // Talk in its menu, and then the list (`call:list`), which shows it too.
         if what == "call" || what == "call:list" {
             await store.calling.startForTest(key)
             if what == "call:list" { store.open(Links.queue) }

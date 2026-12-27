@@ -63,9 +63,9 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        # Going through Queue hands-free goes on behind a locked screen.
+        # Talking, and a session listening, go on behind a locked screen.
         UIBackgroundModes: [audio]
-        NSMicrophoneUsageDescription: Codealong hears you when you talk to a session, have one listen, go through your queue hands-free, or are on a call. Only a call's sound leaves this phone.
+        NSMicrophoneUsageDescription: Codealong hears you when you talk with a session or your queue, dictate, or have a session listen. Only what you say in Talk leaves this phone as sound.
         NSSpeechRecognitionUsageDescription: Codealong turns your replies into words on this phone, to send to your sessions.
         NSCameraUsageDescription: Codealong takes the photos you send a session.
         NSLocalNetworkUsageDescription: Codealong connects straight to your Macs when they're on the same network as this phone.

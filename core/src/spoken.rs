@@ -1,10 +1,9 @@
-//! Going through Queue hands-free: what's said aloud of a session that waits on you, and what your
-//! words back come to. A reply is written to be read, so its prose is said, and what only makes
-//! sense on a screen (code, a table, a picture) is named and passed over. Your words are a command
-//! only where they're nothing but one ("next"), since everything else is what the session is told.
+//! What's said aloud of a session that waits on you, which the Watch app reads out and shows
+//! (`WristDesk.swift`). A reply is written to be read, so its prose is said, and what only makes sense
+//! on a screen (code, a table, a picture) is named and passed over.
 
 use crate::md::{self, MdBlock};
-use crate::{Item, ItemKind, Pending, Question, RaisedAs, SessionRow, Status};
+use crate::{Item, ItemKind, Pending, RaisedAs, SessionRow, Status};
 
 /// What a session that waits on you comes to aloud.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -24,7 +23,7 @@ pub struct SpokenTurn {
 pub enum SpokenWants {
     /// Words, as a reply typed in its box.
     Reply,
-    /// Answers to its questions (`spoken_question`).
+    /// Answers to its questions.
     Answers,
     /// Your eyes: a call to allow, a plan, a link to open. It's named and left in Queue, since
     /// "yes" misheard would run something.
@@ -253,165 +252,6 @@ fn waited(ms: i64) -> String {
     format!(", {n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
-/// A question as it's asked aloud: its words, then its choices by number.
-#[uniffi::export]
-pub fn spoken_question(question: Question) -> Vec<String> {
-    let mut out = vec![sentence(&words(&question.question))];
-    let many = question.options.len() > 1;
-    for (i, o) in question.options.iter().enumerate() {
-        let label = words(&o.label);
-        let about = o.description.as_deref().map(words).filter(|d| !d.is_empty()).map(|d| format!(". {}", sentence(&d))).unwrap_or_else(|| ".".into());
-        out.push(if many { format!("{}: {}{about}", i + 1, ended_off(&label)) } else { format!("{}{about}", ended_off(&label)) });
-    }
-    if question.multi_select && many {
-        out.push("You can pick more than one.".into());
-    }
-    out
-}
-
-/// What you said, where it's nothing but a command.
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpokenCommand {
-    /// Leave it and go to the next.
-    Next,
-    /// Say it again.
-    Repeat,
-    /// Say the rest of it.
-    More,
-    /// Show it on the screen, and stop here.
-    Open,
-    /// Stop going through them.
-    Stop,
-}
-
-/// The command `said` is, if it's one and nothing else. The words an agent is often told by
-/// themselves ("continue", "go ahead", "yes", "done") aren't any.
-#[uniffi::export]
-pub fn spoken_command(said: String) -> Option<SpokenCommand> {
-    Some(match heard(&said).replace(',', "").as_str() {
-        "next" | "next one" | "next please" | "skip" | "skip it" | "skip this" | "skip this one" | "go to the next one" | "leave it" | "later" => SpokenCommand::Next,
-        "repeat" | "repeat that" | "say again" | "say that again" | "again" | "read it again" => SpokenCommand::Repeat,
-        "more" | "say more" | "tell me more" | "read more" | "read the rest" | "the rest" | "read it all" => SpokenCommand::More,
-        "open it" | "open" | "show me" | "show it" | "open that" => SpokenCommand::Open,
-        "stop" | "pause" | "stop listening" | "stop reading" | "thats all" | "that is all" | "im done" | "quit" | "exit" => SpokenCommand::Stop,
-        _ => return None,
-    })
-}
-
-/// What you said to words read back to you before they're sent.
-#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
-pub enum SpokenYes {
-    Send,
-    /// Not that: say it again.
-    Again,
-    /// Neither, so it's what to send instead.
-    Instead,
-}
-
-#[uniffi::export]
-pub fn spoken_yes(said: String) -> SpokenYes {
-    match heard(&said).replace(',', "").as_str() {
-        "send" | "send it" | "yes" | "yes send it" | "yes send" | "yes please" | "yep" | "yeah" | "yup" | "ok" | "okay" | "ok send it" | "okay send it" | "sure" | "correct" | "thats right" | "go ahead" | "do it" => SpokenYes::Send,
-        "no" | "nope" | "cancel" | "dont send" | "dont send it" | "do not send it" | "never mind" | "nevermind" | "scratch that" | "start over" | "try again" | "wait" => SpokenYes::Again,
-        _ => SpokenYes::Instead,
-    }
-}
-
-/// What you said to a question comes to.
-#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
-pub enum SpokenAnswer {
-    /// The choices picked, by their labels.
-    Picked { labels: Vec<String> },
-    /// Words of your own.
-    Own { text: String },
-    /// It takes only its choices, and that was none of them.
-    Unclear,
-}
-
-/// Your answer to `question`: a choice by its number or its name, each of several where it takes
-/// them, or else your own words where it takes those.
-#[uniffi::export]
-pub fn spoken_answer(said: String, question: Question) -> SpokenAnswer {
-    let text = said.trim().to_string();
-    let labels: Vec<String> = question.options.iter().map(|o| heard(&words(&o.label))).collect();
-    let pick = |indices: Vec<usize>| SpokenAnswer::Picked { labels: indices.into_iter().map(|i| question.options[i].label.clone()).collect() };
-    let said = heard(&said);
-    // By its name, where that's only one's: two IDs can sound alike (`words`), and a number tells
-    // those apart.
-    let called = |name: &str| -> Option<usize> {
-        let mut found = labels.iter().enumerate().filter(|(_, l)| l.as_str() == name).map(|(i, _)| i);
-        found.next().filter(|_| found.next().is_none())
-    };
-    let one = |part: &str| -> Option<usize> {
-        let part = part.trim();
-        if part.is_empty() {
-            return None;
-        }
-        if let Some(i) = called(part) {
-            return Some(i);
-        }
-        let bare: Vec<&str> = part.split(' ').filter(|w| !matches!(*w, "the" | "option" | "number" | "choice" | "please" | "go" | "with" | "pick" | "answer")).collect();
-        let bare = if bare.len() == 2 && bare[1] == "one" { &bare[..1] } else { &bare[..] };
-        let bare = bare.join(" ");
-        called(&bare).or_else(|| number(&bare).filter(|n| (1..=labels.len()).contains(n)).map(|n| n - 1))
-    };
-    if let Some(i) = one(&said) {
-        return pick(vec![i]);
-    }
-    if question.multi_select && !labels.is_empty() {
-        if matches!(said.as_str(), "all" | "all of them" | "both" | "both of them" | "everything") {
-            return pick((0..labels.len()).collect());
-        }
-        let parts: Option<Vec<usize>> = said.replace(" and ", ",").split([',', ';']).filter(|p| !p.trim().is_empty()).map(one).collect();
-        if let Some(mut found) = parts.filter(|f| f.len() > 1) {
-            found.sort_unstable();
-            found.dedup();
-            return pick(found);
-        }
-        // "one three", with no pause heard between them.
-        let numbers: Option<Vec<usize>> = said.split(' ').filter(|w| *w != "and").map(|w| number(w).filter(|n| (1..=labels.len()).contains(n)).map(|n| n - 1)).collect();
-        if let Some(mut found) = numbers.filter(|f| f.len() > 1) {
-            found.sort_unstable();
-            found.dedup();
-            return pick(found);
-        }
-    }
-    if question.only_choices {
-        // Its choices are all it takes, so one named among words that only lead up to it is what's
-        // meant. Any others could turn it down ("I wouldn't pick Postgres").
-        let padded = format!(" {} ", said.replace(',', ""));
-        let named: Vec<usize> = labels.iter().enumerate().filter(|(_, l)| !l.is_empty() && padded.contains(&format!(" {l} "))).map(|(i, _)| i).collect();
-        let leads = |rest: &str| rest.split_whitespace().all(|w| LEADING.contains(&w));
-        return match named.as_slice() {
-            [i] if leads(&padded.replacen(&format!(" {} ", labels[*i]), " ", 1)) => pick(named),
-            _ => SpokenAnswer::Unclear,
-        };
-    }
-    if text.is_empty() { SpokenAnswer::Unclear } else { SpokenAnswer::Own { text } }
-}
-
-/// The words that say a choice's name is your pick and nothing against it.
-const LEADING: [&str; 32] = [
-    "i", "id", "ill", "we", "lets", "let", "us", "think", "say", "guess", "want", "like", "would", "prefer", "take", "go", "pick", "choose", "use", "with", "for", "the", "option", "choice", "is", "its", "best", "please",
-    "yes", "um", "uh", "definitely",
-];
-
-fn number(word: &str) -> Option<usize> {
-    Some(match word {
-        "one" | "first" | "won" => 1,
-        "two" | "second" | "to" | "too" => 2,
-        "three" | "third" => 3,
-        "four" | "fourth" | "for" => 4,
-        "five" | "fifth" => 5,
-        "six" | "sixth" => 6,
-        "seven" | "seventh" => 7,
-        "eight" | "eighth" => 8,
-        "nine" | "ninth" => 9,
-        "ten" | "tenth" => 10,
-        _ => return word.parse().ok(),
-    })
-}
-
 /// Words as they compare: small letters, single spaces, and no marks, which a recognizer puts in as
 /// it likes.
 fn heard(s: &str) -> String {
@@ -423,7 +263,7 @@ fn heard(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::quick::tests::row;
-    use crate::QuestionChoice;
+    use crate::{Question, QuestionChoice};
 
     const NOW: i64 = 100 * 24 * 60 * 60 * 1000;
 
@@ -566,62 +406,5 @@ mod tests {
     fn cards_never_closed_dont_nest_without_end() {
         let said = spoken(&(":::note\n".repeat(50_000) + "Hi"));
         assert!(said.len() < 10, "{}", said.len());
-    }
-
-    #[test]
-    fn a_question_is_asked_with_its_choices_by_number() {
-        let mut q = question(&["SQLite", "Postgres"]);
-        q.options[1].description = Some("On its **own** server".into());
-        assert_eq!(spoken_question(q.clone()), ["Which store?", "1: SQLite.", "2: Postgres. On its own server."]);
-        assert_eq!(spoken_question(Question { multi_select: true, ..q }).last().unwrap(), "You can pick more than one.");
-    }
-
-    #[test]
-    fn only_words_that_are_nothing_else_are_commands() {
-        let is = |s: &str| spoken_command(s.into());
-        assert_eq!(is("Next."), Some(SpokenCommand::Next));
-        assert_eq!(is("Say that again?"), Some(SpokenCommand::Repeat));
-        assert_eq!(is("Tell me more"), Some(SpokenCommand::More));
-        assert_eq!(is("That’s all."), Some(SpokenCommand::Stop));
-        assert_eq!(is("Open it"), Some(SpokenCommand::Open));
-        for told in ["Next, add tests", "Continue", "Go ahead", "Yes", "Done", "Stop using SQLite", ""] {
-            assert_eq!(is(told), None, "{told}");
-        }
-    }
-
-    #[test]
-    fn words_read_back_go_only_when_you_say_so() {
-        for yes in ["Send it.", "Yes, send it.", "Okay", "Go ahead"] {
-            assert_eq!(spoken_yes(yes.into()), SpokenYes::Send, "{yes}");
-        }
-        assert_eq!(spoken_yes("Don't send.".into()), SpokenYes::Again);
-        assert_eq!(spoken_yes("Add tests too".into()), SpokenYes::Instead);
-    }
-
-    #[test]
-    fn a_choice_is_picked_by_number_or_name_and_anything_else_is_your_own_words() {
-        let q = question(&["SQLite", "Postgres", "Neither one"]);
-        let picked = |ls: &[&str]| SpokenAnswer::Picked { labels: ls.iter().map(|l| l.to_string()).collect() };
-        let say = |s: &str| spoken_answer(s.into(), q.clone());
-        for two in ["Two.", "2", "The second one", "Option two", "number 2 please", "postgres"] {
-            assert_eq!(say(two), picked(&["Postgres"]), "{two}");
-        }
-        assert_eq!(say("neither one"), picked(&["Neither one"]));
-        assert_eq!(say("Postgres, but keep SQLite for tests"), SpokenAnswer::Own { text: "Postgres, but keep SQLite for tests".into() });
-        assert_eq!(say("four"), SpokenAnswer::Own { text: "four".into() });
-        let only = Question { only_choices: true, ..q.clone() };
-        assert_eq!(spoken_answer("I think postgres is best".into(), only.clone()), picked(&["Postgres"]));
-        for unclear in ["postgres or sqlite", "Don't use Postgres", "not postgres", "anything but Postgres", "I wouldn't pick Postgres", "Postgres is wrong"] {
-            assert_eq!(spoken_answer(unclear.into(), only.clone()), SpokenAnswer::Unclear, "{unclear}");
-        }
-        // Two that sound alike are told apart by number alone.
-        let alike = question(&["deploy-1a2b3c4d", "deploy-5e6f7a8b"]);
-        assert_eq!(spoken_answer("deploy".into(), Question { only_choices: true, ..alike.clone() }), SpokenAnswer::Unclear);
-        assert_eq!(spoken_answer("two".into(), alike), picked(&["deploy-5e6f7a8b"]));
-        assert_eq!(spoken_answer("four".into(), only), SpokenAnswer::Unclear);
-        let many = Question { multi_select: true, ..q };
-        assert_eq!(spoken_answer("One and three".into(), many.clone()), picked(&["SQLite", "Neither one"]));
-        assert_eq!(spoken_answer("postgres, sqlite".into(), many.clone()), picked(&["SQLite", "Postgres"]));
-        assert_eq!(spoken_answer("one two".into(), many), picked(&["SQLite", "Postgres"]));
     }
 }

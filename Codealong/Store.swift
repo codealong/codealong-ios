@@ -230,28 +230,24 @@ final class Store {
     /// A todo is being written: what's asked for from outside the app waits for it to be saved or
     /// let go, as its page would take it along.
     var writingTodo = false
-    /// And asked to go through it hands-free (`HandsFreeView`).
-    var handsFreeAsked = false
+    /// And asked to talk with it (`TalkView`).
+    var talkAsked = false
     /// The share sheet has the connection to the Macs for now, by which time of its saying so
     /// (`lend`).
     @ObservationIgnored private var lent: UUID?
     /// Letting go of the Macs for the share sheet, until it's been told.
     @ObservationIgnored private var lending: Task<Void, Never>?
-    /// Going through Queue hands-free, which goes on behind a locked screen: the app stays
+    /// A session listening through this phone, which goes on behind a locked screen: the app stays
     /// connected for as long as it does.
-    @ObservationIgnored var goingHandsFree = false {
-        didSet { if !goingHandsFree, oldValue { leaveIfBehind() } }
-    }
-    /// A session listening through this phone, which goes on behind a locked screen too.
     @ObservationIgnored private(set) lazy var listening = Listening(store: self)
-    /// A call with a session or a bot, which goes on behind a locked screen too.
+    /// Talking with a session, a bot or the queue, which goes on behind a locked screen too.
     @ObservationIgnored private(set) lazy var calling = Calling(store: self)
     /// Notifications for what asks you something, which the Macs send while the app is closed too.
     let notices = PhoneNotices()
     /// Reads and sends for the Watch app.
     @ObservationIgnored private lazy var wrist = WristDesk(store: self)
     /// The app stays connected behind a locked screen, for what goes on there.
-    private var staysBehind: Bool { goingHandsFree || listening.on != nil || calling.on != nil || wrist.busy }
+    private var staysBehind: Bool { listening.on != nil || calling.on != nil || wrist.busy }
 
     /// What went on behind a locked screen is over: it's let go of as when you leave the app.
     func leaveIfBehind() {
@@ -293,8 +289,8 @@ final class Store {
         return Array(Set(projects + titles.map(\.title) + titles.compactMap(\.branch))).filter { !$0.isEmpty }.prefix(100).map(\.self)
     }
     /// Launched for a check that goes through your real sessions (`LOOK_ONLY=1 scripts/run.sh`):
-    /// nothing gone on from here is marked seen or done on its Mac, and going hands-free sends
-    /// nothing, so the check leaves them as they were.
+    /// nothing gone on from here is marked seen or done on its Mac, so the check leaves them as they
+    /// were.
     private let lookOnly = ProcessInfo.processInfo.environment["CODEALONG_LOOK_ONLY"] == "1"
     /// The sessions a check goes through, in order, in place of what waits on you
     /// (`QUEUE=<key>,<key> scripts/run.sh`): any sessions, waiting or not.
@@ -524,7 +520,7 @@ final class Store {
     private func take(_ asked: Asked) {
         switch asked {
         case .queue: queueAsked = true
-        case .handsFree: (queueAsked, handsFreeAsked) = (true, true)
+        case .talk: (queueAsked, talkAsked) = (true, true)
         }
     }
 
@@ -687,7 +683,7 @@ final class Store {
     }
 
     /// The share sheet is about to connect, as this phone: this lets go of the Macs first, hands it
-    /// their links and feeds as they are now, and says so. It's back, in front or going hands-free,
+    /// their links and feeds as they are now, and says so. It's back, in front or talking,
     /// or as it next is, once the share sheet says it's done, or hasn't said for a while that it's
     /// still there (`ShareKit.lease`).
     private func lend() {
@@ -789,6 +785,8 @@ final class Store {
     /// (`codealong://session/<key>`), for a notification or a widget to open.
     func open(_ url: URL) {
         guard url.scheme == "codealong" else { return }
+        // A talk with the queue goes on, its page out of the way of what's opened.
+        if url.host() != "link" { calling.showing = false }
         switch url.host() {
         case "link": offeredLink = url.absoluteString
         // A link to a session, from elsewhere: by its key here, or as a Mac writes one, which any
@@ -799,11 +797,19 @@ final class Store {
         case "queue": queueAsked = true
         case "page":
             guard let key = Links.pageKey(url) else { break }
-            if key.hasPrefix("@") || key.hasPrefix(PrView.prefix) { openWhenListed = key }
-            // A todo has no page: Queue opens it over the list.
-            if key.hasPrefix(DueTodoSheet.prefix) { (queueAsked, dueAsked) = (true, key) }
+            open(page: key)
         default: break
         }
+    }
+
+    /// The due todo Queue has by `key`, or by another Mac's key for it.
+    func dueTodo(_ key: String) -> DueRow? { due.first { $0.key == key || $0.also.contains(key) } }
+
+    /// Shows a page by its key: a session's, a PR's after `PrView.prefix`, or a due todo's.
+    func open(page key: String) {
+        if key.hasPrefix("@") || key.hasPrefix(PrView.prefix) { openWhenListed = key }
+        // A todo has no page: Queue opens it over the list.
+        if key.hasPrefix(DueTodoSheet.prefix) { (queueAsked, dueAsked) = (true, key) }
     }
 
     /// What waits on you besides `key` (a page's key in the list's path: a session's, or a PR's

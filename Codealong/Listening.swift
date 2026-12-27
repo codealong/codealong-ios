@@ -102,8 +102,7 @@ final class Listening {
 
     /// Has session `key` listen. The microphone comes on first, so nothing said meanwhile is missed.
     func start(_ key: String, as role: ListenRole, prompt: String = "") async {
-        guard !store.goingHandsFree else { return store.notice = "You're going through Queue hands-free, which has the microphone. Stop that first." }
-        guard store.calling.on == nil else { return store.notice = "You're on a call, which has the microphone. Hang up first." }
+        if let on = store.calling.on { return store.notice = "You're talking with \(on.name), which has the microphone. End that first." }
         if let before = one {
             await finish(before)
             Task { await tell(before) }
@@ -114,7 +113,7 @@ final class Listening {
         guard !asking.contains(key), !owed.contains(where: { $0.key == key }) else {
             return store.notice = "The last thing it heard is still on its way to its Mac. Try again in a moment."
         }
-        guard one == nil, !store.goingHandsFree, store.calling.on == nil, let core = store.listeningCore, let row = store.rows([key]).first else { return }
+        guard one == nil, store.calling.on == nil, let core = store.listeningCore, let row = store.rows([key]).first else { return }
         let one = One(mac: row.device, key: key, role: role, since: .now)
         self.one = one
         (on, starting, finishing, saying, said, level, note, cue) = (On(key: key, role: role, since: one.since), true, false, "", "", 0, nil, nil)
@@ -471,7 +470,8 @@ private func void<T>(_: T) {}
 extension ListenRole {
     var title: String {
         switch self {
-        case .talk: "Talk"
+        // As the Mac tells it from Talk, whose replies are read out.
+        case .talk: "Talk, written replies"
         case .notes: "Notes"
         case .coach: "Coach"
         case .requests: "Requests"

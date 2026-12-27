@@ -26,7 +26,7 @@ struct MicMark: View {
 struct ListenButton: View {
     /// The session's key.
     let key: String
-    /// Whom Call in its menu calls: a bot by its address, for one's session.
+    /// Whom Talk in its menu calls: a bot by its address, for one's session.
     var calls: String?
     let size: CGFloat
     @Environment(Store.self) private var store

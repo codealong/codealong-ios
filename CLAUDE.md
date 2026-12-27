@@ -98,8 +98,8 @@ the core whenever `core/` isn't what it was last built from).
   runs no agents): a message to a session that skips permission prompts claims that, so Claude
   Code doesn't hold it for you to allow (the main repo's actions.rs `From::Phone`).
 - It's connected while the app is open and for 20 seconds after it goes to the background
-  (`Store.leave`, on time iOS gives for it), for as long as a session listens through it or it goes
-  hands-free, and for 20 seconds again when Refresh is pressed on the Live
+  (`Store.leave`, on time iOS gives for it), for as long as a session listens through it or you're
+  talking, and for 20 seconds again when Refresh is pressed on the Live
   Activity, on the phone or the Watch (`RefreshGlance`, which iOS runs in the app without opening it:
   `Store.refreshBehind`), or when the Watch app asks (`Store.reachBehind`, staying up while a Watch
   send is on its way). It shows the last feeds it saved until the Macs answer.
@@ -133,10 +133,12 @@ the core whenever `core/` isn't what it was last built from).
   dated claim the share sheet keeps in that App Group (`ShareKit.isClaimed`), never by the order of
   what they tell each other: suspended, the app hears it all at once and in any order. What it sends
   is words, never a command (`plain_message`).
-- Going through Queue hands-free (`HandsFree`, `Voice`) goes by the core's `spoken.rs`: what's said
-  of a turn, and what your words come to. It keeps the app connected behind a locked screen
-  (`Store.goingHandsFree`), on the audio it plays and hears. A reply goes only to the turn that was
-  read out: `Store.spoken` reads the session as it comes to it, and `Store.reply` checks again.
+- Talk (`Calling`, `CallSound`, the core's `calls.rs` and `line.rs`; “call” in code, “Talk” to people)
+  is with a session, a bot or the queue. With the queue it's on the first linked Mac that can
+  (`Core::talk_with_queue`), which has the queue, what was said and what's done; the phone shows where
+  it is (`TalkView`), and the time left to stop an act, which goes by that Mac's clock
+  (`CallStands::now`). It took the place of going hands-free by the phone's own voice (2026-12-27):
+  no other mode is kept beside it. `spoken.rs` is what the Watch reads out.
 - What the lock screen shows is good for 90 seconds and told again while a Mac is connected
   (`LiveStatus.standsFor`), so iOS says "As of" by itself when it ends the app.
 - iOS can start the app in the background (a Focus with its filter, `QueueFocus`), before the phone
@@ -154,8 +156,9 @@ the core whenever `core/` isn't what it was last built from).
 
 - `scripts/build.sh && scripts/run.sh`, then look at it in the simulator: the iOS Simulator
   tool's `screenshot` does it without the panel. Check light and dark.
-- `HEARD="more|next|Add tests|send" scripts/run.sh` with OPEN=hands-free goes through Queue
-  hands-free on those words, in silence. It sends what it's told to unless LOOK_ONLY=1.
+- `OPEN=talk CALL_SAYS=<wav, 48 kHz> scripts/run.sh` talks with the queue, that recording in place of the
+  microphone and the voice unheard. It's a real one, on the Mac's account with a voice, and does what it's
+  told to what really waits.
 - The Watch app runs in a simulated Watch paired with the iPhone's simulator (`xcrun simctl pair`),
   its build being in the app's `Watch/`: install each on its own. `CODEALONG_OPEN`,
   `CODEALONG_PRESS` and `CODEALONG_HEARD` drive it (Watch/Wrist.swift `Check`). Where the iPhone

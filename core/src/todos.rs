@@ -47,6 +47,8 @@ pub struct TodoRow {
 pub struct DueRow {
     /// Its key in Queue: `todo:` and its key here.
     pub key: String,
+    /// And by each other Mac that has it too, which it's the one row for.
+    pub also: Vec<String>,
     pub device: String,
     pub device_name: String,
     pub id: String,
@@ -119,6 +121,11 @@ pub(crate) fn project_version(feeds: &Feeds) -> u64 {
     version.finish()
 }
 
+/// A due todo's key in Queue, by the Mac `short` and its ID there.
+pub(crate) fn due_key(short: &str, id: &str) -> String {
+    format!("todo:{}", remote_key(short, id))
+}
+
 /// The todos that are due where a Mac's queue has them, once each. Your Macs share their todos, and
 /// each has an ID of its own for one (the Mac's todos/sync.rs), so one another Mac has too is known
 /// by what it says: the same words, due the same day, in the same project, one there for one here.
@@ -133,10 +140,11 @@ pub(crate) fn due_rows(feeds: &Feeds) -> Vec<DueRow> {
         for (i, t) in feed.device.queue.iter().flat_map(|q| &q.due).enumerate() {
             let project = if t.project.is_empty() { ELSEWHERE.into() } else { projects.orchestrated(&feed.lanes, &t.project) };
             if let Some(same) = others.iter().position(|o| (&out[*o].title, &out[*o].due, &out[*o].project) == (&t.title, &t.due, &project)) {
-                others.remove(same);
+                let row = others.remove(same);
+                out[row].also.push(due_key(&d.short, &t.id));
                 continue;
             }
-            out.push(DueRow { key: format!("todo:{}", remote_key(&d.short, &t.id)), device: d.key.clone(), device_name: d.name.clone(), id: t.id.clone(), title: t.title.clone(), project, due: t.due.clone(), since: t.since + i as i64 });
+            out.push(DueRow { key: due_key(&d.short, &t.id), also: Vec::new(), device: d.key.clone(), device_name: d.name.clone(), id: t.id.clone(), title: t.title.clone(), project, due: t.due.clone(), since: t.since + i as i64 });
         }
     }
     out
@@ -357,6 +365,9 @@ mod tests {
         let one = |device: &str, id: &str, project: &str| (device.to_string(), id.to_string(), project.to_string());
         let all = said(&[(device("before"), &before), (device("studio"), &studio), (device("laptop"), &laptop)]);
         assert_eq!(all, [one("studio", "t-9", "Northwind"), one("studio", "t-1", ELSEWHERE), one("laptop", "t-3", ELSEWHERE)]);
+        // By the laptop's name for it, as a talk with its queue has it, it's that row, not the studio's own t-1.
+        let also: Vec<Vec<String>> = due_rows(&[(device("studio"), &studio), (device("laptop"), &laptop)]).into_iter().map(|r| r.also).collect();
+        assert_eq!(also, [vec![due_key(&device("laptop").short, "t-1")], vec![], vec![]]);
         // With the first away, the shared one is the other's to open.
         let away = said(&[(Device { online: false, ..device("studio") }, &studio), (device("laptop"), &laptop)]);
         assert_eq!(away, [one("laptop", "t-1", "Northwind"), one("laptop", "t-3", ELSEWHERE), one("studio", "t-1", ELSEWHERE)]);

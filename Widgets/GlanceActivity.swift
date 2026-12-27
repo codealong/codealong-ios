@@ -9,7 +9,7 @@ struct CodealongWidgets: WidgetBundle {
         GlanceActivity()
         QueueWidget()
         QueueControl()
-        HandsFreeControl()
+        TalkControl()
     }
 }
 

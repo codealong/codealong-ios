@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// Hangs up: a call's red mark, as `MicMark` is the microphone's.
-private struct HangUpMark: View {
+/// Ends a talk: its red mark, as `MicMark` is the microphone's.
+struct EndTalkMark: View {
     let size: CGFloat
 
     var body: some View {
-        Image(systemName: "phone.down.fill")
+        Image(systemName: "xmark")
             .font(.system(size: size * 0.44, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: size, height: size)
@@ -13,26 +13,26 @@ private struct HangUpMark: View {
     }
 }
 
-/// Calls a session, or a bot, from its menu: the phone's half of the Mac's Call.
+/// Talks with a session, or a bot, from its menu: the phone's half of the Mac's Talk.
 struct CallButton: View {
     let key: String
     @Environment(Store.self) private var store
 
     var body: some View {
         if store.calling.on?.key == key {
-            Button("Hang up", systemImage: "phone.down") { store.calling.hangUp() }
+            Button("End talk", systemImage: "xmark") { store.calling.hangUp() }
         } else if store.canCall(key) {
             Button { Task { await store.calling.start(key) } } label: {
-                Label("Call", systemImage: "phone")
-                Text("Talk with it out loud, hands free")
+                Label("Talk", systemImage: "waveform")
+                Text("Out loud, both ways, hands free")
             }
             .disabled(store.calling.on != nil || store.calling.looking != nil)
         }
     }
 }
 
-/// Over the box of who you're on a call with: what they're doing, for how long, what's said as
-/// captions, Mute and Hang up.
+/// Over the box of who you're talking with: what they're doing, for how long, what's said as
+/// captions, Mute and End.
 struct CallStrip: View {
     let key: String
     @Environment(Store.self) private var store
@@ -42,7 +42,7 @@ struct CallStrip: View {
         if let on = calling.on, on.key == key {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 9) {
-                    Image(systemName: "phone.fill").font(.footnote).foregroundStyle(.green).accessibilityHidden(true)
+                    Image(systemName: "waveform").font(.footnote.weight(.semibold)).foregroundStyle(.green).accessibilityHidden(true)
                     Text(calling.says).font(.subheadline.weight(.semibold)).lineLimit(2)
                     CallClock(since: on.since)
                     Spacer(minLength: 6)
@@ -56,9 +56,9 @@ struct CallStrip: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(calling.muted ? "Unmute" : "Mute")
-                    Button { calling.hangUp() } label: { HangUpMark(size: 32).contentShape(.circle.inset(by: -6)) }
+                    Button { calling.hangUp() } label: { EndTalkMark(size: 32).contentShape(.circle.inset(by: -6)) }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Hang up")
+                        .accessibilityLabel("End talk")
                 }
                 CallCaptions(captions: calling.call?.captions ?? [])
             }
@@ -73,7 +73,7 @@ struct CallStrip: View {
 }
 
 /// How long it's been, once it's been answered.
-private struct CallClock: View {
+struct CallClock: View {
     let since: Date?
 
     var body: some View {
@@ -86,13 +86,14 @@ private struct CallClock: View {
 }
 
 /// The latest of what's said, yours told from the voice's.
-private struct CallCaptions: View {
+struct CallCaptions: View {
     let captions: [CallCaption]
+    var hint = "Say what you want done, or ask how it’s going."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if captions.isEmpty {
-                Text("Say what you want done, or ask how it’s going.").foregroundStyle(.tertiary)
+                Text(hint).foregroundStyle(.tertiary)
             }
             ForEach(Array(captions.suffix(3).enumerated()), id: \.offset) { _, caption in
                 Text(caption.text)
@@ -109,17 +110,24 @@ private struct CallCaptions: View {
     }
 }
 
-/// On the list, while you're on a call: with whom, for how long, and Hang up. A tap opens them.
+/// On the list, while you're talking: with whom, for how long, and End. A tap opens them; with the
+/// queue, what it's about to do is over it, to stop.
 struct CallPill: View {
     let open: (String) -> Void
     @Environment(Store.self) private var store
 
     var body: some View {
         if let on = store.calling.on {
+            if let acts = store.calling.call?.queue?.acts, !acts.isEmpty {
+                TalkActs(acts: acts)
+                    .padding(12)
+                    .glassEffect(.regular.tint(Color(.systemBackground).opacity(0.7)), in: .rect(cornerRadius: 22))
+                    .padding(.horizontal, 16)
+            }
             HStack(spacing: 9) {
-                Button { open(store.page(of: on.key)) } label: {
+                Button { if on.queue { store.calling.showing = true } else { open(store.page(of: on.key)) } } label: {
                     HStack(spacing: 9) {
-                        Image(systemName: "phone.fill").font(.footnote).foregroundStyle(.green)
+                        Image(systemName: "waveform").font(.footnote.weight(.semibold)).foregroundStyle(.green)
                         Text(on.name).font(.subheadline.weight(.medium)).lineLimit(1)
                         Spacer(minLength: 4)
                         CallClock(since: on.since).frame(width: 48, alignment: .trailing)
@@ -127,10 +135,10 @@ struct CallPill: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("On a call with \(on.name)")
-                Button { store.calling.hangUp() } label: { HangUpMark(size: 30) }
+                .accessibilityLabel("Talking with \(on.name)")
+                Button { store.calling.hangUp() } label: { EndTalkMark(size: 30) }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Hang up")
+                    .accessibilityLabel("End talk")
             }
             .padding(.leading, 16)
             .padding(.trailing, 9)
@@ -148,17 +156,19 @@ private struct AsksToCall: ViewModifier {
 
     func body(content: Content) -> some View {
         let calling = store.calling
-        let shows = Binding { calling.ask?.key == key } set: { if !$0 { calling.ask = nil } }
+        // Which Mac's queue isn't known until it has answered.
+        let its = { (asked: String) in key == Calling.queueKey ? isQueueTalk(key: asked) : asked == key }
+        let shows = Binding { calling.ask.map { its($0.key) } ?? false } set: { if !$0 { calling.ask = nil } }
         content.alert(calling.ask?.title ?? "", isPresented: shows, presenting: calling.ask) { ask in
             Button("Not now", role: .cancel) {}
-            Button("Call") { Task { await calling.goOn(ask) } }
+            Button("Talk") { Task { await calling.goOn(ask) } }
         } message: { ask in
-            Text("What you say on a call goes to \(ask.with.audioGoesTo)’s voice, as do recent messages here and the replies it reads out. It uses \(ask.with.account)’s plan while you’re connected, quiet or not. Codealong keeps no audio.")
+            Text("What you say goes to \(ask.with.audioGoesTo)’s voice, \(isQueueTalk(key: ask.key) ? "as does what waits on you as you go through it: names, prompts, todos, what your agents said, and what they ask or wait to run. Your words, the names and what the one you’re on asks go to your Mac’s decision model too" : "as do recent messages here and the replies it reads out"). It uses \(ask.with.account)’s plan while you’re connected, quiet or not. Codealong keeps no audio.")
         }
     }
 }
 
 extension View {
-    /// Says where what you say goes before the first call to `key`, and calls once you say so.
+    /// Says where what you say goes before the first talk with `key`, and begins once you say so.
     func asksToCall(_ key: String) -> some View { modifier(AsksToCall(key: key)) }
 }

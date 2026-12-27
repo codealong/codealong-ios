@@ -266,7 +266,7 @@ mod tests {
         let rows = [row("n", "Export to PDF", Status::Needs, NOW - 100), row("t", "Search index", Status::Unread, NOW - 90)];
         let merge = PrRow { queued: Some(Waits::Merges), ..review("o/app#4", "App", NOW - 50) };
         let left_out = PrRow { queued: None, ..review("o/app#5", "App", NOW) };
-        let due = [DueRow { key: "todo:@d:t-1".into(), device: "d".into(), device_name: "Mac".into(), id: "t-1".into(), title: "Renew the certificate".into(), project: "App".into(), due: Some("2026-10-03".into()), since: NOW - 10 }];
+        let due = [DueRow { key: "todo:@d:t-1".into(), also: vec![], device: "d".into(), device_name: "Mac".into(), id: "t-1".into(), title: "Renew the certificate".into(), project: "App".into(), due: Some("2026-10-03".into()), since: NOW - 10 }];
         let by = |kinds: &[Waits], projects: &[String]| glance_of(&rows, &rows, &[merge.clone(), left_out.clone()], &due, QueueOrder { kinds: kinds.to_vec(), ..Default::default() }, projects, HashMap::new(), &Working::default(), NOW);
         let got = by(&[Waits::Needs, Waits::Unread, Waits::Merges, Waits::Due], &[]);
         assert_eq!(keys(&got), [("n", GlanceState::Needs), ("t", GlanceState::Turn), ("pr:o/app#4", GlanceState::Merge), ("todo:@d:t-1", GlanceState::Due)]);

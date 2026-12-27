@@ -174,16 +174,17 @@ struct QueueControl: ControlWidget {
     }
 }
 
-/// Goes through Queue hands-free from the same places.
-struct HandsFreeControl: ControlWidget {
+/// Talks with the queue from the same places.
+struct TalkControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
+        // By the name it had as Hands-free, so one you've put somewhere stays there.
         StaticControlConfiguration(kind: "queue.handsfree") {
-            ControlWidgetButton(action: GoHandsFree()) {
-                Label("Hands-free", systemImage: "headphones")
+            ControlWidgetButton(action: TalkWithQueue()) {
+                Label("Talk", systemImage: "waveform")
             }
         }
-        .displayName("Hands-free queue")
-        .description("Reads what waits on you aloud, and takes your answers by voice.")
+        .displayName("Talk with your queue")
+        .description("Goes through what waits on you out loud, and does what you say.")
     }
 }
 

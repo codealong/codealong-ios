@@ -3056,6 +3056,9 @@ pub(crate) mod tests {
         let feeds = [(mac("one"), &here_mac), (mac("two"), &other)];
         assert_eq!(crate::project_names(&feeds, "two", "Atlas"), ["Beta", "Alpha"], "the latest active first");
         assert_eq!((crate::project_names(&feeds, "one", "Atlas"), crate::project_names(&feeds, "two", "Osprey")), (vec!["Atlas".to_string()], vec!["Osprey".to_string()]));
+        // As a talk with its queue is, by every name it has for them, and for none of them, all of it.
+        let talk = |projects: &[&str]| crate::calls::queue_of(&feeds, "two", &projects.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+        assert_eq!((talk(&["Atlas"]).as_str(), talk(&["Atlas", "Osprey", "Beta"]).as_str(), talk(&[]).as_str()), ("queue:Beta\nAlpha", "queue:Beta\nAlpha\nOsprey", "queue"));
         // One that has the project goes by it, whatever else of it was active since; and one that has a
         // repo of it in no project isn't asked for that.
         let split = Replica { lanes: vec![lane("/m", "Atlas", "maps", 1), lane("/s", "Beta", "site", 9), lane("/t", crate::ELSEWHERE, "tools", 10)], ..Replica::default() };

@@ -9,8 +9,6 @@ struct QuickView: View {
     @Environment(Store.self) private var store
     @Environment(\.openURL) private var openURL
     @State private var showingMacs = false
-    /// Going through Queue hands-free, over everything.
-    @State private var handsFree = false
     /// Prompts begun as Queue was asked for from outside the app (`showQueue`), the last one last.
     @State private var setAside: [Begun] = []
     /// One taken up again whose project the list is just going back to, for where it starts.
@@ -244,7 +242,7 @@ struct QuickView: View {
             .onChange(of: store.writingTodo ? nil : store.dueAsked, initial: true) { _, key in
                 guard let key else { return }
                 store.dueAsked = nil
-                if let todo = store.due.first(where: { $0.key == key }) { openDue = todo }
+                if let todo = store.dueTodo(key) { openDue = todo }
             }
             .sheet(isPresented: $showingMacs) {
                 DevicesView(opening: macsOpening)
@@ -318,7 +316,9 @@ struct QuickView: View {
         }
         // Nor behind a locked screen or another app, where nothing would say it hears.
         .onChange(of: scenePhase) { _, phase in if phase == .background { dictation.leave() } }
-        .fullScreenCover(isPresented: $handsFree) { HandsFreeView(store: store, project: project) }
+        // Talking with the queue, over everything until it's put away, when the pill goes on with it.
+        .fullScreenCover(isPresented: Binding { store.calling.showing } set: { store.calling.showing = $0 }) { TalkView() }
+        .asksToCall(Calling.queueKey)
         .background { Color.clear.camera($taking) { hold($0) } }
         // What the app tells you and asks you, over whatever page or sheet is showing.
         .background { StoreAlerts() }
@@ -376,15 +376,18 @@ struct QuickView: View {
             HStack(spacing: 8) {
                 pageMenu
                 Spacer(minLength: 0)
-                // Offered where there's something to go through: a review wants your eyes.
-                if page == .queue, store.queue(after: "", project: project).contains(where: { if case .session = $0 { true } else { false } }) {
-                    Button { goHandsFree() } label: {
-                        Image(systemName: "headphones")
+                // Offered where there's something to go through, and while it's on, to go back to it.
+                if page == .queue, store.calling.on?.queue == true || !store.queueRows(project: project).isEmpty {
+                    let talking = store.calling.on?.queue == true
+                    Button { talk() } label: {
+                        Image(systemName: "waveform")
                             .font(.body.weight(.medium))
+                            .symbolEffect(.variableColor.iterative, isActive: store.calling.looking == Calling.queueKey)
                             .frame(width: 36, height: 32)
                     }
                     .buttonStyle(.glass)
-                    .accessibilityLabel("Go through your queue hands-free")
+                    .tint(talking ? .green : nil)
+                    .accessibilityLabel(talking ? "Talking with your queue" : "Talk with your queue")
                 }
                 ImproveButton(glass: true)
                 Button { showingMacs = true } label: {
@@ -744,18 +747,12 @@ struct QuickView: View {
         return QuickList(sections: sections, nothingWaits: waiting.isEmpty, working: working, archivedFound: 0)
     }
 
-    /// Through Queue by voice, from its button, Siri or Control Center. One at a time has the
-    /// microphone, and what a session hears isn't cut off unasked.
-    private func goHandsFree() {
+    /// Talks with what Queue shows, from its button, Siri or Control Center: the project picked, or
+    /// with none, those the Focus on leaves in. What a session hears isn't cut off unasked.
+    private func talk() {
         guard store.listening.on == nil else { return store.notice = "A session is listening through this phone. Stop that first." }
-        guard store.calling.on == nil else { return store.notice = "You're on a call, which has the microphone. Hang up first." }
         dictation.leave()
-        Task {
-            // The last words' model lets go of the app's audio as it ends.
-            await PhoneEar.gone()
-            // Something else can have the microphone by then.
-            if store.listening.on == nil, store.calling.on == nil, !dictation.on { handsFree = true }
-        }
+        Task { await store.calling.startWithQueue(project.isEmpty ? store.focus : [project]) }
     }
 
     /// Speaks the prompt into the box, or stops: what it's for is suggested as it's heard, a session
@@ -763,7 +760,7 @@ struct QuickView: View {
     private func dictate() {
         Task {
             if dictation.on { return await dictation.stop() }
-            guard store.calling.on == nil else { return store.notice = "You're on a call, which has the microphone. Hang up first." }
+            guard store.calling.on == nil else { return store.notice = "You're talking with \(store.calling.on?.name ?? "one"), which has the microphone. End that first." }
             typing = false
             await dictation.start(into: $text, hints: store.listeningHints("")) { store.notice = $0 }
         }
@@ -1886,9 +1883,9 @@ struct QuickView: View {
             (text, photos, writing) = ("", [], UUID())
         }
         project = ""
-        if store.handsFreeAsked {
-            store.handsFreeAsked = false
-            goHandsFree()
+        if store.talkAsked {
+            store.talkAsked = false
+            talk()
         }
     }
 
@@ -1925,11 +1922,17 @@ struct QuickView: View {
             page = asked
             return
         }
-        // Going through Queue hands-free, for a check of it, once a Mac is connected.
-        if wanted == "hands-free" {
+        // Talking with the queue, for a check of it, once a Mac is connected (`OPEN=talk`).
+        if wanted == "talk" {
             guard store.devices.contains(where: \.online) else { return }
             store.openWhenListed = nil
-            goHandsFree()
+            Task { await store.calling.startWithQueueForTest() }
+            return
+        }
+        if wanted == "talk:shown" || wanted == "talk:aside" {
+            guard let first = store.queue(after: "", project: project).first else { return }
+            store.openWhenListed = nil
+            store.calling.showForTest(first, page: wanted == "talk:shown")
             return
         }
         // A bot's page, for a check of it (`OPEN=bot:<slug> scripts/run.sh`), once its Mac lists it.
@@ -1987,7 +1990,7 @@ extension QuickGroup {
         switch self {
         case .listening: "Listening"
         case .pinned: "Pinned"
-        case .top: "First in line"
+        case .top: "Ahead of the rest"
         case .needsYou: "Needs you"
         case .yourTurn: "Your turn"
         case .reviews, .firstReviews: "Review requested"

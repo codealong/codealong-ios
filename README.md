@@ -44,7 +44,7 @@ other: directly, encrypted end to end, with no Codealong server in between.
 ## What you can do
 
 **See what needs you.** The app opens on *Queue* the first time, and after that on the page you
-were last on. In *Queue*, what goes ahead of the rest comes first, under *First in line* (anything
+were last on. In *Queue*, what goes ahead of the rest comes first, under *Ahead of the rest* (anything
 moved to the top, that paged you or on urgent work), then *Needs you*, *Review requested*, *Ready to merge*, *Due* and *Your turn*, in the same order you swipe through them. A
 helper with a question has its own row here. When nothing waits, you see how many sessions are
 working. Switch to *Sessions* to see them.
@@ -432,7 +432,7 @@ later), saying where and when: a web page opens here, and one on its Mac itself 
 only named.
 
 Renaming, archiving, marking seen, *Mark as unread*, *Move to top* (first in every queue, on every
-device, and listed under *First in line*, until you send it something or see its finished turn;
+device, and listed under *Ahead of the rest*, until you send it something or see its finished turn;
 *Back in line* undoes it; one an agent moved, an orchestrator say, has its comment above the box:
 who moved it and why, which × hides without moving the session), *Urgent* (from a Mac of 0.64 or
 later: its work goes ahead of the rest each time it waits on you, until the work is finished or you
@@ -519,13 +519,27 @@ Codealong button sends its windows. With no Mac holding this app's source it goe
 app's, which a Codealong from October 12 or later marks. Moved to a Mac that hasn't got that source, it
 waits for you to pick another Mac or a repo rather than start in one of that Mac's own.
 
-**Hands-free.** The headphones over *Queue* go through it by voice: it says which session waits and
-what it said, you say your reply or your answer to its question, it reads that back, and sends it
-once you say *send*. Say *next*, *more*, *repeat*, *open it* or *stop*, or press next and back on
-your headphones; it goes on with the phone locked. A turn that ended is marked seen as you go on
-from it, as a swipe marks it. What needs your eyes (a call to allow, a plan, a link to open) it
-names and leaves in Queue. Your voice becomes words on this phone and is sent nowhere. The voice is
-the best your phone has: *Settings › Accessibility › Read & Speak › Voices* downloads better ones.
+**Talk with your queue.** The sound wave over *Queue* has you talk with everything that waits on
+you, both ways at once and hands free: it says how much waits and what's first, then goes through
+it, as one of your Macs has it in its queue, with the sessions on that Mac's other machines. Say
+*next*, *go back* or *say that again*; answer a session, or each of a bot's questions, in your own
+words; *let it run that*, *approve it*, *merge it*, *snooze it until tomorrow*, *that one's done*;
+ask about the one you're on, or about all of it; and *open it* to see its page while you go on
+talking. What you can't take back is said back and shown first, with *Cancel*, which fills as the
+time to press it runs out: five seconds for a reply, eight for a command let run, a review or a
+merge. Say *cancel* or *wait* and it stops too, and its time stands still while you speak. That's on
+its page here, over the list once you put the page away, and on the lock screen, where it goes on
+with the phone locked or in your pocket. With a project picked it has that project's alone, and with
+a Focus's filter on, that Focus's.
+
+It's an experiment on the Mac, off until you turn on both *Queue* and *Voice* in *Settings ›
+Experimental* there, on a Mac that's awake and connected with remote control on. With none, it says
+why. The voice is a model's, as *Talk* with a session is (below), so **what you say leaves your
+phone**, and what waits on you goes to it from that Mac as you go through it: names, what you first
+asked, todos, what your agents last said, and what they ask or wait to run. What you meant is worked
+out by that Mac's decision model, which has your words, the names and what the one you're on asks.
+The first time says so, and waits for your OK. It takes the place of *Hands-free*, whose shortcuts,
+Siri phrases and Control Center button start it.
 
 **Listen.** The microphone in a session's box, or a bot's, has it listen through your phone: tap it
 to talk with it, and what you say goes to it as yours each time you pause, with nothing to send.
@@ -540,20 +554,20 @@ until it's back or you stop, and hands them over then. The
 microphone gives way to *Send* as you type and to *Stop* while the session works: *Listen* in its ⋯
 menu starts it then. It needs a Mac of 0.63 or later with remote control on
 and *Voice* turned on (*Settings › Experimental* there). An archived session can listen too, and be
-called, on a Mac of 0.64 or later, which takes it out of the archive as it begins. On *Queue* the same microphone writes
+talked with, on a Mac of 0.64 or later, which takes it out of the archive as it begins. On *Queue* the same microphone writes
 what you say into the box, to start a new session with or send where its suggestions say: read it
 over first, since nothing goes by itself there.
 
-**Call.** *Call* in a session's or a bot's ⋯ menu, or by holding its microphone, has you talk with it
-out loud, both ways at once and hands free, as the Mac's *Call* does: ask how it's going or say what
+**Talk.** *Talk* in a session's or a bot's ⋯ menu, or by holding its microphone, has you talk with it
+out loud, both ways at once and hands free, as the Mac's *Talk* does: ask how it's going or say what
 you want done, and a voice answers, reads out its replies as its turns end, and stops when you talk
-over it. The box says what they're doing and shows what's said, with *Mute* and *Hang up*. It goes on
-with the phone locked or in your pocket, with a line on the lock screen that hangs up, and from one
+over it. The box says what they're doing and shows what's said, with *Mute* and *End*. It goes on
+with the phone locked or in your pocket, with a line on the lock screen that ends it, and from one
 network to the next. The voice is a model's, on an account of that Mac's that has one (today Codex's,
-on a ChatGPT plan with voice), so **what you say on a call leaves your phone**: the sound goes
-straight to OpenAI, and so do recent messages there and the replies it reads out. The first call says
+on a ChatGPT plan with voice), so **what you say in Talk leaves your phone**: the sound goes
+straight to OpenAI, and so do recent messages there and the replies it reads out. The first says
 so and waits for your OK. It needs a Mac of 0.64 or later that's awake and connected, with remote
-control on and *Voice* turned on there; if the phone loses touch with that Mac for a minute, the call
+control on and *Voice* turned on there; if the phone loses touch with that Mac for a minute, it
 ends.
 
 **Get notified.** With the app closed too, a notification when a session asks you something, with its
@@ -563,7 +577,7 @@ only your phone can read it. It takes a push key from your Apple developer accou
 **On the lock screen and your Watch.** What waits in *Queue* at a glance on the lock screen, in the
 Dynamic Island, at the top of an Apple Watch's Smart Stack, and in CarPlay. It's drawn as a
 line coming toward you: the one *Queue* opens on first and largest, the rest behind it by emblem
-under *Queue*'s own headings (first in line, needs you, reviews, your turn…), and a light further
+under *Queue*'s own headings (ahead of the rest, needs you, reviews, your turn…), and a light further
 back for each that's working, with how many there are of each. One that comes to need you moves up the
 line. The first three are under it by name, with how long each has waited. A tap opens *Queue*; a
 prompt you'd begun is kept above the list, with *Go on*. It's on glass, your wallpaper showing
@@ -584,7 +598,7 @@ Codealong*).
 
 **Widgets and controls.** The same on the Home Screen, in StandBy and among the lock screen's
 widgets, and a button for Control Center, the lock screen's corners or the Action button that opens
-*Queue* or goes through it hands-free. Siri opens it too ("What's waiting in Codealong"), and your
+*Queue* or talks with it. Siri opens it too ("What's waiting in Codealong"), and your
 sessions are in the phone's own search by title.
 
 **Share to it.** Codealong in any app's share sheet sends images, a link or words to a session, or
@@ -704,14 +718,14 @@ sessions here* on that Mac as well.
   it, bar listening for a session once you've asked it to here. It reads conversations by asking the
   Mac they're on; transcripts stay on that Mac.
 - **What it hears stays yours.** Listening turns speech into words on the phone. No sound leaves it,
-  only the words, to the session's Mac, and only while you have it listen. A *Call* is the one
+  only the words, to the session's Mac, and only while you have it listen. *Talk* is the one
   exception: its sound goes to the voice's provider, straight from the phone, once you've said so.
 - **Your Macs decide.** Acting on a session needs remote control turned on at that Mac, and each
   request is logged there.
 - **Connected while it's open, and briefly after.** The app connects when you open it and disconnects 20
   seconds after you leave it (sooner when iOS wants that time back), so it's up to date at once
   when you come straight back. It stays connected behind a locked screen while a session listens
-  through it, on a call or while you go hands-free, and connects behind the scenes when you press Refresh on
+  through it or you're talking, and connects behind the scenes when you press Refresh on
   the lock screen or use the Watch app.
 
 ## FAQ

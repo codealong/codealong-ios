@@ -6,7 +6,7 @@
 # (`@<Mac short id>:<key there>`) once its Mac lists it, as a `codealong://session/` link does
 # without the system asking first. OPEN=queue, sessions, prs, bots or todos
 # opens that page of the list, which otherwise is the one it was last on.
-# OPEN=pr:<owner/name#number> opens a PR's page, OPEN=bot:<slug> a bot's page (by its slug, id or name, once a Mac that shares its bots lists it), OPEN=macs the Macs sheet, OPEN=hands-free goes through Queue hands-free (with HEARD="next|Add tests|send", on those words and in silence), and OPEN=macs:<short> a Mac's accounts there. LOOK_ONLY=1 marks nothing it goes on from seen or done, for a check that goes
+# OPEN=pr:<owner/name#number> opens a PR's page, OPEN=bot:<slug> a bot's page (by its slug, id or name, once a Mac that shares its bots lists it), OPEN=macs the Macs sheet, OPEN=talk talks with the queue (a real one, as PRESS=call below, with CALL_SAYS in place of the microphone) and OPEN=talk:shown (or talk:aside, its page put away) shows one partway with nobody on the line, and OPEN=macs:<short> a Mac's accounts there. LOOK_ONLY=1 marks nothing it goes on from seen or done, for a check that goes
 # through your real sessions and must leave them as they were, QUEUE=<key>,<key> is what it
 # goes through in place of what waits on you, IMPROVE=1 presses Improve Codealong a few
 # seconds in, once the Macs have answered, SIDE='/side [question]' types that into the box of
@@ -39,7 +39,7 @@
 # Codealong holds for it while it waits on you; PRESS=allow and PRESS=deny press Allow (Deliver,
 # Resume & send, Move) or Deny on the card of what it waits on; PRESS=pin presses Pin or Unpin in its
 # menu, PRESS=listen the microphone in its box, or a kind in its menu (PRESS=listen:notes, coach,
-# requests or custom:<words>), hearing HEARD's words in turn, PRESS=call (PRESS=call:list goes back to the list then) Call in it (a real call, on that Mac's account with a voice), saying the
+# requests or custom:<words>), hearing HEARD's words in turn, PRESS=call (PRESS=call:list goes back to the list then) Talk in it (a real one, on that Mac's account with a voice), saying the
 # recording CALL_SAYS=<wav, 48 kHz> in place of the microphone and playing nothing, PRESS=doneafter Done after this turn or Cancel done after turn there, PRESS=fork its Fork, PRESS=fork:reply|prompt|first Fork from
 # here on the newest reply or prompt of yours that has it, or the first message, and PRESS=startedby its Started by, which opens the bot that started it;
 # PRESS=files opens Files in its menu, PRESS=files:<name> the file or folder so named there and

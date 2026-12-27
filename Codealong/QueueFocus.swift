@@ -88,6 +88,6 @@ struct ProjectQuery: EntityStringQuery {
 struct CodealongShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: OpenQueue(), phrases: ["Open my queue in \(.applicationName)", "What’s waiting in \(.applicationName)"], shortTitle: "Queue", systemImageName: "tray.full")
-        AppShortcut(intent: GoHandsFree(), phrases: ["Go through my queue in \(.applicationName)", "Go hands-free in \(.applicationName)"], shortTitle: "Hands-Free", systemImageName: "headphones")
+        AppShortcut(intent: TalkWithQueue(), phrases: ["Talk with my queue in \(.applicationName)", "Go through my queue in \(.applicationName)", "Go hands-free in \(.applicationName)"], shortTitle: "Talk", systemImageName: "waveform")
     }
 }
