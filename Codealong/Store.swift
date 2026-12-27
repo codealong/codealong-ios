@@ -246,6 +246,8 @@ final class Store {
     @ObservationIgnored private(set) lazy var listening = Listening(store: self)
     /// A call with a session or a bot, which goes on behind a locked screen too.
     @ObservationIgnored private(set) lazy var calling = Calling(store: self)
+    /// Notifications for what asks you something, which the Macs send while the app is closed too.
+    let notices = PhoneNotices()
     /// Reads and sends for the Watch app.
     @ObservationIgnored private lazy var wrist = WristDesk(store: self)
     /// The app stays connected behind a locked screen, for what goes on there.
@@ -313,6 +315,11 @@ final class Store {
                 Task { @MainActor in self?.refresh() }
             })
             core?.hears(ear: EarRelay { [weak self] in self?.listening })
+            core?.noticesAt(notices: notices.place)
+            notices.changed = { [weak self] in
+                guard let core = self?.core else { return }
+                Task.detached { core.noticesChanged() }
+            }
             problem = nil
         } catch {
             problem = words(error)
@@ -435,7 +442,11 @@ final class Store {
         guard let core else { return }
         let snap = core.snapshot()
         tick &+= 1
-        if snap.devices != devices { devices = snap.devices }
+        if snap.devices != devices {
+            // One no longer linked, from either side, says nothing of its sessions here again.
+            for gone in devices where !snap.devices.contains(where: { $0.key == gone.key }) { NoticeKeys.forget(gone.short) }
+            devices = snap.devices
+        }
         let waits = snap.sessions != sessions || snap.prs != prs
         if snap.sessions != sessions { sessions = snap.sessions }
         readOthers()
@@ -478,8 +489,19 @@ final class Store {
         // Asked at every change, so what came meanwhile isn't news later; behind another app with
         // none on, so a sound that wouldn't play doesn't hold back the next one.
         if let sound = core.sound(on: inFront ? Sounds.on : []) { Sounds.play(sound) }
+        if inFront { tidyNotices() }
         showStatus()
         sessionSearch.changed { [weak self] in self?.sessions }
+    }
+
+    /// Takes down the notifications of sessions their Macs say, as they are now, no longer need you.
+    private func tidyNotices() {
+        notices.tidy { [weak self] link in
+            guard let self, let core else { return false }
+            // One that isn't listed is over, once every Mac has said how things are.
+            guard let key = core.sessionNamed(url: link, on: nil), let row = row(key) else { return devices.allSatisfy(\.current) }
+            return row.section != .needsYou && devices.contains { $0.key == row.device && $0.current }
+        }
     }
 
     /// Has the lock screen, the Dynamic Island and the widgets show the sessions as they are now,
@@ -522,6 +544,7 @@ final class Store {
         inFront = true
         listening.cameToFront()
         calling.cameToFront()
+        notices.cameToFront()
         // Back before the stop it was waiting to make: it's still connected.
         leaving?.cancel()
         leaving = nil

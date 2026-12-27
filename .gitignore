@@ -3,10 +3,12 @@
 /Codealong.xcodeproj/
 /Codealong/Info.plist
 /Widgets/Info.plist
+/Notify/Info.plist
 /Watch/Info.plist
 /WatchWidgets/Info.plist
 /Codealong/Codealong.entitlements
 /Widgets/CodealongWidgets.entitlements
+/Notify/CodealongNotify.entitlements
 /Share/Info.plist
 /Share/CodealongShare.entitlements
 /Codealong/Generated/

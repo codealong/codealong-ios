@@ -17,6 +17,7 @@ scripts/run.sh                 # install and launch on the booted simulator; LIN
 scripts/install-device.sh      # a release build on a paired iPhone or iPad, signed by your team (README, Get it on your iPhone); DRY_RUN=1 says what it would use
 (cd core && cargo test)        # the core's tests
 scripts/check-sound.sh         # what a call's sound goes through (Codealong/CallPipes.swift), run on this Mac
+scripts/check-push.sh          # that what a Mac seals for a notification opens here (Shared/PushNotice.swift), run on this Mac
 ```
 
 Rust builds go to `../codealong-ios-target` (`.cargo/config.toml`), shared by every worktree: cargo
@@ -24,9 +25,11 @@ rebuilds the core when another worktree built it last, and build-core.sh runs ta
 build in a target directory of your own (`CARGO_TARGET_DIR`) or a clone of the shared one: each
 costs gigabytes and nothing cleans it up while your session lives.
 `Codealong.xcodeproj`, each target's `Info.plist` and the entitlements files are generated from
-`project.yml` (and `watch.yml`) by XcodeGen (`scripts/xcodeproj.sh`): change the spec, never a pbxproj. The Watch app's targets are in
+`project.yml` (with `push.yml` and `watch.yml`) by XcodeGen (`scripts/xcodeproj.sh`): change the spec, never a pbxproj. The Watch app's targets are in
 `watch.yml`, added where this Xcode has watchOS (`WATCH=0` leaves them out), and to a phone's build
-only with `WATCH=1`: a build with them fails where the team's profiles don't have the Watch.
+only with `WATCH=1`: a build with them fails where the team's profiles don't have the Watch. What
+notifications need, their entitlement and extension, is in `push.yml`, left out with `PUSH=0`, as
+install-device.sh does for a free Personal Team, whose builds fail with them.
 
 ## The main repo is the source of the protocol
 
@@ -74,7 +77,8 @@ the core whenever `core/` isn't what it was last built from).
   (core/src/archive.rs, whose query and answer mirror the main repo's archived.rs until
   `codealong-peer` carries them; asked only of a Mac that keeps archived sessions off the phone's
   feed, which it does only for a phone whose hello says `archived`, and the client's
-  `watcher_knows` has left that out since fa4fbbf1), and organizes
+  `watcher_knows` has left that out since fa4fbbf1), says where it takes notifications (`notify-me`,
+  core/src/notices.rs, only to a Mac that says `phone-notices-1`), and organizes
   (`mark-seen`, `mark-unread`, `session-archive`, `session-rename`, `session-raise`,
   `session-urgent`, `session-pin`, `session-snooze`, `session-quiet`, `session-label`, `session-suggest`,
   `pr-snooze`) with any Mac. It can only act (`call-start`, `session-send`, `session-answer`,
@@ -99,6 +103,14 @@ the core whenever `core/` isn't what it was last built from).
   Activity, on the phone or the Watch (`RefreshGlance`, which iOS runs in the app without opening it:
   `Store.refreshBehind`), or when the Watch app asks (`Store.reachBehind`, staying up while a Watch
   send is on its way). It shows the last feeds it saved until the Macs answer.
+- A Mac tells it by itself when a session asks you something, with the app closed too: it sends
+  through Apple's push service under the person's own push key (the main repo's phonepush.rs), to where
+  the phone said as it connected (`Codealong/PhoneNotices.swift`: this app's token, its ID, its team,
+  and whether the token is for Apple's sandbox servers, as an Xcode build's is). What it says is sealed
+  with a key made here for that Mac (`Shared/NoticeKeys.swift`, in an App Group of its own) and opened
+  by the extension in `Notify/`, which has no core: `Shared/PushNotice.swift` is the one place Swift
+  reads JSON a Mac wrote, since the core would add some 20 MB. Unopened, it says only that a session
+  asks something. Pages don't come this way (asked 2026-12-27): they're Bark's and Pushover's.
 - What's in Queue and in what order is a Mac's `[queue]`, which its feed says (`DeviceInfo::queue`,
   with the todos that are due; a PR's card says when it's yours to merge): each Mac's own for what's
   on it (`Waits::waits_on`), and the first linked that says for the order (`queue::queue_order`, the
@@ -149,6 +161,9 @@ the core whenever `core/` isn't what it was last built from).
   `CODEALONG_PRESS` and `CODEALONG_HEARD` drive it (Watch/Wrist.swift `Check`). Where the iPhone
   says "counterpart app not installed", its simulator runs without `appconduitd`: `launchctl enable`
   and `bootstrap` it in `user/foreground` from the runtime's `NanoLaunchDaemons`.
+- `xcrun simctl push <device> dev.codealong.app <file>` shows a notification and what a tap does (give
+  it a `link` beside `aps`), but iOS doesn't hand it to the extension. A simulator has a token of its
+  own, so a Mac with a push key reaches it as it does a phone.
 - Real sessions are fine to test with, actions included: sending prompts, answering approvals,
   archiving. Linking the simulator with this Mac is fine too (unlink it after with `codealong
   devices unlink`).

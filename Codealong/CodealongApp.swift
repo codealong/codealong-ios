@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct CodealongApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var store = Store.shared
     @Environment(\.scenePhase) private var scenePhase
 

@@ -25,7 +25,7 @@
 </p>
 
 > **Early days.** The app works day to day, but it isn't on the App Store or TestFlight yet: for
-> now you build it with Xcode and install it on your own iPhone. Notifications aren't in yet.
+> now you build it with Xcode and install it on your own iPhone.
 
 ## What it is
 
@@ -556,6 +556,10 @@ so and waits for your OK. It needs a Mac of 0.64 or later that's awake and conne
 control on and *Voice* turned on there; if the phone loses touch with that Mac for a minute, the call
 ends.
 
+**Get notified.** With the app closed too, a notification when a session asks you something, with its
+question; a tap opens the session. Each Mac sends its own through Apple's push service, sealed so that
+only your phone can read it. It takes a push key from your Apple developer account ([below](#get-it-on-your-iphone)).
+
 **On the lock screen and your Watch.** What waits in *Queue* at a glance on the lock screen, in the
 Dynamic Island, at the top of an Apple Watch's Smart Stack, and in CarPlay. It's drawn as a
 line coming toward you: the one *Queue* opens on first and largest, the rest behind it by emblem
@@ -657,6 +661,18 @@ with that Mac.
 3. `WATCH=1 scripts/install-device.sh`. If it isn't on the Watch in a minute or two, install it from
    the Watch app on the iPhone, under *Available Apps*.
 
+**Notifications** need a paid Apple developer account: a free Personal Team has none, and the app is
+built without them there. Each Mac sends them under a push key of yours:
+
+1. Make a key for Apple Push Notifications service in your developer account, for the Sandbox
+   environment, and save it on each Mac with `codealong config apns <file>`.
+2. Under `[notifications]` in each Mac's config.toml, set `asks_you = true` and
+   `through = "codealong"`.
+3. Turn on *Notifications* in the app, under *Macs*, which says what's still missing on a Mac.
+
+The Mac app's guide has each step in full, under
+[*A notification when a session asks you something*](https://github.com/codealong/codealong/blob/main/docs/guide.md#a-notification-when-a-session-asks-you-something).
+
 An app's ID belongs to one Apple developer team, and `dev.codealong.app` is Codealong's own, so
 the app you build is `dev.codealong.app.<your team ID>` (`CODEALONG_BUNDLE_ID` sets another).
 Install it with the same team each time: the phone keeps its device key for that ID, and an app
@@ -679,6 +695,9 @@ sessions here* on that Mac as well.
 - **No server.** The phone talks straight to your Macs over [iroh](https://iroh.computer),
   encrypted end to end, wherever you are. Nothing goes through a Codealong server, because there
   isn't one.
+- **Notifications are sealed.** A Mac sends one through Apple's push service, as every app's go. What
+  it says is encrypted with a key your phone made for that Mac, so Apple carries only “A session asks
+  you something.” and which Mac it's from.
 - **Linking is deliberate.** A link code is one-time, and each side proves who it is with a device
   key; the phone's stays in its Keychain, on that phone only.
 - **The phone only watches.** It never sends a feed of its own and refuses anything a Mac asks of
@@ -708,9 +727,10 @@ on the Mac can send and answer for that agent (see the Mac app's
 [support table](https://github.com/codealong/codealong#what-works-with-each-agent)).
 
 **Will it notify me when an agent needs me?**
-While the app is open, with a sound: a pop when a session needs you, a tink when its turn ends.
-With it closed, not yet: the lock screen shows how your sessions stood when it was last connected,
-and a press on the time there asks your Macs again.
+Yes, when a session asks you something, once you've set it up ([above](#get-it-on-your-iphone)). While
+the app is open there's a sound instead: a pop when a session needs you, a tink when its turn ends.
+The lock screen shows how your sessions stood when the app was last connected, and a press on the time
+there asks your Macs again.
 
 **What if my Mac runs an older version of Codealong?**
 The phone works with Macs on older and newer builds. A Mac that doesn't know a request yet says
@@ -730,6 +750,7 @@ so the two can't drift apart.
 
 ```
 Codealong/          SwiftUI: the quick search, a session, the Macs sheet, the store
+Notify/             Opens what a Mac sealed in a notification, before iOS shows it
 Widgets/            The Live Activity, the widgets and the controls, an extension of its own
 Share/              Codealong in the share sheet, another, with a core of its own
 Shared/             What the app hands them
@@ -738,6 +759,7 @@ WatchWidgets/       Its way in from a watch face, Control Center and the Action 
 core/               Rust: a thin layer over codealong-peer's client, exported with UniFFI
 scripts/            build-core.sh (core → XCFramework + Swift bindings), build.sh, run.sh, install-device.sh, make-sounds.swift
 project.yml         XcodeGen's spec; Codealong.xcodeproj is generated from it (scripts/xcodeproj.sh)
+push.yml            The same for notifications, which a free Personal Team's build leaves out
 watch.yml           The same for the Watch app, where Xcode has watchOS
 ```
 

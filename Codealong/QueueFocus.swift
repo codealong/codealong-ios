@@ -15,6 +15,13 @@ struct QueueFocus: SetFocusFilterIntent {
         return DisplayRepresentation(title: "Queue's projects", subtitle: names.isEmpty ? "All" : "\(names.map(projectTitle).formatted())")
     }
 
+    /// Which notifications iOS lets through while it's on: the ones of these projects, which each says
+    /// for itself (`PushNotice.project`), and those of sessions in several.
+    var appContext: FocusFilterAppContext {
+        let names = (projects ?? []).map(\.id)
+        return FocusFilterAppContext(notificationFilterPredicate: names.isEmpty ? nil : NSPredicate(format: "SELF IN %@", names))
+    }
+
     @MainActor func perform() async throws -> some IntentResult {
         await Self.take((projects ?? []).map(\.id))
         return .result()

@@ -44,6 +44,7 @@ mod live;
 mod md;
 mod merge;
 mod named;
+mod notices;
 mod prs;
 mod lists;
 mod queue;
@@ -159,6 +160,9 @@ pub struct DeviceRow {
     /// Its sessions can be called from this phone (`calls`): it's here, takes remote control, and is
     /// new enough.
     pub takes_calls: bool,
+    /// Why it tells this phone nothing of what asks you something there, once it was asked to
+    /// (`notices`): none when it does, and while it isn't known.
+    pub notices_missing: Option<String>,
     pub last_seen: Option<i64>,
     /// It still has this phone on its list.
     pub linked_back: bool,
@@ -2368,6 +2372,7 @@ impl Core {
         let macs: Vec<String> = self.client.devices().into_iter().map(|d| d.key).collect();
         let takes = |what: fn(&Client, &str) -> bool| -> Vec<String> { macs.iter().filter(|key| what(&self.client, key)).cloned().collect() };
         let (takes_ears, takes_calls) = (takes(Client::takes_ears), takes(Client::takes_calls));
+        let notices: Vec<(String, Option<String>)> = self.client.devices().iter().map(|d| (d.key.clone(), notices::why_none(&self.client, d))).collect();
         self.client.with_feeds(|feeds| {
             let now = now_ms();
             // With the archived sessions read, which name what a listed one was started from;
@@ -2390,6 +2395,7 @@ impl Core {
                     remote_control: d.remote_control,
                     takes_ears: d.remote_control && takes_ears.contains(&d.key),
                     takes_calls: d.remote_control && takes_calls.contains(&d.key),
+                    notices_missing: notices.iter().find(|(key, _)| *key == d.key).and_then(|(_, why)| why.clone()),
                     last_seen: d.last_seen,
                     linked_back: d.linked_back,
                     current: fed_since_connected(d),

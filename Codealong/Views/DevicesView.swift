@@ -55,6 +55,7 @@ struct DevicesView: View {
                 } footer: {
                     Text("On the Mac, make a link code in Codealong's Settings › Devices, or run `codealong devices code`. It works once, for ten minutes.")
                 }
+                if PhoneNotices.possible { NoticesSection() }
                 Section {
                     Toggle("A session needs you", isOn: $needsYouSound)
                     Toggle("A session’s turn ended", isOn: $yourTurnSound)
@@ -94,6 +95,44 @@ struct DevicesView: View {
             }
         }
     }
+}
+
+/// Turns on notifications, and says what keeps any from coming.
+private struct NoticesSection: View {
+    @Environment(Store.self) private var store
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let notices = store.notices
+        Section {
+            Toggle("A session asks you something", isOn: Binding { notices.on } set: { on in Task { await notices.turn(on) } })
+            if notices.on {
+                if notices.denied {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("iOS doesn’t let Codealong show notifications.")
+                        Button("Open Settings") {
+                            if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                        }
+                    }
+                } else if let problem = notices.problem {
+                    Text("Apple gave this phone no way to be told: \(problem)").foregroundStyle(.secondary)
+                } else {
+                    ForEach(missing, id: \.key) { mac in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("None from \(mac.name)")
+                            Text(LocalizedStringKey(mac.noticesMissing ?? "")).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Notifications")
+        } footer: {
+            Text("With Codealong closed too. Each Mac sends its own, once it has your Apple push key (`codealong config apns`), sealed so that only this phone can read what it says.")
+        }
+    }
+
+    private var missing: [DeviceRow] { store.devices.filter { $0.noticesMissing != nil } }
 }
 
 extension DevicesView {

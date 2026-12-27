@@ -1,0 +1,55 @@
+# Notifications for what asks you something, which each Mac sends through Apple's push service
+# (Codealong/PhoneNotices.swift), added to project.yml's unless PUSH=0 (scripts/xcodeproj.sh): a free
+# Personal Team has no push notifications, and a build that asks for them there isn't signed.
+targets:
+  Codealong:
+    dependencies:
+      - target: CodealongNotify
+    info:
+      properties:
+        CodealongPush: true
+        CodealongNoticesGroup: group.$(CODEALONG_ID).notices
+        # The team that signed the app, whose push key a Mac sends under.
+        CodealongTeam: $(CODEALONG_TEAM)
+    entitlements:
+      properties:
+        # A build signed for the App Store or TestFlight has production here, which Xcode sees to.
+        aps-environment: development
+        com.apple.security.application-groups: [group.$(CODEALONG_ID).notices]
+    settings:
+      base:
+        CODEALONG_TEAM: $(DEVELOPMENT_TEAM)
+        # The simulator's build has Codealong's own ID (project.yml), so its team too.
+        CODEALONG_TEAM[sdk=iphonesimulator*]: N3347S68VA
+  # Opens what a Mac sealed for this phone before iOS shows it. It has no core and no network: only
+  # the keys the app made for its Macs, in an App Group of theirs (Shared/NoticeKeys.swift).
+  CodealongNotify:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Notify
+        excludes: [Info.plist, "*.entitlements"]
+      - path: Shared/AppGroup.swift
+      - path: Shared/NoticeKeys.swift
+      - path: Shared/PushNotice.swift
+    dependencies:
+      - sdk: UserNotifications.framework
+    info:
+      path: Notify/Info.plist
+      properties:
+        CFBundleDisplayName: Codealong
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CodealongNoticesGroup: group.$(CODEALONG_ID).notices
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: NotifyService
+    entitlements:
+      path: Notify/CodealongNotify.entitlements
+      properties:
+        com.apple.security.application-groups: [group.$(CODEALONG_ID).notices]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(CODEALONG_ID).notify
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic

@@ -15,6 +15,9 @@
 # Watch takes it only once your team knows it: turn on Developer Mode there (Settings › Privacy &
 # Security), with the iPhone connected to this Mac, and let Xcode's Devices window find it.
 #
+# Notifications (push.yml) are in it unless PUSH=0: a free Personal Team has no push notifications, so
+# a build signed by one leaves them out.
+#
 # DRY_RUN=1 says which team, ID and device it would use, and builds nothing. CORE=1 rebuilds the
 # Rust core even when core/ hasn't changed since it was built.
 #
@@ -37,7 +40,8 @@ fi
 # Codealong's own team, which dev.codealong.app is registered to.
 own_team=N3347S68VA
 
-# The teams Xcode has, a line each, "ID<tab>name", Codealong's own first where it's one of them.
+# The teams Xcode has, a line each, "ID<tab>name<tab>free" (1 for a Personal Team), Codealong's own
+# first where it's one of them.
 teams="$({ defaults export com.apple.dt.Xcode - 2>/dev/null || true; } | python3 -c '
 import plistlib, sys
 try:
@@ -48,14 +52,17 @@ teams = {}
 for account in accounts.values():
     for t in account:
         if t.get("teamID"):
-            teams.setdefault(t["teamID"], t.get("teamName") or t["teamID"])
+            teams.setdefault(t["teamID"], (t.get("teamName") or t["teamID"], int(bool(t.get("isFreeProvisioningTeam")))))
 for id in sorted(teams, key=lambda id: id != sys.argv[1]):
-    print(f"{id}\t{teams[id]}")
+    print(f"{id}\t{teams[id][0]}\t{teams[id][1]}")
 ' "$own_team")"
 team="${CODEALONG_TEAM_ID:-$(head -n1 <<<"$teams" | cut -f1)}"
 if [ -z "$team" ]; then
   echo "No Apple developer team: add your Apple ID in Xcode › Settings › Accounts (a free Personal Team works), or set CODEALONG_TEAM_ID."
   exit 1
+fi
+if [ -z "${PUSH:-}" ]; then
+  if [ "$(awk -F'\t' -v t="$team" '$1 == t { print $3 }' <<<"$teams")" = 1 ]; then PUSH=0; else PUSH=1; fi
 fi
 team_name="$(awk -F'\t' -v t="$team" '$1 == t { print $2 }' <<<"$teams")"
 other_teams="$(awk -F'\t' -v t="$team" '$1 != "" && $1 != t { printf "%s%s \"%s\"", (n++ ? ", " : ""), $1, $2 }' <<<"$teams")"
@@ -126,6 +133,7 @@ IFS=$'\t' read -r device_id udid device_name model state devmode <<<"$(head -n1 
 other_devices="$(tail -n +2 <<<"$picked" | awk '{ printf "%s%s", (n++ ? ", " : ""), $0 }')"
 
 echo "Team: $team${team_name:+ \"$team_name\"}, so the app is $bundle_id. CODEALONG_TEAM_ID=<team ID> signs with another${other_teams:+ (Xcode also has $other_teams)}."
+if [ "$PUSH" = 0 ]; then echo "Without notifications, which a free Personal Team can't sign for."; fi
 echo "Device: $device_name ($model, $state). DEVICE=<name> picks another${other_devices:+ (also paired: $other_devices)}."
 if [ "$state" != connected ]; then
   echo "  Unlock it, and connect it with a cable or keep it on this Mac's network."
@@ -158,7 +166,7 @@ settings:
     CODEALONG_ID[sdk=watchsimulator*]: dev.codealong.app
     DEVELOPMENT_TEAM: "$team"
 EOF
-WATCH="${WATCH:-0}" scripts/xcodeproj.sh build/device.yml
+PUSH="$PUSH" WATCH="${WATCH:-0}" scripts/xcodeproj.sh build/device.yml
 "${build[@]}"
 app=DerivedData/Build/Products/Release-iphoneos/Codealong.app
 built_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
