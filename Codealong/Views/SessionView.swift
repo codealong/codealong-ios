@@ -134,13 +134,11 @@ struct SessionView: View {
     /// What's said when a link an MCP server asks it to open doesn't open, cleared once one does.
     static let linkUnread = "That link couldn’t be opened: it isn’t one this phone can read."
     static let linkUnopened = "That link couldn’t be opened here."
-    /// Its bot's question to you still open, where it's the session its bot keeps going, read as
-    /// the core reports changes: it shows over the box.
+    /// Its bot's asks to you still open, where it's the session its bot keeps going, read as the
+    /// core reports changes: they show over the box (`BotAskTray`).
     @State private var botAsk: BotAskOver?
-    /// Its bot's asks answered or dismissed here, by their keys: they leave the box at once, the
-    /// next taking their place, as the Mac's tray goes on to it, before the feed brings the bot
-    /// without them.
-    @State private var botAsksClosed: Set<String> = []
+    /// You're writing an answer of your own to one, so the keyboard is up for it.
+    @State private var writingAsk = false
     /// How many commands its Mac has said its shell takes, for Run on the blocks with no language
     /// in what its agent wrote: they look again as it changes.
     @State private var commands: UInt32 = 0
@@ -484,16 +482,8 @@ struct SessionView: View {
         .onChange(of: row?.acceptsAll) { _, _ in acceptAllPicked = nil }
         // What its Mac gives back of what Codealong held for it goes in the box as it comes.
         .task(id: "\(row?.returned.map(\.id) ?? [])\(canAct)\(conversation != nil)\(sending)") { takeReturned() }
-        // Its bot, if it's the session one keeps going, whose question to you shows over its box.
-        .onChange(of: store.tick, initial: true) { _, _ in
-            let listed = row?.bot.flatMap { $0.current ? store.sessionBotAsk(key, bot: $0.id) : nil }
-            // Those closed here are kept from it only while the feed is behind: once it has
-            // dropped one, what it says of it after is what stands.
-            let behind = botAsksClosed.intersection(listed?.asks.map(\.key) ?? [])
-            if behind != botAsksClosed { botAsksClosed = behind }
-            let ask = stillOpen(listed)
-            if ask != botAsk { botAsk = ask }
-        }
+        // Its bot, if it's the session one keeps going, whose asks to you show over its box.
+        .onChange(of: store.tick, initial: true) { _, _ in readBotAsk() }
         .task(id: "\(botAsk?.asks.map(\.key) ?? []) \(online)") { await findNamedInAsk() }
         // A reply being written comes as a change the core reports.
         .onChange(of: store.tick) { _, _ in
@@ -693,6 +683,7 @@ struct SessionView: View {
             .onChange(of: raisedOpen) { _, open in
                 guard open else { return }
                 (typing, questionsOpen) = (false, false)
+                foldBotAsk()
                 // Its bot's question has a field of its own (`AskCard`), whose focus isn't kept here.
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }
@@ -703,7 +694,10 @@ struct SessionView: View {
             // stays: it would decline them, and with the keyboard up the card had only the room
             // between it and the top, a line or two of the question and none of its choices.
             .onChange(of: questionsOpen) { _, open in
-                if open { (typing, raisedOpen) = (false, false) }
+                if open {
+                    (typing, raisedOpen) = (false, false)
+                    foldBotAsk()
+                }
             }
             // Takes no room: it floats over the top of the conversation while it has a prompt.
             .overlay(alignment: .top) {
@@ -1126,7 +1120,7 @@ struct SessionView: View {
             OutcomeLines(outcomes: $outcomes)
             // Not while you write here, or your own answer to a question: the room is theirs, and
             // what's next waits. A moved page has no box, so what it keeps written holds nothing up.
-            if let onward, boxless || (draft.isEmpty && attached.isEmpty), !writingAnswer {
+            if let onward, boxless || (draft.isEmpty && attached.isEmpty), !writingAnswer, !writingAsk {
                 GoOnBar(next: onward, left: after.count, going: going(swipeDoes), offers: SwipeOn.offers(row: row, pending: pending, acted: replied), pickTime: pickSnooze, auto: store.autoSnooze(key), autoSnooze: { autoSnooze(goingOn: onward) }) { goOn(to: onward, doing: $0 ?? swipeDoes) }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -1135,15 +1129,13 @@ struct SessionView: View {
             if let suggested = row?.suggestedSnooze, suggested.why == .reply, Date.now.ms < suggested.offeredTill, !boxless {
                 SnoozeSuggestionLine(suggested: suggested) { Task { await snooze(until: Date(ms: suggested.until)) } }
             }
-            // Its bot's question to you still open, over its box, as the Mac shows it there
-            // (BotAsk.tsx `BotAskOver`): answered here as on the bot's page.
-            if let over = botAsk, let ask = over.asks.first, !boxless {
-                AskCard(name: over.name, draftKey: AskDraft.key(bot: over.key, ask: ask.key), ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true, dismiss: { try await dismissBot(over, ask) }) { picks in
+            // Its bot's asks to you still open, over its box, as the Mac shows them there (BotAsk.tsx
+            // `BotAskOver`): answered here as on the bot's page. It, the raised comment and the
+            // session's own questions don't fit open together.
+            if let over = botAsk, !boxless {
+                BotAskTray(over: over, writing: typing, writingOwn: $writingAsk, opened: { (typing, raisedOpen, questionsOpen) = (false, false, false) }, dismiss: { try await dismissBot(over, $0) }) { ask, picks in
                     try await answerBot(over, ask, picks)
                 }
-                .id(ask.key)
-                // Its other open asks are on its page, as the Mac stacks them under the first.
-                MoreAsks(over: over) { follow(BotView.prefix + over.key) }
             }
             if let suggestions = row?.suggestions, !boxless {
                 SuggestedRepliesView(suggestions: suggestions, blocked: canAct && !waitsElsewhere ? nil : whyNot ?? "It waits on you where it runs: answer that there first") { reply in
@@ -1672,15 +1664,12 @@ struct SessionView: View {
         }
     }
 
-    /// Answers `bot`'s question asked at `at` from over this session's box, as on its page: what
-    /// it did is said over the box; why it didn't, on the question.
-    @discardableResult
-    private func answerBot(_ over: BotAskOver, _ ask: BotAskView, _ picks: [BotPick]) async throws -> String {
-        guard let talk = store.botTalk(over.key) else { return "" }
-        let done = try await Task.detached { try talk.answer(ask: ask.key, at: ask.at, picks: picks) }.value
-        said = done.message
-        closedHere(ask)
-        return done.answered
+    /// Answers its bot's ask from over this session's box, as on its page: what it did is said over
+    /// the box; why it didn't, on the ask.
+    private func answerBot(_ over: BotAskOver, _ ask: BotAskView, _ picks: [BotPick]) async throws {
+        guard let talk = store.botTalk(over.key) else { return }
+        said = try await Task.detached { try talk.answer(ask: ask.key, at: ask.at, picks: picks) }.value.message
+        closedHere(ask, of: over)
     }
 
     /// Dismisses `bot`'s ask from over this session's box, as on its page: what it did is said
@@ -1688,20 +1677,26 @@ struct SessionView: View {
     private func dismissBot(_ over: BotAskOver, _ ask: BotAskView) async throws {
         guard let talk = store.botTalk(over.key) else { return }
         said = try await Task.detached { try talk.dismiss(ask: ask.key, at: ask.at) }.value
-        closedHere(ask)
+        closedHere(ask, of: over)
     }
 
     /// An ask over the box answered or dismissed here goes from it now, for its bot's next.
-    private func closedHere(_ ask: BotAskView) {
-        botAsksClosed.insert(ask.key)
-        botAsk = stillOpen(botAsk)
+    private func closedHere(_ ask: BotAskView, of over: BotAskOver) {
+        withAnimation(.snappy) {
+            store.closedAsk(ask.key, of: over.key)
+            readBotAsk()
+        }
     }
 
-    /// Its bot's asks over the box, but those answered or dismissed here; none once they all are.
-    private func stillOpen(_ over: BotAskOver?) -> BotAskOver? {
-        guard var over else { return nil }
-        over.asks.removeAll { botAsksClosed.contains($0.key) }
-        return over.asks.isEmpty ? nil : over
+    /// Its bot's asks still open, for over the box, where it's the session its bot keeps going.
+    private func readBotAsk() {
+        let now = row?.bot.flatMap { $0.current ? store.sessionBotAsk(key, bot: $0.id) : nil }
+        if now != botAsk { botAsk = now }
+    }
+
+    /// Folds its bot's asks over the box, as something else over it opens.
+    private func foldBotAsk() {
+        if let botAsk { store.foldAsks(of: botAsk.key) }
     }
 
     private func refresh() async {
@@ -1729,9 +1724,7 @@ struct SessionView: View {
     /// Links to those its bot's question over the box names, too (`BotTalk.findNamed`).
     private func findNamedInAsk() async {
         guard online, let over = botAsk, let talk = store.botTalk(over.key) else { return }
-        if await Task.detached(operation: { talk.findNamed() }).value, let now = botAsk {
-            botAsk = stillOpen(row?.bot.flatMap { store.sessionBotAsk(key, bot: $0.id) }) ?? now
-        }
+        if await Task.detached(operation: { talk.findNamed() }).value { readBotAsk() }
     }
 
     /// Which commands its Mac's shell takes, for Run on the blocks with no language, where it can
@@ -2645,6 +2638,16 @@ struct SessionView: View {
                 let given = what.dropFirst("botanswer:".count).split(separator: "|").map(String.init)
                 let picks = zip(ask.questions, given).map { BotPick(question: $0.question, picks: [$1]) }
                 do { try await answerBot(over, ask, picks) } catch { said = words(error) }
+            }
+            return
+        }
+        // The nth of its bot's asks over the box brought up, or all folded, as taps on them do.
+        if what.hasPrefix("botask:") || what == "botfold" {
+            for _ in 0..<20 where botAsk == nil { try? await Task.sleep(for: .milliseconds(500)) }
+            guard let over = botAsk else { return }
+            withAnimation(.snappy) {
+                if what == "botfold" { store.foldAsks(of: over.key) }
+                if let n = Int(what.dropFirst("botask:".count)), over.asks.indices.contains(n - 1) { store.showAsk(over.asks[n - 1].key, of: over.key) }
             }
             return
         }
@@ -4953,24 +4956,6 @@ extension RanCommand where Output == Block? {
     }
 }
 
-/// Under a bot's ask over its session's box, while it has more open: the way to its page, where
-/// they all are, as the Mac stacks them under the first.
-struct MoreAsks: View {
-    let over: BotAskOver
-    let open: () -> Void
-
-    var body: some View {
-        if over.asks.count > 1 {
-            Button(action: open) {
-                Label(over.asks.count == 2 ? "1 more ask from \(over.name)" : "\(over.asks.count - 1) more asks from \(over.name)", systemImage: "questionmark.bubble")
-                    .font(.footnote)
-            }
-            .buttonStyle(.borderless)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
 /// A message that's neither yours nor the agent's (Codealong's own, or another session's) as a
 /// quiet card, as the Mac's conversation draws one (MessageCard.tsx). Its head is one line: its
 /// icon, what it is and who it's from (the core's `Card`, whose links open as the conversation's
@@ -6160,15 +6145,10 @@ struct SessionGlance: View {
             if let suggested = row?.suggestedSnooze, suggested.why == .reply, Date.now.ms < suggested.offeredTill, !boxless {
                 SnoozeSuggestionLine(suggested: suggested) {}
             }
-            // Its bot's question over its box, as the page draws it, so nothing moves as it takes over.
+            // Its bot's asks over its box, as the page draws them, so nothing moves as it takes over.
             if let bot = row?.bot, bot.current, !boxless, let over = store.sessionBotAsk(key, bot: bot.id) {
-                if let ask = over.asks.first {
-                    Group {
-                        AskCard(name: over.name, draftKey: AskDraft.key(bot: over.key, ask: ask.key), ask: ask, whyNot: BotView.whyNot(device: over.device, store: store), bounded: true, dismiss: {}) { _ in "" }
-                        MoreAsks(over: over) {}
-                    }
+                BotAskTray(over: over, dismiss: { _ in }) { _, _ in }
                     .allowsHitTesting(false)
-                }
             }
             if let suggestions = row?.suggestions, !boxless {
                 SuggestedRepliesView(suggestions: suggestions, blocked: canAct && pending?.cannot == nil ? nil : why ?? "It waits on you where it runs: answer that there first") { _ in } edit: { _ in } dismiss: {}

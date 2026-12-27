@@ -4,8 +4,8 @@ import SwiftUI
 /// A bot's page, as the Mac's bot panel shows it (BotConversation.tsx, BotAsk.tsx): its face, name
 /// and where it stands, its status line, then your conversation with it (what you wrote, its
 /// replies and what it said by itself, the turns something else woke it for folded into a line,
-/// and where another of its sessions took over), its questions with their choices as buttons, and
-/// a box at the foot that writes to it, as yours. Its session is a step away, in the ⋯ menu and on
+/// and where another of its sessions took over), what it asks you, to answer over the box however
+/// long ago it asked (`BotAskTray`), and a box at the foot that writes to it, as yours. Its session is a step away, in the ⋯ menu and on
 /// each turn. Its Mac reads and writes all of it (the core's `BotTalk`), so writing needs remote
 /// control on there, as a reply does.
 struct BotView: View {
@@ -26,6 +26,10 @@ struct BotView: View {
     @State private var called: String?
     @State private var talk: BotTalk?
     @State private var lines: BotLines?
+    /// Its asks still open, over the box, as its session's page has them (`Store.sessionBotAsk`).
+    @State private var asks: BotAskOver?
+    /// You're writing an answer of your own to one, so the keyboard is up for it.
+    @State private var writingAsk = false
     /// Why its conversation couldn't be read, the last time.
     @State private var problem: String?
     @State private var sending = false
@@ -61,11 +65,17 @@ struct BotView: View {
     @State private var loadingPhotos = 0
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
 
-    /// Whether the end of the conversation shows, and how tall all of it is.
+    /// Whether the end of the conversation shows, how tall all of it is, how far down it's
+    /// scrolled, and what's over its foot: the box with what's above it, and the keyboard.
     private struct End: Equatable {
         let shown: Bool
         let height: CGFloat
+        let offset: CGFloat
+        let bottom: CGFloat
     }
+    /// The end went out of view with nothing scrolled nor added: what's over the box is growing over
+    /// it, and by how much comes next, as on a session's page (`ScrollSpot.covered`).
+    @State private var covered = false
 
     private var page: String { Self.prefix + key }
     /// What its files are asked for by.
@@ -111,12 +121,20 @@ struct BotView: View {
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .scrollDismissesKeyboard(.immediately)
             // A picture takes its room once it comes, after the page was placed: at the end, the page
-            // stays there, as the Mac's does since 0.62.
-            .onScrollGeometryChange(for: End.self) { End(shown: $0.atEnd, height: $0.contentSize.height) } action: { was, now in
-                if was.shown, !now.shown, was.height != now.height {
+            // stays there, as the Mac's does since 0.62. So it does as what's over the box grows or
+            // shrinks: an ask coming in, opened or folded, or the keyboard. Shrinking in an animation,
+            // the page is otherwise left scrolled past its end, with a gap over the box.
+            .onScrollGeometryChange(for: End.self) { End(shown: $0.atEnd, height: $0.contentSize.height, offset: $0.contentOffset.y, bottom: $0.contentInsets.bottom) } action: { was, now in
+                let grew = now.bottom > was.bottom + 0.5
+                if was.shown, now.shown, now.bottom < was.bottom - 0.5 {
+                    proxy.scrollTo("end", anchor: .bottom)
+                } else if was.shown || covered, !now.shown, was.height != now.height || grew {
+                    covered = false
                     proxy.scrollTo("end", anchor: .bottom)
                 } else {
-                    atBottom = now.shown
+                    let under = (was.shown || covered) && !now.shown && abs(now.offset - was.offset) < 1
+                    if covered != under { covered = under }
+                    if atBottom != now.shown || under { atBottom = now.shown || under }
                 }
             }
             // What's added comes into view while you're at the end, as the Mac's does.
@@ -139,8 +157,10 @@ struct BotView: View {
                     Task { @MainActor in proxy.scrollTo("end", anchor: .bottom) }
                 }
             }
-            .scrollEdgeEffectStyle(.hard, for: .bottom)
-            .safeAreaBar(edge: .bottom) { box }
+            // A hard edge by the box's own solid ground, not `safeAreaBar`, as on a session's page: with
+            // an ask's keyboard up, the scroll pocket iOS puts around such a bar moved the conversation
+            // and didn't bring it back.
+            .safeAreaInset(edge: .bottom) { box.background(.background, ignoresSafeAreaEdges: .bottom) }
         }
         .environment(\.openURL, OpenURLAction { openLink($0) })
         .environment(\.runPlace, runPlace)
@@ -179,6 +199,7 @@ struct BotView: View {
             bot = store.bot(key)
             if let bot { (mac, called) = (bot.device, bot.name) }
             lines = talk?.lines() ?? lines
+            readAsks()
         }
         .task(id: lines?.loaded == true) { await pressForTest() }
         .onAppear { store.showing = page }
@@ -190,7 +211,8 @@ struct BotView: View {
     /// What a test asks to press here once the conversation is read (`PRESS=bot:<acts>
     /// scripts/run.sh`, with `OPEN=bot:<slug>`): acts split by `;`, `send:<words>` writes those to
     /// it as the box does, `answer:<words>` answers its open question with them as a choice's
-    /// button does, `dismiss` dismisses it as its Dismiss does, `earlier` reads the page before,
+    /// button does, `dismiss` dismisses it as its Dismiss does, `ask:<n>` brings up the nth of its
+    /// open asks and `fold` folds them, as taps on them do, `earlier` reads the page before,
     /// `opens:<path>` opens a file it named, by its path as it wrote it, as a tap on it does,
     /// `rename`, `fresh`, `pause`, `resume` and `call` do what its menu does, `past` opens its closed asks' lines,
     /// and `wait:<seconds>` waits.
@@ -203,7 +225,11 @@ struct BotView: View {
             } else if act.hasPrefix("send:") {
                 text = String(act.dropFirst("send:".count))
                 await send()
-            } else if act.hasPrefix("answer:"), let ask = bot?.asks.first {
+            } else if act == "fold" {
+                withAnimation(.snappy) { store.foldAsks(of: key) }
+            } else if act.hasPrefix("ask:"), let n = Int(act.dropFirst("ask:".count)), let asks, asks.asks.indices.contains(n - 1) {
+                bringUp(asks.asks[n - 1].key)
+            } else if act.hasPrefix("answer:"), let ask = asks?.asks.first {
                 // `answer:<words>|<words>`: each question's in turn.
                 let given = act.dropFirst("answer:".count).split(separator: "|").map(String.init)
                 let picks = zip(ask.questions, given).map { BotPick(question: $0.question, picks: [$1]) }
@@ -211,7 +237,7 @@ struct BotView: View {
                     said = words(error)
                     saidFailed = true
                 }
-            } else if act == "dismiss", let ask = bot?.asks.first {
+            } else if act == "dismiss", let ask = asks?.asks.first {
                 do { try await dismiss(ask) } catch {
                     said = words(error)
                     saidFailed = true
@@ -258,13 +284,8 @@ struct BotView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            let name = called ?? "It"
             ForEach(lines.lines, id: \.id) { line in
-                BotLineView(line: line, bot: key, name: name, whyNot: whyNot, gone: bot == nil, pastOpen: pastOpen, updatesOpen: updatesOpen, answer: answer, dismiss: dismiss, show: follow)
-            }
-            // Its open asks further back than what's read, each its own, so a newer one starts afresh.
-            ForEach(lines.asks, id: \.key) { ask in
-                AskCard(name: name, draftKey: AskDraft.key(bot: key, ask: ask.key), ask: ask, whyNot: whyNot, gone: bot == nil, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
+                BotLineView(line: line, gone: bot == nil, pastOpen: pastOpen, updatesOpen: updatesOpen, bringUp: bringUp, show: follow)
             }
             if let working = lines.working {
                 WorkingLine(working: working, show: follow)
@@ -378,6 +399,11 @@ struct BotView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
+            }
+            // What it asks you, however far up it asked, as over its session's box.
+            if let asks {
+                BotAskTray(over: asks, writing: typing, writingOwn: $writingAsk, opened: { typing = false }, dismiss: dismiss, answer: answer)
+                    .padding(.vertical, 4)
             }
             if let session = bot?.session, store.listening.on?.key == session {
                 ListeningStrip()
@@ -524,10 +550,10 @@ struct BotView: View {
         return .handled
     }
 
-    /// The files in what's read of its conversation, and in its asks further back.
+    /// The files in what's read of its conversation, and in its open asks, which can be further back.
     private var saidFiles: [SentFile] {
         guard let lines else { return [] }
-        return lines.lines.flatMap(\.files) + lines.asks.flatMap(\.files)
+        return lines.lines.flatMap(\.files) + (asks?.asks ?? []).flatMap(\.files)
     }
 
     private var macName: String {
@@ -553,7 +579,30 @@ struct BotView: View {
     /// Links to the files what it said names that its Mac says are there, as a session's page does.
     private func findNamed() async {
         guard macOnline, let talk else { return }
-        if await Task.detached(operation: { talk.findNamed() }).value { lines = talk.lines() }
+        if await Task.detached(operation: { talk.findNamed() }).value {
+            lines = talk.lines()
+            readAsks()
+        }
+    }
+
+    /// Its asks still open, for over the box: none once its Mac no longer lists it.
+    private func readAsks() {
+        let now = bot.flatMap { store.sessionBotAsk($0.key, bot: $0.id) }
+        if now != asks { asks = now }
+    }
+
+    /// Brings an ask up over the box, from its line in the conversation.
+    private func bringUp(_ ask: String) {
+        typing = false
+        withAnimation(.snappy) { store.showAsk(ask, of: key) }
+    }
+
+    /// An ask answered or dismissed here goes from the box now, for its next.
+    private func closed(_ ask: BotAskView) {
+        withAnimation(.snappy) {
+            store.closedAsk(ask.key, of: key)
+            readAsks()
+        }
     }
 
     /// Its session's row, listed or not: a bot's session can be in a worktree the list leaves out.
@@ -666,9 +715,8 @@ struct BotView: View {
         lines = talk.lines()
     }
 
-    /// Answers its question asked at `at`: throws why it didn't go, for the question to say.
-    @discardableResult
-    private func answer(_ ask: BotAskView, _ picks: [BotPick]) async throws -> String {
+    /// Answers one of its asks: throws why it didn't go, for the ask to say.
+    private func answer(_ ask: BotAskView, _ picks: [BotPick]) async throws {
         guard let talk else { throw Busy() }
         guard !sending && !acting && !answering else { throw Busy() }
         answering = true
@@ -677,7 +725,7 @@ struct BotView: View {
         said = done.message
         saidFailed = false
         lines = talk.lines()
-        return done.answered
+        closed(ask)
     }
 
     /// Dismisses its ask, as Dismiss on it in its Mac's windows does: throws why it didn't go, for
@@ -690,6 +738,7 @@ struct BotView: View {
         said = try await Task.detached { try talk.dismiss(ask: ask.key, at: ask.at) }.value
         saidFailed = false
         lines = talk.lines()
+        closed(ask)
     }
 }
 
@@ -829,19 +878,14 @@ struct BotFace: View {
 /// A row of a bot's conversation.
 private struct BotLineView: View {
     let line: BotLine
-    /// Its bot's key, which its asks' drafts are kept under.
-    let bot: String
-    let name: String
-    /// Why it can't be answered from here now, if it can't.
-    let whyNot: String?
-    /// Its bot is on its Mac's list no more, so nothing brings that back.
+    /// Its bot is on its Mac's list no more, so its open asks can't be answered here.
     var gone = false
     /// Its closed asks' lines open, for a test (`PRESS=bot:past`).
     var pastOpen = false
     /// Its lines of updates open, for a test (`PRESS=bot:updates`).
     var updatesOpen = false
-    let answer: (BotAskView, [BotPick]) async throws -> String
-    let dismiss: (BotAskView) async throws -> Void
+    /// Brings an open ask up over the box, by its key.
+    let bringUp: (String) -> Void
     let show: (String) -> Void
 
     var body: some View {
@@ -887,10 +931,11 @@ private struct BotLineView: View {
         case .quiet(let count, let what, let at, let turns):
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
         case .ask(let ask, let state, let asked, let dismissed, let merged, let mergeSaid):
-            // Open, it's answered here; closed, it folds to a line, what you wrote after it a row
-            // of its own, as the Mac's conversation has it since ab497393.
-            if state == .open {
-                AskCard(name: name, draftKey: AskDraft.key(bot: bot, ask: ask.key), ask: ask, whyNot: whyNot, gone: gone, inConversation: true, dismiss: { try await dismiss(ask) }) { picks in try await answer(ask, picks) }
+            // Open, it's answered over the box, and its line brings it up there; closed, or with its
+            // bot gone, it folds to a line that opens to what it asked, what you wrote after it a
+            // row of its own, as the Mac's conversation has it since ab497393.
+            if state == .open, !gone {
+                OpenAskLine(ask: ask) { bringUp(ask.key) }
             } else {
                 PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, merged: merged, mergeSaid: mergeSaid, pressed: pastOpen)
             }
@@ -981,7 +1026,7 @@ struct YourAnswers: View {
     }
 }
 
-/// An ask that's closed, as one quiet line (BotAsk.tsx `PastBotAsk`): that it asked you, or that
+/// An ask that's closed, or still open with its bot gone, as one quiet line (BotAsk.tsx `PastBotAsk`): that it asked you, or that
 /// it was dismissed, and what, with Superseded where a newer one took its place; it opens to its
 /// words, what it's about, its questions with what you picked, and why it was dismissed.
 private struct PastAskLine: View {
@@ -1165,14 +1210,6 @@ private struct QuietLine: View {
     }
 }
 
-/// A bot's ask to you (BotAsk.tsx, QuestionSteps): its title, the words ahead of its questions,
-/// each question with the choices it offers as buttons (the one it recommends marked) and a box for
-/// words of your own, and what it's about. One question with plain choices is answered with a tap
-/// on one; several, or one that takes more than one pick, are picked and then answered together,
-/// every question needing a pick or words. It goes to the bot as yours. Answered here over a box,
-/// it says what you answered until the feed lets it go. On its page while it's open, where it folds
-/// to a line once it's closed (`PastAskLine`), and over the box of the session it keeps going
-/// (`BotAskOver`).
 /// Your picks and words so far for one bot ask: each question's, by its words.
 struct AskDraft: Equatable {
     var picks: [String: [String]] = [:]
@@ -1180,8 +1217,20 @@ struct AskDraft: Equatable {
 
     /// Where one is kept (`Store.askDrafts`): by its bot's key and its ask's.
     static func key(bot: String, ask: String) -> String { "\(bot) \(ask)" }
+
+    /// Nothing's picked nor written, or what was has been taken back.
+    var isEmpty: Bool { picks.values.allSatisfy(\.isEmpty) && own.values.allSatisfy { $0.allSatisfy(\.isWhitespace) } }
 }
 
+/// A bot's ask to you (BotAsk.tsx, QuestionSteps): its title, the words ahead of its questions,
+/// each question with the choices it offers as buttons (the one it recommends marked) and a box for
+/// words of your own, and what it's about. One question with plain choices is answered with a tap
+/// on one; several, or one that takes more than one pick, are picked and then answered together,
+/// every question needing a pick or words. It goes to the bot as yours. It shows over a box, its
+/// session's or its page's (`BotAskTray`), out of the page's scroll: it scrolls past a point, so a
+/// long ask leaves the page its room, but for one question with plain choices, whose question and
+/// choices stay in sight under what's said ahead of it (`inSight`). Answered or dismissed, it goes
+/// from there, and in the bot's conversation it's a line (`PastAskLine`).
 struct AskCard: View {
     let name: String
     /// Where its draft is kept (`Store.askDrafts`): its bot's key and its own.
@@ -1190,141 +1239,191 @@ struct AskCard: View {
     /// Why it can't be answered from here now, if it can't: said in place of the note, its buttons
     /// off.
     let whyNot: String?
-    /// Its bot is on its Mac's list no more, so nothing brings that back.
-    var gone = false
-    /// Over a box, out of the page's scroll: its questions scroll past a point, so a long ask
-    /// leaves the page its room.
-    var bounded = false
-    /// A row of its conversation, which folds to a line once it's closed and has what's done here
-    /// at once: that alone says it. Elsewhere what's done here shows until the feed drops it.
-    var inConversation = false
-    /// Dismisses it, as Dismiss on it in its Mac's windows does; none where it's only shown.
-    var dismiss: (() async throws -> Void)?
-    /// Sends the answer; what it comes to is what you answered, as its Mac wrote it.
-    let answer: ([BotPick]) async throws -> String
+    /// Words of your own for it have the keyboard.
+    @Binding var writing: Bool
+    /// Folds it to its line.
+    let fold: () -> Void
+    /// Dismisses it, as Dismiss on it in its Mac's windows does.
+    let dismiss: () async throws -> Void
+    /// Sends the answer.
+    let answer: ([BotPick]) async throws -> Void
     @Environment(Store.self) private var store
-    /// What you answered here, before its conversation has it.
-    @State private var sent: String?
-    /// That you dismissed it here, before its conversation has it.
-    @State private var dismissedHere = false
     /// Its dismissal is on its way from this card.
     @State private var dismissing = false
-    @State private var failed: String?
+    /// The question whose words of your own have the keyboard.
+    @FocusState private var ownFocused: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var tall
 
-    private var open: Bool { inConversation || (sent == nil && !dismissedHere) }
     private var draft: AskDraft { store.askDrafts[draftKey] ?? AskDraft() }
     /// Its answer is on its way, from this card or another of the same ask.
     private var busy: Bool { store.askSending.contains(draftKey) }
     /// A tap on a choice answers it: one question, one pick.
     private var quick: Bool { ask.questions.count == 1 && ask.questions.first?.multiSelect == false }
+    /// Its one question, where that and how it's answered can stay in sight without scrolling: its
+    /// choices a few plain words each, on a screen with the height for them.
+    private var inSight: BotAskQuestion? {
+        guard quick, let q = ask.questions.first, ask.merge == nil, q.options.count <= 4, !FlowChoices.detailed(q.options), !typeSize.isAccessibilitySize, tall != .compact else { return nil }
+        return q
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("\(name) asks you", systemImage: "questionmark.circle")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.orange)
-            if bounded {
-                UpTo(most: 260) {
-                    ScrollView {
-                        asked.frame(maxWidth: .infinity, alignment: .leading)
-                    }
+            HStack(alignment: .center, spacing: 8) {
+                Label("\(name) asks you", systemImage: "questionmark.bubble.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button(action: fold) {
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 28, minHeight: 28)
+                        .contentShape(.rect)
                 }
-            } else {
-                asked
+                .buttonStyle(.plain)
+                .accessibilityLabel("Fold it away")
+                .accessibilityHint("To read the conversation")
             }
-            if let done = inConversation ? nil : sent {
-                // As written: an answer of `---` is that, not a rule.
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("You answered:").font(.subheadline).foregroundStyle(.secondary)
-                    Text(verbatim: done).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-            } else if dismissedHere && !inConversation {
-                Text("You dismissed it.").font(.subheadline).foregroundStyle(.secondary)
-            } else {
-                if !quick || dismiss != nil {
-                    HStack(spacing: 8) {
-                        if !quick {
-                            Button(ask.questions.count > 1 ? "Answer all" : "Answer") { Task { await go(collected) } }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(busy || whyNot != nil || !complete)
-                        }
-                        // As the Mac's: it closes the ask, and the bot is told quietly to drop it.
-                        if dismiss != nil {
-                            Button("Dismiss") { Task { await dismissIt() } }
-                                .buttonStyle(.bordered)
-                                .disabled(busy || whyNot != nil)
-                                .accessibilityHint("Closes the ask and tells \(name) you're dropping it")
+            if let q = inSight {
+                if ask.title != nil || !ask.text.isEmpty || !ask.about.isEmpty {
+                    scrolling(most: 150) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ahead
+                            after
                         }
                     }
                 }
-                if let failed {
-                    Text(failed).font(.footnote).foregroundStyle(.red)
+                // First to the room there is, with the keyboard up: what it asks over what's ahead of it.
+                scrolling(most: 130) { asks(q) }.layoutPriority(1)
+                answers(q).layoutPriority(2)
+            } else {
+                scrolling(most: 320) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ahead
+                        ForEach(Array(ask.questions.enumerated()), id: \.offset) { _, q in
+                            VStack(alignment: .leading, spacing: 8) {
+                                asks(q)
+                                answers(q)
+                            }
+                        }
+                        after
+                    }
                 }
-                Text(dismissing ? "Dismissing…" : whyNot.map { gone ? "\($0): it can't be answered here." : "\($0): it can be answered once it's on." } ?? "It goes on with its other work until you answer; your answer goes to it as a message from you.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
+            if let failed = store.askFailed[draftKey] {
+                Text(failed).font(.footnote).foregroundStyle(.red)
+            }
+            // Not while you write your answer to its one question, whose Answer is beside the field: the
+            // room is the question's.
+            if !quick || ownFocused == nil { foot }
         }
-        .padding(12)
-        .background(.orange.opacity(open ? 0.1 : 0.04), in: .rect(cornerRadius: 14))
+        .onChange(of: ownFocused) { _, now in
+            withAnimation(.snappy) { writing = now != nil }
+        }
+        // Answered, folded or put behind another with the keyboard up, it goes with its field.
+        .onDisappear { writing = false }
         .accessibilityElement(children: .contain)
     }
 
-    /// Its title, its words, its questions, and what it's about.
-    private var asked: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let title = ask.title {
-                Text(title).font(.headline)
+    /// That it doesn't wait for you, or what's going on with it, beside Dismiss and, where a tap on a
+    /// choice doesn't answer it, Answer.
+    private var foot: some View {
+        HStack(spacing: 8) {
+            Text(dismissing ? "Dismissing…" : busy ? "Answering…" : whyNot.map { "\($0): it can be answered once it's on." } ?? "Keeps working until you answer")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            // As the Mac's: it closes the ask, and the bot is told quietly to drop it.
+            Button("Dismiss") { Task { await dismissIt() } }
+                .buttonStyle(.bordered)
+                .disabled(busy || whyNot != nil)
+                .accessibilityHint("Closes the ask and tells \(name) you're dropping it")
+            if !quick {
+                Button(ask.questions.count > 1 ? "Answer all" : "Answer") { Task { await go(collected) } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || whyNot != nil || !complete)
             }
-            if !ask.text.isEmpty {
-                MarkdownText(text: ask.text, files: ask.files)
+        }
+        .lineLimit(2)
+    }
+
+    /// As tall as what's in it, up to `most`, past which it scrolls.
+    private func scrolling(most: CGFloat, @ViewBuilder _ content: () -> some View) -> some View {
+        let content = content()
+        return UpTo(most: most) {
+            ScrollView {
+                content.frame(maxWidth: .infinity, alignment: .leading)
             }
-            ForEach(Array(ask.questions.enumerated()), id: \.offset) { _, q in
-                question(q)
-            }
-            if !ask.about.isEmpty {
-                MarkdownText(text: ask.about).font(.subheadline)
-            }
+            .scrollBounceBehavior(.basedOnSize)
+            // That there's more of it than shows.
+            .scrollIndicatorsFlash(onAppear: true)
         }
     }
 
-    private func question(_ q: BotAskQuestion) -> some View {
+    /// Its title, and what it says ahead of its questions.
+    @ViewBuilder
+    private var ahead: some View {
+        if let title = ask.title {
+            Text(title).font(.headline)
+        }
+        if !ask.text.isEmpty {
+            MarkdownText(text: ask.text, files: ask.files).font(.subheadline)
+        }
+    }
+
+    /// What it's about.
+    @ViewBuilder
+    private var after: some View {
+        if !ask.about.isEmpty {
+            MarkdownText(text: ask.about).font(.subheadline)
+        }
+    }
+
+    /// What one of its questions asks.
+    private func asks(_ q: BotAskQuestion) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if let header = q.header {
                 Text(header.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             }
             MarkdownText(text: q.question, files: ask.files)
-            if open {
-                // The choice that merges a PR, apart from the others, as the Mac's tray leads with it.
-                if let merge = ask.merge {
-                    BotMergeCard(merge: merge)
-                }
-                if !q.options.isEmpty {
-                    FlowChoices(choices: q.options, picked: draft.picks[q.question] ?? [], busy: busy || whyNot != nil) { label in
-                        if quick {
-                            Task { await go([BotPick(question: q.question, picks: [label])]) }
-                        } else {
-                            toggle(label, in: q)
-                        }
-                    }
-                }
-                HStack(spacing: 8) {
-                    TextField(q.options.isEmpty ? "Write your answer" : "Or write an answer of your own", text: Binding(get: { draft.own[q.question] ?? "" }, set: { type($0, in: q) }), axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .lineLimit(1...4)
-                        .submitLabel(quick ? .send : .done)
-                        .onSubmit {
-                            if quick { Task { await go(collected) } }
-                        }
-                    if quick {
-                        Button("Answer") { Task { await go(collected) } }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(busy || whyNot != nil || !complete)
-                    }
-                }
-                // Not while its answer is on its way: what goes was taken as it set out.
-                .disabled(whyNot != nil || busy)
+            // The choice that merges a PR, apart from the others, as the Mac's tray leads with it.
+            if let merge = ask.merge {
+                BotMergeCard(merge: merge)
             }
+        }
+    }
+
+    /// How it's answered: its choices, and a field for words of your own.
+    private func answers(_ q: BotAskQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !q.options.isEmpty {
+                FlowChoices(choices: q.options, picked: draft.picks[q.question] ?? [], busy: busy || whyNot != nil) { label in
+                    if quick {
+                        Task { await go([BotPick(question: q.question, picks: [label])]) }
+                    } else {
+                        toggle(label, in: q)
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                TextField(q.options.isEmpty ? "Write your answer" : "Or write an answer of your own", text: Binding(get: { draft.own[q.question] ?? "" }, set: { type($0, in: q) }), axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1...4)
+                    .submitLabel(quick ? .send : .done)
+                    .focused($ownFocused, equals: q.question)
+                    .onSubmit {
+                        if quick { Task { await go(collected) } }
+                    }
+                if quick {
+                    Button("Answer") { Task { await go(collected) } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(busy || whyNot != nil || !complete)
+                }
+            }
+            // Not while its answer is on its way: what goes was taken as it set out.
+            .disabled(whyNot != nil || busy)
         }
     }
 
@@ -1366,36 +1465,31 @@ struct AskCard: View {
     /// Every question has a pick or words.
     private var complete: Bool { collected.allSatisfy { !$0.picks.isEmpty } }
 
-    private func go(_ answer: [BotPick]) async {
-        guard !busy, whyNot == nil, answer.allSatisfy({ !$0.picks.isEmpty }) else { return }
-        let key = draftKey
-        store.askSending.insert(key)
-        failed = nil
-        defer { store.askSending.remove(key) }
-        do {
-            sent = try await self.answer(answer)
-            store.askDrafts[draftKey] = nil
-        } catch {
-            failed = words(error)
-        }
+    private func go(_ picks: [BotPick]) async {
+        guard whyNot == nil, picks.allSatisfy({ !$0.picks.isEmpty }) else { return }
+        await act { try await answer(picks) }
     }
 
     private func dismissIt() async {
-        guard let dismiss, !busy, whyNot == nil else { return }
+        guard whyNot == nil else { return }
+        dismissing = true
+        defer { dismissing = false }
+        await act(dismiss)
+    }
+
+    /// Answers or dismisses it, one at a time: its draft goes once it has, and why it didn't is kept
+    /// where its line says so too, as it can be folded, or another brought up, by then.
+    private func act(_ close: () async throws -> Void) async {
+        guard !busy else { return }
         let key = draftKey
         store.askSending.insert(key)
-        dismissing = true
-        failed = nil
-        defer {
-            store.askSending.remove(key)
-            dismissing = false
-        }
+        store.askFailed[key] = nil
+        defer { store.askSending.remove(key) }
         do {
-            try await dismiss()
-            dismissedHere = true
+            try await close()
             store.askDrafts[key] = nil
         } catch {
-            failed = words(error)
+            store.askFailed[key] = words(error)
         }
     }
 }
@@ -1409,8 +1503,13 @@ private struct FlowChoices: View {
     let busy: Bool
     let pick: (String) -> Void
 
+    /// Some of them say more than their labels: words, a preview, or files under them.
+    static func detailed(_ choices: [BotChoice]) -> Bool {
+        choices.contains { $0.description != nil || $0.preview != nil || !$0.files.isEmpty }
+    }
+
     var body: some View {
-        if choices.contains(where: { $0.description != nil || $0.preview != nil || !$0.files.isEmpty }) {
+        if Self.detailed(choices) {
             VStack(alignment: .leading, spacing: 8) { buttons }
         } else {
             ViewThatFits(in: .horizontal) {
@@ -1435,6 +1534,9 @@ private struct FlowChoices: View {
                         Text(MarkdownText.label(description)).font(.caption).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)).multilineTextAlignment(.leading)
                     }
                 }
+                // A long one wraps, whole, rather than being cut to a line where room's short.
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             }
             .buttonStyle(ChoiceStyle(on: on))
             .disabled(busy)

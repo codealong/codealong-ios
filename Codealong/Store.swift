@@ -93,6 +93,17 @@ final class Store {
     /// The asks the feed last listed open, by the same keys: a draft goes once its ask leaves
     /// them, not while the feed has yet to list one a conversation read first.
     @ObservationIgnored private var asksOpen: Set<String> = []
+    /// Why the last answer to an ask, or its dismissal, didn't go, by the same keys: said on its
+    /// card, and on its line while it's folded or another shows, until it's tried again.
+    var askFailed: [String: String] = [:]
+    /// Which of a bot's open asks shows over a box and whether they're folded, by the bot's key: the
+    /// same over its session's box as on its own page, as the Mac's windows share it (`BotAskUi`),
+    /// until none of its asks is open.
+    private(set) var askTrays: [String: AskTray] = [:]
+    /// Asks answered or dismissed here, by the keys their drafts go by: they leave the box at once,
+    /// the next taking their place, as the Mac's tray goes on to it, before the feed brings the bot
+    /// without them.
+    private var asksClosed: Set<String> = []
     /// The images attached to each session's reply and not sent, by key, kept as its draft is.
     var attached: [String: [AttachedImage]] = [:]
     /// Your picks and words so far for the questions each session waits on you to answer, by key,
@@ -448,9 +459,19 @@ final class Store {
         if snap.github != github { github = snap.github }
         // What was begun of answers to asks the feed listed open and has closed since (answered on
         // their Macs, or withdrawn) goes.
-        let open = Set(core.openAsks().map { AskDraft.key(bot: $0.bot, ask: $0.ask) })
-        for key in asksOpen.subtracting(open) where askDrafts[key] != nil { askDrafts[key] = nil }
+        let asks = core.openAsks()
+        let open = Set(asks.map { AskDraft.key(bot: $0.bot, ask: $0.ask) })
+        for key in asksOpen.subtracting(open) {
+            if askDrafts[key] != nil { askDrafts[key] = nil }
+            if askFailed[key] != nil { askFailed[key] = nil }
+        }
         asksOpen = open
+        // Those closed here are kept from the box only while the feed is behind: once it has
+        // dropped one, what it says of it after is what stands.
+        if !asksClosed.isSubset(of: open) { asksClosed.formIntersection(open) }
+        // A bot that asks again after all its asks closed starts unfolded, at its oldest.
+        let asking = Set(asks.map(\.bot))
+        if !asking.isSuperset(of: askTrays.keys) { askTrays = askTrays.filter { asking.contains($0.key) } }
         if let ended = endedFrom, !queue(after: EndView.key, project: "").contains(where: { $0.key == ended.key }) {
             endedFrom = nil
         }
@@ -1779,13 +1800,32 @@ final class Store {
         core?.botLinked(url: url.absoluteString, page: page)
     }
 
-    /// The question to you still open of `bot` (its id), on the Mac of session `key`, for over
-    /// that session's box.
+    /// The asks to you still open of `bot` (its id), on the Mac of session `key` or of the bot whose
+    /// key that is, for over its box: but those answered or dismissed here, and none once they all are.
     func sessionBotAsk(_ key: String, bot: String) -> BotAskOver? {
         // Read again as the core reports changes: a bot's card changes alone when it's answered
         // elsewhere.
         _ = tick
-        return core?.sessionBotAsk(page: key, bot: bot)
+        guard var over = core?.sessionBotAsk(page: key, bot: bot) else { return nil }
+        over.asks.removeAll { asksClosed.contains(AskDraft.key(bot: over.key, ask: $0.key)) }
+        return over.asks.isEmpty ? nil : over
+    }
+
+    /// Folds the asks of `bot` (its key) over a box to a line, or opens them again.
+    func foldAsks(of bot: String, _ folded: Bool = true) {
+        guard (askTrays[bot] ?? AskTray()).folded != folded else { return }
+        askTrays[bot, default: AskTray()].folded = folded
+    }
+
+    /// Brings `ask` (its key) up over its bot's box, unfolded.
+    func showAsk(_ ask: String, of bot: String) {
+        askTrays[bot] = AskTray(selected: ask)
+    }
+
+    /// An ask answered or dismissed here goes from the box now, for its bot's oldest still open.
+    func closedAsk(_ ask: String, of bot: String) {
+        asksClosed.insert(AskDraft.key(bot: bot, ask: ask))
+        askTrays[bot] = nil
     }
 
     /// A bot's conversation, read from its Mac and kept while the app runs.

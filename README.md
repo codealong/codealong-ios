@@ -104,11 +104,16 @@ bot's page: its face, where it stands and its status line, then your conversatio
 Mac's panel shows it, in the order it was said (what you wrote, its replies and what it said by
 itself, what it said along a turn of yours folded into a line with the latest that opens to each,
 from a Mac of 0.58 or later, the turns something else woke it for folded into a line you can open,
-where another of its sessions took over), its
-asks to you (several can be open at once, each with one question or more: its choices as
+where another of its sessions took over). Its
+asks to you stay over the box at the foot however much is said after them, as the Mac docks them: the
+oldest open to answer, its choices as
 buttons, the one it recommends marked, and a box for an answer of your own, one tap answering a
 single question, several answered together, or *Dismiss*, which closes it and tells the bot quietly
-to drop it, as the Mac's does). The pictures it shows you, in what it says and in what it asks, show
+to drop it, as the Mac's does; and any others a line each under it, a tap bringing one up in its
+place. They fold to a line to read the conversation above them, as they do by themselves when you
+write in the box, and in the conversation an open one is a line too, which brings it up over the box.
+The question and its choices stay in sight while what's said ahead of them scrolls, where it has one
+with plain choices. The pictures it shows you, in what it says and in what it asks, show
 in their places (a choice's under its button), and the files it links or names open on a tap, read from its Mac (0.62 or later).
 A choice that merges a PR (a Mac of 0.55 or later) is set apart
 from the rest, as the Mac's tray has it: the bot's label for it, the PR, the commit and how it
@@ -125,9 +130,8 @@ do, the command then showing in the conversation as one you ran, with what it pr
 or later). Its session and the PRs that's on are in
 the ⋯ menu, and the session a tap away from each of its turns, and a link to a bot opens its page. The ⋯ menu
 also starts it afresh (a new session takes over from its notes; *Wake now* with none), pauses its
-schedules or resumes them, and lists its earlier sessions to open. Its oldest open ask shows over the
-box of the session it keeps going too, answered or dismissed there the same way, as the Mac docks its asks over
-that session's box, with the way to its page where it has more. A full session a bot started
+schedules or resumes them, and lists its earlier sessions to open. Its open asks show the same way over the
+box of the session it keeps going, answered, dismissed or folded there as on its page. A full session a bot started
 (not a helper) says *Started by* and the bot's face on its row, as the Mac's row does, and its ⋯ menu
 opens the bot. An orchestrator's page says under its title when it last looked, or that it's off, and folds
 each look that found nothing into a line (*Looked 3 times: nothing new*); it isn't marked done,

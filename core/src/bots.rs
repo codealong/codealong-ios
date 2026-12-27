@@ -696,7 +696,7 @@ pub(crate) fn bot_named<'a>(bots: &'a [BotRow], key: &str, on: Option<&str>) -> 
         .or_else(|| pick(&|b| b.name.trim().to_lowercase() == name))
 }
 
-/// A bot's question to you still open, over the box of the session it keeps going.
+/// A bot's asks to you still open, over the box of the session it keeps going and of its own page.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct BotAskOver {
     /// The bot's key here (`BotRow::key`), which answering goes by.
@@ -704,12 +704,12 @@ pub struct BotAskOver {
     pub name: String,
     /// Its Mac (`DeviceRow::key`).
     pub device: String,
-    /// Its asks still open, the oldest first: the first shows over the box.
+    /// Its asks still open, the oldest first: the first shows over the box until another's picked.
     pub asks: Vec<BotAskView>,
 }
 
-/// `Core::session_bot_ask`: the open question of the bot `bot` (its id) on the Mac of session
-/// `page`, read from its card alone.
+/// `Core::session_bot_ask`: the open asks of the bot `bot` (its id) on the Mac of `page`, a
+/// session's key here or the bot's own, read from its card alone.
 pub(crate) fn ask_over(feeds: &Feeds, page: &str, bot: &str, looks: Option<&named::Looks>) -> Option<BotAskOver> {
     let (short, _) = split_remote(page)?;
     let (d, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
@@ -772,8 +772,8 @@ pub enum BotLineKind {
     },
     /// An ask of its: open, answered, dismissed (by you, or withdrawn by it, in a sentence), or,
     /// for one from before asks had ids, superseded by the next such ask (botConversation.ts
-    /// `askState`). Once it's no longer open, `asked` is its questions with what you picked, for
-    /// the line it folds to (BotAsk.tsx `PastBotAsk`); what you wrote is a row of its own after it.
+    /// `askState`). `asked` is its questions, with what you picked once it's answered, for the line
+    /// it folds to (BotAsk.tsx `PastBotAsk`); what you wrote is a row of its own after it.
     /// `merged` says what its merge's own click came to, where that answered it: "Merged", or
     /// "Queued" where its base merges through a queue, and `merge_said` what its Mac said of it
     /// (the commit it merged as, or why it didn't need to), which the line opens to (BotAsk.tsx
@@ -962,7 +962,7 @@ pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, 
                 let ask = BotAsk::from_entry(e).unwrap_or_default();
                 let (state, by, dismissed) = ask_state(e, &entries[i + 1..], entries);
                 let picked = by.map(|b| &b.answers).filter(|a| !a.is_empty());
-                let asked = if state == BotAskState::Open { Vec::new() } else { ask.questions.iter().map(|q| crate::question_with(q, picked, false)).collect() };
+                let asked = ask.questions.iter().map(|q| crate::question_with(q, picked, false)).collect();
                 let merged = ask.merge.as_ref().filter(|m| state == BotAskState::Answered && picked.is_some_and(|p| p.values().flatten().any(|l| *l == m.option))).map(|m| if m.queue { "Queued" } else { "Merged" }.to_string());
                 let merge_said = by.filter(|_| merged.is_some()).map(|b| b.text.trim().to_string()).filter(|t| !t.is_empty());
                 BotLineKind::Ask { ask: ask_view(&ask, files), state, asked, dismissed, merged, merge_said }
@@ -1060,9 +1060,6 @@ pub struct BotLines {
     /// There's more before what's read.
     pub earlier: bool,
     pub lines: Vec<BotLine>,
-    /// Its asks still open that are further back than what's read: shown after the rows, as the
-    /// Mac docks them over its session's box.
-    pub asks: Vec<BotAskView>,
     /// Its session at work, under the rows.
     pub working: Option<BotWorking>,
 }
@@ -1199,33 +1196,26 @@ impl BotTalk {
         Ok(())
     }
 
-    /// Its conversation as read, as its page draws it, its open question where that's further
-    /// back, and its session at work now.
+    /// Its conversation as read, as its page draws it, and its session at work now. Its open asks
+    /// are over its box, whether or not what's read has them (`Core::session_bot_ask`).
     pub fn lines(&self) -> BotLines {
         let read = self.shown.lock().unwrap_or_else(|e| e.into_inner()).shown();
         let entries = read.as_ref().map(|r| r.entries.as_slice()).unwrap_or_default();
         let looks = self.looks.lock().unwrap_or_else(|e| e.into_inner());
         let home = self.home();
         let files = SaidFiles { looks: Some(&looks), home: home.as_deref(), ..SaidFiles::on(&self.build()) };
-        let (asks, working) = self.client.with_feeds(|feeds| {
-            let Some((d, card)) = feeds.iter().find(|(d, _)| d.short == self.device).and_then(|(d, r)| Some((d, r.bots.iter().find(|b| b.id == self.id)?))) else {
-                return (Vec::new(), None);
-            };
-            let read_keys: Vec<String> = entries.iter().filter_map(BotAsk::from_entry).map(|a| a.target_key()).collect();
-            let asks: Vec<BotAskView> = if read.is_some() { open_asks(card, files).into_iter().filter(|a| !read_keys.contains(&a.key)).collect() } else { Vec::new() };
-            let working = card.session.as_deref().filter(|k| !k.is_empty()).and_then(|session| {
-                let key = remote_key(&d.short, session);
-                // Every session's row: a bot's can be in a worktree the list leaves out.
-                let row = crate::session_rows(feeds, true).into_iter().find(|r| r.key == key)?;
-                (row.status == Status::Working).then(|| BotWorking { answering: answers_you(entries, &row), since: row.last_prompt_at, session: key })
-            });
-            (asks, working)
+        let working = self.client.with_feeds(|feeds| {
+            let (d, card) = feeds.iter().find(|(d, _)| d.short == self.device).and_then(|(d, r)| Some((d, r.bots.iter().find(|b| b.id == self.id)?)))?;
+            let key = remote_key(&d.short, card.session.as_deref().filter(|k| !k.is_empty())?);
+            // Every session's row: a bot's can be in a worktree the list leaves out.
+            let row = crate::session_rows(feeds, true).into_iter().find(|r| r.key == key)?;
+            (row.status == Status::Working).then(|| BotWorking { answering: answers_you(entries, &row), since: row.last_prompt_at, session: key })
         });
         let current = self.client.with_feeds(|feeds| {
             let card = feeds.iter().find(|(d, _)| d.short == self.device)?.1.bots.iter().find(|b| b.id == self.id)?;
             Some((card.n, card.session.clone().or_else(|| card.kept.clone())?))
         });
-        BotLines { loaded: read.is_some(), earlier: read.as_ref().is_some_and(|r| r.start > 0), lines: bot_lines(entries, &self.device, current.as_ref().map(|(n, k)| (*n, k.as_str())), files), asks, working }
+        BotLines { loaded: read.is_some(), earlier: read.as_ref().is_some_and(|r| r.start > 0), lines: bot_lines(entries, &self.device, current.as_ref().map(|(n, k)| (*n, k.as_str())), files), working }
     }
 
     /// Asks its Mac which of the files it names, in what's read of its conversation and in its open
@@ -1453,10 +1443,11 @@ impl Core {
         bot_named(&all, &key, on.as_deref()).cloned()
     }
 
-    /// The question to you still open of the bot whose id is `bot`, on the Mac of session `page`
-    /// (its key here), for over that session's box: asked only for the session its bot keeps going
-    /// (`BotOf::current`), as the Mac shows a bot's question over its session's box alone, found by
-    /// the bot's id as the Mac finds it, whichever key the session has now. None without one.
+    /// The asks to you still open of the bot whose id is `bot`, on the Mac of session `page` (its key
+    /// here), for over that session's box: asked only for the session its bot keeps going
+    /// (`BotOf::current`), as the Mac shows a bot's asks over its session's box alone, found by the
+    /// bot's id as the Mac finds it, whichever key the session has now. Or of the bot whose own key
+    /// `page` is, for over the box on its page, with a session or without. None without one.
     pub fn session_bot_ask(&self, page: String, bot: String) -> Option<BotAskOver> {
         let talk = split_remote(&page).and_then(|(short, _)| self.bot_talks.lock().unwrap_or_else(|e| e.into_inner()).get(&remote_key(short, &bot)).cloned());
         let looks = talk.as_ref().map(|t| t.looks.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1723,12 +1714,13 @@ mod tests {
         // Answered in words alone, it picked nothing: what you wrote is its own row.
         assert_eq!(ask_states(&lines), [(BotAskState::Superseded, None, None), (BotAskState::Answered, None, None), (BotAskState::Open, None, None)]);
         assert_eq!(yours(&lines), ["Now"]);
-        // Its questions go with a closed one, for its folded line; none with an open one.
+        // Its questions go with each, for the line it folds to: an open one's too, which folds once
+        // its bot is gone from its Mac.
         let asked = |l: &BotLine| match &l.kind {
             BotLineKind::Ask { asked, .. } => asked.len(),
             _ => panic!(),
         };
-        assert_eq!((asked(&lines[0]), asked(&lines[1]), asked(&lines[4])), (1, 1, 0));
+        assert_eq!((asked(&lines[0]), asked(&lines[1]), asked(&lines[4])), (1, 1, 1));
         let BotLineKind::Ask { ask, .. } = &lines[0].kind else { panic!() };
         assert_eq!((ask.key.as_str(), ask.headline.as_str()), ("at:1", "Rotate the key?"));
         assert_eq!(ask.questions.len(), 1);
@@ -2233,6 +2225,8 @@ mod tests {
         let feeds = [(device("m1", "Studio"), &one), (device("m2", "Air"), &other)];
         let over = ask_over(&feeds, "@m1:claude:atlas:moved", "b-1", None).unwrap();
         assert_eq!((over.key.as_str(), over.name.as_str(), over.device.as_str()), ("@m1:b-1", "Watch", "key-m1"));
+        // The same on its own page, by the bot's key, which has no session here.
+        assert_eq!(ask_over(&feeds, "@m1:b-1", "b-1", None).as_ref(), Some(&over));
         assert_eq!((over.asks[0].at, over.asks[0].headline.as_str(), over.asks[0].questions[0].options.len()), (7, "Merge it?", 2));
         // All its open asks, the oldest first, from a Mac that sends them all.
         let two = Replica { bots: vec![BotCard { id: "b-3".into(), asks: vec![BotAsk { id: "ask-1".into(), at: 1, question: "One?".into(), ..BotAsk::default() }, BotAsk { id: "ask-2".into(), at: 2, question: "Two?".into(), ..BotAsk::default() }], ask: Some(BotAsk { id: "ask-1".into(), at: 1, question: "One?".into(), ..BotAsk::default() }), ..BotCard::default() }], ..Replica::default() };

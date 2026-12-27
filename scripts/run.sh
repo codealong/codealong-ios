@@ -45,12 +45,14 @@
 # those in its filter, PRESS=opens:<path> the file its replies name so, as a tap on it there does (`:42` after it for a line),
 # PRESS=rename its Rename…, and PRESS=rename:<name>
 # names it that; PRESS=botanswer:<words>|<words> answers the ask its bot shows over its box, each question
-# with its words in turn, and PRESS=botdismiss dismisses it. PRESS=side:<acts> acts in the side conversations SIDE opens, once it has asked: acts split by
+# with its words in turn, PRESS=botdismiss dismisses it, PRESS=botask:<n> brings up the nth of those its
+# bot has open there, and PRESS=botfold folds them to a line. PRESS=side:<acts> acts in the side conversations SIDE opens, once it has asked: acts split by
 # `;`, each ask:<words> (asked as Ask does), now:<words> (Send now), steer, edit or remove (Send now,
 # Edit or Remove beside the first queued question), stop, or wait:<seconds>. PRESS=bot:<acts> acts on the
 # bot's page OPEN=bot: opens, once its conversation is read: acts split by `;`, each send:<words>
 # (written to it as its box does), answer:<words>|<words> (its oldest open ask answered, each
 # question with its words in turn, as its buttons do), dismiss (that ask dismissed, as its Dismiss does),
+# ask:<n> (the nth of its open asks brought up over the box), fold (them folded to a line),
 # earlier (the page before read), opens:<path> (the file it named so, as a tap on it does), rename (its Rename… opened), call (as PRESS=call), fresh, pause or resume (as its menu's Start
 # afresh or Wake now, and Pause or Resume its schedules), past (its closed asks' lines opened), updates (its lines of updates along a turn opened), or wait:<seconds>. NEW_WORKTREE=1 turns the start capsule's
 # New worktree on, where the account and place picked (`start.account`, `start.place`) take one.

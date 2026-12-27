@@ -1,0 +1,183 @@
+import SwiftUI
+
+/// Which of a bot's open asks shows over a box, and whether they're folded (`Store.askTrays`), as
+/// the Mac's tray keeps it (botConversation.ts `BotAskUi`).
+struct AskTray: Equatable {
+    /// The ask picked to show, by its key; the oldest without one, or once it's closed.
+    var selected: String?
+    /// Folded to a line, to read the conversation or write in the box.
+    var folded = false
+}
+
+/// A bot's open asks over a box, its session's or its own page's, as the Mac docks them over its
+/// composer (BotAsk.tsx `BotAskOver`): one of them to answer, the oldest until another's picked,
+/// and each of the others a line under it that a tap brings up in its place. However much is said
+/// after it asks, they stay at the foot of the page rather than where they were asked. They fold to
+/// a line, so the conversation can be read above them, and starting to write in the box folds them,
+/// as both don't fit with the keyboard up; opening them puts that keyboard away (`opened`).
+struct BotAskTray: View {
+    let over: BotAskOver
+    /// The box under it has the keyboard.
+    var writing = false
+    /// Words of your own for an ask have the keyboard: the page's, which leaves the bar to the next
+    /// out meanwhile.
+    var writingOwn: Binding<Bool> = .constant(false)
+    /// They were opened, or one was picked: the page puts its box's keyboard away.
+    var opened: () -> Void = {}
+    let dismiss: (BotAskView) async throws -> Void
+    let answer: (BotAskView, [BotPick]) async throws -> Void
+    @Environment(Store.self) private var store
+    /// Every other ask is listed, past `most`.
+    @State private var allListed = false
+
+    /// How many of the others are listed before the rest are counted.
+    private static let most = 2
+
+    private var tray: AskTray { store.askTrays[over.key] ?? AskTray() }
+
+    var body: some View {
+        let shown = over.asks.first { $0.key == tray.selected } ?? over.asks.first
+        if let shown {
+            let others = over.asks.filter { $0.key != shown.key }
+            VStack(alignment: .leading, spacing: 10) {
+                if tray.folded {
+                    folded(shown, others: others.count)
+                } else {
+                    AskCard(name: over.name, draftKey: draftKey(shown), ask: shown, whyNot: BotView.whyNot(device: over.device, store: store), writing: writingOwn, fold: {
+                        withAnimation(.snappy) { store.foldAsks(of: over.key) }
+                    }, dismiss: { try await dismiss(shown) }) { picks in
+                        try await answer(shown, picks)
+                    }
+                    .id(shown.key)
+                    // With the keyboard up for your answer, the room is the question's.
+                    if !others.isEmpty, !writingOwn.wrappedValue { queue(others) }
+                }
+            }
+            .modifier(WaitingCard())
+            .onChange(of: writing, initial: true) { _, now in
+                if now { withAnimation(.snappy) { store.foldAsks(of: over.key) } }
+            }
+        }
+    }
+
+    private func draftKey(_ ask: BotAskView) -> String { AskDraft.key(bot: over.key, ask: ask.key) }
+
+    /// The line they fold to: what the one showing asks, and how many more there are.
+    private func folded(_ ask: BotAskView, others: Int) -> some View {
+        Button {
+            opened()
+            withAnimation(.snappy) { store.foldAsks(of: over.key, false) }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "questionmark.bubble.fill").foregroundStyle(.orange)
+                Text(Self.headline(ask)).font(.subheadline).lineLimit(1)
+                Spacer(minLength: 8)
+                if others > 0, store.askFailed[draftKey(ask)] == nil {
+                    Text("+\(others) more").font(.caption).foregroundStyle(.secondary).fixedSize()
+                } else {
+                    stands(ask)
+                }
+                Image(systemName: "chevron.up")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(over.name) asks you: \(String(Self.headline(ask).characters))\(others > 0 ? ", and \(others) more" : "")")
+        .accessibilityHint("Opens it, to answer")
+    }
+
+    /// The others, the oldest first: a couple, and past that how many more, which lists them all.
+    private func queue(_ others: [BotAskView]) -> some View {
+        // One more than that is listed too: the line counting it would take the room it does.
+        let listed = allListed || others.count <= Self.most + 1 ? others : Array(others.prefix(Self.most))
+        return VStack(alignment: .leading, spacing: 0) {
+            Divider().padding(.bottom, 4)
+            ForEach(listed, id: \.key) { ask in
+                Button {
+                    opened()
+                    withAnimation(.snappy) { store.showAsk(ask.key, of: over.key) }
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "questionmark.bubble").foregroundStyle(.orange)
+                        Text(Self.headline(ask)).lineLimit(1)
+                        Spacer(minLength: 8)
+                        stands(ask)
+                    }
+                    .font(.subheadline)
+                    .frame(minHeight: 32)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows it here, to answer")
+            }
+            if listed.count < others.count {
+                Button("+\(others.count - listed.count) more asks") { withAnimation(.snappy) { allListed = true } }
+                    .font(.footnote)
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 32)
+            }
+        }
+    }
+
+    /// How far an ask's line is with it: its answer is on its way or didn't go, you've begun one, or
+    /// it has more than one question; else how long it's waited.
+    private func stands(_ ask: BotAskView) -> some View {
+        let key = draftKey(ask)
+        return Group {
+            if store.askFailed[key] != nil {
+                Text("Didn't go").foregroundStyle(.red)
+            } else if store.askSending.contains(key) {
+                Text("Sending…")
+            } else if store.askDrafts[key]?.isEmpty == false {
+                Text("Draft saved")
+            } else if ask.questions.count > 1 {
+                Text("\(ask.questions.count) questions")
+            } else {
+                Ago(at: ask.at)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize()
+    }
+
+    /// What it asks, on a line: its bold and code kept, its links only words, as the line's a button.
+    static func headline(_ ask: BotAskView) -> AttributedString {
+        MarkdownText.label(markdownLineMarked(text: ask.headline))
+    }
+}
+
+/// An ask still open, in its place in its bot's conversation: a line that brings it up over the box,
+/// where it's answered (BotAsk.tsx `BotAskInline`), rather than a second form of it up here.
+struct OpenAskLine: View {
+    let ask: BotAskView
+    let bringUp: () -> Void
+
+    var body: some View {
+        Button(action: bringUp) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "questionmark.bubble.fill").foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(BotAskTray.headline(ask)).font(.subheadline).multilineTextAlignment(.leading)
+                    HStack(spacing: 4) {
+                        Text("Asks you")
+                        Text(verbatim: "·")
+                        Text("Answer below").foregroundStyle(.tint)
+                        Image(systemName: "arrow.down").imageScale(.small).foregroundStyle(.tint)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Ago(at: ask.at).font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Shows it over the box, to answer")
+    }
+}
