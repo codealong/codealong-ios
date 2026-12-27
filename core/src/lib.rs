@@ -4843,6 +4843,21 @@ pub fn ask_question_after(answered: Vec<bool>, at: u32) -> Option<u32> {
     (1..n).map(|k| (at as usize + k) % n).find(|&i| !answered[i]).map(|i| i as u32)
 }
 
+/// Whether a field's words went from `before` to `after` by Return alone, which one that grows with its
+/// words takes as a line break rather than as being submitted: a line break came where the cursor was,
+/// or in place of what was selected, and nothing else did. Words pasted with a line break in them are
+/// words, whatever they replaced, and so is taking out some of those that have one already.
+#[uniffi::export]
+pub fn return_pressed(before: String, after: String) -> bool {
+    let (before, after): (Vec<char>, Vec<char>) = (before.chars().collect(), after.chars().collect());
+    let breaks = |words: &[char]| words.iter().filter(|&&c| c == '\n').count();
+    breaks(&after) == breaks(&before) + 1
+        && after.iter().enumerate().filter(|&(_, &c)| c == '\n').any(|(i, _)| {
+            let (ahead, behind) = (&after[..i], &after[i + 1..]);
+            before.starts_with(ahead) && before[ahead.len()..].ends_with(behind)
+        })
+}
+
 /// What holds Answer back for a form's questions, as a sentence, or none: the fields it can't go
 /// without (`Question::required`) that `answers` leaves unanswered, by their headers, as the Mac's
 /// Answer button says under the pointer (QuestionList.tsx `missing`). Its Mac refuses such an
@@ -7529,6 +7544,30 @@ mod tests {
         assert_eq!(ask_question_after(vec![true, true, true], 1), None);
         assert_eq!(ask_question_after(vec![false], 0), None);
         assert_eq!(ask_question_after(vec![], 0), None);
+    }
+
+    /// Return in the field for your own answer is told from words with a line break in them, which it
+    /// would otherwise send, or go on from, as you pasted them.
+    #[test]
+    fn return_is_a_line_break_and_nothing_else() {
+        let pressed = |before: &str, after: &str| return_pressed(before.into(), after.into());
+        assert!(pressed("Ship", "Ship\n"));
+        assert!(pressed("", "\n"));
+        assert!(pressed("Ship it", "Ship\n it"));
+        // Over what's selected, some of it or all.
+        assert!(pressed("Ship it", "Ship\n"));
+        assert!(pressed("Ship", "\n"));
+        // Among lines pasted before.
+        assert!(pressed("One\nTwo", "One\nTwo\n"));
+        // Pasted over what was there, or after it.
+        assert!(!pressed("Ship", "Wait\n"));
+        assert!(!pressed("Ship", "Ship it\n"));
+        assert!(!pressed("", "One\nTwo"));
+        // Typed, taken out, or left as it was, with a line break there already.
+        assert!(!pressed("One\nTwo", "One\nTwos"));
+        assert!(!pressed("One\nTwo", "One\nwo"));
+        assert!(!pressed("One\nTwo", "One\nTwo"));
+        assert!(!pressed("Ship", "Ships"));
     }
 
     /// Questions a session Codealong runs asks are a form for what Decline does, whether or not

@@ -1539,7 +1539,8 @@ struct AskCard: View {
     private func own(_ q: BotAskQuestion) -> some View {
         HStack(spacing: 8) {
             TextField(q.options.isEmpty ? "Write your answer" : "Or write an answer of your own", text: Binding(get: { draft.own[q.question] ?? "" }, set: { words in
-                if Self.returned(words, after: draft.own[q.question] ?? "") {
+                // A field that grows with its words takes Return as a line break, not as `onSubmit`.
+                if returnPressed(before: draft.own[q.question] ?? "", after: words) {
                     entered()
                 } else {
                     store.askDrafts[draftKey, default: AskDraft()].write(words, for: q)
@@ -1559,15 +1560,10 @@ struct AskCard: View {
         .disabled(whyNot != nil || busy)
     }
 
-    /// Return was pressed in the field, which one that grows with its words takes as a new line rather
-    /// than as `onSubmit`: a line break and nothing else came. Words pasted with one in them are words.
-    private static func returned(_ words: String, after: String) -> Bool {
-        words.count == after.count + 1 && words.count(where: \.isNewline) == after.count(where: \.isNewline) + 1
-    }
-
-    /// What Return in the field does, as its key says: sends the answer to the one question it has; among
-    /// several, goes on to the next without an answer, as on the Mac, and never answers them all; else
-    /// puts the keyboard away.
+    /// What Return in the field does, as its key says: sends the answer to one question that takes one;
+    /// among several, goes on to the next without an answer, as on the Mac, and never answers them all;
+    /// else puts the keyboard away, as with the last of them or one that takes several picks, which you
+    /// may not have done picking: Answer is there to send them.
     private func entered() {
         if quick, complete {
             Task { await go(collected) }
