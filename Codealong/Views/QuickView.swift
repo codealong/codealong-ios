@@ -68,6 +68,8 @@ struct QuickView: View {
     @State private var routedWhere = ""
     @State private var routing = false
     @State private var routeProblem: String?
+    /// The bot named at the start of what's typed, or the ones it could be while it's being named.
+    @State private var mention: BotMention?
 
     @State private var composer = Composer()
     /// Photos for the prompt, held here until it starts: then they're kept on its Mac, and go
@@ -179,6 +181,8 @@ struct QuickView: View {
     }
 
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// What the list looks for: nothing while what's typed names a bot, which it goes to.
+    private var searched: String { mention == nil ? query : "" }
 
     /// Where new work goes: the list's project, or Codealong's own while it's being improved.
     private var startProject: String { store.improving?.target.project ?? project }
@@ -209,7 +213,7 @@ struct QuickView: View {
                                 if let note = dictation.note {
                                     Note(text: note, symbol: "waveform").padding(.horizontal, 24)
                                 }
-                                StartBar(composer: $composer, project: startProject, prompt: query, suggestions: suggestions(route), stale: routedFor != query, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, dictating: dictation.on) {
+                                StartBar(composer: $composer, project: startProject, prompt: query, suggestions: suggestions(route), stale: routedFor != query, mention: mention, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, photos: !photos.isEmpty, dictating: dictation.on) {
                                     // Nothing typed yet: the box is where the prompt goes.
                                     if query.isEmpty {
                                         typing = true
@@ -220,6 +224,13 @@ struct QuickView: View {
                                 } suggest: { s in
                                     dictation.leave()
                                     Task { await act(s) }
+                                } pick: { p in
+                                    dictation.leave()
+                                    text = p.text
+                                    typing = true
+                                } hand: { bot, words in
+                                    dictation.leave()
+                                    Task { await hand(words, to: bot) }
                                 } dictate: {
                                     dictate()
                                 }
@@ -269,7 +280,7 @@ struct QuickView: View {
                 if now.isEmpty {
                     store.backAtList()
                     coveredSessions = nil
-                } else if page == .sessions, query.isEmpty, coveredSessions == nil {
+                } else if page == .sessions, searched.isEmpty, coveredSessions == nil {
                     coveredSessions = content
                 }
                 // A session a search found outside the list (an older or archived one) has its
@@ -281,8 +292,11 @@ struct QuickView: View {
             .onChange(of: store.improving?.id) { _, id in
                 if id != nil, let target = store.improving?.target { takeUpImprove(target) } else { composer.pick(worktree: nil) }
             }
-            .task(id: query) { await searchSaid() }
-            .task(id: "\(query)\u{1}\(startProject)\u{1}\(routeDevice ?? "")\u{1}\(composer.isolatesIn)") { await suggest() }
+            // Read again as the Macs and their bots change: one can go away while it's being written to.
+            .onChange(of: "\(startProject)\u{1}\(text)", initial: true) { _, _ in readMention() }
+            .onChange(of: store.tick) { _, _ in readMention() }
+            .task(id: searched) { await searchSaid() }
+            .task(id: "\(searched)\u{1}\(startProject)\u{1}\(routeDevice ?? "")\u{1}\(composer.isolatesIn)") { await suggest() }
             .onAppear {
                 // Text typed for a test at launch (`QUERY=<text> scripts/run.sh`), the cursor in
                 // the box as it would be, so the keyboard is up as it is while you write.
@@ -611,7 +625,7 @@ struct QuickView: View {
             .listRowSeparator(.hidden)
         }
         // Queue is short of what a Focus leaves out, so it says so.
-        if page == .queue, query.isEmpty, project.isEmpty, !store.focus.isEmpty {
+        if page == .queue, searched.isEmpty, project.isEmpty, !store.focus.isEmpty {
             HStack(spacing: 6) {
                 Label("Your Focus shows only \(store.focus.map(projectTitle).formatted())", systemImage: "moon.fill")
                     .foregroundStyle(.secondary)
@@ -719,8 +733,8 @@ struct QuickView: View {
 
     /// Typed words search, whatever the page; with none, the page in its order.
     private func listed(_ waiting: [(place: QueuePlace, row: QuickRow)]) -> Listed {
-        if !query.isEmpty {
-            return .quick(store.quick(project: project, query: query, said: said, ranked: routedFor == query ? route?.ranked ?? [] : [], archived: withArchived))
+        if !searched.isEmpty {
+            return .quick(store.quick(project: project, query: searched, said: said, ranked: routedFor == searched ? route?.ranked ?? [] : [], archived: withArchived))
         }
         switch page {
         case .queue: return .quick(queueList(waiting))
@@ -812,17 +826,17 @@ struct QuickView: View {
     @ViewBuilder
     private func notes(_ content: Listed, suggested: [Suggestion]) -> some View {
         Group {
-            if page == .queue, query.isEmpty, case let .quick(quick) = content, quick.nothingWaits {
+            if page == .queue, searched.isEmpty, case let .quick(quick) = content, quick.nothingWaits {
                 Note(text: "Nothing needs you\(quick.working > 0 ? " · \(quick.working) working" : "").")
             }
             if routing {
                 Note(text: "Working out where this goes…", symbol: "sparkles")
             }
-            if let routeProblem, !query.isEmpty {
+            if let routeProblem, !searched.isEmpty {
                 Note(text: "Couldn’t suggest where this goes: \(routeProblem)")
             }
             // Archived sessions match where no other session does: a tap lists them.
-            if case let .quick(quick) = content, !query.isEmpty, !withArchived, quick.archivedFound > 0, !quick.sections.contains(where: { $0.group == .sessions }) {
+            if case let .quick(quick) = content, !searched.isEmpty, !withArchived, quick.archivedFound > 0, !quick.sections.contains(where: { $0.group == .sessions }) {
                 let n = Int(quick.archivedFound)
                 Button { listArchived(true) } label: {
                     let archived = n == 1 ? "1 archived \(content.isEmpty ? "session does" : "one does")" : "\(n) archived \(content.isEmpty ? "sessions do" : "ones do")"
@@ -832,10 +846,10 @@ struct QuickView: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-            } else if !query.isEmpty && content.isEmpty && suggested.isEmpty && !routing && !saidBuilding {
+            } else if !searched.isEmpty && content.isEmpty && suggested.isEmpty && !routing && !saidBuilding {
                 Note(text: "No sessions or PRs match. Start a session with this prompt below.")
             }
-            if !query.isEmpty && saidBuilding {
+            if !searched.isEmpty && saidBuilding {
                 Note(text: "Still reading what recent sessions said, so more may match in a moment.")
             }
         }
@@ -847,7 +861,7 @@ struct QuickView: View {
         ForEach(quick.sections, id: \.group) { section in
             // Pinned's snoozed ones are out of sight until asked for, as in By project; a search
             // lists them, as the Mac's does.
-            let asleep = section.group == .pinned && query.isEmpty ? Set(asleepPins(rows: section.rows.compactMap { if case let .session(r, _) = $0 { r } else { nil } })) : []
+            let asleep = section.group == .pinned && searched.isEmpty ? Set(asleepPins(rows: section.rows.compactMap { if case let .session(r, _) = $0 { r } else { nil } })) : []
             Section {
                 ForEach(section.rows.filter { snoozedPinsShown || asleep.isEmpty || !asleep.contains($0.id) }, id: \.id) { row in
                     switch row {
@@ -1561,7 +1575,7 @@ struct QuickView: View {
                 Button("Link a Mac") { showingMacs = true }
                     .buttonStyle(.glassProminent)
             }
-        } else if content.isEmpty, query.isEmpty {
+        } else if content.isEmpty, searched.isEmpty {
             switch content {
             case .bots:
                 ContentUnavailableView("No bots", systemImage: Page.bots.symbol, description: Text(project.isEmpty ? "Your Macs haven’t shared any bots." : "No bots in \(project)."))
@@ -1588,7 +1602,7 @@ struct QuickView: View {
     }
 
     private var matching: [String] {
-        query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        searched.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
     // MARK: Searching and suggesting
@@ -1597,6 +1611,7 @@ struct QuickView: View {
     /// search found stays while its line still has every word, so a row doesn't blink out with
     /// each key and come back when the answer comes.
     private func searchSaid() async {
+        let query = searched
         said = stillSaid(hits: said, query: query)
         guard worthSearchingSaid(query: query) else {
             said = []
@@ -1615,7 +1630,7 @@ struct QuickView: View {
     /// Improving Codealong, it suggests among Codealong's own project's worktrees.
     private func suggest() async {
         routeProblem = nil
-        guard worthRouting(text: query), let device = routeDevice else {
+        guard worthRouting(text: searched), let device = routeDevice else {
             routing = false
             route = nil
             return
@@ -1699,27 +1714,42 @@ struct QuickView: View {
             guard let w = s.worktree else { return }
             await start(in: w, newWorktree: s.newWorktree)
         case .bot:
-            // Its page opens once its Mac has it, where what's written shows with the rest it was
-            // told: until then the words stay in the box here.
-            guard let bot = s.bot, !acting else { return }
-            let asked = query
-            let improving = store.improving
-            let box = writing
-            acting = true
-            problem = nil
-            defer { acting = false }
-            guard let prompt = await makePrompt(asked, improving: improving, on: bot.device) else { return }
-            do {
-                _ = try await store.hand(prompt, to: bot.key)
-            } catch {
-                problem = words(error)
-                return
-            }
-            went(asked, from: box)
-            typing = false
-            leaveImproving(improving)
-            path.append(BotView.prefix + bot.key)
+            if let bot = s.bot { await hand(query, to: bot) }
         }
+    }
+
+    /// What an `@` at the start of the box comes to now.
+    private func readMention() {
+        let now = store.botMention(text, project: startProject)
+        if mention != now { mention = now }
+        // Hands it over for a test that named the bot (`takeForTest`).
+        if case let .hands(bot, words, _) = now, !words.isEmpty, !Self.tookForTest, ProcessInfo.processInfo.environment["CODEALONG_SUGGEST"] == "bot:\(bot.slug)" {
+            Self.tookForTest = true
+            Task { await hand(words, to: bot) }
+        }
+    }
+
+    /// Hands a bot `words`: all that's typed, or what's after its name there. Its page opens once its
+    /// Mac has them, where they show with the rest it was told: until then they stay in the box here.
+    private func hand(_ words: String, to bot: BotRow) async {
+        guard !acting else { return }
+        let asked = query
+        let improving = store.improving
+        let box = writing
+        acting = true
+        problem = nil
+        defer { acting = false }
+        guard let prompt = await makePrompt(words, improving: improving, on: bot.device) else { return }
+        do {
+            _ = try await store.hand(prompt, to: bot.key)
+        } catch {
+            problem = Codealong.words(error)
+            return
+        }
+        went(asked, from: box)
+        typing = false
+        leaveImproving(improving)
+        path.append(BotView.prefix + bot.key)
     }
 
     /// Starts a session with what's typed: in the worktree chosen below, or where a suggestion says.

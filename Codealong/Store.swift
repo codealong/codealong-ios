@@ -1435,6 +1435,11 @@ final class Store {
         try await Task.detached { try core.loud(keys: [key], loud: on) }.value
     }
 
+    /// What an `@` at the start of the start box comes to: the bot it names, or could.
+    func botMention(_ text: String, project: String) -> BotMention? {
+        core?.botMention(text: text, project: project)
+    }
+
     /// Hands a bot what's written, from outside its page.
     func hand(_ text: String, to bot: String) async throws -> String {
         guard let talk = botTalk(bot) else { throw CoreError.Failed(message: "That bot isn't on a linked Mac any more.") }

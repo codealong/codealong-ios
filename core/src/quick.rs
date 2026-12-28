@@ -41,7 +41,7 @@ pub enum QuickGroup {
     Pinned,
     /// Ahead of the rest of what waits on you, here or from a Mac: moved to the top, having paged
     /// you, or on urgent work (`SessionRow::raised`). Every queue goes to them first, whatever they
-    /// wait as, so they're listed apart, as the Mac's quick panel lists them under First in line.
+    /// wait as, so they're listed apart, as the Mac's quick panel lists them under Ahead of the rest.
     /// One still running stays with Working until its turn ends, but for one that paged you.
     Top,
     NeedsYou,
@@ -187,6 +187,43 @@ pub struct PrRow {
     /// What an agent of yours is doing on it while it's open and one of its sessions, on any Mac,
     /// is working (`pr_agent_work`): what it would ask of you waits on that.
     pub agent_work: Option<PrAgentWork>,
+    /// The bot it's with on one of its Macs; none for a PR that's no bot's, and from Macs before 0.66.
+    pub bot: Option<PrBotRow>,
+}
+
+/// The bot a PR is with (the main repo's bots/owner.rs, PrBot.tsx): the one it was handed to, or whose
+/// helper works on it, which alone asks you about it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct PrBotRow {
+    /// Its key here, which its page goes by (`BotRow::key`).
+    pub key: String,
+    /// Its Mac, which keeps its picture.
+    pub device: String,
+    pub name: String,
+    pub face: Option<crate::Emblem>,
+    /// How it came to have the PR and what that comes to, in a sentence (PrBot.tsx `prBotWords`).
+    pub says: String,
+    /// Its Mac lists it, so there's a page to open.
+    pub listed: bool,
+}
+
+/// The bot `p` is with on `d`, whose bots are `cards`.
+fn pr_bot(p: &codealong_peer::pr::PrCard, d: &codealong_peer::client::Device, cards: &[codealong_peer::bots::BotCard]) -> Option<PrBotRow> {
+    let b = p.bot.as_ref()?;
+    let name = if b.name.trim().is_empty() { b.slug.clone() } else { b.name.clone() };
+    let how = match (&b.hand_over, &b.from) {
+        (Some(_), Some(from)) => format!("{from} handed it to {name}"),
+        (Some(_), None) => format!("You handed it to {name}"),
+        (None, _) => format!("{name} or one of its helpers works on it"),
+    };
+    Some(PrBotRow {
+        key: remote_key(&d.short, &b.id),
+        device: d.key.clone(),
+        says: format!("With {name}: {how}, so it\u{2019}s the bot that asks you about it"),
+        face: b.face.as_ref().map(crate::Emblem::from),
+        listed: cards.iter().any(|c| c.id == b.id),
+        name,
+    })
 }
 
 /// What an agent of yours is doing on an open PR (PrsView.tsx `prAgentWork`).
@@ -1075,6 +1112,10 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                     if out[i].primary.is_none() {
                         out[i].primary = primary_of(p, d);
                     }
+                    // One that's away may have it as it was before it merged, when it was a bot's still.
+                    if out[i].bot.is_none() && (out[i].open || !p.state.is_open()) {
+                        out[i].bot = pr_bot(p, d, &replica.bots);
+                    }
                     // One that's away may have it as it was before it merged, or was snoozed.
                     let as_new = p.updated_at >= out[i].updated_at && out[i].open && out[i].snoozed_until.is_none();
                     if ours && out[i].queued.is_none() {
@@ -1185,6 +1226,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 mark: PrMark::default(),
                 known_as: Vec::new(),
                 agent_work: None,
+                bot: pr_bot(p, d, &replica.bots),
             });
         }
     }
@@ -1265,6 +1307,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 mark: PrMark::default(),
                 known_as: Vec::new(),
                 agent_work: None,
+                bot: None,
             });
         }
     }
@@ -1365,7 +1408,7 @@ fn is_bot(id: &str) -> bool {
 
 /// What handing a bot what's typed does, or what the bot is on, as the Mac's row for it says
 /// (quickBots.ts `botRowWhy`). `session` is its session's row.
-fn bot_why(bot: &BotRow, session: Option<&SessionRow>) -> String {
+pub(crate) fn bot_why(bot: &BotRow, session: Option<&SessionRow>) -> String {
     let live = session.filter(|r| r.live);
     let ahead = bot.waiting + u32::from(live.is_some_and(|r| r.status == Status::Working));
     let held = live.is_some_and(|r| r.status == Status::Needs && !r.asks);
@@ -2014,7 +2057,7 @@ pub(crate) mod tests {
             [(QuickGroup::Top, vec!["turn".to_string(), "agents".into()]), (QuickGroup::NeedsYou, vec!["needs".into()]), (QuickGroup::YourTurn, vec!["other".into()])]
         );
         assert_eq!(l.sections[0].count, 2);
-        // With nothing else waiting, the one still running is under Working, not First in line.
+        // With nothing else waiting, the one still running is under Working, not Ahead of the rest.
         let l = quick_list(&rows[4..], &[], "", "", &[], &[], false, NOW);
         assert_eq!(keys(&l)[0], (QuickGroup::Working, vec!["running".to_string()]));
         // One that paged you mid-turn is there, and urgent ones, which are equal, go by their wait the
@@ -2170,6 +2213,7 @@ pub(crate) mod tests {
             mark: PrMark::default(),
             known_as: Vec::new(),
             agent_work: None,
+            bot: None,
         }
     }
 
@@ -2355,6 +2399,36 @@ pub(crate) mod tests {
         let mut v = serde_json::json!({"key": "o/app#7", "repo": "o/app", "project": "App", "number": 7, "title": "T", "url": "https://github.com/o/app/pull/7", "state": "changes", "author": "ken", "head": "b"});
         v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_pr_says_which_bot_its_with_on_whichever_mac_has_it() {
+        use codealong_peer::feed::Replica;
+        let you = crate::github::You::default();
+        let (mini, studio) = (crate::bots::tests::device("mini", "Mac mini"), crate::bots::tests::device("studio", "Studio"));
+        let with = |bot: serde_json::Value, state: &str, bots: &[&str]| Replica {
+            prs: vec![card_with(serde_json::json!({ "state": state, "bot": bot }))],
+            bots: bots.iter().map(|id| codealong_peer::bots::BotCard { id: id.to_string(), ..Default::default() }).collect(),
+            ..Replica::default()
+        };
+        let on = |a: &Replica, b: &Replica| all_prs(&[(mini.clone(), a), (studio.clone(), b)], &you).remove(0).bot;
+        let ops = serde_json::json!({ "id": "b-2", "slug": "ops", "name": "Ops", "face": { "emoji": "\u{1f6e0}\u{fe0f}", "name": "Ops" }, "handOver": "ho-1", "from": "Lead" });
+        let none = with(serde_json::Value::Null, "open", &[]);
+        // Its page is on the Mac that says so, not on the one the PR is asked of.
+        let bot = on(&none, &with(ops.clone(), "open", &["b-2"])).unwrap();
+        assert_eq!((bot.key.as_str(), bot.device.as_str(), bot.listed), ("@studio:b-2", "key-studio", true));
+        assert_eq!(bot.says, "With Ops: Lead handed it to Ops, so it\u{2019}s the bot that asks you about it");
+        assert_eq!(bot.face.and_then(|f| f.emoji).as_deref(), Some("\u{1f6e0}\u{fe0f}"));
+        let own = on(&with(serde_json::json!({ "id": "b-1", "slug": "ops", "name": " " }), "open", &[]), &with(ops.clone(), "open", &["b-2"])).unwrap();
+        assert_eq!((own.key.as_str(), own.listed, own.says.as_str()), ("@mini:b-1", false, "With ops: ops or one of its helpers works on it, so it\u{2019}s the bot that asks you about it"));
+        let yours = on(&with(serde_json::json!({ "id": "b-2", "name": "Ops", "handOver": "ho-1" }), "open", &[]), &none).unwrap();
+        assert!(yours.says.starts_with("With Ops: You handed it to Ops, so"), "{}", yours.says);
+        // Merged on the Mac asked of it: another that has it open yet knows less. One that knows it's
+        // merged says it's handed over still.
+        let merged = with(serde_json::Value::Null, "merged", &[]);
+        assert_eq!(on(&merged, &with(ops.clone(), "open", &["b-2"])), None);
+        assert!(on(&merged, &with(ops, "merged", &["b-2"])).is_some());
+        assert_eq!(on(&none, &none), None);
     }
 
     #[test]

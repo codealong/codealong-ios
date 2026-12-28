@@ -17,18 +17,27 @@ struct StartBar: View {
     /// The suggestions are for what was typed before: shown dimmed, doing nothing, until the
     /// Mac answers for what's typed now.
     let stale: Bool
+    /// A bot named at the start of what's typed (`@ops …`), or being named: it goes there, and the
+    /// Mac isn't asked where.
+    let mention: BotMention?
     /// A session that may already be doing what's typed.
     let duplicate: SessionRow?
     let problem: String?
     let acting: Bool
     /// How tall the list under it is: the bar leaves a little of it showing.
     let room: CGFloat
+    /// Photos go with it, so a bot is handed them with nothing written.
+    let photos: Bool
     /// The prompt is being spoken into the box.
     let dictating: Bool
     /// Starts with what's typed; with nothing typed, asks for it.
     let start: () -> Void
     /// Does what a suggestion says.
     let suggest: (Suggestion) -> Void
+    /// Names the bot picked in the box.
+    let pick: (MentionPick) -> Void
+    /// Hands a bot what's written after its name.
+    let hand: (BotRow, String) -> Void
     /// Speaks the prompt into the box, or stops.
     let dictate: () -> Void
 
@@ -47,7 +56,10 @@ struct StartBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !suggestions.isEmpty && !prompt.isEmpty {
+            if case let .picking(_, picks) = mention, !picks.isEmpty {
+                picking(picks)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if mention == nil && !suggestions.isEmpty && !prompt.isEmpty {
                 suggested
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -63,41 +75,44 @@ struct StartBar: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             HStack(spacing: 4) {
-                Button(action: start) {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            if acting {
-                                ProgressView().tint(.white)
-                            } else {
-                                Image(systemName: "plus").font(.body.weight(.bold))
-                            }
+                if case let .hands(bot, words, why) = mention {
+                    let ready = !acting && (!words.isEmpty || photos)
+                    Button { hand(bot, words) } label: {
+                        capsule(title: "Hand to \(bot.name)", line: words.isEmpty && !photos ? "Write what it’s to do" : why) {
+                            if acting { ProgressView() } else { BotFace(bot: bot, size: 36) }
                         }
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .background(Color.orange, in: .circle)
-                        .opacity(prompt.isEmpty || ready ? 1 : 0.4)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(prompt.isEmpty ? "Start a session…" : "Start with this prompt")
-                                .font(.body.weight(prompt.isEmpty ? .regular : .semibold))
-                                .foregroundStyle(prompt.isEmpty ? .secondary : .primary)
-                            Text(whereWords)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .contentTransition(.opacity)
-                        }
-                        .lineLimit(1)
-                        Spacer(minLength: 0)
+                        .opacity(ready || acting ? 1 : 0.6)
                     }
-                    .padding(.leading, 10)
-                    .frame(height: 56)
-                    .contentShape(.rect)
+                    .buttonStyle(.plain)
+                    .disabled(!ready)
+                } else if case let .blocked(title, _) = mention {
+                    // The line over it says why, and nothing starts in the bot's place.
+                    capsule(title: title, line: nil) { Image(systemName: "cpu").font(.body.weight(.medium)).foregroundStyle(.secondary) }
+                        .opacity(0.6)
+                        .accessibilityElement(children: .combine)
+                } else {
+                    Button(action: start) {
+                        capsule(title: prompt.isEmpty ? "Start a session…" : "Start with this prompt", line: whereWords, asks: prompt.isEmpty) {
+                            ZStack {
+                                if acting {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Image(systemName: "plus").font(.body.weight(.bold))
+                                }
+                            }
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.orange, in: .circle)
+                            .opacity(prompt.isEmpty || starts ? 1 : 0.4)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    // With nothing typed it asks for the prompt, which it can do whatever the Mac says.
+                    .disabled(!prompt.isEmpty && !starts)
+                    .accessibilityLabel(prompt.isEmpty ? "Start a session" : "Start a session with this prompt")
+                    .accessibilityValue(happens)
+                    choices
                 }
-                .buttonStyle(.plain)
-                // With nothing typed it asks for the prompt, which it can do whatever the Mac says.
-                .disabled(!prompt.isEmpty && !ready)
-                .accessibilityLabel(prompt.isEmpty ? "Start a session" : "Start a session with this prompt")
-                .accessibilityValue(happens)
-                choices
                 // The microphone is a listening session's while there's one, over this with its Stop.
                 if store.listening.on == nil {
                     Button(action: dictate) { MicMark(on: dictating, size: 36).contentShape(.circle.inset(by: -6)) }
@@ -115,6 +130,7 @@ struct StartBar: View {
         .animation(.snappy, value: note?.text)
         .animation(.snappy, value: prompt.isEmpty)
         .animation(.smooth, value: suggestions.map(\.key))
+        .animation(.smooth, value: mention)
         .sheet(isPresented: $pickingRepo) {
             NavigationStack {
                 RepoPicker(
@@ -130,44 +146,108 @@ struct StartBar: View {
         }
     }
 
+    /// What the bar's button does and where, beside its mark.
+    private func capsule(title: String, line: String?, asks: Bool = false, @ViewBuilder mark: () -> some View) -> some View {
+        HStack(spacing: 12) {
+            mark().frame(width: 36, height: 36)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.body.weight(asks ? .regular : .semibold))
+                    .foregroundStyle(asks ? .secondary : .primary)
+                if let line {
+                    Text(line)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.opacity)
+                }
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 10)
+        .frame(height: 56)
+        .contentShape(.rect)
+    }
+
+    /// What's typed can start: not while it's still a bot's name being typed.
+    private var starts: Bool {
+        if case let .picking(_, picks) = mention, !picks.isEmpty { return false }
+        return ready
+    }
+
     // MARK: Suggestions
 
-    /// The suggestions, in a glass card of their own over the capsule, each a tap from doing what
-    /// it says. They take what room the list leaves, less the capsule (its 56 points, under 4 and
-    /// 6 between), the line over it and a little of the list, and scroll within it past that.
-    /// Never less than a row's start, though: with a long prompt on a small phone the bar then
-    /// reaches over the box's last lines rather than leave no suggestion to tap, as when the list
-    /// had them.
+    /// The suggestions, each a tap from doing what it says.
     private var suggested: some View {
+        card("Suggested") {
+            ForEach(Array(suggestions.enumerated()), id: \.element.key) { i, s in
+                if i > 0 {
+                    Divider().padding(.leading, 52)
+                }
+                Button { suggest(s) } label: {
+                    SuggestionRow(suggestion: s, composer: composer, showDevice: store.devices.count > 1)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                // One at a time: a second tap while photos go to the Mac would send twice. A
+                // start waits for the place as the Mac offers it, as the capsule's does.
+                .disabled(stale || (acting && s.kind != .open) || (s.kind == .start && composer.chosenPlace == nil))
+            }
+        }
+        .opacity(stale ? 0.5 : 1)
+    }
+
+    /// The bots a name being typed could be, a tap from being named in the box.
+    private func picking(_ picks: [MentionPick]) -> some View {
+        card("Bots") {
+            ForEach(Array(picks.enumerated()), id: \.element.bot.key) { i, p in
+                if i > 0 {
+                    Divider().padding(.leading, 52)
+                }
+                Button { pick(p) } label: {
+                    HStack(spacing: 12) {
+                        BotFace(bot: p.bot, size: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(p.bot.name).font(.body.weight(.medium))
+                                Text(p.handle).font(.footnote.monospaced()).foregroundStyle(.tertiary)
+                            }
+                            Text(p.why).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint("Names it in the prompt")
+            }
+        }
+    }
+
+    /// Rows in a glass card of their own over the capsule. They take what room the list leaves, less
+    /// the capsule (its 56 points, under 4 and 6 between), the line over it and a little of the list,
+    /// and scroll within it past that. Never less than a row's start, though: with a long prompt on a
+    /// small phone the bar then reaches over the box's last lines rather than leave no suggestion to
+    /// tap, as when the list had them.
+    private func card(_ label: String, @ViewBuilder rows: () -> some View) -> some View {
         let others = 56 + 4 + 6 + (note == nil ? 0 : noteHeight + 6)
         let most = room > 0 ? max(64, room - others - 24) : .infinity
         return ScrollView {
-            VStack(spacing: 0) {
-                ForEach(Array(suggestions.enumerated()), id: \.element.key) { i, s in
-                    if i > 0 {
-                        Divider().padding(.leading, 52)
-                    }
-                    Button { suggest(s) } label: {
-                        SuggestionRow(suggestion: s, composer: composer, showDevice: store.devices.count > 1)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    // One at a time: a second tap while photos go to the Mac would send twice. A
-                    // start waits for the place as the Mac offers it, as the capsule's does.
-                    .disabled(stale || (acting && s.kind != .open) || (s.kind == .start && composer.chosenPlace == nil))
-                }
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { suggestionsHeight = $0 }
+            VStack(spacing: 0) { rows() }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { suggestionsHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.never)
         .frame(height: min(suggestionsHeight, most))
-        .opacity(stale ? 0.5 : 1)
         .glassEffect(.regular.tint(Color(.systemBackground).opacity(0.7)), in: .rect(cornerRadius: 22))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Suggested")
+        .accessibilityLabel(label)
     }
 
     // MARK: Where it starts
@@ -404,6 +484,12 @@ struct StartBar: View {
     private var note: (text: String, symbol: String, color: Color)? {
         if let problem { return (problem, "exclamationmark.triangle.fill", .red) }
         guard !prompt.isEmpty else { return nil }
+        switch mention {
+        case let .picking(typed, picks) where picks.isEmpty: return ("No bot matches “@\(typed)”.", "cpu", .secondary)
+        case let .blocked(_, why): return (why, "exclamationmark.triangle.fill", .orange)
+        case .picking, .hands: return nil
+        case nil: break
+        }
         if let whyNot { return (whyNot.full, "exclamationmark.triangle.fill", .orange) }
         if let duplicate { return ("“\(duplicate.title)” (\(duplicate.account) · \(duplicate.worktree)) may already be doing this.", "square.on.square", .secondary) }
         return nil

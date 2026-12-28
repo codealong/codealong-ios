@@ -482,7 +482,7 @@ draft), whose merge or work waits on it, then the rest under the tab's own headi
 and closed ones folded away. Yours are the ones opened by the GitHub account
 most of your Macs are signed in as; when one is signed in as another (a bot your agents open PRs
 as, or a work account), the menu's *Your GitHub accounts* picks which count as you. Open one to see where it stands (checks, whether it can merge, its size, who asked you, its labels, an approval of earlier commits, whose move it is where its review state doesn't say, as the Mac's *Author replied* or *Re-review asked* does, and Codealong's own review of it), the
-sessions that worked on it on every Mac (tap one to open it), the one its Mac tells of what happens on it first, tagged Primary (the session that started a helper that made it, once that helper is done), your draft review of it if you began one, its description, reviews, comments and changed files with
+sessions that worked on it on every Mac (tap one to open it), the one its Mac tells of what happens on it first, tagged Primary (the session that started a helper that made it, once that helper is done), the bot it's with, which is the one that asks you about it, and how it came to have it (from a Mac of 0.66 or later; its face is on the PR's row too, and a tap opens the bot), your draft review of it if you began one, its description, reviews, comments and changed files with
 their diffs. The box at its foot reviews it, as the Mac's does: write what to say, then *Request
 changes*, *Comment* or *Approve* (only *Comment* on your own PR or a closed one), submitting your
 draft with it as GitHub's *Finish your review* does. Once your approval stands, *Approve* reads
@@ -511,7 +511,10 @@ photos, from your library or the camera, and an image pasted into it attaches to
 where the prompt belongs when it has Jev's suggestions on, over the capsule so the keyboard never
 covers them (send it to a session, hand it to a bot, open one, or start it in another worktree), and
 says when a session may already be doing it. A bot is suggested by what it's on and what its settings
-on a Mac of 0.64 or later say it takes, and its page opens once it has your words.
+on a Mac of 0.64 or later say it takes, and its page opens once it has your words. Or name the bot
+yourself: `@` at the start lists your bots as you type (`@ops`, or `@mac-mini/ops` where two Macs
+have an Ops), and what you write after its name goes to it from the capsule, whatever the Mac would
+suggest, or the capsule says why it can't.
 
 **Improve Codealong.** The lightbulb on every screen (the list, a conversation, a PR, the Macs
 sheet) takes a picture of that screen, brings the list back onto this app's own source on one of

@@ -1500,7 +1500,7 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use codealong_peer::api::{BotAsk, BotStatusLine};
 
@@ -1938,7 +1938,7 @@ mod tests {
         assert!(!answers_you(&[you(10_000)], &s));
     }
 
-    fn device(short: &str, name: &str) -> codealong_peer::client::Device {
+    pub(crate) fn device(short: &str, name: &str) -> codealong_peer::client::Device {
         codealong_peer::client::Device { key: format!("key-{short}"), short: short.into(), name: name.into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true }
     }
 

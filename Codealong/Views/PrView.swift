@@ -562,6 +562,9 @@ private struct PrHeader: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            if let bot = pr.bot {
+                PrBotLine(bot: bot)
+            }
             SessionsSection(keys: pr.sessions, primary: pr.primary)
         }
     }
@@ -582,6 +585,36 @@ private struct PrHeader: View {
         } else {
             button.buttonStyle(.bordered)
         }
+    }
+}
+
+/// The bot the PR is with and how it came to have it, which the Mac's chip says on hovering: a tap
+/// opens the bot, as a click on the chip does there.
+private struct PrBotLine: View {
+    let bot: PrBotRow
+
+    var body: some View {
+        if bot.listed {
+            NavigationLink(value: BotView.prefix + bot.key) { line.contentShape(.rect) }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens \(bot.name)")
+        } else {
+            line
+        }
+    }
+
+    private var line: some View {
+        HStack(spacing: 8) {
+            BotFace(bot: bot, size: 26)
+            Text(bot.says).font(.footnote)
+            if bot.listed {
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

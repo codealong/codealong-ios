@@ -429,6 +429,15 @@ struct QuickPrRow: View {
                     if !pr.labels.isEmpty {
                         PrLabels(labels: pr.labels, compact: true)
                     }
+                    // Its face alone, as at the end of the Mac's row: its page says why it's there.
+                    if let bot = pr.bot {
+                        Spacer(minLength: 0)
+                        BotFace(bot: bot, size: 20)
+                            .padding(.vertical, -2)
+                            .layoutPriority(2)
+                            .accessibilityElement()
+                            .accessibilityLabel("With \(bot.name)")
+                    }
                 }
                 .lineLimit(1)
                 HStack(spacing: 5) {

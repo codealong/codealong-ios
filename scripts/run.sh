@@ -2,7 +2,8 @@
 # Installs the last build on the booted simulator and launches it. LINK_CODE=<code> hands it a
 # link code, as if entered, so a test can link it with a Mac (`codealong devices code` there),
 # QUERY=<text> types it into the quick search (the keyboard up, as while you write; SUGGEST=bot:<slug> or
-# send:<key> then takes that one of the suggestions for it, as a tap on it does), and OPEN=<key> opens that session
+# send:<key> then takes that one of the suggestions for it, as a tap on it does, and with QUERY='@<slug> …' the
+# former hands it to that bot), and OPEN=<key> opens that session
 # (`@<Mac short id>:<key there>`) once its Mac lists it, as a `codealong://session/` link does
 # without the system asking first. OPEN=queue, sessions, prs, bots or todos
 # opens that page of the list, which otherwise is the one it was last on.

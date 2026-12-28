@@ -42,6 +42,7 @@ mod line;
 mod listening;
 mod live;
 mod md;
+mod mentions;
 mod merge;
 mod named;
 mod notices;

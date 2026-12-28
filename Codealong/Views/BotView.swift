@@ -907,13 +907,20 @@ struct BotFaces: View {
 
 /// A bot's face: its picture or emoji, as a session's emblem is drawn, else a robot.
 struct BotFace: View {
-    let bot: BotRow
+    let face: Emblem?
+    /// The Mac the bot is on, which keeps its picture.
+    let mac: String
     let size: CGFloat
+
+    init(bot: BotRow, size: CGFloat) { (face, mac, self.size) = (bot.face, bot.device, size) }
+
+    /// The bot a PR is with.
+    init(bot: PrBotRow, size: CGFloat) { (face, mac, self.size) = (bot.face, bot.device, size) }
 
     var body: some View {
         Group {
-            if let face = bot.face {
-                EmblemView(emblem: face, mac: bot.device, size: size * 0.7)
+            if let face {
+                EmblemView(emblem: face, mac: mac, size: size * 0.7)
             } else {
                 Image(systemName: "cpu")
                     .font(.system(size: size * 0.42))
