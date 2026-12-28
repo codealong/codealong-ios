@@ -201,7 +201,8 @@ pub struct PrBotRow {
     pub device: String,
     pub name: String,
     pub face: Option<crate::Emblem>,
-    /// How it came to have the PR and what that comes to, in a sentence (PrBot.tsx `prBotWords`).
+    /// How it came to have the PR and what that comes to, in a sentence (PrBot.tsx `prBotWords`,
+    /// without the name it leads with, which its face beside it says).
     pub says: String,
     /// Its Mac lists it, so there's a page to open.
     pub listed: bool,
@@ -221,7 +222,7 @@ fn pr_bot(p: &codealong_peer::pr::PrCard, open: bool, d: &codealong_peer::client
     Some(PrBotRow {
         key: remote_key(&d.short, &b.id),
         device: d.key.clone(),
-        says: format!("With {name}: {how}, so it\u{2019}s the bot that asks you about it"),
+        says: format!("{how}, so it\u{2019}s the bot that asks you about it"),
         face: b.face.as_ref().map(crate::Emblem::from),
         listed: cards.iter().any(|c| c.id == b.id),
         name,
@@ -2418,12 +2419,12 @@ pub(crate) mod tests {
         // Its page is on the Mac that says so, not on the one the PR is asked of.
         let bot = on(&none, &with(ops.clone(), "open", &["b-2"])).unwrap();
         assert_eq!((bot.key.as_str(), bot.device.as_str(), bot.listed), ("@studio:b-2", "key-studio", true));
-        assert_eq!(bot.says, "With Ops: Lead handed it to Ops, so it\u{2019}s the bot that asks you about it");
+        assert_eq!(bot.says, "Lead handed it to Ops, so it\u{2019}s the bot that asks you about it");
         assert_eq!(bot.face.and_then(|f| f.emoji).as_deref(), Some("\u{1f6e0}\u{fe0f}"));
         let own = on(&with(serde_json::json!({ "id": "b-1", "slug": "ops", "name": " " }), "open", &[]), &with(ops.clone(), "open", &["b-2"])).unwrap();
-        assert_eq!((own.key.as_str(), own.listed, own.says.as_str()), ("@mini:b-1", false, "With ops: ops or one of its helpers works on it, so it\u{2019}s the bot that asks you about it"));
+        assert_eq!((own.key.as_str(), own.listed, own.says.as_str()), ("@mini:b-1", false, "ops or one of its helpers works on it, so it\u{2019}s the bot that asks you about it"));
         let yours = on(&with(serde_json::json!({ "id": "b-2", "name": "Ops", "handOver": "ho-1" }), "open", &[]), &none).unwrap();
-        assert!(yours.says.starts_with("With Ops: You handed it to Ops, so"), "{}", yours.says);
+        assert!(yours.says.starts_with("You handed it to Ops, so"), "{}", yours.says);
         // Merged as one Mac has it: another that has it open yet knows less, whichever comes first, so
         // it's no longer a bot's work. One it was handed to has it until it's back.
         let merged = with(serde_json::Value::Null, "merged", &[]);
