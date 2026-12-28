@@ -221,7 +221,7 @@ struct BotView: View {
     /// open asks and `fold` folds them, as taps on them do, `question:<n>` shows the nth question of the
     /// one over the box and `pick:<label>` picks that choice of the one showing, `earlier` reads the page before,
     /// `opens:<path>` opens a file it named, by its path as it wrote it, as a tap on it does,
-    /// `rename`, `fresh`, `pause`, `resume` and `call` do what its menu does, `past` opens its closed asks' lines,
+    /// `rename`, `fresh`, `pause`, `resume`, `quiet`, `loud` (each on or off) and `call` do what its menu does, `past` opens its closed asks' lines,
     /// and `wait:<seconds>` waits.
     private func pressForTest() async {
         guard lines?.loaded == true, let press = store.pressWhenOpen, press.hasPrefix(Self.prefix) else { return }
@@ -257,6 +257,10 @@ struct BotView: View {
                 }
             } else if act == "rename", let ask = naming {
                 renaming = Renaming(ask)
+            } else if act == "quiet", let heard {
+                await setQuiet(!store.isQuiet(heard))
+            } else if act == "loud", let heard {
+                await setLoud(!heard.loud)
             } else if act == "earlier" {
                 await readEarlier()
             } else if act.hasPrefix("opens:") {
@@ -348,16 +352,10 @@ struct BotView: View {
                 }
             }
             .disabled(whyNot != nil || busy)
-            // How much you hear of it, which its session's menu has too. Between sessions its Mac
-            // doesn't say, so it's changed there.
-            if let now = bot.session.flatMap({ store.rows([$0]).first }), store.canBeLoud(now) {
+            if let heard {
                 Section {
-                    Toggle("Quiet", systemImage: "speaker.slash", isOn: Binding(get: { store.isQuiet(now) }, set: { on in
-                        hear(on ? "Quiet: its turns won’t wait on you, only what needs you will." : "Heard again: its turns wait on you as before.") { try await store.quiet(now.key, on) }
-                    }))
-                    Toggle("Loud", systemImage: "speaker.wave.2", isOn: Binding(get: { now.loud }, set: { on in
-                        hear(on ? "Loud: it goes ahead of the rest each time it waits on you." : "Not Loud any more.") { try await store.loud(now.key, on) }
-                    }))
+                    Toggle("Quiet", systemImage: "speaker.slash", isOn: Binding(get: { store.isQuiet(heard) }, set: { on in Task { await setQuiet(on) } }))
+                    Toggle("Loud", systemImage: "speaker.wave.2", isOn: Binding(get: { heard.loud }, set: { on in Task { await setLoud(on) } }))
                 }
             }
             if !bot.past.isEmpty {
@@ -390,15 +388,30 @@ struct BotView: View {
         }
     }
 
-    /// Changes how much you hear of it, then says so (`done`), or why it couldn't, over the box.
-    private func hear(_ done: String, _ ask: @escaping () async throws -> Void) {
-        Task {
-            do {
-                try await ask()
-                (said, saidFailed) = (done, false)
-            } catch {
-                (said, saidFailed) = (words(error), true)
-            }
+    /// Its session, which says how much you hear of it, as that one's menu has it too, where it can be
+    /// said from here. Between sessions its Mac doesn't say, so it's changed there.
+    private var heard: SessionRow? {
+        bot?.session.flatMap { store.rows([$0]).first }.flatMap { store.canBeLoud($0) ? $0 : nil }
+    }
+
+    /// Quiets it, or makes it heard again.
+    private func setQuiet(_ on: Bool) async {
+        await hear(on ? "Quiet: its turns won’t wait on you, only what needs you will." : "Heard again: its turns wait on you as before.") { try await store.quiet($0, on) }
+    }
+
+    /// Makes it Loud, or takes that off.
+    private func setLoud(_ on: Bool) async {
+        await hear(on ? "Loud: it goes ahead of the rest each time it waits on you." : "Not Loud any more.") { try await store.loud($0, on) }
+    }
+
+    /// Changes how much you hear of it, then says so (`done`), or why it couldn't, over the box. By the
+    /// bot's own address: another session may take over from this one as it's asked.
+    private func hear(_ done: String, _ ask: (String) async throws -> Void) async {
+        do {
+            try await ask(address)
+            (said, saidFailed) = (done, false)
+        } catch {
+            (said, saidFailed) = (words(error), true)
         }
     }
 
