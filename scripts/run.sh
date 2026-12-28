@@ -1,5 +1,6 @@
 #!/bin/bash
-# Installs the last build on the booted simulator and launches it. LINK_CODE=<code> hands it a
+# Installs the last build on the booted simulator and launches it (STACK=1: the last one made with
+# that, scripts/build.sh). LINK_CODE=<code> hands it a
 # link code, as if entered, so a test can link it with a Mac (`codealong devices code` there),
 # QUERY=<text> types it into the quick search (the keyboard up, as while you write; SUGGEST=bot:<slug> or
 # send:<key> then takes that one of the suggestions for it, as a tap on it does, and with QUERY='@<slug> …' the
@@ -62,7 +63,9 @@
 # New worktree on, where the account and place picked (`start.account`, `start.place`) take one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-APP=DerivedData/Build/Products/Debug-iphonesimulator/Codealong.app
+config=Debug
+if [ "${STACK:-}" = 1 ]; then config=Release; fi
+APP=DerivedData/Build/Products/$config-iphonesimulator/Codealong.app
 # The ID the build has (project.yml's), not one written here again.
 ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
 xcrun simctl install booted "$APP"

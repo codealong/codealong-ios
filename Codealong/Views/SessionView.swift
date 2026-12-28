@@ -431,7 +431,7 @@ struct SessionView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    sessionMenu
+                    Apart { sessionMenu }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -777,6 +777,8 @@ struct SessionView: View {
     /// quiet, seen or unread, pin, archive; then copying its ID, as the Mac's menu does.
     @ViewBuilder
     private var sessionMenu: some View {
+        // Read once: each read is another copy of all its row has on the stack (`Apart`).
+        let row = self.row
         // A swipe across the screen does it too, and what the line under the box says goes with it.
         if let onward {
             Button { goOn(to: onward) } label: {
@@ -1012,7 +1014,7 @@ struct SessionView: View {
 
     @ViewBuilder
     private var bottom: some View {
-        bottomNotes
+        Apart { bottomNotes }
             .modifier(DoneHelpersDialog(asked: $helpersAsk, ask: { $0.ask }) { asked, answer in
                 if asked.goingOn != nil {
                     // What's next is read again as it's answered, leaving out the helpers it ends
@@ -1033,6 +1035,8 @@ struct SessionView: View {
 
     @ViewBuilder
     private var bottomNotes: some View {
+        // Read once, as in `sessionMenu`.
+        let row = self.row
         VStack(spacing: 8) {
             if let pending {
                 if pending.questions.isEmpty || pending.cannot != nil {
@@ -6172,7 +6176,7 @@ struct SessionGlance: View {
                 Color.black
             }
         }
-        .safeAreaInset(edge: .bottom) { reply }
+        .safeAreaInset(edge: .bottom) { Apart { reply } }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -6180,6 +6184,8 @@ struct SessionGlance: View {
     /// The reply box and what's over it, as the session's screen first draws them, from what was
     /// read with its conversation.
     private var reply: some View {
+        // Read once, as in the page's `sessionMenu`.
+        let row = self.row
         let canAct = why == nil
         let pending = kept.pending
         let draft = store.drafts[key] ?? ""

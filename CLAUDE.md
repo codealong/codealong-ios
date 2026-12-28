@@ -158,6 +158,10 @@ the core whenever `core/` isn't what it was last built from).
 
 - `scripts/build.sh && scripts/run.sh`, then look at it in the simulator: the iOS Simulator
   tool's `screenshot` does it without the panel. Check light and dark.
+- A change to how a page is drawn is run once with `STACK=1` too (`STACK=1 scripts/build.sh &&
+  STACK=1 scripts/run.sh`), which has a phone's 1 MB of stack: the simulator otherwise has 8 MB, and
+  a page that takes too much to draw crashes only on a phone. Swipe on from a session and snooze one
+  from the caret in its box. A big part of a page goes in an `Apart`, and reads `row` once.
 - `OPEN=talk CALL_SAYS=<wav, 48 kHz> scripts/run.sh` talks with the queue, that recording in place of the
   microphone and the voice unheard. It's a real one, on the Mac's account with a voice, and does what it's
   told to what really waits.
