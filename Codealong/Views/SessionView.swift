@@ -130,8 +130,9 @@ struct SessionView: View {
     /// Its details, pulled down from its title, and the open todos it's on, read as they are.
     @State private var pull = DetailsPull()
     @State private var todos: [TodoRow] = []
-    /// One of those, opened.
+    /// One of those, opened, and how many times one has been, which can have changed it.
     @State private var todoShown: DueRow?
+    @State private var todosChanged = 0
     /// It's read what it shows: what a swipe goes to is read after.
     @State private var opened = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -393,15 +394,19 @@ struct SessionView: View {
                 if let row { SessionDetailsView(row: row, files: files.shown.all?.words, todos: todos) { tapped($0) } }
             }
         }
-        .task(id: pull.showing) {
-            guard pull.showing else { return }
-            // Its keyboard would take the room they open in.
-            typing = false
-            await readTodos()
+        // Its keyboard would take the room they open in.
+        .onChange(of: pull.showing) { _, now in
+            if now { typing = false }
+        }
+        // Again once its Mac is there, and once one is changed.
+        .task(id: "\(pull.showing) \(online) \(todosChanged)") {
+            guard pull.showing, online, let row else { return }
+            let read = await store.todos(of: key, on: row.device)
+            // Called off, it says nothing.
+            if !Task.isCancelled { todos = read }
         }
         .onDisappear { pull.drop() }
-        // Changed there, it's read again.
-        .sheet(item: $todoShown, onDismiss: { Task { await readTodos() } }) { todo in
+        .sheet(item: $todoShown, onDismiss: { todosChanged += 1 }) { todo in
             DueTodoSheet(due: todo) { if $0 != key { follow($0) } }
         }
         // What's next is in the menu and a swipe away; on a keyboard, ⌘] as on the Mac.
@@ -2848,13 +2853,6 @@ struct SessionView: View {
             }
         default: break
         }
-    }
-
-    /// The todos it's on, for its details: a read called off by their closing says nothing.
-    private func readTodos() async {
-        guard let row else { return }
-        let read = await store.todos(of: key, on: row.device)
-        if !Task.isCancelled { todos = read }
     }
 
     /// What was tapped in its details: they go away as another page or the web opens, and stay

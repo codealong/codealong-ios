@@ -3,9 +3,11 @@
 //! made, and what the Mac has under Details. The rest of that header (its PRs, labels, files,
 //! browser tabs, who it talks with) is on its row already.
 
+use std::collections::HashSet;
+
 use codealong_peer::model::{Lane, Session};
 
-use crate::{archive, helpers, home_as_tilde, loopback, model_name, session_rows_with, split_remote, Core, Feeds, HelperLine, InboxSection, Mark, SessionRow, StartModel, Status};
+use crate::{archive, helpers, here_key, home_as_tilde, loopback, model_name, remote_key, session_rows_with, split_remote, Core, Feeds, HelperLine, InboxSection, Mark, SessionRow, SnoozeWake, StartModel, Status};
 
 #[derive(uniffi::Record, Clone, Debug, Default, PartialEq)]
 pub struct SessionDetails {
@@ -96,10 +98,17 @@ fn stands(row: &SessionRow, s: Option<&Session>) -> String {
     } else {
         format!("{} \u{b7} {{ago:{began}}}", word(mark))
     };
-    if row.snoozed_for_room {
-        said += " \u{b7} snoozed until its account has room";
-    } else if let Some(until) = row.snoozed_until {
-        said += &format!(" \u{b7} snoozed, back {{until:{until}}}");
+    // One at work is snoozed too, until its turn ends, say, though it's listed with what's working.
+    if row.snoozed {
+        let until = row.snoozed_until.or_else(|| s.and_then(|s| s.snoozed_until));
+        said += &match (row.snoozed_wake, until) {
+            (Some(SnoozeWake::Room), _) => " \u{b7} snoozed until its account has room".to_string(),
+            (Some(SnoozeWake::ChecksDone), _) => " \u{b7} snoozed until CI finishes".to_string(),
+            (Some(SnoozeWake::TurnDone), _) => " \u{b7} snoozed until its turn ends".to_string(),
+            (Some(SnoozeWake::PrActivity), Some(until)) => format!(" \u{b7} snoozed, back {{until:{until}}} or on PR activity"),
+            (_, Some(until)) => format!(" \u{b7} snoozed, back {{until:{until}}}"),
+            (_, None) => " \u{b7} snoozed".to_string(),
+        };
     }
     for (on, words) in [(row.quiet, "quiet"), (row.agent_seen.is_some(), "seen by its agent"), (s.is_some_and(|s| s.done_after.is_some()), "done after this turn")] {
         if on {
@@ -129,10 +138,21 @@ fn word(mark: Mark) -> &'static str {
 /// `cameTree`): its helpers, on whichever Mac they run, and what its agent started or it was forked
 /// into. The headless runs its commands started aren't here, which come by the hundred.
 fn came(feeds: &Feeds, kept: &archive::Archive, row: &SessionRow) -> Vec<HelperLine> {
-    let its = |r: &SessionRow| r.key != row.key && (r.helper_of.as_deref() == Some(row.key.as_str()) || (!r.headless && r.origin.as_ref().is_some_and(|o| o.key == row.key)));
+    // By the origin its Mac wrote down: a helper's row says whose helper it is in its place, and one
+    // forked from another helper came of that one too.
+    let mut from: HashSet<String> = HashSet::new();
+    for (d, replica) in feeds {
+        let archived = if archive::has_archived(replica) { kept.of(&d.key) } else { Vec::new() };
+        let all = replica.lanes.iter().flat_map(|l| l.sessions.iter()).chain(archived.into_iter().map(|e| &e.session));
+        from.extend(all.filter(|s| !s.headless && s.origin.as_ref().is_some_and(|o| here_key(&d.short, &o.key) == row.key)).map(|s| remote_key(&d.short, &s.key)));
+    }
+    let its = |r: &SessionRow| r.key != row.key && (r.helper_of.as_deref() == Some(row.key.as_str()) || from.contains(&r.key));
     let mut lines: Vec<HelperLine> = session_rows_with(feeds, true, kept).into_iter().filter(its).map(|r| HelperLine { folded: !in_sight(&r), depth: 1, row: r }).collect();
     let waits = |l: &HelperLine| l.row.section == InboxSection::NeedsYou;
-    lines.sort_by(|a, b| a.folded.cmp(&b.folded).then_with(|| waits(b).cmp(&waits(a))).then_with(|| b.row.last_activity.cmp(&a.row.last_activity)));
+    // One at work by when its turn began, so the rows hold still as they work (lineage.ts
+    // `cameSessionAt`).
+    let at = |r: &SessionRow| if r.status == Status::Working { [r.status_since, Some(r.last_prompt_at), r.started_at].into_iter().flatten().find(|t| *t > 0).unwrap_or(r.last_activity) } else { r.last_activity };
+    lines.sort_by(|a, b| a.folded.cmp(&b.folded).then_with(|| waits(b).cmp(&waits(a))).then_with(|| at(&b.row).cmp(&at(&a.row))));
     lines
 }
 
@@ -244,6 +264,12 @@ mod tests {
         // Snoozed while it asks you something, it still does.
         let asks = Session { snoozed_until: Some(until), excerpt: Some("Bash · `make`".into()), ..s("a", SessionStatus::Needs) };
         assert!(told(vec![asks], "a", true).stands.starts_with("Needs you · "));
+        // What ends it sooner is said in place of its time, and one at work is snoozed too.
+        use codealong_peer::model::SnoozeWake as Wake;
+        let woken = |status, wake| told(vec![Session { snoozed_until: Some(until), snoozed_wake: Some(wake), ..s("a", status) }], "a", true).stands;
+        assert!(woken(SessionStatus::Idle, Wake::ChecksDone).ends_with(" · snoozed until CI finishes"));
+        assert!(woken(SessionStatus::Working, Wake::TurnDone).ends_with(" · snoozed until its turn ends"));
+        assert!(woken(SessionStatus::Idle, Wake::PrActivity).ends_with(&format!(" · snoozed, back {{until:{until}}} or on PR activity")));
     }
 
     #[test]
@@ -282,6 +308,33 @@ mod tests {
         let mut came: Vec<(String, bool)> = details(&feeds, &kept, &row, &[]).came.into_iter().map(|l| (l.row.key, l.folded)).collect();
         came.sort();
         assert_eq!(came, [("@m:claude:claude:snoozed".to_string(), false), ("@n:claude:claude:across".to_string(), false)]);
+    }
+
+    #[test]
+    fn a_fork_of_a_helper_came_of_that_helper_and_of_whose_it_is() {
+        let helps = Some(Helper { parent: Some("claude:claude:a".into()), ..Default::default() });
+        let sessions = || {
+            vec![
+                s("a", SessionStatus::Idle),
+                Session { helper: helps.clone(), ..s("helper", SessionStatus::Idle) },
+                Session { helper: helps.clone(), origin: Some(SessionOrigin { key: "claude:claude:helper".into(), how: OriginHow::Fork }), ..s("fork", SessionStatus::Idle) },
+            ]
+        };
+        let of = |id: &str| {
+            let mut keys: Vec<String> = told(sessions(), id, true).came.into_iter().map(|l| l.row.key.rsplit(':').next().unwrap().to_string()).collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(of("helper"), ["fork"]);
+        assert_eq!(of("a"), ["fork", "helper"]);
+    }
+
+    #[test]
+    fn helpers_at_work_hold_still_in_the_order_their_turns_began() {
+        let helper = |id: &str, began: i64, active: i64| Session { helper: Some(Helper { parent: Some("claude:claude:a".into()), ..Default::default() }), status_since: Some(began), last_activity: active, ..s(id, SessionStatus::Working) };
+        let now = crate::now_ms();
+        let came = told(vec![s("a", SessionStatus::Idle), helper("first", now - 9_000, now), helper("second", now - 5_000, now - 4_000)], "a", true).came;
+        assert_eq!(came.iter().map(|l| l.row.key.rsplit(':').next().unwrap()).collect::<Vec<_>>(), ["second", "first"]);
     }
 
     #[test]
