@@ -33,8 +33,10 @@ pub struct MentionPick {
     pub bot: BotRow,
     /// What it's named by here, as it's written: `@ops`, or `@mac-mini/ops`.
     pub handle: String,
-    /// What the box says once it's picked.
+    /// What the box says once it's picked, and where the cursor goes in it (UTF-16, as UIKit counts):
+    /// past the space after the name, where what it's to do is written.
     pub text: String,
+    pub cursor: u32,
     pub why: String,
 }
 
@@ -183,7 +185,8 @@ fn mention(text: &str, cursor: Option<usize>, project: &str, bots: &[BotRow], ho
     let Leading { before, word, rest, at } = leading(text)?;
     let known = Known::of(bots, homes);
     let typed = word.to_lowercase();
-    if cursor.map_or(rest.is_empty(), |c| at.contains(&c)) {
+    let typing = cursor.map_or(rest.is_empty(), |c| at.contains(&c));
+    if typing {
         let after = if rest.is_empty() { " " } else { rest };
         let mut picks: Vec<(u32, MentionPick)> = known
             .bots
@@ -193,21 +196,22 @@ fn mention(text: &str, cursor: Option<usize>, project: &str, bots: &[BotRow], ho
                 let handle = known.handle(b);
                 let mac = known.home(b).map(|h| h.label()).unwrap_or_default();
                 let said = [handle.as_str(), &b.name, &format!("bot:{}", b.slug), b.takes.as_deref().unwrap_or_default(), &b.project, mac].join("\n").to_lowercase();
-                said.contains(&typed).then(|| (score(b, &handle, &typed, project), MentionPick { bot: (*b).clone(), text: format!("{before}@{handle}{after}"), handle: format!("@{handle}"), why: why(b) }))
+                said.contains(&typed).then(|| {
+                    let cursor = format!("{before}@{handle} ").encode_utf16().count() as u32;
+                    (score(b, &handle, &typed, project), MentionPick { bot: (*b).clone(), text: format!("{before}@{handle}{after}"), cursor, handle: format!("@{handle}"), why: why(b) })
+                })
             })
             .collect();
-        if picks.is_empty() && known.bots.iter().all(|b| known.why_not(b).is_some()) {
-            // With no bot to write to, an `@` is a word like any other.
-            return None;
+        if !picks.is_empty() {
+            picks.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.bot.name.to_lowercase().cmp(&y.bot.name.to_lowercase())).then_with(|| x.bot.key.cmp(&y.bot.key)));
+            return Some(BotMention::Picking { typed: word.to_string(), picks: picks.into_iter().take(PICKS).map(|(_, p)| p).collect() });
         }
-        picks.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.bot.name.to_lowercase().cmp(&y.bot.name.to_lowercase())).then_with(|| x.bot.key.cmp(&y.bot.key)));
-        return Some(BotMention::Picking { typed: word.to_string(), picks: picks.into_iter().take(PICKS).map(|(_, p)| p).collect() });
     }
-    if typed.is_empty() || rest.is_empty() {
-        return None;
-    }
-    match known.named(&typed)[..] {
-        [] => None,
+    // A name that's a bot's is that bot's wherever the cursor is, so nothing starts in its place.
+    let named = if typed.is_empty() { Vec::new() } else { known.named(&typed) };
+    match named[..] {
+        // With no bot to write to, an `@` is a word like any other, as one with a prompt after it is.
+        [] => (typing && rest.is_empty() && known.bots.iter().any(|b| known.why_not(b).is_none())).then(|| BotMention::Picking { typed: word.to_string(), picks: Vec::new() }),
         [bot] => Some(match known.why_not(bot) {
             Some(why) => BotMention::Blocked { title: format!("{} can't be reached", bot.name), why },
             None => BotMention::Hands { bot: bot.clone(), prompt: rest.trim().to_string(), why: why(bot) },
@@ -325,10 +329,18 @@ mod tests {
         // Past it, or before its `@`, it's written.
         assert!(matches!(with("@ops fix the build", 18), Some(BotMention::Hands { .. })));
         assert!(matches!(with("@ops fix the build", 0), Some(BotMention::Hands { .. })));
-        assert!(with("@op fix the build", 4).is_none() && with("@ops", 0).is_none());
-        // As UIKit counts: an emoji is two.
-        assert!(matches!(with("@\u{1f9ea} go", 3), Some(BotMention::Picking { .. })));
-        assert!(with("@\u{1f9ea} go", 4).is_none());
+        assert!(matches!(with("@ops", 0), Some(BotMention::Hands { prompt, .. }) if prompt.is_empty()));
+        assert!(with("@op fix the build", 4).is_none());
+        // As UIKit counts: a wide space is one, whatever its bytes.
+        assert_eq!(picked("\u{3000}@tri", 2), ["\u{3000}@triage "]);
+        // A word that's no bot's is a prompt's, with the cursor in it too.
+        assert!(with("@types/node is out of date", 4).is_none());
+        // Picked, the cursor goes past the name, in what was written after it too.
+        let at = |text: &str, cursor: usize| match with(text, cursor) {
+            Some(BotMention::Picking { picks, .. }) => picks[0].cursor,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((at("@op", 3), at("@ops fix the build", 2), at("\u{3000}@tri", 5)), (5, 5, 9));
     }
 
     #[test]
@@ -367,6 +379,15 @@ mod tests {
         };
         assert_eq!(why(Home { online: false, ..ATLAS }), ("Ops can't be reached".into(), "Mac mini isn't connected.".into()));
         assert_eq!(why(Home { remote_control: false, ..ATLAS }).1, "Remote control is off on Mac mini: turn it on there in Settings \u{203a} Devices.");
+        // Wherever the cursor is in it, and with nothing after it yet: nothing starts in its place,
+        // whether or not there's another bot to write to.
+        let away = Home { online: false, ..ATLAS };
+        for (text, cursor) in [("@ops go", Some(2)), ("@ops go", Some(0)), ("@ops", None), ("@ops", Some(1))] {
+            for kestrel in [KESTREL, Home { online: false, ..KESTREL }] {
+                let homes = [Home { ..away }, kestrel];
+                assert!(matches!(mention(text, cursor, "", &one, &homes, &|_| String::new()), Some(BotMention::Blocked { .. })), "{text} at {cursor:?}");
+            }
+        }
         // One that dropped this phone is connected still, and lists its bots as it last did.
         let forgot = Home { linked_back: false, ..ATLAS };
         assert_eq!(why(forgot).1, "Mac mini no longer has this phone linked. Link again.");

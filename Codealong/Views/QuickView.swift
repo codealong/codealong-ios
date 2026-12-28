@@ -72,6 +72,8 @@ struct QuickView: View {
     @State private var mention: BotMention?
     /// Where the cursor was last in the box, and in what words: at the end of any put there since.
     @State private var cursor: (at: Int, in: String)?
+    /// Where it's to go, past the name of a bot picked.
+    @State private var cursorTo: Int?
 
     @State private var composer = Composer()
     /// Photos for the prompt, held here until it starts: then they're kept on its Mac, and go
@@ -228,8 +230,10 @@ struct QuickView: View {
                                     Task { await act(s) }
                                 } pick: { p in
                                     dictation.leave()
-                                    text = p.text
+                                    // Read at once: a name that was whole already changes no words.
+                                    (text, cursorTo, cursor) = (p.text, Int(p.cursor), (Int(p.cursor), p.text))
                                     typing = true
+                                    readMention()
                                 } hand: { bot, words in
                                     dictation.leave()
                                     Task { await hand(words, to: bot) }
@@ -449,7 +453,7 @@ struct QuickView: View {
                             guard words.contains("@") else { return }
                             cursor = (at, words)
                             if words == text { readMention() }
-                        })
+                        }, cursorTo: $cursorTo)
                     }
                     if !text.isEmpty {
                         Button {

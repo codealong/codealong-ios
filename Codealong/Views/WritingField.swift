@@ -23,6 +23,8 @@ struct WritingField: View {
     var reading: Binding<Int> = .constant(0)
     /// Told where the cursor is (in UTF-16, as UIKit counts), and in what words, as you write or move it.
     var cursor: ((Int, String) -> Void)?
+    /// Where the cursor is to go in the words as they are now, set to put it there: nil once it has.
+    var cursorTo: Binding<Int?> = .constant(nil)
     /// The session it writes to, whose conversation's words iOS isn't to change (`Corrections`).
     var session: String?
     /// ⌘⏎ on a keyboard.
@@ -85,6 +87,13 @@ private struct Words: UIViewRepresentable {
             view.text = field.text
             context.coordinator.setting = false
             context.coordinator.corrections.startAgain()
+        }
+        if let at = field.cursorTo.wrappedValue {
+            context.coordinator.setting = true
+            view.selectedRange = NSRange(location: min(at, (view.text as NSString).length), length: 0)
+            context.coordinator.setting = false
+            let to = field.cursorTo
+            Task { @MainActor in to.wrappedValue = nil }
         }
         view.wantsFocus = field.focused
         view.wantsEditing = field.editable
