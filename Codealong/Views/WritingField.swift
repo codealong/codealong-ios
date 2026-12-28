@@ -21,6 +21,8 @@ struct WritingField: View {
     /// Images pasted and still being read, counted in with the caller's photos so what's sent
     /// waits for them: one copied on a Mac comes over the network.
     var reading: Binding<Int> = .constant(0)
+    /// Told where the cursor is (in UTF-16, as UIKit counts), and in what words, as you write or move it.
+    var cursor: ((Int, String) -> Void)?
     /// The session it writes to, whose conversation's words iOS isn't to change (`Corrections`).
     var session: String?
     /// ⌘⏎ on a keyboard.
@@ -79,7 +81,9 @@ private struct Words: UIViewRepresentable {
         view.optionCommandReturn = field.optionCommandReturn
         // By what's written, so a prediction showing after it isn't taken away at each update.
         if view.written != field.text {
+            context.coordinator.setting = true
             view.text = field.text
+            context.coordinator.setting = false
             context.coordinator.corrections.startAgain()
         }
         view.wantsFocus = field.focused
@@ -109,6 +113,9 @@ private struct Words: UIViewRepresentable {
 
         private let store: Store
         let corrections = Corrections()
+        /// Its words are being set from outside, which moves the cursor within SwiftUI's update: not
+        /// told, since that would change what it's drawing.
+        var setting = false
         /// When the words its corrections go by were last read, and the session they're for.
         private var read: (at: Date, session: String?)?
 
@@ -123,6 +130,11 @@ private struct Words: UIViewRepresentable {
             field.text = written
             corrections.changed(written, undoing: view.undoManager?.isUndoing == true, language: view.textInputMode?.primaryLanguage)
             readWords()
+        }
+
+        func textViewDidChangeSelection(_ view: UITextView) {
+            guard !setting, let cursor = field.cursor else { return }
+            cursor(NSMaxRange(view.selectedRange), (view as? FieldView)?.written ?? view.text ?? "")
         }
 
         func textViewDidBeginEditing(_ view: UITextView) {

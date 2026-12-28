@@ -26,8 +26,9 @@ struct StartBar: View {
     let acting: Bool
     /// How tall the list under it is: the bar leaves a little of it showing.
     let room: CGFloat
-    /// Photos go with it, so a bot is handed them with nothing written.
-    let photos: Bool
+    /// Pictures go with it, photos or Improve Codealong's of the screen, so a bot can be handed them
+    /// with nothing written.
+    let attached: Bool
     /// The prompt is being spoken into the box.
     let dictating: Bool
     /// Starts with what's typed; with nothing typed, asks for it.
@@ -76,9 +77,9 @@ struct StartBar: View {
             }
             HStack(spacing: 4) {
                 if case let .hands(bot, words, why) = mention {
-                    let ready = !acting && (!words.isEmpty || photos)
+                    let ready = !acting && (!words.isEmpty || attached)
                     Button { hand(bot, words) } label: {
-                        capsule(title: "Hand to \(bot.name)", line: words.isEmpty && !photos ? "Write what it’s to do" : why) {
+                        capsule(title: "Hand to \(bot.name)", line: words.isEmpty && !attached ? "Write what it’s to do" : why) {
                             if acting { ProgressView() } else { BotFace(bot: bot, size: 36) }
                         }
                         .opacity(ready || acting ? 1 : 0.6)

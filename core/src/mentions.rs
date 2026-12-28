@@ -44,12 +44,14 @@ struct Home<'a> {
     short: &'a str,
     name: &'a str,
     online: bool,
+    /// It has this phone linked still: one that dropped it stays connected, and refuses what's sent.
+    linked_back: bool,
     remote_control: bool,
 }
 
 impl<'a> Home<'a> {
     fn of(d: &'a Device) -> Home<'a> {
-        Home { key: &d.key, short: &d.short, name: &d.name, online: d.online, remote_control: d.remote_control }
+        Home { key: &d.key, short: &d.short, name: &d.name, online: d.online, linked_back: d.linked_back, remote_control: d.remote_control }
     }
 
     /// Its name without its owner's in front ("Sam's MacBook Pro" is "MacBook Pro"), as the Mac's
@@ -71,6 +73,9 @@ impl<'a> Home<'a> {
     fn why_not(&self) -> Option<String> {
         if !self.online {
             return Some(format!("{} isn't connected.", self.label()));
+        }
+        if !self.linked_back {
+            return Some(format!("{} no longer has this phone linked. Link again.", self.label()));
         }
         (!self.remote_control).then(|| format!("Remote control is off on {}: turn it on there in Settings \u{203a} Devices.", self.label()))
     }
@@ -126,22 +131,35 @@ impl<'a> Known<'a> {
     fn named(&self, handle: &str) -> Vec<&'a BotRow> {
         let of = |fits: &dyn Fn(&BotRow) -> bool| -> Vec<&'a BotRow> { self.bots.iter().copied().filter(|b| fits(b)).collect() };
         if let Some((mac, slug)) = handle.split_once(['/', ':']) {
-            return of(&|b| b.slug.eq_ignore_ascii_case(slug) && self.home(b).is_some_and(|h| h.short.eq_ignore_ascii_case(mac) || h.slug() == mac));
+            // A Mac whose name has no letters a handle can have is named by its short id alone.
+            return of(&|b| !mac.is_empty() && b.slug.eq_ignore_ascii_case(slug) && self.home(b).is_some_and(|h| h.short.eq_ignore_ascii_case(mac) || h.slug() == mac));
         }
         let by_slug = of(&|b| b.slug.eq_ignore_ascii_case(handle));
         if by_slug.is_empty() { of(&|b| b.name.trim().to_lowercase() == handle) } else { by_slug }
     }
 }
 
-/// The text's leading `@word`: what's before it, the word without its `@` (or a `bot:` after that),
-/// and what's after it.
-fn leading(text: &str) -> Option<(&str, &str, &str)> {
-    let at = text.len() - text.trim_start().len();
-    let after = text[at..].strip_prefix('@')?;
+/// The text's leading `@word`.
+struct Leading<'a> {
+    /// What's before it: spaces, if anything.
+    before: &'a str,
+    /// The word without its `@`, or a `bot:` after that.
+    word: &'a str,
+    /// What's after it, from the space that ends it.
+    rest: &'a str,
+    /// Where the word is in the text, past its `@`, as UIKit counts (UTF-16).
+    at: std::ops::RangeInclusive<usize>,
+}
+
+fn leading(text: &str) -> Option<Leading<'_>> {
+    let start = text.len() - text.trim_start().len();
+    let after = text[start..].strip_prefix('@')?;
     let end = after.find(char::is_whitespace).unwrap_or(after.len());
-    let word = &after[..end];
-    let bare = word.get(..4).filter(|p| p.eq_ignore_ascii_case("bot:")).map_or(word, |_| &word[4..]);
-    Some((&text[..at], bare, &after[end..]))
+    let (word, rest) = after.split_at(end);
+    let first = text[..start].encode_utf16().count() + 1;
+    let at = first..=first + word.encode_utf16().count();
+    let word = word.get(..4).filter(|p| p.eq_ignore_ascii_case("bot:")).map_or(word, |_| &word[4..]);
+    Some(Leading { before: &text[..start], word, rest, at })
 }
 
 /// How well a bot fits what's typed of its handle, as the Mac scores it (`mentionScore`). A
@@ -157,13 +175,16 @@ fn score(bot: &BotRow, handle: &str, typed: &str, project: &str) -> u32 {
     fit + if !project.is_empty() && bot.project.eq_ignore_ascii_case(project) { 10 } else { 0 }
 }
 
-/// What an `@` at the start of `text` comes to, among `bots`; none where there's none, or it names no
-/// bot and more is typed after it, which is a prompt like any other.
-fn mention(text: &str, project: &str, bots: &[BotRow], homes: &[Home], why: &dyn Fn(&BotRow) -> String) -> Option<BotMention> {
-    let (before, word, rest) = leading(text)?;
+/// What an `@` at the start of `text` comes to, among `bots`, with the cursor at `cursor` (none for its
+/// end); none where there's none, or it names no bot and more is typed after it, which is a prompt
+/// like any other. A name the cursor is in is being typed, whatever comes after it
+/// (quickMentions.ts `botMentionAt`): it can be put before a prompt written already, which stays.
+fn mention(text: &str, cursor: Option<usize>, project: &str, bots: &[BotRow], homes: &[Home], why: &dyn Fn(&BotRow) -> String) -> Option<BotMention> {
+    let Leading { before, word, rest, at } = leading(text)?;
     let known = Known::of(bots, homes);
     let typed = word.to_lowercase();
-    if rest.is_empty() {
+    if cursor.map_or(rest.is_empty(), |c| at.contains(&c)) {
+        let after = if rest.is_empty() { " " } else { rest };
         let mut picks: Vec<(u32, MentionPick)> = known
             .bots
             .iter()
@@ -172,7 +193,7 @@ fn mention(text: &str, project: &str, bots: &[BotRow], homes: &[Home], why: &dyn
                 let handle = known.handle(b);
                 let mac = known.home(b).map(|h| h.label()).unwrap_or_default();
                 let said = [handle.as_str(), &b.name, &format!("bot:{}", b.slug), b.takes.as_deref().unwrap_or_default(), &b.project, mac].join("\n").to_lowercase();
-                said.contains(&typed).then(|| (score(b, &handle, &typed, project), MentionPick { bot: (*b).clone(), text: format!("{before}@{handle} "), handle: format!("@{handle}"), why: why(b) }))
+                said.contains(&typed).then(|| (score(b, &handle, &typed, project), MentionPick { bot: (*b).clone(), text: format!("{before}@{handle}{after}"), handle: format!("@{handle}"), why: why(b) }))
             })
             .collect();
         if picks.is_empty() && known.bots.iter().all(|b| known.why_not(b).is_some()) {
@@ -182,7 +203,7 @@ fn mention(text: &str, project: &str, bots: &[BotRow], homes: &[Home], why: &dyn
         picks.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.bot.name.to_lowercase().cmp(&y.bot.name.to_lowercase())).then_with(|| x.bot.key.cmp(&y.bot.key)));
         return Some(BotMention::Picking { typed: word.to_string(), picks: picks.into_iter().take(PICKS).map(|(_, p)| p).collect() });
     }
-    if typed.is_empty() {
+    if typed.is_empty() || rest.is_empty() {
         return None;
     }
     match known.named(&typed)[..] {
@@ -201,9 +222,10 @@ fn mention(text: &str, project: &str, bots: &[BotRow], homes: &[Home], why: &dyn
 
 #[uniffi::export]
 impl Core {
-    /// What an `@` at the start of the start box's `text` comes to (`BotMention`), the bots of
-    /// `project` (empty for all) ahead; none for any other text.
-    pub fn bot_mention(&self, text: String, project: String) -> Option<BotMention> {
+    /// What an `@` at the start of the start box's `text` comes to (`BotMention`), with the cursor
+    /// at `cursor` in it (in UTF-16, as UIKit counts; none for its end), the bots of `project` (empty
+    /// for all) ahead; none for any other text.
+    pub fn bot_mention(&self, text: String, cursor: Option<u32>, project: String) -> Option<BotMention> {
         leading(&text)?;
         self.client.with_feeds(|feeds| {
             if feeds.iter().all(|(_, r)| r.bots.is_empty()) {
@@ -213,7 +235,7 @@ impl Core {
             let rows: Vec<SessionRow> = crate::session_rows(feeds, true);
             let bots = bot_rows(feeds, &rows);
             let homes: Vec<Home> = feeds.iter().map(|(d, _)| Home::of(d)).collect();
-            mention(&text, &project, &bots, &homes, &|b| bot_why(b, rows.iter().find(|r| b.session.as_ref() == Some(&r.key))))
+            mention(&text, cursor.map(|c| c as usize), &project, &bots, &homes, &|b| bot_why(b, rows.iter().find(|r| b.session.as_ref() == Some(&r.key))))
         })
     }
 }
@@ -237,11 +259,11 @@ mod tests {
         bot_rows(&feeds, &[])
     }
 
-    const ATLAS: Home = Home { key: "key-m1", short: "m1", name: "Sam\u{2019}s Mac mini", online: true, remote_control: true };
-    const KESTREL: Home = Home { key: "key-m2", short: "m2", name: "Kestrel", online: true, remote_control: true };
+    const ATLAS: Home = Home { key: "key-m1", short: "m1", name: "Sam\u{2019}s Mac mini", online: true, linked_back: true, remote_control: true };
+    const KESTREL: Home = Home { key: "key-m2", short: "m2", name: "Kestrel", online: true, linked_back: true, remote_control: true };
 
     fn at(text: &str, project: &str, bots: &[BotRow], homes: &[Home]) -> Option<BotMention> {
-        mention(text, project, bots, homes, &|b| format!("{} is here", b.name))
+        mention(text, None, project, bots, homes, &|b| format!("{} is here", b.name))
     }
 
     fn picks(text: &str, project: &str, bots: &[BotRow], homes: &[Home]) -> Vec<String> {
@@ -289,6 +311,27 @@ mod tests {
     }
 
     #[test]
+    fn a_name_the_cursor_is_in_is_being_typed_whatever_follows() {
+        let two = bots(&[("m1", &["ops"]), ("m2", &["triage"])]);
+        let with = |text: &str, cursor: usize| mention(text, Some(cursor), "", &two, &[ATLAS, KESTREL], &|_| String::new());
+        let picked = |text: &str, cursor: usize| match with(text, cursor) {
+            Some(BotMention::Picking { picks, .. }) => picks.into_iter().map(|p| p.text).collect::<Vec<_>>(),
+            other => panic!("{text} at {cursor}: {other:?}"),
+        };
+        // Put before a prompt written already, which stays after the name picked.
+        assert_eq!(picked("@op fix the build", 3), ["@ops fix the build"]);
+        assert_eq!(picked("@op\nfix the build", 2), ["@ops\nfix the build"]);
+        assert_eq!(picked("\u{3000}@tri", 5), ["\u{3000}@triage "]);
+        // Past it, or before its `@`, it's written.
+        assert!(matches!(with("@ops fix the build", 18), Some(BotMention::Hands { .. })));
+        assert!(matches!(with("@ops fix the build", 0), Some(BotMention::Hands { .. })));
+        assert!(with("@op fix the build", 4).is_none() && with("@ops", 0).is_none());
+        // As UIKit counts: an emoji is two.
+        assert!(matches!(with("@\u{1f9ea} go", 3), Some(BotMention::Picking { .. })));
+        assert!(with("@\u{1f9ea} go", 4).is_none());
+    }
+
+    #[test]
     fn bots_of_one_name_are_told_apart_by_their_macs() {
         let two = bots(&[("m1", &["ops"]), ("m2", &["ops", "triage"])]);
         let homes = [ATLAS, KESTREL];
@@ -300,6 +343,10 @@ mod tests {
         // Two Macs called the same go by their short ids.
         let same = [Home { name: "Mac mini", ..ATLAS }, Home { name: "Sam's Mac mini", ..KESTREL }];
         assert_eq!(picks("@ops", "", &two, &same), ["@m1/ops", "@m2/ops"]);
+        // As does one whose name a handle can't have.
+        let named = [Home { name: "\u{66f8}\u{658e}", ..ATLAS }, KESTREL];
+        assert_eq!(picks("@ops", "", &two, &named), ["@m1/ops", "@kestrel/ops"]);
+        assert!(at("@/ops go", "", &two, &named).is_none());
         // One that's away isn't offered, but still tells the other's name apart, so nothing goes to
         // the wrong one.
         let away = [Home { online: false, ..ATLAS }, KESTREL];
@@ -320,6 +367,10 @@ mod tests {
         };
         assert_eq!(why(Home { online: false, ..ATLAS }), ("Ops can't be reached".into(), "Mac mini isn't connected.".into()));
         assert_eq!(why(Home { remote_control: false, ..ATLAS }).1, "Remote control is off on Mac mini: turn it on there in Settings \u{203a} Devices.");
+        // One that dropped this phone is connected still, and lists its bots as it last did.
+        let forgot = Home { linked_back: false, ..ATLAS };
+        assert_eq!(why(forgot).1, "Mac mini no longer has this phone linked. Link again.");
+        assert_eq!(picks("@", "", &one, &[Home { linked_back: false, ..ATLAS }, KESTREL]), ["@triage"]);
         // With none to write to, an `@` is only text.
         assert!(at("@", "", &one, &[Home { online: false, ..ATLAS }, Home { online: false, ..KESTREL }]).is_none());
     }

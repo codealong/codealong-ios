@@ -70,6 +70,8 @@ struct QuickView: View {
     @State private var routeProblem: String?
     /// The bot named at the start of what's typed, or the ones it could be while it's being named.
     @State private var mention: BotMention?
+    /// Where the cursor was last in the box, and in what words: at the end of any put there since.
+    @State private var cursor: (at: Int, in: String)?
 
     @State private var composer = Composer()
     /// Photos for the prompt, held here until it starts: then they're kept on its Mac, and go
@@ -213,7 +215,7 @@ struct QuickView: View {
                                 if let note = dictation.note {
                                     Note(text: note, symbol: "waveform").padding(.horizontal, 24)
                                 }
-                                StartBar(composer: $composer, project: startProject, prompt: query, suggestions: suggestions(route), stale: routedFor != query, mention: mention, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, photos: !photos.isEmpty, dictating: dictation.on) {
+                                StartBar(composer: $composer, project: startProject, prompt: query, suggestions: suggestions(route), stale: routedFor != query, mention: mention, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, attached: !photos.isEmpty || store.improving?.shot != nil, dictating: dictation.on) {
                                     // Nothing typed yet: the box is where the prompt goes.
                                     if query.isEmpty {
                                         typing = true
@@ -442,7 +444,12 @@ struct QuickView: View {
                         let box = writing
                         WritingField(text: $text, focused: $typing, label: placeholder, style: .title3, pasted: store.devices.isEmpty || acting ? nil : { data in
                             if let data { hold(data, for: box) } else { problem = "The image you copied couldn't be read." }
-                        }, reading: $loadingPhotos)
+                        }, reading: $loadingPhotos, cursor: { at, words in
+                            // Only a name being typed goes by it.
+                            guard words.contains("@") else { return }
+                            cursor = (at, words)
+                            if words == text { readMention() }
+                        })
                     }
                     if !text.isEmpty {
                         Button {
@@ -1720,7 +1727,7 @@ struct QuickView: View {
 
     /// What an `@` at the start of the box comes to now.
     private func readMention() {
-        let now = store.botMention(text, project: startProject)
+        let now = store.botMention(text, cursor: cursor.flatMap { $0.in == text ? $0.at : nil }, project: startProject)
         if mention != now { mention = now }
         // Hands it over for a test that named the bot (`takeForTest`).
         if case let .hands(bot, words, _) = now, !words.isEmpty, !Self.tookForTest, ProcessInfo.processInfo.environment["CODEALONG_SUGGEST"] == "bot:\(bot.slug)" {

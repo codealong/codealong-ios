@@ -1435,9 +1435,10 @@ final class Store {
         try await Task.detached { try core.loud(keys: [key], loud: on) }.value
     }
 
-    /// What an `@` at the start of the start box comes to: the bot it names, or could.
-    func botMention(_ text: String, project: String) -> BotMention? {
-        core?.botMention(text: text, project: project)
+    /// What an `@` at the start of the start box comes to: the bot it names, or could. `cursor` is where
+    /// the cursor is in it, its end for nil.
+    func botMention(_ text: String, cursor: Int?, project: String) -> BotMention? {
+        core?.botMention(text: text, cursor: cursor.map { UInt32($0) }, project: project)
     }
 
     /// Hands a bot what's written, from outside its page.

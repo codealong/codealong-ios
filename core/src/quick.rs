@@ -207,9 +207,11 @@ pub struct PrBotRow {
     pub listed: bool,
 }
 
-/// The bot `p` is with on `d`, whose bots are `cards`.
-fn pr_bot(p: &codealong_peer::pr::PrCard, d: &codealong_peer::client::Device, cards: &[codealong_peer::bots::BotCard]) -> Option<PrBotRow> {
-    let b = p.bot.as_ref()?;
+/// The bot `p` is with on `d`, whose bots are `cards`. One whose own work it is has it only while it's
+/// open (`open`, on whichever Mac knows best: one that's away has it as it was before it merged); one
+/// it was handed to, until it's back.
+fn pr_bot(p: &codealong_peer::pr::PrCard, open: bool, d: &codealong_peer::client::Device, cards: &[codealong_peer::bots::BotCard]) -> Option<PrBotRow> {
+    let b = p.bot.as_ref().filter(|b| open || b.hand_over.is_some())?;
     let name = if b.name.trim().is_empty() { b.slug.clone() } else { b.name.clone() };
     let how = match (&b.hand_over, &b.from) {
         (Some(_), Some(from)) => format!("{from} handed it to {name}"),
@@ -1112,9 +1114,8 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                     if out[i].primary.is_none() {
                         out[i].primary = primary_of(p, d);
                     }
-                    // One that's away may have it as it was before it merged, when it was a bot's still.
-                    if out[i].bot.is_none() && (out[i].open || !p.state.is_open()) {
-                        out[i].bot = pr_bot(p, d, &replica.bots);
+                    if out[i].bot.is_none() {
+                        out[i].bot = pr_bot(p, open_now.has(p), d, &replica.bots);
                     }
                     // One that's away may have it as it was before it merged, or was snoozed.
                     let as_new = p.updated_at >= out[i].updated_at && out[i].open && out[i].snoozed_until.is_none();
@@ -1226,7 +1227,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 mark: PrMark::default(),
                 known_as: Vec::new(),
                 agent_work: None,
-                bot: pr_bot(p, d, &replica.bots),
+                bot: pr_bot(p, open_now.has(p), d, &replica.bots),
             });
         }
     }
@@ -1786,7 +1787,7 @@ impl Core {
             let mut rows: HashMap<String, SessionRow> = all_rows(feeds).into_iter().map(|r| (r.key.clone(), r)).collect();
             let shorts: HashMap<&str, &str> = feeds.iter().map(|(d, _)| (d.key.as_str(), d.short.as_str())).collect();
             let worktrees: HashMap<String, Worktree> = all_worktrees(feeds).into_iter().filter_map(|w| Some((remote_key(shorts.get(w.device.as_str())?, &w.id), w))).collect();
-            let acts = |mac: &str| feeds.iter().any(|(d, _)| d.key == mac && d.online && d.remote_control);
+            let acts = |mac: &str| feeds.iter().any(|(d, _)| d.key == mac && d.online && d.linked_back && d.remote_control);
             let mut bots = Vec::new();
             if feeds.iter().any(|(_, r)| !r.bots.is_empty()) {
                 // A bot's session can be in a worktree the list leaves out, or archived since it moved.
@@ -2407,7 +2408,7 @@ pub(crate) mod tests {
         let you = crate::github::You::default();
         let (mini, studio) = (crate::bots::tests::device("mini", "Mac mini"), crate::bots::tests::device("studio", "Studio"));
         let with = |bot: serde_json::Value, state: &str, bots: &[&str]| Replica {
-            prs: vec![card_with(serde_json::json!({ "state": state, "bot": bot }))],
+            prs: vec![card_with(serde_json::json!({ "state": state, "bot": bot, "updatedAt": if state == "merged" { 9 } else { 5 } }))],
             bots: bots.iter().map(|id| codealong_peer::bots::BotCard { id: id.to_string(), ..Default::default() }).collect(),
             ..Replica::default()
         };
@@ -2423,11 +2424,14 @@ pub(crate) mod tests {
         assert_eq!((own.key.as_str(), own.listed, own.says.as_str()), ("@mini:b-1", false, "With ops: ops or one of its helpers works on it, so it\u{2019}s the bot that asks you about it"));
         let yours = on(&with(serde_json::json!({ "id": "b-2", "name": "Ops", "handOver": "ho-1" }), "open", &[]), &none).unwrap();
         assert!(yours.says.starts_with("With Ops: You handed it to Ops, so"), "{}", yours.says);
-        // Merged on the Mac asked of it: another that has it open yet knows less. One that knows it's
-        // merged says it's handed over still.
+        // Merged as one Mac has it: another that has it open yet knows less, whichever comes first, so
+        // it's no longer a bot's work. One it was handed to has it until it's back.
         let merged = with(serde_json::Value::Null, "merged", &[]);
-        assert_eq!(on(&merged, &with(ops.clone(), "open", &["b-2"])), None);
-        assert!(on(&merged, &with(ops, "merged", &["b-2"])).is_some());
+        let work = with(serde_json::json!({ "id": "b-1", "name": "Lead" }), "open", &["b-1"]);
+        assert!(on(&none, &work).is_some());
+        assert_eq!((on(&merged, &work), on(&work, &merged)), (None, None));
+        let handed = with(ops, "open", &["b-2"]);
+        assert!(on(&merged, &handed).is_some() && on(&handed, &merged).is_some());
         assert_eq!(on(&none, &none), None);
     }
 
