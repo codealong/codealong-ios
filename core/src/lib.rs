@@ -160,6 +160,8 @@ pub struct DeviceRow {
     /// Its sessions can be called from this phone (`calls`): it's here, takes remote control, and is
     /// new enough.
     pub takes_calls: bool,
+    /// Its sessions and bots can be made Loud from here (`Core::loud`): it's here, and is new enough.
+    pub takes_loud: bool,
     /// Why it tells this phone nothing of what asks you something there, once it was asked to
     /// (`notices`): none when it does, and while it isn't known.
     pub notices_missing: Option<String>,
@@ -494,7 +496,9 @@ pub struct SessionRow {
     /// until something's sent.
     pub sign_in: Option<MacAccount>,
     /// Quiet, from its Mac: a turn it ends doesn't wait on you, and it comes to you only when it
-    /// needs you (its Mac has already left its turns out of Your turn).
+    /// needs you (its Mac has already left its turns out of Your turn). Of a bot's session now, the
+    /// bot is: the session is quiet besides after a turn that said nothing to you (lanes.ts
+    /// `madeQuiet`).
     pub quiet: bool,
     /// A helper or a headless run that doesn't need you: started by another session's agent to
     /// help it, an automatic review of a PR, or a `claude -p` or `codex exec` run a script or an
@@ -548,12 +552,12 @@ pub struct SessionRow {
     pub sends_done: bool,
     /// What has it ahead of the rest of what waits on you, the one the queues go by
     /// (`raised_order`): moved to the top, here or from a Mac, by you or by an agent; having paged
-    /// you; or on urgent work. None from Macs before 2026-10-29.
+    /// you; on urgent work; or Loud. None from Macs before 2026-10-29.
     pub raised: Option<Raised>,
     /// Everything it's ahead for, a chip for each (`ahead`).
     pub ahead: Vec<Raised>,
     /// It's out of its place for a turn, moved to the top or having paged you, which Back in line
-    /// undoes (raised.ts `outOfLine`). Urgent work is where it belongs.
+    /// undoes (raised.ts `outOfLine`). Urgent work is where it belongs, and so is a Loud session.
     pub out_of_line: bool,
     /// It paged you while its turn goes on (`Session::paged_midturn`): it's with what needs you, since
     /// when it paged you, though its status is working and it can be steered or stopped as any.
@@ -563,12 +567,15 @@ pub struct SessionRow {
     pub calls: bool,
     /// The same, for it to listen, which one that waits on an answer from you doesn't begin to.
     pub listens: bool,
-    /// Its work is urgent (`Session::urgent`), by its agent's word or yours.
-    pub urgent: bool,
-    /// Urgent can be said of it, or cleared, from here (`Core::urgent`): not of a helper's, which goes
-    /// by the session it works for, nor an archived one's, and only on a Mac that knows of it
-    /// (`URGENT_SINCE`).
-    pub takes_urgent: bool,
+    /// Its work is urgent, which you can clear from here (`Core::clear_urgent`): not a helper's, which
+    /// goes by the session it works for, nor an archived one's. Saying so is its agent's.
+    pub clears_urgent: bool,
+    /// You made it Loud, or its bot (`Session::is_loud`): it goes ahead each time it waits on you, and
+    /// keeps the lock screen's line there while it works (glance.rs).
+    pub loud: bool,
+    /// It can be made Loud, or be so no longer, on a Mac that knows of it (`DeviceRow::takes_loud`):
+    /// not a helper, an archived one or one a bot had before (lanes.ts `canBeLoud`).
+    pub can_be_loud: bool,
     /// It works for another session rather than you (`Session::helps_an_agent`): not a helper you made
     /// your own, whose `helper_of` still says where it came from.
     pub helps_an_agent: bool,
@@ -1264,6 +1271,8 @@ pub enum RaisedAs {
     Paged,
     /// Its work is urgent, until that ends.
     Urgent,
+    /// You made it Loud, until you say otherwise.
+    Loud,
 }
 
 impl From<codealong_peer::model::RaisedAs> for RaisedAs {
@@ -1272,20 +1281,21 @@ impl From<codealong_peer::model::RaisedAs> for RaisedAs {
             codealong_peer::model::RaisedAs::Move => RaisedAs::Move,
             codealong_peer::model::RaisedAs::Paged => RaisedAs::Paged,
             codealong_peer::model::RaisedAs::Urgent => RaisedAs::Urgent,
+            codealong_peer::model::RaisedAs::Loud => RaisedAs::Loud,
         }
     }
 }
 
 /// What has a session ahead of the rest of what waits on you (`Session::raised`, `Session::paged`,
-/// `Session::urgent`), in the words of the Mac's chips (raised.ts).
+/// `Session::urgent`, `Session::loud`), in the words of the Mac's chips (raised.ts).
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct Raised {
-    /// When it was moved, paged you or was marked urgent, by the clock of its Mac.
+    /// When it was moved, paged you, was marked urgent or made Loud, by the clock of its Mac.
     pub at: i64,
     pub kind: RaisedAs,
     /// An agent did it, not you: one it moved goes after every one you moved.
     pub agent: bool,
-    /// What its chip says: "Top", "Paged you" (or that it tried to) or "Urgent".
+    /// What its chip says: "Top", "Paged you" (or that it tried to), "Urgent" or "Loud".
     pub label: String,
     /// Why, as it was written, when that was said.
     pub note: Option<String>,
@@ -1317,6 +1327,9 @@ pub struct RaisedBy {
 const RAISED_UNTIL: &str = "It\u{2019}s first in every queue until you send it something or see its finished turn.";
 /// How long one that paged you does (raised.ts `pagedWords`).
 const PAGED_UNTIL: &str = "It\u{2019}s at the top until you send it something or mark it seen.";
+
+/// What Loud does and what ends it (raised.ts `loudWords`).
+const LOUD_UNTIL: &str = "Loud: it goes ahead of the rest each time it waits on you, until you turn Loud off in its menu.";
 
 impl Raised {
     /// `from` is the agent's session, where a Mac lists it still (`raiser`), and `key` the raised
@@ -1353,6 +1366,13 @@ impl Raised {
                 };
                 ("Urgent", format!("Urgent{short}{why}. {ends}"), format!("{whole} {ends}"))
             }
+            codealong_peer::model::RaisedAs::Loud => {
+                let says = match &r.by {
+                    Some(_) => format!("Goes ahead with the session it helps, \u{201c}{}\u{201d}, which is Loud.", title.unwrap_or("another session")),
+                    None => LOUD_UNTIL.to_string(),
+                };
+                ("Loud", says, String::new())
+            }
         };
         let by = (r.agent && r.kind == codealong_peer::model::RaisedAs::Move).then(|| RaisedBy {
             name: title.unwrap_or("An agent").to_string(),
@@ -1379,11 +1399,11 @@ impl Raised {
 
 /// What a session is ahead of the rest for, a chip for each, as the Mac's row has them
 /// (RaisedChips.tsx `AheadChips`): a move only where the queues go by it, then a page, then urgent
-/// work.
+/// work, then Loud.
 fn ahead(s: &Session, raised: Option<&Raised>) -> Vec<Raised> {
     let moved = raised.filter(|r| r.kind == RaisedAs::Move).cloned();
     let own = |r: &codealong_peer::model::Raised| Raised::of(r, None, &s.key);
-    moved.into_iter().chain(s.paged.as_ref().map(own)).chain(s.urgent.as_ref().map(own)).collect()
+    moved.into_iter().chain(s.paged.as_ref().map(own)).chain(s.urgent.as_ref().map(own)).chain(s.loud.as_ref().map(own)).collect()
 }
 
 impl SessionRow {
@@ -1475,15 +1495,17 @@ fn agent_seen_words(seen: &codealong_peer::model::AgentSeen) -> String {
 }
 
 /// The order of sessions ahead of the rest (the Mac's board.rs `raised_order`): the ones you moved
-/// to the top, then the ones that paged you, then the ones on urgent work, then the ones agents
-/// moved, so an agent's never goes over yours. Each is the latest first but urgent ones, which are
-/// equal, so they go by what they wait as and for how long, as two that are none of these do.
+/// to the top, then the ones that paged you, then the ones on urgent work, then the ones you
+/// made Loud, then the ones agents moved, so an agent's never goes over yours. Each is the latest
+/// first but urgent and Loud ones, which are equal, so they go by what they wait as and for how long,
+/// as two that are none of these do.
 pub(crate) fn raised_order(a: Option<&Raised>, b: Option<&Raised>) -> std::cmp::Ordering {
     let rank = |r: &Raised| match (r.kind, r.agent) {
         (RaisedAs::Move, false) => (0, std::cmp::Reverse(r.at)),
         (RaisedAs::Paged, _) => (1, std::cmp::Reverse(r.at)),
         (RaisedAs::Urgent, _) => (2, std::cmp::Reverse(0)),
-        (RaisedAs::Move, true) => (3, std::cmp::Reverse(r.at)),
+        (RaisedAs::Loud, _) => (3, std::cmp::Reverse(0)),
+        (RaisedAs::Move, true) => (4, std::cmp::Reverse(r.at)),
     };
     match (a, b) {
         (Some(a), Some(b)) => rank(a).cmp(&rank(b)),
@@ -2300,11 +2322,17 @@ impl Core {
         each_mac(&keys, |device, keys| self.client.raise(device, keys, raised).map_err(|e| older_mac(e, &self.client, device, "move a session to the top from here")))
     }
 
-    /// Says the work of sessions is urgent, or clears it, on the Macs they're on: each goes ahead of
-    /// the rest every time it waits on you, there and here, until its work is finished. Macs before
-    /// 0.64 refuse it (`SessionRow::takes_urgent`).
-    pub fn urgent(&self, keys: Vec<String>, urgent: bool) -> Result<(), CoreError> {
-        each_mac(&keys, |device, keys| self.client.urgent(device, keys, urgent).map_err(|e| older_mac(e, &self.client, device, "mark a session's work urgent from here")))
+    /// Clears that the work of sessions is urgent, on the Macs they're on (`SessionRow::clears_urgent`).
+    pub fn clear_urgent(&self, keys: Vec<String>) -> Result<(), CoreError> {
+        each_mac(&keys, |device, keys| self.client.urgent(device, keys, false).map_err(|e| older_mac(e, &self.client, device, "clear that a session's work is urgent from here")))
+    }
+
+    /// Makes sessions Loud, or takes that off, on the Macs they're on: each goes ahead of the rest every
+    /// time it waits on you, there and here, until you say otherwise. A bot's says it of the bot
+    /// (`SessionRow::can_be_loud`).
+    pub fn loud(&self, keys: Vec<String>, loud: bool) -> Result<(), CoreError> {
+        self.sorted(&keys);
+        each_mac(&keys, |device, keys| self.client.loud(device, keys, loud).map_err(|e| older_mac(e, &self.client, device, "make a session Loud from here")))
     }
 
     /// Pins sessions at the top of their Macs' pins, or unpins them.
@@ -2371,7 +2399,7 @@ impl Core {
         // Asked before the feeds are read, which holds the client.
         let macs: Vec<String> = self.client.devices().into_iter().map(|d| d.key).collect();
         let takes = |what: fn(&Client, &str) -> bool| -> Vec<String> { macs.iter().filter(|key| what(&self.client, key)).cloned().collect() };
-        let (takes_ears, takes_calls) = (takes(Client::takes_ears), takes(Client::takes_calls));
+        let (takes_ears, takes_calls, takes_loud) = (takes(Client::takes_ears), takes(Client::takes_calls), takes(Client::takes_loud));
         let notices: Vec<(String, Option<String>)> = self.client.devices().iter().map(|d| (d.key.clone(), notices::why_none(&self.client, d))).collect();
         self.client.with_feeds(|feeds| {
             let now = now_ms();
@@ -2395,6 +2423,7 @@ impl Core {
                     remote_control: d.remote_control,
                     takes_ears: d.remote_control && takes_ears.contains(&d.key),
                     takes_calls: d.remote_control && takes_calls.contains(&d.key),
+                    takes_loud: takes_loud.contains(&d.key),
                     notices_missing: notices.iter().find(|(key, _)| *key == d.key).and_then(|(_, why)| why.clone()),
                     last_seen: d.last_seen,
                     linked_back: d.linked_back,
@@ -2997,7 +3026,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 api_error: api_error_note(s, status),
                 signed_out: signed_out_words(s, status, sign_in.is_some()),
                 sign_in,
-                quiet: s.quiet,
+                quiet: s.bot.as_ref().filter(|b| b.current).map_or(s.quiet, |b| b.heard == codealong_peer::bots::Heard::Quiet),
                 unattended: s.unattended(),
                 helper_of: parents.parent(&d.short, s),
                 helpers: Vec::new(),
@@ -3014,14 +3043,15 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 arms_done: done_after::offered(s, &d.app),
                 sends_done: done_after::sends_done(s, &d.app),
                 ahead: ahead(s, raised.as_ref()),
-                out_of_line: raised.as_ref().is_some_and(|r| r.kind != RaisedAs::Urgent),
+                out_of_line: raised.as_ref().is_some_and(|r| !matches!(r.kind, RaisedAs::Urgent | RaisedAs::Loud)),
                 raised,
                 paged_midturn: paged_at.is_some(),
                 calls: talks(s, &d.app, &replica.bots),
                 listens: talks(s, &d.app, &replica.bots) && !(s.archived && s.waits_at_a_prompt()),
-                urgent: s.urgent.is_some(),
                 helps_an_agent: s.helps_an_agent(),
-                takes_urgent: !s.archived && !s.helps_an_agent() && builds_since(&d.app, URGENT_SINCE),
+                clears_urgent: s.urgent.is_some() && !s.archived && !s.helps_an_agent(),
+                loud: s.is_loud(),
+                can_be_loud: !s.archived && !s.helps_an_agent() && s.bot.as_ref().map_or(s.orchestrator.is_none(), |b| b.current),
                 labels: s.labels.iter().map(SessionLabel::from).collect(),
                 agent_seen: s.agent_seen.as_ref().map(agent_seen_words),
                 side_answer: s.side_answer.as_ref().map(|a| SideAnswer { id: a.id.clone(), open: a.open, at: a.at }),
@@ -7606,7 +7636,7 @@ mod tests {
     #[test]
     fn accept_all_is_for_sessions_codealong_runs_on_macs_that_know_it() {
         use codealong_peer::model::SessionBot;
-        let bot = |asks_first: bool| Some(SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), current: true, n: 1, emoji: None, paused: false, asks_first });
+        let bot = |asks_first: bool| Some(SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), current: true, n: 1, emoji: None, paused: false, asks_first, ..Default::default() });
         let of = |hosted: bool, bot: Option<SessionBot>, app: &str| takes_accept_all(&Session { hosted, bot, ..Session::new(Harness::Codex, "codex", "s") }, app);
         assert!(of(true, None, "0.63.0") && of(true, bot(false), "0.64.1"));
         assert!(!of(true, None, "0.62.0") && !of(false, None, "0.63.0"));
@@ -7888,14 +7918,14 @@ mod tests {
     #[test]
     fn a_macs_load_is_said_in_a_word_and_its_numbers_while_its_connected() {
         use codealong_peer::model::{Load, LoadLevel};
-        let strained = Load { level: LoadLevel::Strained, per_cpu: Some(2.5), cpus: 10, memory_free: Some(40), memory_short: true, cpu_level: None, memory_level: None, disk: None };
+        let strained = Load { level: LoadLevel::Strained, per_cpu: Some(2.5), cpus: 10, memory_free: Some(40), memory_short: true, cpu_level: None, memory_level: None, cpu_idle: None, disk: None };
         assert_eq!(
             machine_load(Some(&strained), true),
             Some(MachineLoad { word: "Strained".into(), numbers: "load 2.5 per CPU of 10, 40% of memory free, memory getting short".into(), disk: None })
         );
         // Windows keeps no load average; a Mac away, or back but not yet heard from, says nothing
         // of now.
-        let windows = Load { level: LoadLevel::Calm, per_cpu: None, cpus: 8, memory_free: Some(70), memory_short: false, cpu_level: None, memory_level: None, disk: None };
+        let windows = Load { level: LoadLevel::Calm, per_cpu: None, cpus: 8, memory_free: Some(70), memory_short: false, cpu_level: None, memory_level: None, cpu_idle: None, disk: None };
         assert_eq!(machine_load(Some(&windows), true).map(|l| (l.word, l.numbers, l.disk)), Some(("Calm".into(), "70% of memory free".into(), None)));
         // Its disk, from a Mac of 0.54, said apart from how busy it is, and only once it's filling.
         use codealong_peer::load::Disk;
@@ -9044,9 +9074,6 @@ const MOVED_TO_READS: u32 = 34;
 /// The first build that takes `api::SESSION_ACCEPT_ALL`: one before doesn't know it.
 const ACCEPT_ALL_SINCE: (u32, u32, u32) = (0, 63, 0);
 
-/// The first build that takes `api::SESSION_URGENT`, and says what paged you and what's urgent.
-const URGENT_SINCE: (u32, u32, u32) = (0, 64, 0);
-
 /// The first build that takes an archived session out of the archive as you call it or have it
 /// listen: one before calls or hears for none.
 const TALKS_ARCHIVED_SINCE: (u32, u32, u32) = (0, 64, 0);
@@ -9554,8 +9581,9 @@ mod order_tests {
             paged_midturn: false,
             calls: true,
             listens: true,
-            urgent: false,
-            takes_urgent: false,
+            clears_urgent: false,
+            loud: false,
+            can_be_loud: false,
             helps_an_agent: false,
             labels: vec![],
             agent_seen: None,
@@ -9747,7 +9775,7 @@ mod order_tests {
         // A chip for each of what it's ahead for, and the queues go by the first.
         let chips = |id: &str| row(id).ahead.iter().map(|a| a.label.clone()).collect::<Vec<_>>();
         assert_eq!((chips("midturn"), mid.raised.as_ref().map(|r| r.kind)), (vec!["Paged you".into(), "Urgent".into()], Some(RaisedAs::Paged)));
-        assert!(mid.out_of_line && mid.urgent && mid.raised.as_ref().is_some_and(|r| r.by.is_none()), "a page is its own to say, and no comment of another's");
+        assert!(mid.out_of_line && mid.clears_urgent && mid.raised.as_ref().is_some_and(|r| r.by.is_none()), "a page is its own to say, and no comment of another's");
         assert_eq!(mid.ahead[0].says, "Paged you: Customers can\u{2019}t pay. It\u{2019}s at the top until you send it something or mark it seen.");
         // One that may not have rung says so, and what ended its turn is as any's.
         assert_eq!((chips("held"), row("held").section), (vec!["Tried to page you".to_string()], InboxSection::YourTurn));
@@ -9755,19 +9783,52 @@ mod order_tests {
         assert!(row("unsure").ahead[0].until.starts_with("Your phone may not have rung"));
         // Urgent work is where it belongs, working or not, and says whose word it is.
         let work = row("urgent");
-        assert_eq!((work.section, work.at_work, work.out_of_line, work.urgent, work.takes_urgent), (InboxSection::Working, true, false, true, true));
+        assert_eq!((work.section, work.at_work, work.out_of_line, work.clears_urgent), (InboxSection::Working, true, false, true));
         assert!(work.ahead[0].says.starts_with("Urgent, its agent says: Checkout is down. It goes ahead of the rest"), "{}", work.ahead[0].says);
         assert!(row("yours").ahead[0].says.starts_with("Urgent, you said. It goes ahead of the rest"));
         assert_eq!(row("helper").ahead[0].says, "Urgent, as is the work it helps with in \u{201c}Fix checkout\u{201d}. It goes ahead until that work isn\u{2019}t.");
-        assert!(row("helper").urgent && !row("helper").takes_urgent, "a helper goes by the session it works for");
-        assert_eq!((chips("plain"), row("plain").takes_urgent, row("plain").out_of_line), (vec![], true, false));
+        assert!(!row("helper").clears_urgent, "a helper goes by the session it works for");
+        assert_eq!((chips("plain"), row("plain").clears_urgent, row("plain").out_of_line), (vec![], false, false));
         // One cut off mid-turn is seen as a finished one is, which takes its page up.
         let mut cut = codealong_peer::model::Lane::new("/src/app", "App", "app");
         cut.sessions = vec![Session { cut_off: Some(5), paged: paged(None), ..s("cut", PeerStatus::Error) }, s("failed", PeerStatus::Error)];
         let cut = all_rows(&[(mac("0.64.0"), &Replica { lanes: vec![cut], ..Replica::default() })]);
         assert_eq!(cut.iter().map(|r| (r.id.as_str(), r.seenable)).collect::<Vec<_>>(), [("cut", true), ("failed", false)]);
-        // A Mac from before it can't be told.
-        assert!(all_rows(&[(mac("0.63.0"), &replica)]).iter().all(|r| !r.takes_urgent));
+    }
+
+    /// How much you hear of a session, and of a bot by the session it has (lanes.ts `madeQuiet` and
+    /// `canBeLoud`).
+    #[test]
+    fn a_row_says_its_session_is_loud_or_quiet_or_its_bot() {
+        use codealong_peer::bots::Heard;
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::{Helper, Raised as Sent, RaisedAs as As, SessionBot};
+        let mac = Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.64.0".into(), loading: false, linked_back: true };
+        let s = |id: &str| Session { status: PeerStatus::Working, status_since: Some(100), last_activity: 900, ..Session::new(Harness::Claude, "claude", id) };
+        let loud = |by: Option<&str>| Some(Sent { at: 300, kind: As::Loud, by: by.map(String::from), by_title: by.map(|_| "Offline maps".into()), ..Sent::default() });
+        let bot = |heard: Heard, current: bool| Some(SessionBot { id: "b-1".into(), current, heard, ..Default::default() });
+        let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![
+            Session { raised: loud(None), loud: loud(None), ..s("maps") },
+            Session { raised: loud(Some("claude:claude:maps")), loud: loud(Some("claude:claude:maps")), helper: Some(Helper { parent: Some("claude:claude:maps".into()), ..Helper::default() }), status: PeerStatus::Needs, ..s("helper") },
+            Session { quiet: true, ..s("quiet") },
+            // Quiet after a turn that said nothing to you, whatever the bot is.
+            Session { quiet: true, bot: bot(Heard::Normal, true), ..s("bots") },
+            Session { bot: bot(Heard::Quiet, true), ..s("quiet-bots") },
+            Session { bot: bot(Heard::Loud, false), ..s("bots-before") },
+        ];
+        let replica = Replica { lanes: vec![lane], ..Replica::default() };
+        let rows = all_rows(&[(mac, &replica)]);
+        let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        let said = |id: &str| (row(id).loud, row(id).quiet, row(id).can_be_loud);
+        assert_eq!([said("maps"), said("helper"), said("quiet")], [(true, false, true), (false, false, false), (false, true, true)]);
+        assert_eq!([said("bots"), said("quiet-bots"), said("bots-before")], [(false, false, true), (false, true, true), (false, false, false)]);
+        // It's where it belongs, with a chip of its own.
+        let maps = row("maps");
+        assert_eq!((maps.out_of_line, maps.ahead.len(), maps.ahead[0].label.as_str(), maps.raised.as_ref().map(|r| r.kind)), (false, 1, "Loud", Some(RaisedAs::Loud)));
+        assert!(maps.ahead[0].says.starts_with("Loud: it goes ahead of the rest each time it waits on you"));
+        assert_eq!(row("helper").ahead[0].says, "Goes ahead with the session it helps, \u{201c}Offline maps\u{201d}, which is Loud.");
     }
 
     /// The comment's face and link: a bot's face before its session's emblem, an agent's on another
@@ -9787,7 +9848,7 @@ mod order_tests {
             Replica { lanes: vec![lane], bots, ..Replica::default() }
         };
         let kestrel = codealong_peer::api::BotCard { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), emoji: Some("\u{1fab6}".into()), ..Default::default() };
-        let bot = Session { emblem: emblem("\u{1f9ed}"), bot: Some(SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), current: true, n: 1, emoji: None, paused: false, asks_first: false }), ..session("bot") };
+        let bot = Session { emblem: emblem("\u{1f9ed}"), bot: Some(SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), current: true, n: 1, emoji: None, paused: false, asks_first: false, ..Default::default() }), ..session("bot") };
         let here = replica(vec![Session { raised: by("bot"), ..session("by-bot") }, Session { raised: by("far"), ..session("by-far") }, Session { raised: by("itself"), emblem: emblem("\u{1f9ed}"), ..session("itself") }, Session { raised: by("copied"), ..session("by-copied") }, Session { emblem: emblem("\u{1f9ed}"), ..session("copied") }, bot], vec![kestrel]);
         let there = replica(vec![Session { emblem: emblem("\u{26f5}"), ..session("far") }, session("copied")], Vec::new());
         let rows = all_rows(&[(mac("a"), &here), (mac("b"), &there)]);
@@ -10351,7 +10412,7 @@ mod order_tests {
         assert_eq!(suggested_snooze(&jev, true, false, NOW, true).map(|s| s.why), Some(SnoozeWhy::Reply));
         // Not for a bot's session, whose reply names when something it watches is due; a usage
         // limit that stopped it is still offered.
-        let bot = Some(codealong_peer::model::SessionBot { id: "b-1".into(), slug: "watch".into(), name: "Watch".into(), emoji: None, n: 3, current: true, paused: false, asks_first: false });
+        let bot = Some(codealong_peer::model::SessionBot { id: "b-1".into(), slug: "watch".into(), name: "Watch".into(), emoji: None, n: 3, current: true, paused: false, asks_first: false, ..Default::default() });
         assert_eq!(suggested_snooze(&Session { bot: bot.clone(), ..jev.clone() }, false, false, NOW, true), None);
         let limit = SessionLimit { meter: Some("session".into()), resets_at: Some(NOW + DAY), spend_capped: false, at: NOW - 1, move_to: None, continues: false, model: None };
         assert_eq!(suggested_snooze(&Session { bot, limit: Some(limit), ..jev.clone() }, false, false, NOW, true).map(|s| s.why), Some(SnoozeWhy::Limit));
@@ -10471,7 +10532,7 @@ mod order_tests {
         let waits = row(of(|s| s.status = PeerStatus::Needs));
         assert!(waits.archived && waits.calls && !waits.listens);
         assert!(row(of(|_| ())).listens);
-        assert!(!talks(&of(|s| s.bot = Some(codealong_peer::model::SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), current: false, n: 1, emoji: None, paused: false, asks_first: false })), "0.64.0"));
+        assert!(!talks(&of(|s| s.bot = Some(codealong_peer::model::SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), current: false, n: 1, emoji: None, paused: false, asks_first: false, ..Default::default() })), "0.64.0"));
     }
 
     /// The main repo's overlays.rs `everything_ahead_of_the_rest_goes_in_one_order`.
@@ -10486,13 +10547,16 @@ mod order_tests {
             // Urgent ones are equal, whoever said so and whenever: the longest wait first.
             up("urgent-new", 980, RaisedAs::Urgent, 100, true),
             up("urgent-old", 3, RaisedAs::Urgent, 995, false),
+            // So are Loud ones.
+            up("loud-new", 985, RaisedAs::Loud, 0, false),
+            up("loud-old", 6, RaisedAs::Loud, 995, false),
             up("paged-old", 4, RaisedAs::Paged, 700, true),
             up("paged", 970, RaisedAs::Paged, 900, true),
             up("yours-old", 5, RaisedAs::Move, 600, false),
             up("yours", 960, RaisedAs::Move, 800, false),
         ];
         rows.sort_by(inbox_order);
-        assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["yours", "yours-old", "paged", "paged-old", "urgent-old", "urgent-new", "moved-by-agent", "moved-by-agent-old", "rest-old", "rest-new"]);
+        assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["yours", "yours-old", "paged", "paged-old", "urgent-old", "urgent-new", "loud-old", "loud-new", "moved-by-agent", "moved-by-agent-old", "rest-old", "rest-new"]);
     }
 
     #[test]
@@ -10722,7 +10786,7 @@ mod order_tests {
         use codealong_peer::feed::Replica;
         use codealong_peer::model::SessionBot;
         let mac = |short: &str| Device { key: format!("key-{short}"), short: short.into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: String::new(), loading: false, linked_back: true };
-        let bot = |id: &str, slug: &str, name: &str, n: u32, current: bool| Some(SessionBot { id: id.into(), slug: slug.into(), name: name.into(), emoji: None, n, current, paused: false, asks_first: false });
+        let bot = |id: &str, slug: &str, name: &str, n: u32, current: bool| Some(SessionBot { id: id.into(), slug: slug.into(), name: name.into(), emoji: None, n, current, paused: false, asks_first: false, ..Default::default() });
         let session = |id: &str, b| Session { bot: b, ..Session::new(Harness::Claude, "claude", id) };
         let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
         lane.sessions = vec![

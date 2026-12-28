@@ -897,8 +897,9 @@ struct SessionView: View {
             // It joins the top of what waits on you rather than leaving it, so you stay here.
             Button(row?.outOfLine == true ? "Back in line" : "Move to top", systemImage: row?.outOfLine == true ? "arrow.uturn.down" : "arrow.up.to.line") { Task { await raise() } }
                 .disabled(!online)
-            if row?.takesUrgent == true {
-                Toggle("Urgent", systemImage: "light.beacon.max", isOn: Binding(get: { row?.urgent == true }, set: { on in Task { await setUrgent(on) } }))
+            // Its agent's word, which you can only clear: yours is Loud.
+            if row?.clearsUrgent == true {
+                Toggle("Urgent", systemImage: "light.beacon.max", isOn: Binding(get: { true }, set: { _ in Task { await clearUrgent() } }))
                     .disabled(!online)
             }
             if let raised = row?.raised, let by = raised.by, store.commentHidden(key, raised) {
@@ -944,6 +945,9 @@ struct SessionView: View {
             Label("Quiet", systemImage: "speaker.slash")
         }
         .disabled(!online)
+        if let row, store.canBeLoud(row) {
+            Toggle("Loud", systemImage: "speaker.wave.2", isOn: Binding(get: { row.loud }, set: { on in Task { await setLoud(on) } }))
+        }
         // Opening it doesn't mark it seen, going on from it does: this does it and stays.
         if row?.seenable == true {
             Button("Mark as seen", systemImage: "eye") { store.markSeen(key) }
@@ -1085,7 +1089,7 @@ struct SessionView: View {
             if row?.flagged == true {
                 SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)
             }
-            ForEach(row?.ahead ?? [], id: \.kind) { raised in
+            ForEach(AheadNote.notes(row), id: \.kind) { raised in
                 if let by = raised.by {
                     if !store.commentHidden(key, raised) {
                         RaisedCard(raised: raised, by: by, whole: $raisedOpen, open: follow) { hideComment(raised, true) }
@@ -2701,8 +2705,9 @@ struct SessionView: View {
         // Archive in its menu, to put away what a check started: only the session OPEN named, since a
         // press waits for the next page opened where that one never shows.
         case "archive": if ProcessInfo.processInfo.environment["CODEALONG_OPEN"] == key, online, row?.archived == false, row?.keptByOrchestrator != true { archive() }
-        // Urgent in its menu, once its Mac has said it takes it.
-        case "urgent": if row?.takesUrgent == true { await setUrgent(row?.urgent != true) }
+        // Loud in its menu, once its Mac has said it takes it, and Urgent, which clears it.
+        case "loud": if let row, store.canBeLoud(row) { await setLoud(!row.loud) }
+        case "urgent": if row?.clearsUrgent == true { await clearUrgent() }
         // What Auto snooze, first in its Snooze menu, picks for it now.
         case "autosnooze":
             if online, let auto = store.autoSnooze(key) { await snooze(until: Date(ms: auto.until), wake: auto.wake) }
@@ -2839,11 +2844,21 @@ struct SessionView: View {
         }
     }
 
-    /// Says its work is urgent, or that it isn't any more.
-    private func setUrgent(_ on: Bool) async {
+    /// Clears that its work is urgent.
+    private func clearUrgent() async {
         do {
-            try await store.urgent(key, on)
-            said = on ? "Urgent: it goes ahead of the rest each time it waits on you." : "Not urgent any more."
+            try await store.clearUrgent(key)
+            said = "Not urgent any more."
+        } catch {
+            said = words(error)
+        }
+    }
+
+    /// Makes it Loud, or its bot, or takes that off.
+    private func setLoud(_ on: Bool) async {
+        do {
+            try await store.loud(key, on)
+            said = on ? "Loud: it goes ahead of the rest each time it waits on you." : "Not Loud any more."
         } catch {
             said = words(error)
         }
@@ -3941,6 +3956,10 @@ struct SessionNote: View {
 /// keeps its room; a tap shows it whole, with whose word it is and what ends it, as the Mac's chip
 /// says as you point at it. A move of yours to the top has nothing more to it than its sentence.
 private struct AheadNote: View {
+    /// What's said over a session's box of what it's ahead for: not that it's Loud, which you made it
+    /// and which tells you nothing of now. Its chip has that.
+    static func notes(_ row: SessionRow?) -> [Raised] { (row?.ahead ?? []).filter { $0.kind != .loud } }
+
     let raised: Raised
     @State private var whole = false
 
@@ -6155,7 +6174,7 @@ struct SessionGlance: View {
             if row?.flagged == true {
                 SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)
             }
-            ForEach(row?.ahead ?? [], id: \.kind) { raised in
+            ForEach(AheadNote.notes(row), id: \.kind) { raised in
                 if let by = raised.by {
                     if !store.commentHidden(key, raised) {
                         RaisedCard(raised: raised, by: by, whole: .constant(false), open: { _ in }) {}

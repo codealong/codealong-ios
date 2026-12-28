@@ -80,7 +80,7 @@ the core whenever `core/` isn't what it was last built from).
   `watcher_knows` has left that out since fa4fbbf1), says where it takes notifications (`notify-me`,
   core/src/notices.rs, only to a Mac that says `phone-notices-1`), and organizes
   (`mark-seen`, `mark-unread`, `session-archive`, `session-rename`, `session-raise`,
-  `session-urgent`, `session-pin`, `session-snooze`, `session-quiet`, `session-label`, `session-suggest`,
+  `session-urgent` (only to clear it), `session-loud` (only a Mac that says `heard-1`), `session-pin`, `session-snooze`, `session-quiet`, `session-label`, `session-suggest`,
   `pr-snooze`) with any Mac. It can only act (`call-start`, `session-send`, `session-answer`,
   `session-cancel`, `session-steer`, `session-unqueue`, `session-discard-held`, `session-use-held`, `session-task-stop`, `session-run-command`, `session-listen`, `session-resume`,
   `session-model`, `session-effort`, `session-mode`, `session-accept-all`, `session-fork`, `session-edit`,

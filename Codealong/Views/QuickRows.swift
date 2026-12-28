@@ -186,7 +186,7 @@ struct QuickSessionRow: View {
                 Chip(words: app, symbol: "macwindow", tint: .secondary)
                     .accessibilityLabel("Runs in \(app)")
             }
-            // What it's ahead of the rest for: Top, Paged you, Urgent.
+            // What it's ahead of the rest for: Top, Paged you, Urgent, Loud.
             ForEach(row.ahead, id: \.kind) { ahead in
                 Chip(words: ahead.label, symbol: ahead.symbol, tint: ahead.tint, ringed: ahead.kind == .paged)
                     .accessibilityLabel(ahead.says)
@@ -308,11 +308,12 @@ extension Raised {
         case .move: "arrow.up"
         case .paged: "bell.and.waves.left.and.right.fill"
         case .urgent: "light.beacon.max.fill"
+        case .loud: "speaker.wave.2.fill"
         }
     }
 
-    /// A move is quiet, as on the Mac (RaisedChips.css): the other two are why you'd look now.
-    var tint: Color { kind == .move ? .secondary : .orange }
+    /// A move and Loud are quiet, as on the Mac (RaisedChips.css): the other two are why you'd look now.
+    var tint: Color { kind == .move || kind == .loud ? .secondary : .orange }
 }
 
 /// "Started by" and the bot's face, or its name where it has none (or its picture can't be had),

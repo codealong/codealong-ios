@@ -1320,8 +1320,9 @@ struct QuickView: View {
                     act { try await store.raise(r.key, !r.outOfLine) }
                 }
                 .disabled(!online)
-                if r.takesUrgent {
-                    Toggle("Urgent", systemImage: "light.beacon.max", isOn: Binding(get: { r.urgent }, set: { on in act { try await store.urgent(r.key, on) } }))
+                // Its agent's word, which you can only clear: yours is Loud.
+                if r.clearsUrgent {
+                    Toggle("Urgent", systemImage: "light.beacon.max", isOn: Binding(get: { true }, set: { _ in act { try await store.clearUrgent(r.key) } }))
                         .disabled(!online)
                 }
             }
@@ -1360,6 +1361,9 @@ struct QuickView: View {
             }
             Toggle(isOn: Binding(get: { r.quiet }, set: { on in act { try await store.quiet(r.key, on) } })) {
                 Label("Quiet", systemImage: "speaker.slash")
+            }
+            if store.canBeLoud(r) {
+                Toggle("Loud", systemImage: "speaker.wave.2", isOn: Binding(get: { r.loud }, set: { on in act { try await store.loud(r.key, on) } }))
             }
             // An archived one has nothing left to end, as the Mac's menu has it.
             if !orchestrating, !r.archived {

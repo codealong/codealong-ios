@@ -154,7 +154,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // Before the launch is over, or a tap that opened the app is lost.
         center.delegate = self
         // What shows in place of the words where iOS hides them on a locked screen.
-        center.setNotificationCategories([UNNotificationCategory(identifier: "asks", actions: [], intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: "A session asks you something.", options: [])])
+        // One for each that the main repo's phonepush.rs says (`general`).
+        let hidden = ["asks": "A session asks you something.", "stopped": "A Loud session stopped."]
+        center.setNotificationCategories(Set(hidden.map { UNNotificationCategory(identifier: $0, actions: [], intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: $1, options: []) }))
         return true
     }
 

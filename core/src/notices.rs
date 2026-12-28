@@ -88,7 +88,8 @@ impl Core {
     }
 }
 
-/// Whether what `n` is about no longer needs you, as its Mac says now: the session it opens, or for
+/// Whether what `n` is about no longer waits on you, as its Mac says now: what needs you, or a Loud
+/// one whose turn ended (which is told of too); the session it opens, or for
 /// one about several, or that couldn't be opened, any session there. A bot's asks count by themselves,
 /// since its session can work on with them open, and another can take over from the one it names while
 /// they are. A Mac that's away, or still looking through its own
@@ -100,7 +101,8 @@ fn over(feeds: &Feeds, rows: &[SessionRow], n: &NoticeUp) -> bool {
     }
     let one = md::session_link_name(&n.link).filter(|name| split_remote(name).is_some_and(|(short, _)| short == n.mac));
     let about = |key: &str| one.as_deref().is_none_or(|one| one == key);
-    let needs = rows.iter().any(|r| r.device == mac.key && !r.archived && r.section == InboxSection::NeedsYou && about(&r.key));
+    let waits = |r: &SessionRow| r.section == InboxSection::NeedsYou || (r.loud && r.section == InboxSection::YourTurn);
+    let needs = rows.iter().any(|r| r.device == mac.key && !r.archived && waits(r) && about(&r.key));
     let asks = feed.bots.iter().filter(|b| !crate::bots::asks_of(b).is_empty()).any(|b| {
         let had = b.session.iter().chain(&b.kept).chain(b.past.iter().map(|p| &p.key)).chain(crate::bots::asks_of(b).iter().map(|a| &a.session));
         one.is_none() || had.into_iter().any(|key| about(&remote_key(&mac.short, key)))
@@ -142,7 +144,7 @@ pub(crate) fn why_none(client: &Client, mac: &Device) -> Option<String> {
 mod tests {
     use codealong_peer::api::{BotAsk, BotCard, BotEnded, BotPast};
     use codealong_peer::feed::Replica;
-    use codealong_peer::model::{Harness, Lane, Session, Status};
+    use codealong_peer::model::{Harness, Lane, Raised, RaisedAs, Session, Status};
 
     use super::*;
 
@@ -193,6 +195,10 @@ mod tests {
             assert!(!said(mac("one"), &taken, &of("done")) && !said(mac("one"), &taken, "codealong://queue"));
             assert!(said(mac("one"), &taken, &of("other")), "but one that isn't the bot's goes by itself");
         }
+        // A Loud one is told of as its turn ends, which waits on you until you've seen it.
+        let turn = |loud: bool| Session { loud: loud.then(|| Raised { kind: RaisedAs::Loud, ..Raised::default() }), ..session("over", Status::Unread) };
+        let ended = |loud: bool| Replica { lanes: vec![lane("/m", "Atlas", "maps", vec![turn(loud)])], ..Replica::default() };
+        assert!(!said(mac("one"), &ended(true), &of("over")) && said(mac("one"), &ended(false), &of("over")));
         // One about several, or that couldn't be opened, stays while anything there needs you.
         for link in ["codealong://queue", ""] {
             assert!(!said(mac("one"), &feed, link) && said(mac("one"), &quiet, link));

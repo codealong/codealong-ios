@@ -1872,8 +1872,9 @@ pub(crate) mod tests {
             paged_midturn: false,
             calls: true,
             listens: true,
-            urgent: false,
-            takes_urgent: false,
+            clears_urgent: false,
+            loud: false,
+            can_be_loud: false,
             helps_an_agent: false,
             labels: vec![],
             agent_seen: None,
@@ -2052,7 +2053,7 @@ pub(crate) mod tests {
     #[test]
     fn a_search_finds_a_bot_by_its_name_among_the_rest() {
         let bot = |mut r: SessionRow, n: u32, current: bool| {
-            r.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "b1".into(), slug: "security".into(), name: "Security sweep".into(), emoji: None, n, current, paused: false, asks_first: false }));
+            r.bot = Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "b1".into(), slug: "security".into(), name: "Security sweep".into(), emoji: None, n, current, paused: false, asks_first: false, ..Default::default() }));
             r
         };
         let now = bot(row("now", "Nightly look", Status::Idle, NOW - 3_600_000), 4, true);
@@ -2990,7 +2991,7 @@ pub(crate) mod tests {
         // A bot's session that moved can be on no card of its bot's, but says whose it is.
         let mut moved = rows.clone();
         let copy = remote_key(short, "copy");
-        moved.insert(copy.clone(), SessionRow { bot: Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "triage".into(), slug: "triage".into(), name: "Triage".into(), emoji: None, n: 1, current: false, paused: false, asks_first: false })), ..row(&copy, "Triage", Status::Idle, NOW) });
+        moved.insert(copy.clone(), SessionRow { bot: Some(crate::BotOf::from(&codealong_peer::model::SessionBot { id: "triage".into(), slug: "triage".into(), name: "Triage".into(), emoji: None, n: 1, current: false, paused: false, asks_first: false, ..Default::default() })), ..row(&copy, "Triage", Status::Idle, NOW) });
         moved.get_mut(&remote_key(short, "helps")).unwrap().helper_of = Some(copy);
         assert_eq!(suggestions(&dup, short, &around(&moved, &worktrees, &bots, true))[1].key, "bot:triage");
         // The answering Mac's copy of it, while it's on both.

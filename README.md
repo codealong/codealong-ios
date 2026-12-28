@@ -43,11 +43,12 @@ other: directly, encrypted end to end, with no Codealong server in between.
 
 ## What you can do
 
-**See what needs you.** The app opens on *Queue* the first time, and after that on the page you
-were last on. In *Queue*, what goes ahead of the rest comes first, under *Ahead of the rest* (anything
-moved to the top, that paged you or on urgent work), then *Needs you*, *Review requested*, *Ready to merge*, *Due* and *Your turn*, in the same order you swipe through them. A
-helper with a question has its own row here. When nothing waits, you see how many sessions are
-working. Switch to *Sessions* to see them.
+**See what needs you.** The app opens on *Queue* the first time, and after that on the page you were
+last on. In *Queue*, what goes ahead of the rest comes first, under *Ahead of the rest* (anything
+moved to the top, that paged you, on urgent work or Loud), then *Needs you*, *Review requested*,
+*Ready to merge*, *Due* and *Your turn*, in the same order you swipe through them. A helper with a
+question has its own row here. When nothing waits, you see how many sessions are working. Switch to
+*Sessions* to see them.
 
 What's in it, and in what order, is your Mac's to say: *Settings › Queue* there. A kind you untick
 goes from here too, from the lock screen and from the widgets. *Order* there says whether each kind
@@ -434,29 +435,31 @@ only named.
 Renaming, archiving, marking seen, *Mark as unread*, *Move to top* (first in every queue, on every
 device, and listed under *Ahead of the rest*, until you send it something or see its finished turn;
 *Back in line* undoes it; one an agent moved, an orchestrator say, has its comment above the box:
-who moved it and why, which × hides without moving the session), *Urgent* (from a Mac of 0.64 or
-later: its work goes ahead of the rest each time it waits on you, until the work is finished or you
-clear it there, whether you or its agent said so; its row says so, and above its box, as for one
-that paged you, is why, with whose word it is and what ends it a tap away), *Snooze*
-(off what waits on you until the time you pick, on every device; a session whose last reply says its
-work goes on later is offered a snooze until then, above its box and first in its menu, saying
-who read the reply so (Jev, or the agent that tagged it) and never beside a question it asks you,
-nor for a bot's session, whose reply names when something it watches is due, and one
-stopped at its usage limit a snooze until the limit lifts, beside the limit's note; where its account
-is out of credits too, or the limit says no time, that's *Snooze until it has room*, which its Mac
-ends as soon as the account has room again, the lift (or a month on) at the latest, and its row says
-*Room* in place of a time, from a Mac on 0.34 or later; from a Mac on 0.38 or later, *Auto* comes
-first in a session's Snooze menu and a review's, as the Mac's ⇧⌘H, picking a time and what ends it
-sooner from where it stands: until its limit lifts or it has room, a day its reply puts the work off
-to, until CI finishes on its PR, until its turn ends, or for a while by Jev's read or the time of
-day, ended sooner by activity on its PR; what ends a snooze says so, "Snoozed until CI finishes")
-and *Quiet* (its turns stop waiting
-on you; it comes to you only when it needs you) work with any Mac, remote control or not, and so
-do *Labels*: the labels you put on a session there, as todos wear them, shown on its row and under
-its title, put on or taken off from its menu (*New label…* names one its Mac doesn't have yet), and
-found by name in the search. Renaming the session a bot keeps going names the bot too, from its
-page or the session's (a Mac of 0.60 or later, with remote control on, as a change to a bot takes).
-A turn its own agent marked seen says so rather than waiting on you.
+who moved it and why, which × hides without moving the session), *Urgent* (there while its agent
+says its work is, to clear it: until then it goes ahead of the rest each time it waits on you; its
+row says so, and above its box, as for one that paged you, is why, with what ends it a tap away),
+*Loud* (from a Mac that knows of it: a session you want to hear from first, the opposite of *Quiet*,
+goes ahead of the rest each time it waits on you, keeps the lock screen's line there while it works,
+and has its Mac tell this phone each time it stops, until you turn it off; of a bot's session it's
+said of the bot, whichever session it goes on in), *Snooze* (off what waits on you until the time
+you pick, on every device; a session whose last reply says its work goes on later is offered a
+snooze until then, above its box and first in its menu, saying who read the reply so (Jev, or the
+agent that tagged it) and never beside a question it asks you, nor for a bot's session, whose reply
+names when something it watches is due, and one stopped at its usage limit a snooze until the limit
+lifts, beside the limit's note; where its account is out of credits too, or the limit says no time,
+that's *Snooze until it has room*, which its Mac ends as soon as the account has room again, the
+lift (or a month on) at the latest, and its row says *Room* in place of a time, from a Mac on 0.34
+or later; from a Mac on 0.38 or later, *Auto* comes first in a session's Snooze menu and a review's,
+as the Mac's ⇧⌘H, picking a time and what ends it sooner from where it stands: until its limit lifts
+or it has room, a day its reply puts the work off to, until CI finishes on its PR, until its turn
+ends, or for a while by Jev's read or the time of day, ended sooner by activity on its PR; what ends
+a snooze says so, "Snoozed until CI finishes") and *Quiet* (its turns stop waiting on you; it comes
+to you only when it needs you) work with any Mac, remote control or not, and so do *Labels*: the
+labels you put on a session there, as todos wear them, shown on its row and under its title, put on
+or taken off from its menu (*New label…* names one its Mac doesn't have yet), and found by name in
+the search. Renaming the session a bot keeps going names the bot too, from its page or the session's
+(a Mac of 0.60 or later, with remote control on, as a change to a bot takes). A turn its own agent
+marked seen says so rather than waiting on you.
 
 **Review and merge PRs.** *Queue* lists PRs waiting on your review under *Review requested*,
 longest waiting first unless your Mac has it the other way, and yours that GitHub would merge now under *Ready to merge*. The menu at the
@@ -570,24 +573,26 @@ so and waits for your OK. It needs a Mac of 0.64 or later that's awake and conne
 control on and *Voice* turned on there; if the phone loses touch with that Mac for a minute, it
 ends.
 
-**Get notified.** With the app closed too, a notification when a session asks you something, with its
-question; a tap opens the session. Each Mac sends its own through Apple's push service, sealed so that
-only your phone can read it. It takes a push key from your Apple developer account ([below](#get-it-on-your-iphone)).
+**Get notified.** With the app closed too, a notification when a session asks you something, with
+its question, and each time a *Loud* one stops, with how; a tap opens the session. Each Mac sends
+its own through Apple's push service, sealed so that only your phone can read it. It takes a push
+key from your Apple developer account ([below](#get-it-on-your-iphone)).
 
 **On the lock screen and your Watch.** What waits in *Queue* at a glance on the lock screen, in the
-Dynamic Island, at the top of an Apple Watch's Smart Stack, and in CarPlay. It's drawn as a
-line coming toward you: the one *Queue* opens on first and largest, the rest behind it by emblem
-under *Queue*'s own headings (ahead of the rest, needs you, reviews, your turn…), and a light further
-back for each that's working, with how many there are of each. One that comes to need you moves up the
+Dynamic Island, at the top of an Apple Watch's Smart Stack, and in CarPlay. It's drawn as a line
+coming toward you: the one *Queue* opens on first and largest, the rest behind it by emblem under
+*Queue*'s own headings (ahead of the rest, needs you, reviews, your turn…), and a light further back
+for each that's working, with how many there are of each. One that comes to need you moves up the
 line. The first three are under it by name, with how long each has waited. A tap opens *Queue*; a
 prompt you'd begun is kept above the list, with *Go on*. It's on glass, your wallpaper showing
 through, unless you've turned on Reduce Transparency. It's there only while a session needs you (it
-asks you something, waits on a call to allow, stopped with an error or paged you), and gone once
-none does, whatever else waits. *On the lock screen* in the Macs sheet can keep it there always, or
-never. iOS lets it come up only while the app is open, and it never sounds. It changes while the app
-is connected, and after that says when it was last so, with an arrow beside the time: press it, on
-the phone or the Watch, and your Macs are asked again without the app opening. The Watch needs no
-app of its own for this line, only the iPhone in reach.
+asks you something, waits on a call to allow, stopped with an error or paged you) or a *Loud* one
+works or waits on you, which is named first under it as it works, and gone once none does, whatever
+else waits. *On the lock screen* in the Macs sheet can keep it there always, or never. iOS lets it
+come up only while the app is open, and it never sounds. It changes while the app is connected, and
+after that says when it was last so, with an arrow beside the time: press it, on the phone or the
+Watch, and your Macs are asked again without the app opening. The Watch needs no app of its own for
+this line, only the iPhone in reach.
 
 **On your Watch.** Codealong's own app there talks to a session, a bot or a new session: tap a
 microphone, say it, read it over and send it. It lists what waits in *Queue* first, then your bots

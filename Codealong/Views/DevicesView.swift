@@ -76,7 +76,7 @@ struct DevicesView: View {
                 } header: {
                     Text("On the lock screen")
                 } footer: {
-                    Text("Your sessions at a glance on the lock screen and in the Dynamic Island: how many need you, whose turn is yours and how many are working. iOS lets it come up only while Codealong is open.")
+                    Text("Your sessions at a glance on the lock screen and in the Dynamic Island: how many need you, whose turn is yours and how many are working. A Loud session keeps it there too, while it works or waits on you. iOS lets it come up only while Codealong is open.")
                 }
                 .onChange(of: liveStatus) { store.showStatus() }
                 if let problem = store.problem {
@@ -134,7 +134,7 @@ private struct NoticesSection: View {
         } header: {
             Text("Notifications")
         } footer: {
-            Text("With Codealong closed too. Each Mac sends its own, once it has your Apple push key (`codealong config apns`), sealed so that only this phone can read what it says.")
+            Text("With Codealong closed too, and each time a Loud session stops. Each Mac sends its own, once it has your Apple push key (`codealong config apns`), sealed so that only this phone can read what it says.")
         }
     }
 

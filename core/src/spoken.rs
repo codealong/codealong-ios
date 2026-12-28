@@ -47,7 +47,7 @@ pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, 
         return SpokenTurn { lead: format!("{title}{place}. {how}{waited}."), ahead: format!("{how}."), pieces: why, wants: SpokenWants::Look };
     }
     // Why it goes ahead of the rest is why you'd hear it now.
-    let ahead = row.ahead.iter().filter(|a| a.kind != RaisedAs::Move).map(|a| {
+    let ahead = row.ahead.iter().filter(|a| matches!(a.kind, RaisedAs::Paged | RaisedAs::Urgent)).map(|a| {
         let why = a.note.as_deref().map(|n| format!(": {}", ended_off(&words(n)))).unwrap_or_default();
         format!("{}{why}.", if a.kind == RaisedAs::Paged { paged_you(a) } else { "It's urgent".into() })
     }).collect::<Vec<_>>().join(" ");

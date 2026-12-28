@@ -1412,11 +1412,22 @@ final class Store {
         try await Task.detached { try core.raise(keys: [key], raised: on) }.value
     }
 
-    /// Says a session's work is urgent, or clears it, on its Mac: it goes ahead of the rest each time
-    /// it waits on you, there and here, until its work is finished.
-    func urgent(_ key: String, _ on: Bool) async throws {
+    /// Clears that a session's work is urgent, on its Mac.
+    func clearUrgent(_ key: String) async throws {
         let core = try running()
-        try await Task.detached { try core.urgent(keys: [key], urgent: on) }.value
+        try await Task.detached { try core.clearUrgent(keys: [key]) }.value
+    }
+
+    /// Whether Loud can be said of a session, or of its bot, from here: its Mac's here and knows of it.
+    func canBeLoud(_ row: SessionRow) -> Bool {
+        row.canBeLoud && devices.contains { $0.key == row.device && $0.takesLoud }
+    }
+
+    /// Makes a session Loud, or its bot, or takes that off, on its Mac: it goes ahead of the rest each
+    /// time it waits on you, there and here, until you say otherwise.
+    func loud(_ key: String, _ on: Bool) async throws {
+        let core = try running()
+        try await Task.detached { try core.loud(keys: [key], loud: on) }.value
     }
 
     /// Hands a bot what's written, from outside its page.

@@ -3,7 +3,7 @@
 //! then the longest at work. It's small on purpose: iOS takes 4 KB at most for the lock screen,
 //! and draws it in a corner of a glance.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::queue::{left_after, queue_sections, QueueOrder, QueuePlace, Waits};
 use crate::todos::DueRow;
@@ -22,7 +22,7 @@ const PR_PAGE: &str = "pr:";
 #[derive(uniffi::Record, Clone, Debug, Default, PartialEq)]
 pub struct SessionsGlance {
     /// Whether the line on the lock screen has a reason to be there, where it's kept to that: a
-    /// session needs you.
+    /// session needs you, or one you made Loud works or waits on you.
     pub wanted: bool,
     pub needs: u32,
     /// PRs waiting on your review.
@@ -156,6 +156,7 @@ fn glance_of(queue: &[SessionRow], rows: &[SessionRow], prs: &[PrRow], due: &[Du
         waiting.insert(t.key.clone(), (place, GlanceRow { key: t.key.clone(), device: t.device.clone(), title: cut(&t.title), project: t.project.clone(), emblem: None, state: GlanceState::Due, since: t.since }));
     }
     let mut out = SessionsGlance::default();
+    let loud: HashSet<&str> = rows.iter().chain(queue).filter(|r| r.loud).map(|r| r.key.as_str()).collect();
     let places = waiting.values().map(|(place, _)| place.clone()).collect();
     let waiting: Vec<_> = left_after(places, String::new(), handled, None, None, order, vec![]).iter().filter_map(|key| waiting.remove(key)).collect();
     out.line = line_of(&waiting);
@@ -170,13 +171,18 @@ fn glance_of(queue: &[SessionRow], rows: &[SessionRow], prs: &[PrRow], due: &[Du
         } += 1;
         out.rows.push(row);
     }
-    out.wanted = out.needs > 0;
     let rows: Vec<&SessionRow> = rows.iter().filter(|r| !r.archived && listed(&r.project)).collect();
     let families = helpers::families(&rows, |r| crate::in_inbox(r, now));
     let mut working: Vec<(&SessionRow, &SessionRow)> = families.iter().map(|r| (r.as_ref(), helpers::lead(r))).filter(|(_, lead)| lead.section == InboxSection::Working).collect();
     working.sort_by(|a, b| held.order(*a, *b));
     out.working = working.len() as u32;
-    out.rows.extend(working.into_iter().map(|(row, lead)| session(row, GlanceState::Working, held.at(row, lead))));
+    let working = working.into_iter().map(|(row, lead)| session(row, GlanceState::Working, held.at(row, lead)));
+    // A Loud one at work is named before what only waits its turn, since that's why you'd look.
+    let (followed, working): (Vec<_>, Vec<_>) = working.partition(|r| loud.contains(r.key.as_str()));
+    out.wanted = out.needs > 0 || !followed.is_empty() || out.rows.iter().any(|r| loud.contains(r.key.as_str()));
+    let first = out.rows.iter().take_while(|r| matches!(r.state, GlanceState::Needs | GlanceState::Error) || loud.contains(r.key.as_str())).count();
+    out.rows.splice(first..first, followed);
+    out.rows.extend(working);
     out.rows.truncate(ROWS);
     out
 }
@@ -324,6 +330,32 @@ mod tests {
         assert!(!with(&[], HashMap::new()).wanted && with(&asks, HashMap::new()).wanted);
         // Dealt with here, it's gone before its Mac says so.
         assert!(!with(&asks, HashMap::from([("a".to_string(), NOW - 40)])).wanted);
+    }
+
+    #[test]
+    fn a_loud_session_keeps_the_line_there_and_is_named_before_what_waits_its_turn() {
+        let loud = |r: SessionRow| SessionRow { loud: true, raised: Some(Raised::moved(1, false).as_a(crate::RaisedAs::Loud)), ..r };
+        let works = loud(row("maps", "Offline maps", Status::Working, NOW - 100));
+        assert!(glance(std::slice::from_ref(&works)).wanted && glance(&[loud(row("t", "T", Status::Unread, NOW))]).wanted);
+        assert!(!glance(&[loud(row("i", "I", Status::Idle, NOW))]).wanted);
+        // One it's snoozed out of, or that you dealt with here, is no reason.
+        assert!(!glance_of(&[], &[], &[review("o/app#4", "App", NOW)], &[], QueueOrder::default(), &[], HashMap::new(), &Working::default(), NOW).wanted);
+        let rows = [
+            row("n", "Trip sharing", Status::Needs, NOW - 100),
+            row("t", "Saved routes", Status::Unread, NOW - 800),
+            row("w", "Icons", Status::Working, NOW - 900),
+            works.clone(),
+        ];
+        let got = glance(&rows);
+        assert_eq!(keys(&got), [("n", GlanceState::Needs), ("maps", GlanceState::Working), ("t", GlanceState::Turn), ("w", GlanceState::Working)]);
+        // The line itself is as it was: what works is a light for each.
+        assert_eq!((line(&got), got.working), (vec![(QuickGroup::NeedsYou, 1, 1), (QuickGroup::YourTurn, 1, 1)], 2));
+        assert_eq!(keys(&glance(&rows[1..]))[0], ("maps", GlanceState::Working));
+        // Its turn over, it leads Queue, and so the line.
+        let over = [row("t", "Saved routes", Status::Unread, NOW - 800), loud(row("maps", "Offline maps", Status::Unread, NOW))];
+        assert_eq!(keys(&glance(&over)), [("maps", GlanceState::Turn), ("t", GlanceState::Turn)]);
+        // A Focus on another project leaves it out.
+        assert!(!glance_of(&rows[3..], &rows[3..], &[], &[], QueueOrder::default(), &["Atlas".into()], HashMap::new(), &Working::default(), NOW).wanted);
     }
 
     #[test]
