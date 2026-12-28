@@ -386,6 +386,22 @@ final class Store {
         return core?.prOwners(session: row, prs: prs) ?? []
     }
 
+    /// What's pulled down from a session's title says of it, as its Mac's header does (the core's
+    /// `sessionDetails`): read again with every change the core reports.
+    func details(_ row: SessionRow) -> SessionDetails {
+        _ = tick
+        let models = choices[row.device]?.accounts.first { $0.name == row.account }?.models ?? []
+        return core?.sessionDetails(session: row, models: models) ?? SessionDetails(stands: "", came: [], pages: [], facts: [])
+    }
+
+    /// The open todos the session `key` is on, as its Mac `device` has them now: none from one that
+    /// can't say (away, or of a build from before a phone could ask).
+    func todos(of key: String, on device: String) async -> [TodoRow] {
+        var answers: [String: TodoAnswer] = [:]
+        try? await readTodos(devices: [device], done: false, previous: [:]) { answers[$0] = $1 }
+        return todoPage(answers: answers, project: "", done: false).groups.flatMap(\.rows).filter { $0.sessions.contains(key) }
+    }
+
     /// What `openWhenListed` opens, once it's listed: a page's key as it is, or the session a link
     /// to one names (`sessionNamed`), when one does.
     func listedKey(_ wanted: String) -> String? {
@@ -1630,7 +1646,7 @@ final class Store {
     /// whose work isn't over as `helpers` says, where Mark as done asked (`doneHelpers`); without
     /// it its Mac makes them yours. With `cleanUp` it's Archive, as the Mac's own: it ends alike,
     /// and what was made for it goes now rather than in a few days (`archiveEnds`).
-    /// One at a time for a session, wherever it was asked (a page, a row, the bar): Mark as done and
+    /// One at a time for a session, wherever it was asked (a page, a row, the caret): Mark as done and
     /// Archive keep different things, and its Mac would take both at once.
     func done(_ key: String, stop: Bool, helpers: HelpersAnswer? = nil, cleanUp: Bool = false) async throws -> DoneOutcome {
         let core = try running()
@@ -1661,7 +1677,7 @@ final class Store {
     /// Marks a session done that a swipe went on from, without holding up the swipe. Once its Mac
     /// answers, the session shown then says how it went (`tellLater`). Work under way holds it, as
     /// it holds Mark as done, and one held or not reached comes round again.
-    /// `helpers` is what Mark as done in the bar's menu was answered for its helpers; a swipe asks
+    /// `helpers` is what Mark as done in the caret's menu was answered for its helpers; a swipe asks
     /// nothing, and its Mac makes those whose work isn't over yours.
     func doneLater(_ key: String, title: String, helpers: HelpersAnswer? = nil) {
         // A swipe marks a finished turn done, so a check going through real sessions would end
@@ -1686,7 +1702,7 @@ final class Store {
     /// does where it ends what it archives (`done` with `cleanUp`): one its Mac didn't archive, or
     /// that work under way there held, comes round again, saying why. It asks nothing about its
     /// helpers, as a swipe's Mark as done doesn't: its Mac makes those whose work isn't over yours.
-    /// `helpers` is what Archive in the bar's menu was answered for its helpers.
+    /// `helpers` is what Archive in the caret's menu was answered for its helpers.
     /// Where its Mac ends what it archives, the session shown then says how it went, as for Mark as
     /// done; elsewhere it was said as it went, and only one that didn't go is said again.
     func archiveLater(_ key: String, title: String, helpers: HelpersAnswer? = nil) {

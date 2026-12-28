@@ -24,8 +24,8 @@
 # PRESS=tasks opens the list of what
 # its agent left running in the background with the first one's output shown, PRESS=terminal
 # opens its terminals' sheet on the one it waits on, PRESS=taskstop
-# presses Stop on the first of those still running, PRESS=pr presses Open PR under the title,
-# PRESS=jump:<n> picks the nth of what waits there,
+# presses Stop on the first of those still running, PRESS=pr presses Open PR in its menu,
+# PRESS=details brings its details down from its title (a PR's too, with OPEN=pr:),
 # PRESS=label:<name> puts that
 # label on it, or takes it off where it wears it, PRESS=link:<url> opens that link as a tap on
 # it in the conversation does (a `codealong://session/…` one, named as that session's Mac names

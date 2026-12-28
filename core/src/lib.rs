@@ -30,6 +30,7 @@ mod bots;
 mod briefs;
 mod calls;
 mod directives;
+mod details;
 mod done_after;
 mod files;
 mod forks;
@@ -1147,7 +1148,8 @@ pub struct FinishedWords {
     pub sure: bool,
     /// "Finished" or "Looks finished".
     pub label: String,
-    /// Why, and what to do, in a sentence or two, as the Mac's chip's tooltip says it.
+    /// `label` and what says so, for the note over its box: "Finished: #12 merged, todo done." What
+    /// to do about it is the line under the box's to say, or its menu's.
     pub says: String,
 }
 
@@ -1158,12 +1160,9 @@ fn finished_words(s: &Session, status: Status) -> Option<FinishedWords> {
     if !matches!(status, Status::Unread | Status::Idle | Status::Stopped) {
         return None;
     }
-    let why = f.why.join(", ");
-    Some(if f.sure {
-        FinishedWords { sure: true, label: "Finished".into(), says: format!("Its work is done and nothing is left for you: {why}. Mark it as done once you\u{2019}ve read it.") }
-    } else {
-        FinishedWords { sure: false, label: "Looks finished".into(), says: format!("Nothing seems left for you: {why}. Nothing else says so, so read its reply before you mark it as done.") }
-    })
+    let label = if f.sure { "Finished" } else { "Looks finished" };
+    let says = if f.why.is_empty() { format!("{label}.") } else { format!("{label}: {}.", f.why.join(", ")) };
+    Some(FinishedWords { sure: f.sure, label: label.into(), says })
 }
 
 /// A command a working session waits on, as the Mac says it at the end of its conversation in the
@@ -10683,7 +10682,7 @@ mod order_tests {
         let done = by("done");
         assert!(done.waits_finished);
         assert_eq!(done.finished.as_ref().map(|f| (f.sure, f.label.as_str())), Some((true, "Finished")));
-        assert!(done.finished.unwrap().says.contains("#12 merged, todo done"));
+        assert_eq!(done.finished.unwrap().says, "Finished: #12 merged, todo done.");
         let looks = by("looks");
         assert!(!looks.waits_finished, "seen already, it's not yours to read");
         assert_eq!(looks.finished.map(|f| (f.sure, f.label)), Some((false, "Looks finished".to_string())));

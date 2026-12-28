@@ -8,10 +8,10 @@ import SwiftUI
 /// Mac.
 ///
 /// It goes along what waits on you as a session's screen does, PRs waiting on your review among
-/// the sessions, in the Mac's order (`Store.queue`): a bar over the review box says what a swipe
+/// the sessions, in the Mac's order (`Store.queue`): a line under the review box says what a swipe
 /// does to this PR and how many more wait, and a swipe across the page goes on; a swipe the other
 /// way goes back to what you came from. Going on from one waiting on your review skips it, so it
-/// comes round again after the rest, as the Mac's ⌘E does; a tap on the bar offers snoozing your
+/// comes round again after the rest, as the Mac's ⌘E does; the caret in the box offers snoozing your
 /// review of it instead, and goes on as it does it (`ReviewSwipeOn`). A review given here goes on
 /// by itself once GitHub has it, as the Mac's PR card does; one you merged here goes on as it is.
 struct PrView: View {
@@ -49,6 +49,8 @@ struct PrView: View {
     @State private var goingThrough = false
     /// A swipe across the page, while it goes, and what's beside it.
     @State private var swipe = Swipe()
+    /// Where it stands, as the top of its page has it, pulled down from its title.
+    @State private var pull = DetailsPull()
 
     /// Opens with what was last read of it, so one a swipe slid in shows as it was drawn.
     init(key: String, kept: PrDetail? = nil, go: @escaping (String) -> Void = { _ in }) {
@@ -72,6 +74,12 @@ struct PrView: View {
     private var macOnline: Bool { store.devices.first { $0.key == pr?.device }?.online == true }
     /// Your review as you've written it and not sent.
     private var drafted: Bool { !(store.drafts[page] ?? "").isEmpty }
+
+    /// Going on from here, while you go through what waits on you: not while you write your review.
+    private var goesOn: GoOn<ReviewSwipeOn>? {
+        guard let pr, let onward, !drafted else { return nil }
+        return GoOn(next: onward, left: after.count, going: going(.later), offers: ReviewSwipeOn.offers(pr: pr, acted: acted), pickTime: pickSnooze, auto: store.autoSnooze(pr), autoSnooze: { autoSnooze(goingOn: onward) }) { goOn(to: onward, doing: $0 ?? .later) }
+    }
 
     /// Why it can't be reviewed or merged from here, if it can't.
     static func whyNot(_ pr: PrRow, store: Store) -> String? {
@@ -102,6 +110,18 @@ struct PrView: View {
         Paged(swipe: swipe, key: page, next: onward, back: before, leaves: false, ready: detail != nil || problem != nil) {
             content.environment(\.openURL, OpenURLAction { openLink($0) })
         }
+        .overlay {
+            PulledDown(pull: pull) {
+                if let pr {
+                    PrHeader(pr: pr, canMerge: Self.whyNot(pr, store: store) == nil && !pr.slug.isEmpty) {
+                        pull.close()
+                        merging = true
+                    }
+                }
+            }
+        }
+        // One of its sessions opened from there, say.
+        .onDisappear { pull.drop() }
         // What's next is in the menu and a swipe away; on a keyboard, ⌘] as on the Mac.
         .background {
             if let onward {
@@ -130,6 +150,11 @@ struct PrView: View {
                 store.outcome = nil
             }
             takeLateOutcome()
+            // Its details down, for a test (`PRESS=details`), as a tap on its title has them.
+            if store.pressWhenOpen == "details" {
+                store.pressWhenOpen = nil
+                pull.show()
+            }
         }
         .onDisappear {
             if store.showing == page { store.showing = nil }
@@ -159,13 +184,7 @@ struct PrView: View {
                 VStack(spacing: 8) {
                     OutcomeLines(outcomes: $outcomes)
                         .padding(.horizontal)
-                    // Not while you write your review: the box needs the room, and what's next waits.
-                    if let onward, !drafted {
-                        GoOnBar(next: onward, left: after.count, going: going(.later), offers: ReviewSwipeOn.offers(pr: pr, acted: acted), pickTime: pickSnooze, auto: store.autoSnooze(pr), autoSnooze: { autoSnooze(goingOn: onward) }) { goOn(to: onward, doing: $0 ?? .later) }
-                            .padding(.horizontal)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                    ReviewBoxView(pr: pr, draft: detail?.draft, reviews: detail?.reviews ?? [], read: detail != nil, whyNot: whyNot ?? (pr.slug.isEmpty ? "Its Mac can't review this PR: its repo has no GitHub name there." : nil), said: said, goesOn: goingThrough && onward != nil) { words in
+                    ReviewBoxView(pr: pr, draft: detail?.draft, reviews: detail?.reviews ?? [], read: detail != nil, whyNot: whyNot ?? (pr.slug.isEmpty ? "Its Mac can't review this PR: its repo has no GitHub name there." : nil), said: said, on: goesOn, goesOn: goingThrough && onward != nil) { words in
                         said = words
                         actedSaid = words
                         // A review submitted is the one asked of you, whatever its verdict.
@@ -185,6 +204,9 @@ struct PrView: View {
                         Task { await load() }
                     }
                 }
+                // Solid, as a session's foot is: the line under the box would be written over the
+                // page's words.
+                .background(.background, ignoresSafeAreaEdges: .bottom)
             }
             .sheet(isPresented: $merging) {
                 MergeSheet(pr: pr) { words, noted, merged in
@@ -227,14 +249,14 @@ struct PrView: View {
     @ToolbarContentBuilder
     private var menu: some ToolbarContent {
         ToolbarItem(placement: .principal) {
-            TitleBlock(key: swipe.to?.key ?? page, after: after, jump: jump)
+            TitleBlock(key: swipe.to?.key ?? page, pull: pull)
         }
         ToolbarItem(placement: .topBarTrailing) {
             ImproveButton()
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                // A swipe across the page does it too, and what the bar says goes with it.
+                // A swipe across the page does it too, and what the line under the box says goes with it.
                 if let onward {
                     Button { goOn(to: onward) } label: {
                         if let next = onward.waiting {
@@ -324,7 +346,7 @@ struct PrView: View {
     }
 
     /// Goes on to `next`, doing `pick` to this PR: coming back to it later, as a swipe does, or a
-    /// snooze picked from the bar's menu, where that applies (`Going`).
+    /// snooze picked from the caret's menu, where that applies (`Going`).
     private func goOn(to next: Onward, doing pick: ReviewSwipeOn = .later, speed: CGFloat = 0) {
         guard swipe.to == nil else { return }
         if case .snooze = going(pick), let choice = pick.snoozeChoice() {
@@ -334,16 +356,7 @@ struct PrView: View {
         }
     }
 
-    /// Goes to one picked under the title, past any before it: this one comes round again.
-    private func jump(to picked: Waiting) {
-        guard store.waiting(picked.key) != nil else { return withAnimation(.snappy) { outcomes.append(.unlisted(picked)) } }
-        Task {
-            guard await swipe.aim(at: picked, from: page, store: store) else { return }
-            moveOn(to: .to(picked))
-        }
-    }
-
-    /// Pick a time… in the bar's menu: snoozes your review until the time picked, then goes on.
+    /// Pick a time… in the caret's menu: snoozes your review until the time picked, then goes on.
     /// What was next can stop waiting while the sheet is open, leaving nothing to go on to: it's
     /// snoozed all the same, as its own Snooze review does it.
     private func pickSnooze() {
@@ -368,7 +381,7 @@ struct PrView: View {
         moveOn(to: next, outcome: Outcome(.snoozed, "Snoozed your review of #\(pr.number) until \(Snooze.ends(until, wake: wake))."), speed: speed)
     }
 
-    /// Auto snooze in the bar's menu: what it picks now, as the review's own Snooze menu offers it
+    /// Auto snooze in the caret's menu: what it picks now, as the review's own Snooze menu offers it
     /// first, then goes on.
     private func autoSnooze(goingOn next: Onward) {
         guard let pr, let auto = store.autoSnooze(store.pr(pr.key) ?? pr) else { return }
@@ -448,7 +461,7 @@ private struct PrContent: View {
 }
 
 /// A PR beside the page shown, as a swipe brings it in: its page as it first draws it, from what
-/// was last read of it, at its top, with its review box and the bar over it.
+/// was last read of it, at its top, with its review box and the line under it.
 struct PrGlance: View {
     let key: String
     /// How the page gone on from went, as this one will say it.
@@ -478,11 +491,10 @@ struct PrGlance: View {
                     let after = waitingAfter(PrView.prefix + key, from: from, store: store, project: project)
                     // As its page will have it: gone on to, it's part of what you're going through.
                     let onward = Onward.of(after, goingThrough: from != nil || store.goingThrough(PrView.prefix + key, project: project))
-                    if let next = onward, (store.drafts[PrView.prefix + key] ?? "").isEmpty {
-                        GoOnBar(next: next, left: after.count, going: Going.of(.later, pr: pr, acted: false), offers: ReviewSwipeOn.offers(pr: pr, acted: false)) { _ in }
-                            .padding(.horizontal)
+                    let goesOn = onward.flatMap { next in
+                        (store.drafts[PrView.prefix + key] ?? "").isEmpty ? GoOn<ReviewSwipeOn>(next: next, left: after.count, going: Going.of(.later, pr: pr, acted: false), offers: ReviewSwipeOn.offers(pr: pr, acted: false)) { _ in } : nil
                     }
-                    ReviewBoxView(pr: pr, draft: detail?.draft, reviews: detail?.reviews ?? [], read: detail != nil, whyNot: whyNot, said: nil) { _ in }
+                    ReviewBoxView(pr: pr, draft: detail?.draft, reviews: detail?.reviews ?? [], read: detail != nil, whyNot: whyNot, said: nil, on: goesOn) { _ in }
                 }
             }
             .allowsHitTesting(false)
@@ -627,6 +639,7 @@ private struct SessionsSection: View {
     let keys: [String]
     let primary: PrPrimary?
     @Environment(Store.self) private var store
+    @Environment(\.cardGround) private var ground
 
     var body: some View {
         let rows = store.rows(keys)
@@ -665,7 +678,7 @@ private struct SessionsSection: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .background(.background.secondary, in: .rect(cornerRadius: 12))
+                .background(ground, in: .rect(cornerRadius: 12))
                 if let primary, rows.contains(where: { $0.key == primary.key }) {
                     Text(primary.says)
                         .font(.caption)
@@ -682,6 +695,7 @@ private struct SessionsSection: View {
 struct PrLabels: View {
     let labels: [PrLabelRow]
     var compact = false
+    @Environment(\.cardGround) private var ground
 
     var body: some View {
         if compact {
@@ -696,7 +710,7 @@ struct PrLabels: View {
                     chip(label)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(.background.secondary, in: .capsule)
+                        .background(ground, in: .capsule)
                         .accessibilityHint(label.description ?? "")
                 }
             }
@@ -1193,6 +1207,8 @@ private struct ReviewBoxView: View {
     let whyNot: String?
     /// How the last thing done on the page went.
     let said: String?
+    /// Going on from the page: the caret beside the field, and the line under the box.
+    let on: GoOn<ReviewSwipeOn>?
     /// A verdict goes on to what waits next once it's gone (`PrView`), for VoiceOver to say.
     var goesOn = false
     let done: (String) -> Void
@@ -1204,6 +1220,11 @@ private struct ReviewBoxView: View {
     /// Request changes or Comment tapped with nothing to say: the line says what to write.
     @State private var wanting: PrVerdict?
     @State private var sent = 0
+    /// The caret's, as a reply box's buttons are; it grows with the text size.
+    @ScaledMetric(relativeTo: .body) private var caretSize: CGFloat = 32
+
+    /// The line under the box: not with the keyboard coming up there.
+    private var under: GoOn<ReviewSwipeOn>? { typing ? nil : on }
 
     private var text: String {
         get { store.drafts[PrView.prefix + pr.key] ?? "" }
@@ -1234,19 +1255,27 @@ private struct ReviewBoxView: View {
                     .padding(.horizontal, 10)
             }
             VStack(alignment: .leading, spacing: 10) {
-                TextField(box.hint, text: Binding(get: { text }, set: { text = $0; failed = nil }), axis: .vertical)
-                    .lineLimit(1...6)
-                    .focused($typing)
-                    .disabled(whyNot != nil || sending != nil)
-                    // ⌘⏎ on a keyboard approves (comments, where it can't), ⌥⌘⏎ comments, as on the Mac.
-                    .onKeyPress(.return, phases: .down) { press in
-                        guard press.modifiers.contains(.command) else { return .ignored }
-                        let verdict: PrVerdict = box.reviewable && !press.modifiers.contains(.option) ? .approve : .comment
-                        if can(verdict) { Task { await send(verdict) } }
-                        return .handled
+                HStack(alignment: .top, spacing: 4) {
+                    TextField(box.hint, text: Binding(get: { text }, set: { text = $0; failed = nil }), axis: .vertical)
+                        .lineLimit(1...6)
+                        .focused($typing)
+                        .disabled(whyNot != nil || sending != nil)
+                        // ⌘⏎ on a keyboard approves (comments, where it can't), ⌥⌘⏎ comments, as on the Mac.
+                        .onKeyPress(.return, phases: .down) { press in
+                            guard press.modifiers.contains(.command) else { return .ignored }
+                            let verdict: PrVerdict = box.reviewable && !press.modifiers.contains(.option) ? .approve : .comment
+                            if can(verdict) { Task { await send(verdict) } }
+                            return .handled
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.top, 4)
+                    if let on {
+                        GoOnCaret(on: on, size: caretSize)
+                            // Its middle by the field's first line, taking no more room than that does.
+                            .padding(.vertical, -3)
+                            .transition(.opacity)
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.top, 4)
+                }
                 // With less room (a larger text size), Request changes and Comment show as icons.
                 ViewThatFits(in: .horizontal) {
                     verdicts(box, short: false)
@@ -1255,9 +1284,16 @@ private struct ReviewBoxView: View {
             }
             .padding(10)
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
+            if let under {
+                GoOnLine(on: under)
+                    // As far under the box as a reply box's line, whose stack is a little looser.
+                    .padding(.top, 2)
+                    .transition(.opacity)
+            }
         }
         .padding(.horizontal)
-        .padding(.bottom, 6)
+        .modifier(UnderBox(line: under != nil))
+        .animation(.snappy(duration: 0.25), value: under == nil)
         .animation(.snappy, value: failed)
         .sensoryFeedback(.success, trigger: sent)
     }

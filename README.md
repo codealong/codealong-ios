@@ -272,36 +272,42 @@ here, on a Mac of 0.42 or later (`/login` in its box signs in nothing from the p
 
 **Work through what's waiting.** Sessions that need you, PRs waiting on your review or ready to
 merge and finished turns come one after another, in the Mac's order: the ones ahead of the rest
-first, then each kind the longest waiting first, or the most recent first if you picked that there (a todo that's due opens from the list instead), and the ones you go on from come round again after the rest. While something else waits on you, a bar over the
-reply box says how many more do, which comes next, and what swiping left does to the session you're reading: marks it
+first, then each kind the longest waiting first, or the most recent first if you picked that there (a todo that's due opens from the list instead), and the ones you go on from come round again after the rest. While something else waits on you, a line under the
+reply box says what swiping left does to the session you're reading, how many more wait and which comes next: it marks it
 seen and goes on, or marks it done where its Mac says its work is finished (a PR of its merged, a
 todo of its done, its own status line) and it only waits for you to read it. Opening one doesn't
-mark it seen, so one you read and go back from is still waiting. Tap the bar to do something else
+mark it seen, so one you read and go back from is still waiting. Tap the caret in the box to do something else
 instead, and go on as you pick it: leave it as it is (to come round again after the rest), mark it
 seen or done, archive it, or snooze it for a while (1 hour, 3 hours and tomorrow morning are a tap each,
 the other times under *More snooze times*). The next one says in a line how the one you
 left went (done, archived, snoozed, sent) for a few seconds, or until you write or scroll; a tap on
 it shows all its Mac said, such as what Mark as done stopped and cleaned up, and one that didn't
-go as asked stays until you dismiss it. Mark as done from a menu (a session's, a row's or the bar's) first asks about its
+go as asked stays until you dismiss it. Mark as done from a menu (a session's, a row's or the caret's) first asks about its
 helpers whose work isn't over, as the Mac does: make them sessions of your own, or end them too
 (a swipe makes them yours). Archive, on a Mac of 0.54 or later, ends a session as Mark as done
 does, holding on work under way and asking about its helpers alike, and removes the worktree made
 for it at once rather than keeping it a few days, so it's Archived rather than Done; on an older
 Mac it only archives it. Swipe
-right to go back to the one you came from, leaving this one as it is. Tap the title to see
-everything else that waits, the next first, and go straight to any of it, which leaves this one as
-it is too; the list stays as it was when you opened it, whatever changes meanwhile. One you replied to, one
+right to go back to the one you came from, leaving this one as it is. One you replied to, one
 still working, and one waiting on you to allow something are left as they are, and holding *Send* sends and goes straight
-on, or marks it done after too. A PR's page has the same bar over its review box: swiping on from a review you haven't given
-brings it round again later, a tap on the bar snoozes it instead, and a review you give goes on by
+on, or marks it done after too. A PR's page has the same line under its review box: swiping on from a review you haven't given
+brings it round again later, the caret there snoozes it instead, and a review you give goes on by
 itself once GitHub has it. The next one is read ahead,
-so it shows at once. On the last one the bar says nothing else waits, and going on goes to a page that says so,
+so it shows at once. On the last one the line says nothing else waits, and going on goes to a page that says so,
 with how many sessions are working; whatever comes to wait on you while it's open shows up there,
 a swipe away. Replies an
 agent suggested for a session (a supervisor going over what waits on you, with `codealong session
 suggest`) show above its box, in a card of suggestions' color whose sparkle says who suggested
 them: tap one to send it, or hold it to change it first. What's said of a session over its box
 (cut off, signed out, a usage limit, seen by its agent) is said in a whole sentence.
+
+**Pull down for the details.** Drag down on a session's title, or tap it, for what the Mac has in
+that session's header, wherever you've scrolled to: its whole title, where it stands and since when,
+its worktree, branch and account, what it came of and the sessions that came of it, its PRs, the
+files and pages it made, its browser tabs, running commands, labels and todos, and under *Details*
+its mode, folder, ID and times (hold one to copy it). Drag it back up, or tap the conversation, to
+put it away. A PR's title brings down where the PR stands and its sessions, from anywhere on its
+page.
 
 **Follow helpers.** In *Sessions*, helpers appear under the session they work for. Tap one to
 open its conversation, or *Show finished helpers* to see the ones whose turns ended. A helper

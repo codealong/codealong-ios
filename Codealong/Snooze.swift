@@ -21,8 +21,8 @@ enum Snooze {
     enum For: CaseIterable, Hashable {
         case quarter, half, hour, hours, evening, morning, week
 
-        /// The ones picked most, which the bar's menu has in sight, the rest a tap further
-        /// (`GoOnBar`).
+        /// The ones picked most, which the caret's menu has in sight, the rest a tap further
+        /// (`GoOnCaret`).
         static let common: Set<For> = [.hour, .hours, .morning]
 
         /// It as the menus offer it now, or nil while they don't: 5 PM, from an hour before it

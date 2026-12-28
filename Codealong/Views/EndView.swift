@@ -197,7 +197,7 @@ private struct EndFoot: View {
         VStack(spacing: 8) {
             OutcomeLines(outcomes: $outcomes, fading: false)
             if let next = offer.first {
-                GoOnBar<SwipeOn>(next: .to(next), left: offer.count, going: .on) { _ in goOn(next) }
+                GoOnBar(on: GoOn<SwipeOn>(next: .to(next), left: offer.count, going: .on) { _ in goOn(next) })
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }

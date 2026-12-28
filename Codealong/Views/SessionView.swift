@@ -6,16 +6,16 @@ import SwiftUI
 ///
 /// It also works through what waits on you, as the Mac's session panel does with ⌘⏎, PRs waiting
 /// on your review among the sessions, in the Mac's order (`Store.queue`): while something else
-/// waits on you, a bar over the box says what a swipe does to this one and how many more wait, and
+/// waits on you, a line under the box says what a swipe does to this one and how many more wait, and
 /// a swipe goes on, to a PR's page as to a session's screen, or on the last to the end of what
 /// waits. Holding Send sends and goes on at once. Going on marks it seen, so a turn that ended
 /// leaves Your turn and a reply that asks you something leaves Needs you; opening it, or a turn
 /// ending while it's open, doesn't, so one read and gone back from is where it was. A finished
-/// turn whose Mac is sure its work is done (its Finished note) is marked done instead, as the note
-/// asks once you've read it. A tap on the bar offers leaving it as it is, marking it seen or done,
-/// archiving it or snoozing it instead, and goes on as it does it (`SwipeOn`). One you replied to
-/// here, or one at work, is left as it is, and one skipped while it waits on a call to allow comes
-/// round again after the rest (`Going`).
+/// turn whose Mac is sure its work is done (its Finished note) is marked done instead. The caret in
+/// the box offers leaving it as it is, marking it seen or done, archiving it or snoozing it
+/// instead, and goes on as it does it (`SwipeOn`). One you replied to here, or one at work, is left
+/// as it is, and one skipped while it waits on a call to allow comes round again after the rest
+/// (`Going`).
 ///
 /// The box says how a message gets there, as its Mac says (typed into its terminal, its
 /// background job, a message from Codealong), once you write: until then it's folded to a line
@@ -34,7 +34,7 @@ import SwiftUI
 /// the end of the conversation as sending, then sent, until the session's record has it, so you
 /// can go on writing the next; messages to one session go in the order you sent them. One that
 /// doesn't go is back in the box, with why. Swiping across the conversation goes along what waits
-/// on you (`Paged`): to the left the next, as the Mac's ⌘] does, doing what the bar says, or from
+/// on you (`Paged`): to the left the next, as the Mac's ⌘] does, doing what that line says, or from
 /// the last, the end of what waits (`EndView`), and to the right back to what you came from. The screen follows the finger, with what it goes to
 /// beside it, drawn from what the phone keeps (the next is read ahead); let go, it slides the rest
 /// of the way, and Next slides the same way. Dragging the conversation, or tapping it, puts the
@@ -45,7 +45,8 @@ import SwiftUI
 /// lines of it, so what you asked stays in mind while you read what came of it; a tap brings it
 /// up. A long turn can write more than a page, so when the first page doesn't start with a prompt,
 /// the core reads back for the one before it, and it's pinned from the start. Scrolled up more
-/// than half a screen, a button over the foot goes back down to the newest.
+/// than half a screen, a button over the foot goes back down to the newest. A drag down on its title
+/// brings down what the Mac has in its header (`SessionDetailsView`).
 struct SessionView: View {
     let key: String
     /// Shows another session in this one's place.
@@ -58,7 +59,7 @@ struct SessionView: View {
     @Environment(Store.self) private var store
     /// The inbox's project: what's next stays in it.
     @AppStorage("project") private var project = ""
-    /// What the bar's menu picked to do to this one as it went on; nil for what a swipe does
+    /// What the caret's menu picked to do to this one as it went on; nil for what a swipe does
     /// (`swipeDoes`).
     @State private var doing: SwipeOn?
     /// You replied or answered here: going on leaves it to the turn you gave it.
@@ -126,6 +127,11 @@ struct SessionView: View {
     @State private var loading = true
     /// A swipe across the screen, while it goes, and what's beside it.
     @State private var swipe = Swipe()
+    /// Its details, pulled down from its title, and the open todos it's on, read as they are.
+    @State private var pull = DetailsPull()
+    @State private var todos: [TodoRow] = []
+    /// One of those, opened.
+    @State private var todoShown: DueRow?
     /// It's read what it shows: what a swipe goes to is read after.
     @State private var opened = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -382,6 +388,21 @@ struct SessionView: View {
                 .environment(\.openURL, OpenURLAction { openLink($0) })
                 .modifier(OpensFiles(links: files, key: key, mac: row?.device, reads: opened && online ? conversation : nil, moved: row?.lastActivity ?? 0))
         }
+        .overlay {
+            PulledDown(pull: pull) {
+                if let row { SessionDetailsView(row: row, files: files.shown.all?.words, todos: todos) { tapped($0) } }
+            }
+        }
+        .task(id: pull.showing) {
+            guard pull.showing else { return }
+            // Its keyboard would take the room they open in.
+            typing = false
+            if let row { todos = await store.todos(of: key, on: row.device) }
+        }
+        .onDisappear { pull.drop() }
+        .sheet(item: $todoShown) { todo in
+            DueTodoSheet(due: todo) { if $0 != key { follow($0) } }
+        }
         // What's next is in the menu and a swipe away; on a keyboard, ⌘] as on the Mac.
         .background {
             if let onward {
@@ -397,7 +418,7 @@ struct SessionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                TitleBlock(key: swipe.to?.key ?? key, after: after, jump: jump) { if swipe.to == nil { openPr($0) } }
+                TitleBlock(key: swipe.to?.key ?? key, pull: pull)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 ImproveButton()
@@ -750,7 +771,7 @@ struct SessionView: View {
     /// quiet, seen or unread, pin, archive; then copying its ID, as the Mac's menu does.
     @ViewBuilder
     private var sessionMenu: some View {
-        // A swipe across the screen does it too, and what the bar says goes with it.
+        // A swipe across the screen does it too, and what the line under the box says goes with it.
         if let onward {
             Button { goOn(to: onward) } label: {
                 if let next = onward.waiting {
@@ -1117,10 +1138,9 @@ struct SessionView: View {
                 Text(said).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
             OutcomeLines(outcomes: $outcomes)
-            // Not while you write here, or your own answer to a question: the room is theirs, and
-            // what's next waits. A moved page has no box, so what it keeps written holds nothing up.
-            if let onward, boxless || (draft.isEmpty && attached.isEmpty), !writingAnswer, !writingAsk {
-                GoOnBar(next: onward, left: after.count, going: going(swipeDoes), offers: SwipeOn.offers(row: row, pending: pending, acted: replied), pickTime: pickSnooze, auto: store.autoSnooze(key), autoSnooze: { autoSnooze(goingOn: onward) }) { goOn(to: onward, doing: $0 ?? swipeDoes) }
+            // With no box to have it in and under.
+            if boxless, let goesOn {
+                GoOnBar(on: goesOn)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             // Snoozed from here as from its Snooze menu: it goes on to what's next, if anything. A
@@ -1221,6 +1241,10 @@ struct SessionView: View {
                         .accessibilityHint("Into the turn it's taking, rather than once the step it's on ends")
                     }
                 } action: {
+                    if let goesOn {
+                        GoOnCaret(on: goesOn, size: sendSize)
+                            .transition(.opacity)
+                    }
                     if stopsHere {
                         Button {
                             Task { await stop() }
@@ -1237,10 +1261,16 @@ struct SessionView: View {
                         sendButton
                     }
                 }
+                if let goesOnUnder {
+                    GoOnLine(on: goesOnUnder)
+                        .transition(.opacity)
+                }
             }
         }
         .padding(.horizontal)
-        .padding(.bottom, 6)
+        .modifier(UnderBox(line: goesOnUnder != nil))
+        // The line goes as the box opens to write in, and the keyboard comes up in its place.
+        .animation(.snappy(duration: 0.25), value: goesOnUnder == nil)
         .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: 6, matching: .images)
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
@@ -1309,6 +1339,17 @@ struct SessionView: View {
     /// The reply box is open while you write, and while something's written or attached, so it's
     /// still there to send once the keyboard goes.
     private var replyOpen: Bool { typing || !draft.isEmpty || !attached.isEmpty }
+
+    /// Going on from here, while you go through what waits on you. Not while you write here, or your
+    /// own answer to a question: what's next waits. A moved page has no box, so what it keeps
+    /// written holds nothing up.
+    private var goesOn: GoOn<SwipeOn>? {
+        guard let onward, boxless || (draft.isEmpty && attached.isEmpty), !writingAnswer, !writingAsk else { return nil }
+        return GoOn(next: onward, left: after.count, going: going(swipeDoes), offers: SwipeOn.offers(row: row, pending: pending, acted: replied), pickTime: pickSnooze, auto: store.autoSnooze(key), autoSnooze: { autoSnooze(goingOn: onward) }) { goOn(to: onward, doing: $0 ?? swipeDoes) }
+    }
+
+    /// The same, for the line under the box: not once it's open, with the keyboard coming up there.
+    private var goesOnUnder: GoOn<SwipeOn>? { boxless || replyOpen ? nil : goesOn }
 
     /// Stop is in send's place while a turn runs and there's nothing to send.
     private var stopsHere: Bool {
@@ -2667,13 +2708,6 @@ struct SessionView: View {
             if let url = URL(string: String(what.dropFirst("link:".count))) { _ = openLink(url) }
             return
         }
-        // One picked under the title, by its place there from 1, once what's beside the page is
-        // read, as a tap would find it.
-        if what.hasPrefix("jump:") {
-            try? await Task.sleep(for: .seconds(3))
-            if let n = Int(what.dropFirst("jump:".count)), after.indices.contains(n - 1) { jump(to: after[n - 1]) }
-            return
-        }
         // Rename… in its menu, asking for the name (`rename`), or with one written there and saved.
         if what == "rename" || what.hasPrefix("rename:") {
             for _ in 0..<30 where !online || row?.rename == nil { try? await Task.sleep(for: .milliseconds(500)) }
@@ -2777,7 +2811,9 @@ struct SessionView: View {
         // The menu's Started by, which opens the bot that started it.
         case "startedby":
             if let by = row?.startedBy { follow(BotView.prefix + by.bot) }
-        // Open PR under the title, which opens the first it's on.
+        // Its details, pulled down from its title as a tap on it does.
+        case "details": pull.show()
+        // Open PR in its menu, which opens the first it's on.
         case "pr":
             if let pr = row.flatMap({ store.prs(of: $0.prs).first }) { openPr(pr) }
         // Stop on the first command still running, said under the notes as the list says it.
@@ -2810,6 +2846,23 @@ struct SessionView: View {
                 withAnimation(.snappy) { _ = turnsOpen.insert(turn.id) }
             }
         default: break
+        }
+    }
+
+    /// What was tapped in its details: they go away as another page or the web opens, and stay
+    /// under a sheet.
+    private func tapped(_ act: SessionDetailsView.Act) {
+        switch act {
+        case .follow(let key):
+            pull.close()
+            follow(key)
+        case .pr(let pr):
+            pull.close()
+            if let listed = store.pr(pr.key) { openPr(listed) } else if let url = URL(string: pr.url) { openURL(url) }
+        case .web(let url): openURL(url)
+        case .files: files.shown.open = FilesOpen()
+        case .background: background = BackgroundShown()
+        case .todo(let todo): todoShown = DueRow(key: DueTodoSheet.prefix + todo.key, device: todo.device, deviceName: todo.deviceName, id: todo.id, title: todo.title, project: todo.project, due: todo.due, since: 0)
         }
     }
 
@@ -3087,7 +3140,7 @@ struct SessionView: View {
     /// on does to it what it does to any.
     private var replied: Bool { (acted && !store.waitsAnew(key)) || store.messageOnTheWay(key) }
 
-    /// Pick a time… in the bar's menu: snoozes it until the time picked, then goes on. What was
+    /// Pick a time… in the caret's menu: snoozes it until the time picked, then goes on. What was
     /// next can stop waiting while the sheet is open, leaving nothing to go on to: it's snoozed all
     /// the same, as the session's own Snooze does it.
     private func pickSnooze() {
@@ -3101,7 +3154,7 @@ struct SessionView: View {
     }
 
     /// Goes on to `next`, doing `pick` to this one: what a swipe does (`swipeDoes`), or what was
-    /// picked from the bar's menu, where that applies (`Going`). Marked seen as it
+    /// picked from the caret's menu, where that applies (`Going`). Marked seen as it
     /// slides, as it always was (`slide`), it comes round after the rest until its Mac's feed has
     /// it seen, so one whose Mac didn't take that comes round again. Marking it done or archiving it waits on
     /// its Mac, which the swipe doesn't: it's out of what's next meanwhile, how it went is said on
@@ -3119,7 +3172,7 @@ struct SessionView: View {
         case .done where store.finishing.contains(key), .archive where store.finishing.contains(key):
             moveOn(to: next, speed: speed, seen: false, leftAtEnd: false)
         case .done:
-            // Picked from the bar's menu, its first item too, it asks about its helpers whose work
+            // Picked from the caret's menu, its first item too, it asks about its helpers whose work
             // isn't over first, as Mark as done does; a swipe, Go to next and ⌘] ask nothing, and
             // its Mac makes them yours.
             if picked != nil, let ask = store.doneHelpers(key) {
@@ -3129,7 +3182,7 @@ struct SessionView: View {
             doneGoingOn(to: next, speed: speed)
         case .archive:
             // Where its Mac ends what it archives, as Mark as done ends it, it asks about its
-            // helpers first when picked from the bar's menu, as Mark as done does.
+            // helpers first when picked from the caret's menu, as Mark as done does.
             if picked != nil, store.archiveEnds(key), let ask = store.doneHelpers(key, cleanUp: true) {
                 helpersAsk = HelpersAsked(ask: ask, stop: false, goingOn: next, speed: speed, cleanUp: true)
                 return
@@ -3144,18 +3197,8 @@ struct SessionView: View {
         }
     }
 
-    /// Goes to one picked under the title, past any before it. A step by hand, as going back is:
-    /// nothing is done to this one for it, so it's where it was and comes round again.
-    private func jump(to picked: Waiting) {
-        guard store.waiting(picked.key) != nil else { return withAnimation(.snappy) { outcomes.append(.unlisted(picked)) } }
-        Task {
-            guard await swipe.aim(at: picked, from: key, store: store) else { return }
-            moveOn(to: .to(picked), seen: false)
-        }
-    }
-
     /// Archives it as it goes on to `next`, without waiting on its Mac (`Store.archiveLater`), its
-    /// helpers as `helpers` says where the bar's Archive asked. Where its Mac ends what it
+    /// helpers as `helpers` says where the caret's Archive asked. Where its Mac ends what it
     /// archives, that marks it seen there, so the slide doesn't, as for Mark as done: one work under
     /// way held stays as it was.
     private func archiveGoingOn(to next: Onward, helpers: HelpersAnswer? = nil, speed: CGFloat = 0) {
@@ -3166,7 +3209,7 @@ struct SessionView: View {
     }
 
     /// Marks it done as it goes on to `next`, without waiting on its Mac (`Store.doneLater`), its
-    /// helpers as `helpers` says where the bar's Mark as done asked.
+    /// helpers as `helpers` says where the caret's Mark as done asked.
     private func doneGoingOn(to next: Onward, helpers: HelpersAnswer? = nil, speed: CGFloat = 0) {
         store.dealtWith(key)
         store.doneLater(key, title: title, helpers: helpers)
@@ -3182,7 +3225,7 @@ struct SessionView: View {
         moveOn(to: next, outcome: Outcome(.snoozed, "Snoozed “\(title)” until \(Snooze.ends(until, wake: wake))."), speed: speed, seen: false)
     }
 
-    /// Auto snooze in the bar's menu: what it picks now, as the session's own Snooze menu offers it
+    /// Auto snooze in the caret's menu: what it picks now, as the session's own Snooze menu offers it
     /// first, then goes on.
     private func autoSnooze(goingOn next: Onward) {
         guard let auto = store.autoSnooze(key) else { return }
@@ -3585,7 +3628,7 @@ private struct QuestionsCard: View {
     @Binding var open: Bool
     /// The reply box has the keyboard.
     var writing = false
-    /// Your own answer's field has the keyboard: the screen's, which leaves the bar to the next
+    /// Your own answer's field has the keyboard: the screen's, which leaves the line to the next
     /// out meanwhile.
     var writingOwn: Binding<Bool> = .constant(false)
     /// What Codealong holds for it meanwhile (`Pending.held`, less what's being discarded), the one
@@ -6139,6 +6182,11 @@ struct SessionGlance: View {
         // As the screen's `canSend`: images alone are a reply once each is kept on its Mac.
         let ready = canAct && pending?.cannot == nil && (words || (!attached.isEmpty && pending == nil)) && !attached.contains { $0.state == .keeping }
         let open = !draft.isEmpty || !attached.isEmpty
+        let boxless = row?.goesOnAs != nil || row?.hostApp != nil
+        let replied = store.messageOnTheWay(key)
+        let goesOn = onward.flatMap { next in
+            boxless || !open ? GoOn<SwipeOn>(next: next, left: after.count, going: Going.of(SwipeOn.swipe(row: row), row: row, pending: pending, acted: replied), offers: SwipeOn.offers(row: row, pending: pending, acted: replied)) { _ in } : nil
+        }
         return VStack(spacing: 8) {
             if let pending {
                 if pending.questions.isEmpty || pending.cannot != nil {
@@ -6155,7 +6203,6 @@ struct SessionGlance: View {
             if let waits = row?.helperWaits {
                 SessionNote(words: waits, symbol: "terminal", tint: .orange)
             }
-            let boxless = row?.goesOnAs != nil || row?.hostApp != nil
             if let limit = row?.limit {
                 LimitLine(note: limit, suggested: row?.suggestedSnooze, carryOn: canAct && pending == nil && !boxless ? {} : nil, snoozes: online, now: .now) { _ in }
             }
@@ -6199,9 +6246,8 @@ struct SessionGlance: View {
                 BackgroundLine(background: commands) {}
             }
             OutcomeLines(outcomes: .constant(outcome.map { [$0] } ?? []), fading: false)
-            if let next = onward, boxless || !open {
-                let replied = store.messageOnTheWay(key)
-                GoOnBar(next: next, left: after.count, going: Going.of(SwipeOn.swipe(row: row), row: row, pending: pending, acted: replied), offers: SwipeOn.offers(row: row, pending: pending, acted: replied)) { _ in }
+            if boxless, let goesOn {
+                GoOnBar(on: goesOn)
             }
             if let suggested = row?.suggestedSnooze, suggested.why == .reply, Date.now.ms < suggested.offeredTill, !boxless {
                 SnoozeSuggestionLine(suggested: suggested) {}
@@ -6244,6 +6290,7 @@ struct SessionGlance: View {
                             .disabled(!ready)
                     }
                 } action: {
+                    if let goesOn { GoOnCaret(on: goesOn, size: sendSize) }
                     if canAct && row?.stoppable == true && !words && attached.isEmpty {
                         Button {} label: { StopMark(stopping: false, size: sendSize) }
                             .buttonStyle(.plain)
@@ -6253,10 +6300,11 @@ struct SessionGlance: View {
                             .disabled(!ready)
                     }
                 }
+                if let goesOn { GoOnLine(on: goesOn) }
             }
         }
         .padding(.horizontal)
-        .padding(.bottom, 6)
+        .modifier(UnderBox(line: goesOn != nil && !boxless))
     }
 }
 

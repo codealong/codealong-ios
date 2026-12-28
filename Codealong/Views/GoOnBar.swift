@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// What a tap on the bar over the box can do to a page on the way on, besides what a swipe does to
-/// it (`SwipeOn` on a session's screen, `ReviewSwipeOn` on a PR's page).
+/// What the caret in a page's box (or its bar) can do to it on the way on, besides what a swipe does
+/// to it (`SwipeOn` on a session's screen, `ReviewSwipeOn` on a PR's page).
 protocol GoOnPick: Hashable {
     var label: String { get }
     var symbol: String { get }
@@ -11,7 +11,7 @@ protocol GoOnPick: Hashable {
 
 /// What going on from a session's screen to the next that waits on you can do to it. A swipe, Go
 /// to next in the menu and ⌘] mark it seen, which opening it doesn't, or mark a finished turn done
-/// (`swipe`); a tap on the bar over the box offers the rest, and the one picked is done as it goes
+/// (`swipe`); the caret in the box offers the rest, and the one picked is done as it goes
 /// on. Leave as it is goes on without marking it anything, so a turn that ended stays in Your
 /// turn, or one that asks you something in Needs you, and comes round again after the rest. A
 /// snooze runs for a time the menus offer, as the session's own Snooze does (`Snooze`), or for one
@@ -55,7 +55,7 @@ enum SwipeOn: GoOnPick {
         row?.finished?.sure == true && row?.waitsFinished == true && row?.orchestrator == nil && row?.archived != true ? .done : .seen
     }
 
-    /// What the bar's menu offers besides what a swipe does, as it is now (`Going.offered`).
+    /// What the caret's menu offers besides what a swipe does, as it is now (`Going.offered`).
     static func offers(row: SessionRow?, pending: Pending?, acted: Bool) -> [SwipeOn] {
         // An archived one, opened from a search, is in no list to wait in: it isn't offered
         // archiving or snoozing, as its menu doesn't offer them, nor Mark as done, which would make
@@ -70,7 +70,7 @@ enum SwipeOn: GoOnPick {
 }
 
 /// What going on from a PR waiting on your review can do to it: a swipe skips it, so it comes
-/// round again after the rest, as the Mac's ⌘E does, and a tap on the bar offers snoozing your
+/// round again after the rest, as the Mac's ⌘E does, and the caret offers snoozing your
 /// review of it instead, as its Snooze review does, for a time the menus offer (`Snooze`) or one
 /// picked.
 enum ReviewSwipeOn: GoOnPick {
@@ -94,7 +94,7 @@ enum ReviewSwipeOn: GoOnPick {
         return nil
     }
 
-    /// What the bar's menu offers besides coming back to it later, as it is now.
+    /// What the caret's menu offers besides coming back to it later, as it is now.
     static func offers(pr: PrRow?, acted: Bool) -> [ReviewSwipeOn] {
         Going.offered(Snooze.For.offered.map(ReviewSwipeOn.snooze), besides: .later) { Going.of($0, pr: pr, acted: acted) }
     }
@@ -106,7 +106,7 @@ extension Snooze.For {
 }
 
 /// What going on from a page does to what it shows: what a swipe does, or what was picked from the
-/// bar's menu (`SwipeOn` on a session's screen, `ReviewSwipeOn` on a PR's page), where that
+/// caret's menu (`SwipeOn` on a session's screen, `ReviewSwipeOn` on a PR's page), where that
 /// applies. A session you've replied to or answered here is left to the turn you gave it, one at
 /// work is left to its work (Mark as done would only be held by it), and one that waits on you to
 /// allow a call or answer its questions comes round again after the rest, as it did before there
@@ -150,7 +150,7 @@ enum Going: Hashable {
         return pick.snoozeChoice().map { .snooze(Snooze.phrase($0)) } ?? .later
     }
 
-    /// What the bar says it does.
+    /// What the line under the box says it does.
     var words: String {
         switch self {
         case .seen: "Swipe to mark as seen"
@@ -174,7 +174,7 @@ enum Going: Hashable {
         }
     }
 
-    /// It in the bar's menu, where picking it goes on.
+    /// It in the caret's menu, where picking it goes on.
     var title: String {
         switch self {
         case .seen: SwipeOn.seen.label
@@ -186,7 +186,7 @@ enum Going: Hashable {
         }
     }
 
-    /// Of `picks`, what the bar's menu offers besides `swipe`, what a swipe does: the ones that do
+    /// Of `picks`, what the caret's menu offers besides `swipe`, what a swipe does: the ones that do
     /// something else to it, each once, in their order. Mark as done or Archive on one at work, or
     /// any pick on one you've replied to here, would only go on as the swipe does.
     static func offered<Pick>(_ picks: [Pick], besides swipe: Pick, _ going: (Pick) -> Going) -> [Pick] {
@@ -200,12 +200,11 @@ enum Going: Hashable {
     }
 }
 
-/// Over a session's reply box or a PR's review box while you go through what waits on you: what a
-/// swipe does to this one, and how many more wait on you. The whole bar is one control: a tap
-/// opens a menu of what can be done to it on the way, what a swipe does nearest, and picking one
-/// does it and goes on, to the next or on the last to the end of what waits. With nothing else to
-/// do to it (you've replied here, say), a tap goes on as a swipe does.
-struct GoOnBar<Pick: GoOnPick>: View {
+/// Going on from a page while you go through what waits on you: where to, what a swipe does to this
+/// one, and what else can be done to it on the way. Under a session's reply box or a PR's review box
+/// a line says it (`GoOnLine`), with a caret in the box for the rest (`GoOnCaret`); a page without a
+/// box has both on a bar (`GoOnBar`).
+struct GoOn<Pick: GoOnPick> {
     let next: Onward
     /// How many wait on you after this one, the next among them.
     let left: Int
@@ -222,52 +221,65 @@ struct GoOnBar<Pick: GoOnPick>: View {
     var autoSnooze: (() -> Void)?
     /// Does a pick to it and goes on; nil for what a swipe does.
     let go: (Pick?) -> Void
-    @ScaledMetric(relativeTo: .subheadline) private var symbolWidth: CGFloat = 22
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(Store.self) private var store
-    @AppStorage("project") private var project = ""
+
+    /// How many wait on you after this one, and which goes next, so where a swipe goes reads
+    /// before it's made, as the Mac's strip says it (SessionPanel.tsx `queueWords`, since
+    /// e9dab5c2).
+    @MainActor func count(_ store: Store, project: String) -> String {
+        guard let after = next.waiting else {
+            let due = store.dueCount(project: project)
+            return due == 0 ? "Nothing else waits on you" : due == 1 ? "Last one · a todo is due" : "Last one · \(due) todos are due"
+        }
+        return "\(left == 1 ? "1 more waits" : "\(left) more wait") · next: \(after.title)"
+    }
+}
+
+/// What opens the menu of what can be done to a page on the way on, what a swipe does nearest:
+/// picking one does it and goes on, to the next or on the last to the end of what waits. With
+/// nothing else to do to it (you've replied here, say), a tap goes on as a swipe does. `face` draws
+/// it, told whether there's a menu.
+private struct GoOnControl<Pick: GoOnPick, Face: View>: View {
+    let on: GoOn<Pick>
+    @ViewBuilder let face: (_ menu: Bool) -> Face
 
     var body: some View {
-        Group {
-            if offers.isEmpty {
-                Button { go(nil) } label: { pill(menu: false) }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(next == .end ? "Goes on to the end of what waits on you" : "Goes on to the next")
-            } else {
-                Menu {
-                    menu
-                } label: {
-                    pill(menu: true)
-                }
-                // What a swipe does nearest the finger, the menu opening up from the bar.
-                .menuOrder(.priority)
-                // A menu's label takes the tint: this one reads as the bar's words.
-                .tint(.primary)
-                .accessibilityHint("Opens what to do to it on the way to the next")
+        if on.offers.isEmpty {
+            Button { on.go(nil) } label: { face(false) }
+                .buttonStyle(.plain)
+                .accessibilityHint(on.next == .end ? "Goes on to the end of what waits on you" : "Goes on to the next")
+        } else {
+            Menu {
+                menu
+            } label: {
+                face(true)
             }
+            // What a swipe does nearest the finger, the menu opening up from it.
+            .menuOrder(.priority)
+            // A menu's label takes the tint: this one reads as the words around it.
+            .tint(.primary)
+            .accessibilityHint("Opens what to do to it on the way to the next")
         }
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
     }
 
     @ViewBuilder
     private var menu: some View {
-        Button(going.title, systemImage: going.symbol) { go(nil) }
+        Button(on.going.title, systemImage: on.going.symbol) { on.go(nil) }
         Divider()
-        ForEach(offers.filter { $0.time == nil }, id: \.self) { pick in
-            Button(pick.label, systemImage: pick.symbol) { go(pick) }
+        ForEach(on.offers.filter { $0.time == nil }, id: \.self) { pick in
+            Button(pick.label, systemImage: pick.symbol) { on.go(pick) }
         }
-        let snoozes = offers.filter { $0.time != nil }
+        let snoozes = on.offers.filter { $0.time != nil }
         if !snoozes.isEmpty {
             let common = snoozes.filter { $0.time.map(Snooze.For.common.contains) == true }
             // The times picked most, a tap each. A menu shows no heading over a row of buttons, so
             // the moon on each says what they do.
             ControlGroup {
                 ForEach(common, id: \.self) { pick in
-                    Button(pick.time?.short() ?? pick.label, systemImage: pick.symbol) { go(pick) }
+                    Button(pick.time?.short() ?? pick.label, systemImage: pick.symbol) { on.go(pick) }
                 }
             }
             Menu("More snooze times", systemImage: "clock") {
-                if let auto, let autoSnooze {
+                if let auto = on.auto, let autoSnooze = on.autoSnooze {
                     Section {
                         Button(action: autoSnooze) {
                             Text(Snooze.auto(auto))
@@ -276,27 +288,119 @@ struct GoOnBar<Pick: GoOnPick>: View {
                     }
                 }
                 ForEach(snoozes.filter { !common.contains($0) }, id: \.self) { pick in
-                    Button(pick.time?.picked().label ?? pick.label) { go(pick) }
+                    Button(pick.time?.picked().label ?? pick.label) { on.go(pick) }
                 }
-                if let pickTime {
+                if let pickTime = on.pickTime {
                     Button("Pick a time…", systemImage: "calendar", action: pickTime)
                 }
             }
         }
     }
+}
+
+/// In a reply or review box, among its buttons: what else can be done to the page on the way on.
+/// The line under the box says what a swipe does.
+struct GoOnCaret<Pick: GoOnPick>: View {
+    let on: GoOn<Pick>
+    /// The box's other buttons'.
+    let size: CGFloat
+
+    var body: some View {
+        GoOnControl(on: on) { menu in
+            // Up, where the menu opens; on, where a tap goes on.
+            Image(systemName: menu ? "chevron.up" : "chevron.forward")
+                .font(.system(size: size * 0.44, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: size, height: size)
+                .contentShape(.circle)
+                .accessibilityLabel(on.next == .end ? "Go on to the end" : "Go on to the next")
+        }
+    }
+}
+
+/// Under a reply or review box, in a line: what a swipe does to the page, how many more wait on you,
+/// and which is next.
+struct GoOnLine<Pick: GoOnPick>: View {
+    let on: GoOn<Pick>
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(Store.self) private var store
+    @AppStorage("project") private var project = ""
+
+    var body: some View {
+        Text("\(Text(on.going.words).fontWeight(.semibold).foregroundStyle(Color.primary.opacity(0.75))) · \(on.count(store, project: project))")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            // At the larger text sizes it wraps, so the next one's title shows past how many wait.
+            .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 6)
+            // Closer to the box than what's over it is: it's the box's.
+            .padding(.top, -3)
+    }
+}
+
+/// What's left under a box at the foot of the screen, with `GoOnLine` under it or not. The line goes
+/// down into the strip iOS keeps for its home indicator, stopping short of the indicator, so the box
+/// moves up by less than the line takes. A phone with a home button, or on its side, has no room
+/// there.
+struct UnderBox: ViewModifier {
+    let line: Bool
+    @Environment(\.homeStrip) private var strip
+
+    func body(content: Content) -> some View {
+        content.padding(.bottom, line && strip >= 30 ? -9 : 6)
+    }
+}
+
+extension EnvironmentValues {
+    /// How tall the strip iOS keeps for its home indicator is, the keyboard up or not.
+    @Entry var homeStrip: CGFloat = 0
+}
+
+/// Measures that strip at the app's root. A page can't ask its window for it as it's drawn: working
+/// out the insets has UIKit ask SwiftUI whether the status bar shows, which waits on the page being
+/// drawn, and the app hung.
+struct MeasuresHomeStrip: ViewModifier {
+    @State private var strip: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.homeStrip, strip)
+            .background {
+                Color.clear
+                    .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { strip = $0 }
+                    .ignoresSafeArea(.keyboard)
+            }
+    }
+}
+
+/// `GoOnLine` and `GoOnCaret` in one, over the foot of a page with no box to put them by: the end of
+/// what waits, and a session that takes nothing from here. The whole bar is one control.
+struct GoOnBar<Pick: GoOnPick>: View {
+    let on: GoOn<Pick>
+    @ScaledMetric(relativeTo: .subheadline) private var symbolWidth: CGFloat = 22
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(Store.self) private var store
+    @AppStorage("project") private var project = ""
+
+    var body: some View {
+        GoOnControl(on: on) { pill(menu: $0) }
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
+    }
 
     private func pill(menu: Bool) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: going.symbol)
+            Image(systemName: on.going.symbol)
                 .font(.subheadline.weight(.semibold))
                 .frame(width: symbolWidth)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(going.words)
+                Text(on.going.words)
                     .font(.subheadline.weight(.semibold))
                 // On a line, as the Mac's strip has it; at the larger text sizes it wraps, so the
                 // next one's title shows past how many wait.
-                Text(count)
+                Text(on.count(store, project: project))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
@@ -312,16 +416,5 @@ struct GoOnBar<Pick: GoOnPick>: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .contentShape(.rect(cornerRadius: 22))
-    }
-
-    /// How many wait on you after this one, and which goes next, so where a swipe goes reads
-    /// before it's made, as the Mac's strip says it (SessionPanel.tsx `queueWords`, since
-    /// e9dab5c2).
-    private var count: String {
-        guard let after = next.waiting else {
-            let due = store.dueCount(project: project)
-            return due == 0 ? "Nothing else waits on you" : due == 1 ? "Last one · a todo is due" : "Last one · \(due) todos are due"
-        }
-        return "\(left == 1 ? "1 more waits" : "\(left) more wait") · next: \(after.title)"
     }
 }

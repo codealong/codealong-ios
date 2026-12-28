@@ -10,6 +10,7 @@ struct CodealongApp: App {
     var body: some Scene {
         WindowGroup {
             QuickView()
+                .modifier(MeasuresHomeStrip())
                 .environment(store)
                 .onOpenURL { store.open($0) }
                 // A session tapped in the phone's own search.

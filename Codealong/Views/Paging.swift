@@ -36,7 +36,7 @@ struct Paged<Page: View>: View {
     /// The pages a swipe goes to; once it's sliding, the one it slides to on its side. The other
     /// stays as it was: one going away as the slide began moved the page's own slide onto the one
     /// coming in.
-    private var nextKey: String? { swipe.to.flatMap { $0.back ? nil : $0.key } ?? swipe.aimed ?? next?.key }
+    private var nextKey: String? { swipe.to.flatMap { $0.back ? nil : $0.key } ?? next?.key }
     private var backKey: String? { swipe.to.flatMap { $0.back ? $0.key : nil } ?? back?.key }
 
     @ViewBuilder
@@ -44,10 +44,7 @@ struct Paged<Page: View>: View {
         let next = nextKey, back = backKey
         ZStack {
             if let next {
-                // One picked under the title can be past others, which come round before this page
-                // or after it as they stand, as its own page will have them.
-                let from: (key: String, leaves: Bool)? = swipe.aimed == nil ? (key: key, leaves: leaves) : nil
-                Glance(key: next, kept: swipe.kept[next], outcome: swipe.to?.key == next ? store.outcome : nil, from: from)
+                Glance(key: next, kept: swipe.kept[next], outcome: swipe.to?.key == next ? store.outcome : nil, from: (key: key, leaves: leaves))
                     .modifier(FollowsSwipe(swipe: swipe, next: true, back: back != nil, at: 1))
             }
             if let back {
@@ -75,8 +72,8 @@ struct Paged<Page: View>: View {
             case nil: break
             }
         }
-        // Not while it slides, or is about to: the one sliding in stays as it was drawn.
-        guard swipe.to == nil, swipe.aimed == nil, !Task.isCancelled else { return }
+        // Not while it slides: the one sliding in stays as it was drawn.
+        guard swipe.to == nil, !Task.isCancelled else { return }
         swipe.kept = kept
     }
 }
@@ -143,32 +140,22 @@ enum Onward: Equatable {
 }
 
 /// What a page is called in its bar: a session's title with its emblem, and its Mac, project, its
-/// worktree's PR and labels under it; a PR's number; nothing for the end of what waits. A tap on it
-/// drops down what else waits on you, where `jump` is given (`WaitingMenu`). Sliding to another, the
-/// page names that one: its own takes a moment to draw once the slide is over.
+/// worktree's PR and labels under it; a PR's number; nothing for the end of what waits. With `pull`,
+/// a drag down on it or a tap brings the page's details down (`DetailsPull`). Sliding to another,
+/// the page names that one: its own takes a moment to draw once the slide is over.
 struct TitleBlock: View {
     let key: String
-    /// What waits on you after the page, the next first, and what going to one picked does.
-    var after: [Waiting] = []
-    var jump: ((Waiting) -> Void)? = nil
-    /// Opens a session's PR, under what waits.
-    var openPr: ((PrRow) -> Void)? = nil
+    var pull: DetailsPull? = nil
     @Environment(Store.self) private var store
 
     var body: some View {
         // A session opened from a search that found it outside the list too.
         switch store.waiting(key) ?? store.row(key).map(Waiting.session) {
         case .pr(let pr):
-            dropping(prs: []) {
-                HStack(spacing: 5) {
-                    // Verbatim: a localized number would be written #1,244.
-                    Text(verbatim: "#\(pr.number)").font(.headline)
-                    chevron
-                }
-            }
+            // Verbatim: a localized number would be written #1,244.
+            pulling { Text(verbatim: "#\(pr.number)").font(.headline) }
         case .session(let row):
-            let prs = store.prs(of: row.prs)
-            dropping(prs: prs) { sessionTitle(row, prs: prs) }
+            pulling { sessionTitle(row, prs: store.prs(of: row.prs)) }
         case nil where key == EndView.key:
             EmptyView()
         case nil:
@@ -176,32 +163,9 @@ struct TitleBlock: View {
         }
     }
 
-    /// The title, a tap on which drops down what waits, or on its own with nowhere to go from it
-    /// (the end of what waits, naming the page it slides to). The menu lies over the title rather
-    /// than around it: a menu's label takes the width it would like, and a long title went under
-    /// the bar's buttons.
     @ViewBuilder
-    private func dropping(prs: [PrRow], @ViewBuilder title: () -> some View) -> some View {
-        if let jump {
-            let shown = title()
-            shown
-                .accessibilityHidden(true)
-                .overlay {
-                    WaitingMenu(after: after, jump: jump, prs: prs, openPr: openPr)
-                        .accessibilityLabel { _ in shown }
-                        .accessibilityHint("Shows what else waits on you")
-                }
-        } else {
-            title()
-        }
-    }
-
-    /// Says a tap drops something down, as iOS marks a title with a menu.
-    private var chevron: some View {
-        Image(systemName: "chevron.down")
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
+    private func pulling(@ViewBuilder title: () -> some View) -> some View {
+        if let pull { PullTitle(pull: pull, title: title) } else { title() }
     }
 
     /// A session's title, and under it where it is, the PRs it's on and its labels.
@@ -212,7 +176,6 @@ struct TitleBlock: View {
                     EmblemView(emblem: emblem, mac: row.device, size: 18)
                 }
                 Text(row.title).font(.headline).lineLimit(1)
-                chevron
             }
             // An orchestrator's session keeps watch from a chat of its own: it says when it last
             // looked and what over, as the Mac's header does, its Mac only where there are several.
@@ -256,78 +219,6 @@ struct TitleBlock: View {
     }
 }
 
-/// What else waits on you, dropped down from a page's title: the sessions and PRs a swipe goes
-/// through, in its order, the next first, each with its state, project and how long it has waited;
-/// then the PRs a session is on. Picking one goes straight to it. It stays as it stood when it was opened
-/// (`HeldMenu`): what waits changes every few seconds with several agents at work, and the list
-/// would move under your finger.
-private struct WaitingMenu: View {
-    let after: [Waiting]
-    let jump: (Waiting) -> Void
-    let prs: [PrRow]
-    let openPr: ((PrRow) -> Void)?
-    /// The inbox's project: with one picked, all of them are in it.
-    @AppStorage("project") private var project = ""
-
-    var body: some View {
-        HeldMenu { [waits, opensPr].compactMap { $0 } }
-    }
-
-    private var waits: UIMenuElement {
-        if after.isEmpty { return UIAction(title: "Nothing else waits on you", attributes: .disabled) { _ in } }
-        return UIMenu(
-            title: after.count == 1 ? "1 more waits on you" : "\(after.count) more wait on you",
-            options: .displayInline,
-            children: after.map { waiting in
-                UIAction(title: name(waiting), subtitle: standing(waiting), image: icon(waiting)) { _ in jump(waiting) }
-            }
-        )
-    }
-
-    private var opensPr: UIMenuElement? {
-        guard let first = prs.first, let openPr else { return nil }
-        let image = UIImage(systemName: "arrow.triangle.pull")
-        guard prs.count > 1 else {
-            return UIMenu(options: .displayInline, children: [
-                UIAction(title: "Open PR #\(first.number)", image: image) { _ in openPr(first) },
-            ])
-        }
-        return UIMenu(options: .displayInline, children: [
-            UIMenu(title: "Open a PR", image: image, children: prs.map { pr in
-                UIAction(title: "#\(pr.number) \(pr.title)", subtitle: pr.standing.words) { _ in openPr(pr) }
-            }),
-        ])
-    }
-
-    /// A session's title after its emoji, as its row has its emblem (a menu draws no picture an
-    /// account drew); a PR's after its number.
-    private func name(_ waiting: Waiting) -> String {
-        switch waiting {
-        case .session(let row): [row.emblem?.emoji, row.title].compactMap { $0 }.joined(separator: " ")
-        case .pr(let pr): "#\(pr.number) \(pr.title)"
-        }
-    }
-
-    /// Its state, its project where the inbox has them all, and how long it has waited.
-    private func standing(_ waiting: Waiting) -> String {
-        let (state, of) = switch waiting {
-        case .session(let row): (row.mark.words, row.project)
-        case .pr(let pr): ((pr.queued == .merges ? QuickGroup.merges : .reviews).title, pr.project)
-        }
-        return [state, project.isEmpty ? of : "", Clock.ago(waiting.since, now: .now)].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    /// A menu draws its icons in its own color: its state's mark, kept in its own.
-    private func icon(_ waiting: Waiting) -> UIImage? {
-        let (symbol, color) = switch waiting {
-        case .session(let row): ("circle.fill", row.mark.color)
-        case .pr(let pr): (pr.mark.symbol, pr.mark.color)
-        }
-        let size = UIImage.SymbolConfiguration(scale: symbol == "circle.fill" ? .small : .medium)
-        return UIImage(systemName: symbol, withConfiguration: size)?.withTintColor(UIColor(color), renderingMode: .alwaysOriginal)
-    }
-}
-
 /// A swipe across a page, kept apart from what's drawn: it changes every frame, and only where the
 /// page and the pages beside it sit should redraw, not what's on them.
 @MainActor @Observable final class Swipe {
@@ -342,25 +233,6 @@ private struct WaitingMenu: View {
     var to: Slide?
     /// What the phone keeps of the sessions beside the page, by key, read once the page is open.
     var kept: [String: Kept] = [:]
-    /// One picked under the title, drawn in the next one's place for the slide to it.
-    var aimed: String?
-
-    /// Draws `target`, picked under the title of `page`, where the next one is, from what the phone
-    /// keeps of it, so the slide that follows brings it in as it is. What it waits on you for is its
-    /// own page's to ask its Mac, unless it was the next and so read already. False when you've left
-    /// `page` meanwhile, which there's then nothing to slide from.
-    func aim(at target: Waiting, from page: String, store: Store) async -> Bool {
-        guard to == nil, aimed == nil else { return false }
-        aimed = target.key
-        if case .session(let row) = target, kept[row.key] == nil {
-            kept[row.key] = await store.keptHere(row.key)
-        }
-        // Drawn before it moves: changed as the slide began, it would fade in on the way.
-        try? await Task.sleep(for: .milliseconds(40))
-        if store.showing == page { return true }
-        aimed = nil
-        return false
-    }
 
     /// The finger moved, this far from where the swipe began.
     func moved(_ distance: CGFloat) {
