@@ -179,7 +179,10 @@ fn glance_of(queue: &[SessionRow], rows: &[SessionRow], prs: &[PrRow], due: &[Du
     let working = working.into_iter().map(|(row, lead)| session(row, GlanceState::Working, held.at(row, lead)));
     // A Loud one at work is named before what only waits its turn, since that's why you'd look.
     let (followed, working): (Vec<_>, Vec<_>) = working.partition(|r| loud.contains(r.key.as_str()));
-    out.wanted = out.needs > 0 || !followed.is_empty() || out.rows.iter().any(|r| loud.contains(r.key.as_str()));
+    // One at work is a reason by itself, whatever a helper of its asks: the family is with what needs
+    // you then, and stays there till its Mac says so, though you've answered it here.
+    let works = rows.iter().any(|r| r.loud && r.section == InboxSection::Working);
+    out.wanted = out.needs > 0 || works || out.rows.iter().any(|r| loud.contains(r.key.as_str()));
     let first = out.rows.iter().take_while(|r| matches!(r.state, GlanceState::Needs | GlanceState::Error) || loud.contains(r.key.as_str())).count();
     out.rows.splice(first..first, followed);
     out.rows.extend(working);
@@ -338,8 +341,13 @@ mod tests {
         let works = loud(row("maps", "Offline maps", Status::Working, NOW - 100));
         assert!(glance(std::slice::from_ref(&works)).wanted && glance(&[loud(row("t", "T", Status::Unread, NOW))]).wanted);
         assert!(!glance(&[loud(row("i", "I", Status::Idle, NOW))]).wanted);
-        // One it's snoozed out of, or that you dealt with here, is no reason.
-        assert!(!glance_of(&[], &[], &[review("o/app#4", "App", NOW)], &[], QueueOrder::default(), &[], HashMap::new(), &Working::default(), NOW).wanted);
+        // One you dealt with here is no reason, nor a review.
+        let turn = [loud(row("t", "T", Status::Unread, NOW))];
+        let with = |rows: &[SessionRow], handled| glance_of(rows, rows, &[review("o/app#4", "App", NOW)], &[], QueueOrder::default(), &[], handled, &Working::default(), NOW).wanted;
+        assert!(with(&turn, HashMap::new()) && !with(&turn, HashMap::from([("t".to_string(), NOW)])));
+        // One at work is while its helper's question is dealt with here, and its Mac hasn't said so.
+        let helped = [works.clone(), SessionRow { helper_of: Some("maps".into()), ..row("h", "Tiles", Status::Needs, NOW - 40) }];
+        assert!(with(&helped, HashMap::from([("h".to_string(), NOW)])));
         let rows = [
             row("n", "Trip sharing", Status::Needs, NOW - 100),
             row("t", "Saved routes", Status::Unread, NOW - 800),

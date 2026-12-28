@@ -1359,7 +1359,7 @@ struct QuickView: View {
                     }
                 }
             }
-            Toggle(isOn: Binding(get: { r.quiet }, set: { on in act { try await store.quiet(r.key, on) } })) {
+            Toggle(isOn: Binding(get: { store.isQuiet(r) }, set: { on in act { try await store.quiet(r.key, on) } })) {
                 Label("Quiet", systemImage: "speaker.slash")
             }
             if store.canBeLoud(r) {

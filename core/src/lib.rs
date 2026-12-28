@@ -500,6 +500,9 @@ pub struct SessionRow {
     /// bot is: the session is quiet besides after a turn that said nothing to you (lanes.ts
     /// `madeQuiet`).
     pub quiet: bool,
+    /// The session itself is quiet, whosever it is: what Quiet is of a bot's too, where its Mac is from
+    /// before a bot could be (`DeviceRow::takes_loud`).
+    pub quieted: bool,
     /// A helper or a headless run that doesn't need you: started by another session's agent to
     /// help it, an automatic review of a PR, or a `claude -p` or `codex exec` run a script or an
     /// agent reads itself. It stays out of the queue, as it stays off the Mac's bar
@@ -3027,6 +3030,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 signed_out: signed_out_words(s, status, sign_in.is_some()),
                 sign_in,
                 quiet: s.bot.as_ref().filter(|b| b.current).map_or(s.quiet, |b| b.heard == codealong_peer::bots::Heard::Quiet),
+                quieted: s.quiet,
                 unattended: s.unattended(),
                 helper_of: parents.parent(&d.short, s),
                 helpers: Vec::new(),
@@ -9561,6 +9565,7 @@ mod order_tests {
             signed_out: None,
             sign_in: None,
             quiet: false,
+            quieted: false,
             unattended: false,
             helper_of: None,
             helpers: Vec::new(),
@@ -9824,6 +9829,8 @@ mod order_tests {
         let said = |id: &str| (row(id).loud, row(id).quiet, row(id).can_be_loud);
         assert_eq!([said("maps"), said("helper"), said("quiet")], [(true, false, true), (false, false, false), (false, true, true)]);
         assert_eq!([said("bots"), said("quiet-bots"), said("bots-before")], [(false, false, true), (false, true, true), (false, false, false)]);
+        // A Mac from before bots were says it of the session alone.
+        assert_eq!(["bots", "quiet-bots", "quiet"].map(|id| row(id).quieted), [true, false, true]);
         // It's where it belongs, with a chip of its own.
         let maps = row("maps");
         assert_eq!((maps.out_of_line, maps.ahead.len(), maps.ahead[0].label.as_str(), maps.raised.as_ref().map(|r| r.kind)), (false, 1, "Loud", Some(RaisedAs::Loud)));

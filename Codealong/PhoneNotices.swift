@@ -77,6 +77,9 @@ final class PhoneNotices {
         }
     }
 
+    /// What a Mac's push calls a Loud session's stop (the main repo's phonepush.rs).
+    static let stopped = "stopped"
+
     /// One may have come up since they were last looked at.
     func cameUp() { mayBeUp = true }
 
@@ -91,7 +94,7 @@ final class PhoneNotices {
             let center = UNUserNotificationCenter.current()
             let up = await center.deliveredNotifications().map { note in
                 let info = note.request.content.userInfo
-                return NoticeUp(id: note.request.identifier, mac: info["mac"] as? String ?? "", link: info["link"] as? String ?? "")
+                return NoticeUp(id: note.request.identifier, mac: info["mac"] as? String ?? "", link: info["link"] as? String ?? "", stopped: note.request.content.categoryIdentifier == Self.stopped)
             }
             let over = up.isEmpty ? [] : await Task.detached { core.noticesOver(up: up) }.value
             if !over.isEmpty { center.removeDeliveredNotifications(withIdentifiers: over) }
@@ -155,7 +158,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         center.delegate = self
         // What shows in place of the words where iOS hides them on a locked screen.
         // One for each that the main repo's phonepush.rs says (`general`).
-        let hidden = ["asks": "A session asks you something.", "stopped": "A Loud session stopped."]
+        let hidden = ["asks": "A session asks you something.", PhoneNotices.stopped: "A Loud session stopped."]
         center.setNotificationCategories(Set(hidden.map { UNNotificationCategory(identifier: $0, actions: [], intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: $1, options: []) }))
         return true
     }

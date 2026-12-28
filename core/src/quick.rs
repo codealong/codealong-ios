@@ -1852,6 +1852,7 @@ pub(crate) mod tests {
             signed_out: None,
             sign_in: None,
             quiet: false,
+            quieted: false,
             unattended: false,
             helper_of: None,
             helpers: Vec::new(),

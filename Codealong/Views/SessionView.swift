@@ -941,7 +941,7 @@ struct SessionView: View {
             .disabled(!online)
         }
         // Checked while it is, as on the Mac: its turns don't wait on you.
-        Toggle(isOn: Binding(get: { row?.quiet == true }, set: { on in Task { await setQuiet(on) } })) {
+        Toggle(isOn: Binding(get: { row.map(store.isQuiet) == true }, set: { on in Task { await setQuiet(on) } })) {
             Label("Quiet", systemImage: "speaker.slash")
         }
         .disabled(!online)

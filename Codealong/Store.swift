@@ -1390,6 +1390,11 @@ final class Store {
         core?.autoPrSnooze(pr: pr, clock: Snooze.clock(now: now))
     }
 
+    /// Whether a session is Quiet, or its bot: on a Mac here from before a bot was, the session alone.
+    func isQuiet(_ row: SessionRow) -> Bool {
+        devices.contains { $0.key == row.device && $0.online && !$0.takesLoud } ? row.quieted : row.quiet
+    }
+
     /// Quiets a session, or makes it heard again, on its Mac: a quiet one's turns don't wait on
     /// you, and it comes to you only when it needs you.
     func quiet(_ key: String, _ on: Bool) async throws {

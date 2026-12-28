@@ -348,6 +348,18 @@ struct BotView: View {
                 }
             }
             .disabled(whyNot != nil || busy)
+            // How much you hear of it, which its session's menu has too. Between sessions its Mac
+            // doesn't say, so it's changed there.
+            if let now = bot.session.flatMap({ store.rows([$0]).first }), store.canBeLoud(now) {
+                Section {
+                    Toggle("Quiet", systemImage: "speaker.slash", isOn: Binding(get: { store.isQuiet(now) }, set: { on in
+                        hear(on ? "Quiet: its turns won’t wait on you, only what needs you will." : "Heard again: its turns wait on you as before.") { try await store.quiet(now.key, on) }
+                    }))
+                    Toggle("Loud", systemImage: "speaker.wave.2", isOn: Binding(get: { now.loud }, set: { on in
+                        hear(on ? "Loud: it goes ahead of the rest each time it waits on you." : "Not Loud any more.") { try await store.loud(now.key, on) }
+                    }))
+                }
+            }
             if !bot.past.isEmpty {
                 Menu("Earlier sessions", systemImage: "clock.arrow.circlepath") {
                     ForEach(bot.past, id: \.key) { past in
@@ -375,6 +387,18 @@ struct BotView: View {
         } catch {
             said = words(error)
             saidFailed = true
+        }
+    }
+
+    /// Changes how much you hear of it, then says so (`done`), or why it couldn't, over the box.
+    private func hear(_ done: String, _ ask: @escaping () async throws -> Void) {
+        Task {
+            do {
+                try await ask()
+                (said, saidFailed) = (done, false)
+            } catch {
+                (said, saidFailed) = (words(error), true)
+            }
         }
     }
 

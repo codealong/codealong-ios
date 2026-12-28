@@ -41,6 +41,9 @@ pub struct NoticeUp {
     pub mac: String,
     /// What a tap on it opens; empty for one that couldn't be opened.
     pub link: String,
+    /// It tells of a Loud session's stop (the main repo's phonepush.rs `About::stopped`), not of
+    /// something asked.
+    pub stopped: bool,
 }
 
 /// What a project's notifications go by in a Focus's filter (`PushNotice.project`): each Mac says a
@@ -88,12 +91,13 @@ impl Core {
     }
 }
 
-/// Whether what `n` is about no longer waits on you, as its Mac says now: what needs you, or a Loud
-/// one whose turn ended (which is told of too); the session it opens, or for
-/// one about several, or that couldn't be opened, any session there. A bot's asks count by themselves,
-/// since its session can work on with them open, and another can take over from the one it names while
-/// they are. A Mac that's away, or still looking through its own
-/// sessions, hasn't said; one that isn't linked any more has nothing to say.
+/// Whether what `n` is about no longer waits on you, as its Mac says now: the session it opens, or
+/// for one about several, or that couldn't be opened, any session there. It waits while it needs you,
+/// and where `n` may be of a Loud one's stop, while its turn is ended and yours: a question you
+/// answered isn't, whatever its session came to since. A bot's asks count by themselves, since its
+/// session can work on with them open, and another can take over from the one it names while they are.
+/// A Mac that's away, or still looking through its own sessions, hasn't said; one that isn't linked
+/// any more has nothing to say.
 fn over(feeds: &Feeds, rows: &[SessionRow], n: &NoticeUp) -> bool {
     let Some((mac, feed)) = feeds.iter().find(|(d, _)| d.short == n.mac) else { return true };
     if !fed_since_connected(mac) || mac.loading {
@@ -101,7 +105,8 @@ fn over(feeds: &Feeds, rows: &[SessionRow], n: &NoticeUp) -> bool {
     }
     let one = md::session_link_name(&n.link).filter(|name| split_remote(name).is_some_and(|(short, _)| short == n.mac));
     let about = |key: &str| one.as_deref().is_none_or(|one| one == key);
-    let waits = |r: &SessionRow| r.section == InboxSection::NeedsYou || (r.loud && r.section == InboxSection::YourTurn);
+    let ended = n.stopped || one.is_none();
+    let waits = |r: &SessionRow| r.section == InboxSection::NeedsYou || (ended && r.loud && r.section == InboxSection::YourTurn);
     let needs = rows.iter().any(|r| r.device == mac.key && !r.archived && waits(r) && about(&r.key));
     let asks = feed.bots.iter().filter(|b| !crate::bots::asks_of(b).is_empty()).any(|b| {
         let had = b.session.iter().chain(&b.kept).chain(b.past.iter().map(|p| &p.key)).chain(crate::bots::asks_of(b).iter().map(|a| &a.session));
@@ -180,10 +185,11 @@ mod tests {
             ..Replica::default()
         };
         let quiet = Replica { lanes: vec![lane("/m", "Atlas", "maps", vec![session("done", Status::Idle)])], ..Replica::default() };
-        let said = |one: Device, feed: &Replica, link: &str| {
+        let tells = |one: Device, feed: &Replica, link: &str, stopped: bool| {
             let feeds = [(one, feed), (mac("two"), &quiet)];
-            over(&feeds, &crate::session_rows(&feeds, true), &NoticeUp { id: "n".into(), mac: "one".into(), link: link.into() })
+            over(&feeds, &crate::session_rows(&feeds, true), &NoticeUp { id: "n".into(), mac: "one".into(), link: link.into(), stopped })
         };
+        let said = |mac, feed: &Replica, link: &str| tells(mac, feed, link, false);
         let of = |id: &str| format!("codealong://session/@one:claude:atlas:{id}");
         assert!(!said(mac("one"), &feed, &of("asks")));
         assert!(said(mac("one"), &feed, &of("done")) && said(mac("one"), &feed, &of("gone")), "answered there, or not listed any more");
@@ -198,7 +204,10 @@ mod tests {
         // A Loud one is told of as its turn ends, which waits on you until you've seen it.
         let turn = |loud: bool| Session { loud: loud.then(|| Raised { kind: RaisedAs::Loud, ..Raised::default() }), ..session("over", Status::Unread) };
         let ended = |loud: bool| Replica { lanes: vec![lane("/m", "Atlas", "maps", vec![turn(loud)])], ..Replica::default() };
-        assert!(!said(mac("one"), &ended(true), &of("over")) && said(mac("one"), &ended(false), &of("over")));
+        let stop = |feed: &Replica, link: &str| tells(mac("one"), feed, link, true);
+        assert!(!stop(&ended(true), &of("over")) && stop(&ended(false), &of("over")));
+        // What it asked before you answered is over then, Loud or not; one about several may be of it.
+        assert!(said(mac("one"), &ended(true), &of("over")) && !said(mac("one"), &ended(true), "codealong://queue"));
         // One about several, or that couldn't be opened, stays while anything there needs you.
         for link in ["codealong://queue", ""] {
             assert!(!said(mac("one"), &feed, link) && said(mac("one"), &quiet, link));
