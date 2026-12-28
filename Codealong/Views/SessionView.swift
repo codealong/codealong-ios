@@ -969,8 +969,9 @@ struct SessionView: View {
             }
             .disabled(!online)
         }
-        // Checked while it is, as on the Mac: its turns don't wait on you.
-        Toggle(isOn: Binding(get: { row.map(store.isQuiet) == true }, set: { on in Task { await setQuiet(on) } })) {
+        // Checked while it is, as on the Mac: its turns don't wait on you. Asked of the row as it is
+        // then, which its Mac can change while the menu is open.
+        Toggle(isOn: Binding(get: { self.row.map(store.isQuiet) == true }, set: { on in Task { await setQuiet(on) } })) {
             Label("Quiet", systemImage: "speaker.slash")
         }
         .disabled(!online)

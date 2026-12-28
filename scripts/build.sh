@@ -3,7 +3,8 @@
 # CORE=1), the Xcode project (scripts/xcodeproj.sh), then the app. The .app lands in
 # DerivedData/Build/Products. STACK=1 builds it as a phone gets it, optimized and with a phone's 1 MB
 # of stack on the main thread, where the simulator otherwise has the Mac's 8 MB: a page that takes
-# more to draw ends the app on a phone alone. STACK=1 scripts/run.sh runs that one.
+# more to draw ends the app on a phone alone. STACK=1 scripts/run.sh runs that one,
+# without what only a debug build has (OPEN=talk:shown and talk:aside).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ "${CORE:-}" != 1 ]; then export IF_CHANGED=1; fi
