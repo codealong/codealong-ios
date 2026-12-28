@@ -158,9 +158,7 @@ fn glance_of(queue: &[SessionRow], rows: &[SessionRow], prs: &[PrRow], due: &[Du
     let mut out = SessionsGlance::default();
     let loud: HashSet<&str> = rows.iter().chain(queue).filter(|r| r.loud).map(|r| r.key.as_str()).collect();
     let places = waiting.values().map(|(place, _)| place.clone()).collect();
-    let asked: HashSet<String> = waiting.keys().cloned().collect();
-    let left = left_after(places, String::new(), handled, None, None, order, vec![]);
-    let waiting: Vec<_> = left.iter().filter_map(|key| waiting.remove(key)).collect();
+    let waiting: Vec<_> = left_after(places, String::new(), handled, None, None, order, vec![]).iter().filter_map(|key| waiting.remove(key)).collect();
     out.line = line_of(&waiting);
     for (_, row) in waiting {
         *match row.state {
@@ -175,24 +173,21 @@ fn glance_of(queue: &[SessionRow], rows: &[SessionRow], prs: &[PrRow], due: &[Du
     }
     let rows: Vec<&SessionRow> = rows.iter().filter(|r| !r.archived && listed(&r.project)).collect();
     let families = helpers::families(&rows, |r| crate::in_inbox(r, now));
-    // A Loud one at work is followed whatever a helper of its asked that you've dealt with here, which
-    // its family is still placed by till its Mac says so.
-    let dealt = |r: &SessionRow| asked.contains(&r.key) && !left.contains(&r.key);
-    let led = |r| match helpers::lead(r) {
-        lead if r.loud && r.section == InboxSection::Working && dealt(lead) => r,
-        lead => lead,
-    };
-    let mut working: Vec<(&SessionRow, &SessionRow)> = families.iter().map(|r| (r.as_ref(), led(r.as_ref()))).filter(|(_, lead)| lead.section == InboxSection::Working).collect();
+    let mut working: Vec<(&SessionRow, &SessionRow)> = families.iter().map(|r| (r.as_ref(), helpers::lead(r))).filter(|(_, lead)| lead.section == InboxSection::Working).collect();
     working.sort_by(|a, b| held.order(*a, *b));
-    out.working = working.len() as u32;
-    let working = working.into_iter().map(|(row, lead)| session(row, GlanceState::Working, held.at(row, lead)));
-    // A Loud one at work is named before what only waits its turn, since that's why you'd look, and
-    // after all that needs you, wherever Queue's order has that.
-    let (followed, working): (Vec<_>, Vec<_>) = working.partition(|r| loud.contains(r.key.as_str()));
+    // A Loud one at work is followed by itself, wherever its family is placed: under a session that
+    // isn't Loud, or with what a helper of its asks, answered here or not.
+    let mut followed: Vec<&SessionRow> = rows.iter().copied().filter(|r| r.loud && r.section == InboxSection::Working).collect();
+    followed.sort_by(|a, b| held.order((*a, *a), (*b, *b)));
+    let counted: HashSet<&str> = working.iter().flat_map(|(row, _)| std::iter::once(*row).chain(row.helpers.iter().map(|h| &h.row))).map(|r| r.key.as_str()).collect();
+    out.working = (working.len() + followed.iter().filter(|r| !counted.contains(r.key.as_str())).count()) as u32;
     out.wanted = out.needs > 0 || !followed.is_empty() || out.rows.iter().any(|r| loud.contains(r.key.as_str()));
+    // It's named before what only waits its turn, since that's why you'd look, and after all that needs
+    // you, wherever Queue's order has that.
     let first = out.rows.iter().rposition(|r| matches!(r.state, GlanceState::Needs | GlanceState::Error) || loud.contains(r.key.as_str())).map_or(0, |last| last + 1);
-    out.rows.splice(first..first, followed);
-    out.rows.extend(working);
+    out.rows.splice(first..first, followed.iter().map(|r| session(r, GlanceState::Working, held.at(r, r))));
+    let named = |row: &SessionRow, lead: &SessionRow| followed.iter().any(|f| f.key == row.key || f.key == lead.key);
+    out.rows.extend(working.into_iter().filter(|(row, lead)| !named(row, lead)).map(|(row, lead)| session(row, GlanceState::Working, held.at(row, lead))));
     out.rows.truncate(ROWS);
     out
 }
@@ -352,12 +347,21 @@ mod tests {
         let turn = [loud(row("t", "T", Status::Unread, NOW))];
         let with = |rows: &[SessionRow], handled| glance_of(rows, rows, &[review("o/app#4", "App", NOW)], &[], QueueOrder::default(), &[], handled, &Working::default(), NOW).wanted;
         assert!(with(&turn, HashMap::new()) && !with(&turn, HashMap::from([("t".to_string(), NOW)])));
-        // One at work is while its helper's question is dealt with here, and its Mac hasn't said so.
-        let helped = [works.clone(), SessionRow { helper_of: Some("maps".into()), ..row("h", "Tiles", Status::Needs, NOW - 40) }];
-        let all = |handled| glance_of(&helped, &helped, &[], &[], QueueOrder::default(), &[], handled, &Working::default(), NOW);
-        assert_eq!(keys(&all(HashMap::new())), [("h", GlanceState::Needs)]);
-        let dealt = all(HashMap::from([("h".to_string(), NOW)]));
-        assert_eq!((dealt.wanted, dealt.working, keys(&dealt)), (true, 1, vec![("maps", GlanceState::Working)]));
+        // One at work is, and is named, whatever its helpers ask, dealt with here or not.
+        let helper = |key: &str, of: &str, r: SessionRow| SessionRow { helper_of: Some(of.into()), key: key.into(), ..r };
+        let asks = |key: &str| helper(key, "maps", row(key, "Tiles", Status::Needs, NOW - 40));
+        let helped = [works.clone(), asks("h1"), asks("h2")];
+        let all = |rows: &[SessionRow], handled: &[&str]| glance_of(rows, rows, &[], &[], QueueOrder::default(), &[], handled.iter().map(|k| (k.to_string(), NOW)).collect(), &Working::default(), NOW);
+        for dealt in [&[][..], &["h1"], &["h2"], &["h1", "h2"]] {
+            let got = all(&helped, dealt);
+            assert_eq!((got.wanted, got.working, got.rows.len(), keys(&got).last().copied()), (true, 1, 3 - dealt.len(), Some(("maps", GlanceState::Working))), "{dealt:?}");
+        }
+        // So is one listed under a session that isn't Loud, and a run of a script's, by its own name.
+        let nested = [row("p", "Map build", Status::Idle, NOW - 900), helper("maps", "p", works.clone())];
+        let run = [SessionRow { unattended: true, ..works.clone() }];
+        for rows in [&nested[..], &run] {
+            assert_eq!((all(rows, &[]).wanted, all(rows, &[]).working, keys(&all(rows, &[]))), (true, 1, vec![("maps", GlanceState::Working)]));
+        }
         let rows = [
             row("n", "Trip sharing", Status::Needs, NOW - 100),
             row("t", "Saved routes", Status::Unread, NOW - 800),

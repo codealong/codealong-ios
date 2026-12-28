@@ -23,6 +23,7 @@
 use std::collections::{HashMap, HashSet};
 
 use codealong_peer::client::Device;
+use codealong_peer::feed::{remote_key, split_remote};
 
 use crate::{InboxSection, SessionRow, Status};
 
@@ -130,12 +131,18 @@ impl Chimer {
         }
     }
 
+    /// When you last sorted `r` here, if you did: by its key, or as the bot whose session it is now.
+    fn sorted_at(&self, r: &SessionRow) -> Option<i64> {
+        let bot = r.bot.as_ref().filter(|b| b.current).zip(split_remote(&r.key)).map(|(b, (mac, _))| remote_key(mac, &format!("bot:{}", b.id)));
+        self.sorted.get(&r.key).max(bot.and_then(|b| self.sorted.get(&b))).copied()
+    }
+
     /// What came to wait on you on a Mac between two looks, less the sessions you're likely
     /// looking at.
     fn came(&self, was: &Waiting, rows: &[&SessionRow], now: i64) -> Vec<Sound> {
         let watched = |r: &SessionRow| {
             let at = since(r);
-            self.working_since.get(&r.key).is_some_and(|&w| at >= w && at - w < WATCHED_MS) || self.sorted.get(&r.key).is_some_and(|&s| now - s < WATCHED_MS)
+            self.working_since.get(&r.key).is_some_and(|&w| at >= w && at - w < WATCHED_MS) || self.sorted_at(r).is_some_and(|s| now - s < WATCHED_MS)
         };
         let mut out = Vec::new();
         for r in rows {
@@ -335,6 +342,16 @@ mod tests {
         c.sorted(&["a".into()], NOW - 1_000);
         assert_eq!(due(&mut c, NOW + WATCHED_MS, vec![session("a", Status::Idle, NOW)]), None);
         assert_eq!(due(&mut c, NOW + WATCHED_MS + 1_000, vec![session("a", Status::Unread, NOW + WATCHED_MS)]), Some(Sound::YourTurn));
+    }
+
+    #[test]
+    fn a_bot_sorted_here_makes_no_sound_by_the_session_it_has() {
+        let bots = |current: bool, status, since| SessionRow { bot: Some(crate::BotOf { id: "b-1".into(), handle: "bot:maps".into(), name: "Maps".into(), current, session: "session 1".into() }), ..session("@m:claude:atlas:a", status, since) };
+        for (current, sound) in [(true, None), (false, Some(Sound::YourTurn))] {
+            let mut c = after(vec![bots(current, Status::Idle, NOW - 3_600_000)]);
+            c.sorted(&[crate::bots::bot_address("@m:b-1".into())], NOW - 1_000);
+            assert_eq!(due(&mut c, NOW, vec![bots(current, Status::Unread, NOW)]), sound, "{current}");
+        }
     }
 
     #[test]
