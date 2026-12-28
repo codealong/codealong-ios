@@ -179,15 +179,14 @@ fn glance_of(queue: &[SessionRow], rows: &[SessionRow], prs: &[PrRow], due: &[Du
     // isn't Loud, or with what a helper of its asks, answered here or not.
     let mut followed: Vec<&SessionRow> = rows.iter().copied().filter(|r| r.loud && r.section == InboxSection::Working).collect();
     followed.sort_by(|a, b| held.order((*a, *a), (*b, *b)));
-    let counted: HashSet<&str> = working.iter().flat_map(|(row, _)| std::iter::once(*row).chain(row.helpers.iter().map(|h| &h.row))).map(|r| r.key.as_str()).collect();
-    out.working = (working.len() + followed.iter().filter(|r| !counted.contains(r.key.as_str())).count()) as u32;
+    working.retain(|(row, lead)| !followed.iter().any(|f| f.key == row.key || f.key == lead.key));
+    out.working = (followed.len() + working.len()) as u32;
     out.wanted = out.needs > 0 || !followed.is_empty() || out.rows.iter().any(|r| loud.contains(r.key.as_str()));
     // It's named before what only waits its turn, since that's why you'd look, and after all that needs
     // you, wherever Queue's order has that.
     let first = out.rows.iter().rposition(|r| matches!(r.state, GlanceState::Needs | GlanceState::Error) || loud.contains(r.key.as_str())).map_or(0, |last| last + 1);
     out.rows.splice(first..first, followed.iter().map(|r| session(r, GlanceState::Working, held.at(r, r))));
-    let named = |row: &SessionRow, lead: &SessionRow| followed.iter().any(|f| f.key == row.key || f.key == lead.key);
-    out.rows.extend(working.into_iter().filter(|(row, lead)| !named(row, lead)).map(|(row, lead)| session(row, GlanceState::Working, held.at(row, lead))));
+    out.rows.extend(working.into_iter().map(|(row, lead)| session(row, GlanceState::Working, held.at(row, lead))));
     out.rows.truncate(ROWS);
     out
 }
@@ -358,6 +357,11 @@ mod tests {
         }
         // So is one listed under a session that isn't Loud, and a run of a script's, by its own name.
         let nested = [row("p", "Map build", Status::Idle, NOW - 900), helper("maps", "p", works.clone())];
+        // Two of a family are two, with another of it asking or not.
+        let two = [loud(row("p", "Map build", Status::Working, NOW - 900)), nested[1].clone(), helper("h", "p", row("h", "Tiles", Status::Needs, NOW - 40))];
+        for rows in [&two[..2], &two] {
+            assert_eq!((all(rows, &[]).working, all(rows, &[]).rows.len()), (2, rows.len()));
+        }
         let run = [SessionRow { unattended: true, ..works.clone() }];
         for rows in [&nested[..], &run] {
             assert_eq!((all(rows, &[]).wanted, all(rows, &[]).working, keys(&all(rows, &[]))), (true, 1, vec![("maps", GlanceState::Working)]));
