@@ -397,10 +397,11 @@ struct SessionView: View {
             guard pull.showing else { return }
             // Its keyboard would take the room they open in.
             typing = false
-            if let row { todos = await store.todos(of: key, on: row.device) }
+            await readTodos()
         }
         .onDisappear { pull.drop() }
-        .sheet(item: $todoShown) { todo in
+        // Changed there, it's read again.
+        .sheet(item: $todoShown, onDismiss: { Task { await readTodos() } }) { todo in
             DueTodoSheet(due: todo) { if $0 != key { follow($0) } }
         }
         // What's next is in the menu and a swipe away; on a keyboard, ⌘] as on the Mac.
@@ -2849,6 +2850,13 @@ struct SessionView: View {
         }
     }
 
+    /// The todos it's on, for its details: a read called off by their closing says nothing.
+    private func readTodos() async {
+        guard let row else { return }
+        let read = await store.todos(of: key, on: row.device)
+        if !Task.isCancelled { todos = read }
+    }
+
     /// What was tapped in its details: they go away as another page or the web opens, and stay
     /// under a sheet.
     private func tapped(_ act: SessionDetailsView.Act) {
@@ -2862,7 +2870,7 @@ struct SessionView: View {
         case .web(let url): openURL(url)
         case .files: files.shown.open = FilesOpen()
         case .background: background = BackgroundShown()
-        case .todo(let todo): todoShown = DueRow(key: DueTodoSheet.prefix + todo.key, device: todo.device, deviceName: todo.deviceName, id: todo.id, title: todo.title, project: todo.project, due: todo.due, since: 0)
+        case .todo(let todo): todoShown = DueRow(key: DueTodoSheet.prefix + todo.key, also: [], device: todo.device, deviceName: todo.deviceName, id: todo.id, title: todo.title, project: todo.project, due: todo.due, since: 0)
         }
     }
 

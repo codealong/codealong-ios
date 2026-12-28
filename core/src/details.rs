@@ -3,11 +3,9 @@
 //! made, and what the Mac has under Details. The rest of that header (its PRs, labels, files,
 //! browser tabs, who it talks with) is on its row already.
 
-use codealong_peer::client::Device;
-use codealong_peer::feed::Replica;
 use codealong_peer::model::{Lane, Session};
 
-use crate::{archive, helpers, home_as_tilde, loopback, model_name, session_rows_with, split_remote, Core, Feeds, HelperLine, InboxSection, Mark, SessionRow, StartModel};
+use crate::{archive, helpers, home_as_tilde, loopback, model_name, session_rows_with, split_remote, Core, Feeds, HelperLine, InboxSection, Mark, SessionRow, StartModel, Status};
 
 #[derive(uniffi::Record, Clone, Debug, Default, PartialEq)]
 pub struct SessionDetails {
@@ -63,30 +61,40 @@ fn details(feeds: &Feeds, kept: &archive::Archive, row: &SessionRow, models: &[S
         .lanes
         .iter()
         .flat_map(|l| l.sessions.iter().map(move |s| (l, s)))
-        .find(|(_, s)| s.key == own)
+        .filter(|(_, s)| s.key == own)
+        // It shows under every worktree it worked in: its own is the one it's no visitor to.
+        .min_by_key(|(_, s)| s.visitor.is_some())
         .or_else(|| kept_here.iter().map(|e| (&e.lane, &e.session)).find(|(_, s)| s.key == own));
-    SessionDetails { stands: stands(row, found.map(|(_, s)| s)), came: came(device, replica, row, own), pages: found.map(|(l, s)| pages(l, s)).unwrap_or_default(), facts: facts(row, found, models) }
+    SessionDetails { stands: stands(row, found.map(|(_, s)| s)), came: came(feeds, kept, row), pages: found.map(|(l, s)| pages(l, s)).unwrap_or_default(), facts: facts(row, found, models) }
 }
 
 /// Where it stands, and since when, as the first line under the Mac's title says it
 /// (SessionHeader.tsx `status`). The Mac's glyph beside that title says the state itself; here the
 /// line leads with it.
 fn stands(row: &SessionRow, s: Option<&Session>) -> String {
+    // Snoozed apart it has no mark in a list, and still waits on you, say, for when it's back.
+    let mark = match row.status {
+        _ if row.mark != Mark::Quiet => row.mark,
+        Status::Needs => Mark::Needs,
+        Status::Error => Mark::Error,
+        Status::Unread => Mark::Unread,
+        _ => row.mark,
+    };
     let began = row.status_since.filter(|t| *t > 0).unwrap_or(row.last_activity);
     let mut said = if row.aside {
         format!("On the side \u{b7} {{ago:{}}}", s.and_then(|s| s.aside).unwrap_or(began))
     } else if let Some(waits) = row.waits_on.as_ref().filter(|_| row.waits_on_helpers) {
         waits.since.map_or_else(|| waits.lead.clone(), |t| format!("{} \u{b7} for {{for:{t}}}", waits.lead))
-    } else if row.mark == Mark::Stuck {
+    } else if mark == Mark::Stuck {
         format!("Stuck \u{b7} silent for {{for:{}}}", s.and_then(|s| s.stalled_since).unwrap_or(began))
-    } else if matches!(row.mark, Mark::Working | Mark::Waiting) && !row.device_online {
+    } else if matches!(mark, Mark::Working | Mark::Waiting) && !row.device_online {
         // Rather than a turn counting up that may be long over.
         "Working when last seen".into()
-    } else if matches!(row.mark, Mark::Working | Mark::Waiting) {
+    } else if matches!(mark, Mark::Working | Mark::Waiting) {
         let since = if row.at_work { row.since } else { began };
-        format!("{} for {{for:{since}}}", word(row.mark))
+        format!("{} for {{for:{since}}}", word(mark))
     } else {
-        format!("{} \u{b7} {{ago:{began}}}", word(row.mark))
+        format!("{} \u{b7} {{ago:{began}}}", word(mark))
     };
     if row.snoozed_for_room {
         said += " \u{b7} snoozed until its account has room";
@@ -117,26 +125,20 @@ fn word(mark: Mark) -> &'static str {
     }
 }
 
-/// What came of the session `own` on its Mac, as its header's tree there lists it (lineage.ts
-/// `cameOf`, `cameTree`). The headless runs its commands started aren't here, which come by the
-/// hundred.
-fn came(device: &Device, replica: &Replica, row: &SessionRow, own: &str) -> Vec<HelperLine> {
-    let its = |s: &Session| {
-        let helps = s.helper.as_ref().and_then(|h| h.parent.as_deref()) == Some(own);
-        s.key != own && (helps || (!s.headless && s.origin.as_ref().is_some_and(|o| o.key == own)))
-    };
-    let keys: Vec<&str> = replica.lanes.iter().flat_map(|l| l.sessions.iter()).filter(|s| its(s)).map(|s| s.key.as_str()).collect();
-    if keys.is_empty() {
-        return Vec::new();
-    }
-    let mut lines: Vec<HelperLine> = session_rows_with(&[(device.clone(), replica)], true, &archive::Archive::default())
-        .into_iter()
-        .filter(|r| r.key != row.key && split_remote(&r.key).is_some_and(|(_, k)| keys.contains(&k)))
-        .map(|r| HelperLine { folded: r.archived || !helpers::active(&r), depth: 1, row: r })
-        .collect();
+/// What came of a session, as its header's tree on the Mac lists it (lineage.ts `cameOf`,
+/// `cameTree`): its helpers, on whichever Mac they run, and what its agent started or it was forked
+/// into. The headless runs its commands started aren't here, which come by the hundred.
+fn came(feeds: &Feeds, kept: &archive::Archive, row: &SessionRow) -> Vec<HelperLine> {
+    let its = |r: &SessionRow| r.key != row.key && (r.helper_of.as_deref() == Some(row.key.as_str()) || (!r.headless && r.origin.as_ref().is_some_and(|o| o.key == row.key)));
+    let mut lines: Vec<HelperLine> = session_rows_with(feeds, true, kept).into_iter().filter(its).map(|r| HelperLine { folded: !in_sight(&r), depth: 1, row: r }).collect();
     let waits = |l: &HelperLine| l.row.section == InboxSection::NeedsYou;
     lines.sort_by(|a, b| a.folded.cmp(&b.folded).then_with(|| waits(b).cmp(&waits(a))).then_with(|| b.row.last_activity.cmp(&a.row.last_activity)));
     lines
+}
+
+/// At work, waiting on you or with a turn to see, snoozed or not: not finished (lineage.ts `active`).
+fn in_sight(r: &SessionRow) -> bool {
+    !r.archived && (helpers::active(r) || matches!(r.status, Status::Needs | Status::Error | Status::Working) || (r.status == Status::Unread && !r.unattended))
 }
 
 fn pages(lane: &Lane, s: &Session) -> Vec<WebPage> {
@@ -196,6 +198,8 @@ fn facts(row: &SessionRow, found: Option<(&Lane, &Session)>, models: &[StartMode
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codealong_peer::client::Device;
+    use codealong_peer::feed::Replica;
     use codealong_peer::model::{Artifact, Harness, Helper, OriginHow, SessionOrigin, Status as SessionStatus, WaitingHelpers};
 
     fn mac(online: bool) -> Device {
@@ -237,6 +241,9 @@ mod tests {
         let until = crate::now_ms() + 3_600_000;
         let snoozed = Session { snoozed_until: Some(until), ..s("a", SessionStatus::Idle) };
         assert!(told(vec![snoozed], "a", true).stands.ends_with(&format!(" · snoozed, back {{until:{until}}}")));
+        // Snoozed while it asks you something, it still does.
+        let asks = Session { snoozed_until: Some(until), excerpt: Some("Bash · `make`".into()), ..s("a", SessionStatus::Needs) };
+        assert!(told(vec![asks], "a", true).stands.starts_with("Needs you · "));
     }
 
     #[test]
@@ -258,6 +265,36 @@ mod tests {
         let mut folded = said[2..].to_vec();
         folded.sort();
         assert_eq!(folded, [("done", true), ("fork", true)]);
+    }
+
+    #[test]
+    fn what_came_of_it_is_found_on_any_mac_and_a_snoozed_one_that_asks_isnt_finished() {
+        let helper = |id: &str, parent: &str, status| Session { helper: Some(Helper { parent: Some(parent.into()), ..Default::default() }), ..s(id, status) };
+        let mut here = Lane::new("/Users/me/projects/atlas", "Atlas", "atlas");
+        let snoozed = Session { snoozed_until: Some(crate::now_ms() + 3_600_000), excerpt: Some("Bash · `make`".into()), ..helper("snoozed", "claude:claude:a", SessionStatus::Needs) };
+        here.sessions = vec![s("a", SessionStatus::Idle), snoozed];
+        let mut there = Lane::new("/Users/me/projects/kestrel", "Kestrel", "kestrel");
+        there.sessions = vec![helper("across", "@m:claude:claude:a", SessionStatus::Working)];
+        let (one, two) = (Replica { lanes: vec![here], ..Replica::default() }, Replica { lanes: vec![there], ..Replica::default() });
+        let feeds = [(mac(true), &one), (Device { key: "n-key".into(), short: "n".into(), ..mac(true) }, &two)];
+        let kept = archive::Archive::default();
+        let row = session_rows_with(&feeds, true, &kept).into_iter().find(|r| r.key == "@m:claude:claude:a").unwrap();
+        let mut came: Vec<(String, bool)> = details(&feeds, &kept, &row, &[]).came.into_iter().map(|l| (l.row.key, l.folded)).collect();
+        came.sort();
+        assert_eq!(came, [("@m:claude:claude:snoozed".to_string(), false), ("@n:claude:claude:across".to_string(), false)]);
+    }
+
+    #[test]
+    fn a_session_that_visited_another_worktree_has_its_own_folder() {
+        let mut visited = Lane::new("/Users/me/projects/kestrel", "Kestrel", "kestrel");
+        visited.sessions = vec![Session { visitor: Some("Read a file here".into()), ..s("a", SessionStatus::Idle) }];
+        let mut own = Lane::new("/Users/me/projects/atlas", "Atlas", "atlas");
+        own.sessions = vec![s("a", SessionStatus::Idle)];
+        let replica = Replica { lanes: vec![visited, own], ..Replica::default() };
+        let (feeds, kept) = ([(mac(true), &replica)], archive::Archive::default());
+        let row = session_rows_with(&feeds, true, &kept).remove(0);
+        let folder = details(&feeds, &kept, &row, &[]).facts.into_iter().find(|f| f.name == "Folder").map(|f| f.value);
+        assert_eq!(folder.as_deref(), Some("~/projects/atlas"));
     }
 
     #[test]

@@ -29,6 +29,8 @@ enum CardGround {
     /// Where their foot was as the drag began, and where the finger was heading when last seen.
     private var from: CGFloat = 0
     private var heading: CGFloat = 0
+    /// This drag began sideways: it's a swipe's, iOS's way back among them, however it goes on.
+    private var sideways = false
 
     /// As far down as they open. What doesn't fit scrolls.
     var full: CGFloat { min(tall, most) }
@@ -46,19 +48,25 @@ enum CardGround {
     /// How much of the bar's title still shows: it goes as they come out, which say it in full.
     var title: CGFloat { showing ? 1 - min(height / 80, 1) : 1 }
 
-    func moved(_ by: CGFloat, heading: CGFloat) {
+    func moved(_ by: CGSize, heading: CGSize) {
+        guard !sideways else { return }
         if drag == nil {
+            if abs(by.width) > abs(by.height) {
+                sideways = true
+                return
+            }
             // Up on the title of a page whose details are away: nothing to do.
-            guard showing || by > 0 else { return }
+            guard showing || by.height > 0 else { return }
             from = open ? full : 0
             showing = true
         }
-        drag = from + by
-        self.heading = from + heading
+        drag = from + by.height
+        self.heading = from + heading.height
     }
 
     /// Let go, or the drag was taken away: open or shut, whichever the finger was heading for.
     func letGo() {
+        sideways = false
         guard drag != nil else { return }
         let enough = min(full * 0.3, 120)
         settle(open ? heading > full - enough : heading > enough)
@@ -106,7 +114,7 @@ private struct Pulls: ViewModifier {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 8, coordinateSpace: .global)
                     .updating($held) { _, held, _ in held = true }
-                    .onChanged { pull.moved($0.translation.height, heading: $0.predictedEndTranslation.height) },
+                    .onChanged { pull.moved($0.translation, heading: $0.predictedEndTranslation) },
                 isEnabled: on
             )
             .onChange(of: held) { _, now in
