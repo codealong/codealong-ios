@@ -1,5 +1,5 @@
 //! The list's other pages and orders. The PRs page lists every PR the Macs know in groups, under
-//! tabs for all of them, yours and others', as the Mac's PRs view leads with its pins and then what
+//! tabs for yours, others' and all of them, as the Mac's PRs view leads with its pins and then what
 //! needs you, by what it needs. Sessions by project go
 //! worktree by worktree, as Codex's phone app groups its chats by folder, so a new session can
 //! start in one. Recent is every session in the list, the last active first.
@@ -38,13 +38,13 @@ pub enum PrGroup {
     Fixing,
     /// A draft an agent of yours is at work on.
     Working,
-    /// Under All: the rest of your open PRs.
+    /// Under All: the rest of your open PRs, headed Mine as their tab is.
     Yours,
     /// Under All: the rest of everyone else's open PRs.
     Others,
-    /// Under Yours: your open PRs that wait on someone else.
+    /// Under Mine: your open PRs that wait on someone else.
     Waiting,
-    /// Under Yours: your drafts.
+    /// Under Mine: your drafts.
     Drafts,
     /// Under Others: everyone else's open PRs that don't ask for you.
     Unasked,
@@ -54,8 +54,8 @@ pub enum PrGroup {
     Done,
 }
 
-/// Whose PRs the PRs page lists, as the Mac's PRs view's tabs (PrsView.tsx `PR_TABS`): every one,
-/// the ones you opened, or everyone else's.
+/// Whose PRs the PRs page lists, as the Mac's PRs view's tabs (PrsView.tsx `PR_TABS`): the
+/// ones you opened, everyone else's, or every one.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrTab {
     All,
@@ -192,8 +192,8 @@ pub(crate) fn pr_moves(prs: &[PrRow], project: &str) -> PrMoves {
 /// The PRs page for `project` (empty for all) under `tab`, each PR in the first group it fits, as
 /// the Mac's PRs view sorted by status has them (PrsView.tsx `prSections`): the pinned ones (in
 /// every tab, as they lead every tab there); Review requested, Ready to merge, Needs work; Agent
-/// reviewing; Fixing and Working, the ones an agent of yours is at work on; then All's Yours and
-/// Others, Yours' Waiting on others and Drafts, or Others' Not asking you, with Snoozed after them
+/// reviewing; Fixing and Working, the ones an agent of yours is at work on; then All's Mine and
+/// Others, Mine's Waiting on others and Drafts, or Others' Not asking you, with Snoozed after them
 /// (before Not asking you, under Others); and the ones merged or closed in the last week last.
 pub(crate) fn pr_sections(prs: &[PrRow], project: &str, tab: PrTab, now: i64) -> Vec<PrSection> {
     use PrGroup as G;

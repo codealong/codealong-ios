@@ -36,7 +36,7 @@ struct QuickView: View {
     /// page in every window on an iPad.
     @State private var page = Page.kept
     @AppStorage("order") private var order = Order.recent
-    /// Whose PRs the PRs page lists, as the Mac's PRs view's tabs: every one, yours or others'.
+    /// Whose PRs the PRs page lists, as the Mac's PRs view's tabs: yours, others' or every one.
     @AppStorage("prs.tab") private var prTab = PrTabPick.all
     /// The project the list is narrowed to, as the Macs line projects up; empty for all of them.
     @AppStorage("project") private var project = ""
@@ -155,9 +155,10 @@ struct QuickView: View {
         }
     }
     enum Order: String { case needs, project, recent }
-    /// The PRs page's tab as it's kept (the core's `PrTab`).
+    /// The PRs page's tab as it's kept (the core's `PrTab`), in the order the page shows them, which
+    /// is the Mac's, as their words are (its `whose.ts`): yours first and everyone's last.
     enum PrTabPick: String, CaseIterable {
-        case all, mine, others
+        case mine, others, all
 
         var tab: PrTab {
             switch self {
@@ -170,7 +171,7 @@ struct QuickView: View {
         var title: String {
             switch self {
             case .all: "All"
-            case .mine: "Yours"
+            case .mine: "Mine"
             case .others: "Others"
             }
         }
@@ -1134,8 +1135,8 @@ struct QuickView: View {
 
     // MARK: PRs
 
-    /// The PRs page's tabs, as the Mac's PRs view has them over its list: all the PRs, yours or
-    /// others', each counting the PRs in it that are your move.
+    /// The PRs page's tabs, as the Mac's PRs view has them over its list: yours, others' or
+    /// all the PRs, each counting the PRs in it that are your move.
     private func prTabsRow(_ moves: PrMoves) -> some View {
         Picker("Whose PRs", selection: animated($prTab)) {
             ForEach(PrTabPick.allCases, id: \.self) { t in
@@ -2069,7 +2070,8 @@ extension PrGroup {
         case .agent: "Agent reviewing"
         case .fixing: "Fixing"
         case .working: "Working"
-        case .yours: "Yours"
+        // As their tabs are called (`PrTabPick`).
+        case .yours: "Mine"
         case .others: "Others"
         case .waiting: "Waiting on others"
         case .drafts: "Drafts"

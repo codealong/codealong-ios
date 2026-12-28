@@ -476,15 +476,15 @@ more it's on, and so does the line under its title; a tap on the title offers *O
 them to pick from. Those are the PRs it worked on, whichever worktree they're from, the ones its
 helpers have open (from a Mac of 0.55 or later), and its worktree's. By project, a worktree's PR is
 beside its name, a tap opening it, and the rows under it show only the ones from other worktrees. The menu's *PRs* page lists every PR your
-Macs know, under tabs for all of them, yours and others', each counting the PRs in it that are
+Macs know, under tabs for yours (*Mine*), everyone else's (*Others*) and *All* of them, each counting the PRs in it that are
 your move, as the Mac's PRs view does: pinned ones first (one whose review or merge you snoozed out
 of sight until *Show N snoozed* lists it), then what needs you by what it needs
 (*Review requested*, your own *Ready to merge*, which leaves out one approved only before its
 latest commits, and *Needs work*: failing checks, changes asked for,
 conflicts or a branch behind), then the reviews Codealong's agent is still on (*Agent reviewing*),
 then the ones an agent of yours is at work on (*Fixing* what came of their review, or *Working* on a
-draft), whose merge or work waits on it, then the rest under the tab's own headings (yours and others' under All, *Waiting on others* and
-*Drafts* under Yours, *Not asking you* under Others), snoozed reviews, and the last week's merged
+draft), whose merge or work waits on it, then the rest under the tab's own headings (*Mine* and *Others* under All, *Waiting on others* and
+*Drafts* under Mine, *Not asking you* under Others), snoozed reviews, and the last week's merged
 and closed ones folded away. Yours are the ones opened by the GitHub account
 most of your Macs are signed in as; when one is signed in as another (a bot your agents open PRs
 as, or a work account), the menu's *Your GitHub accounts* picks which count as you. Open one to see where it stands (checks, whether it can merge, its size, who asked you, its labels, an approval of earlier commits, whose move it is where its review state doesn't say, as the Mac's *Author replied* or *Re-review asked* does, and Codealong's own review of it), the
