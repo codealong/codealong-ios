@@ -155,6 +155,7 @@ struct PrView: View {
                 store.pressWhenOpen = nil
                 pull.show()
             }
+            pressAsked()
         }
         .onDisappear {
             if store.showing == page { store.showing = nil }
@@ -223,6 +224,25 @@ struct PrView: View {
             .sheet(item: $snoozing) { SnoozePicker(pick: $0) }
         } else {
             ContentUnavailableView("No longer listed", systemImage: "arrow.triangle.pull", description: Text("Its Mac doesn't list this PR now."))
+        }
+    }
+
+    /// `PRESS=asked:<acts>` (scripts/run.sh): picks answers to what it asks, folds the card, or shows the
+    /// reviewer's. Never posts or puts any away, which goes to a real PR.
+    private func pressAsked() {
+        guard let pr, let press = store.pressWhenOpen, press.hasPrefix("asked:") else { return }
+        store.pressWhenOpen = nil
+        for act in press.dropFirst("asked:".count).split(separator: ";").map(String.init) {
+            guard let asking = store.asking(pr) else { return }
+            if act == "see" {
+                store.seeAsked(pr)
+            } else if act == "fold" {
+                store.foldAsked(pr)
+            } else if act.hasPrefix("pick:"), let card = asking.card {
+                var kept = store.askDrafts[PrAsking.draftKey(pr.key)] ?? AskDraft()
+                kept.pick(String(act.dropFirst("pick:".count)), for: card.questions[kept.shown(of: card)], in: card)
+                store.askDrafts[PrAsking.draftKey(pr.key)] = kept
+            }
         }
     }
 
@@ -1346,6 +1366,10 @@ private struct ReviewBoxView: View {
     /// Request changes or Comment tapped with nothing to say: the line says what to write.
     @State private var wanting: PrVerdict?
     @State private var sent = 0
+    /// An answer of your own to what the PR asks has the keyboard.
+    @State private var writingAnswer = false
+    /// What came of answering what it asks, or putting it away.
+    @State private var answered: String?
     /// The caret's, as a reply box's buttons are; it grows with the text size.
     @ScaledMetric(relativeTo: .body) private var caretSize: CGFloat = 32
 
@@ -1357,13 +1381,36 @@ private struct ReviewBoxView: View {
         nonmutating set { store.drafts[PrView.prefix + pr.key] = newValue.isEmpty ? nil : newValue }
     }
 
+    /// What a verdict says of yours: your answers to what the PR asks, then what's written.
+    private func saying(_ asking: PrAsking?) -> String { prAnswersWith(reply: asking?.reply, written: text) }
+
+    /// What the line says while what the PR asks comes first.
+    private static func note(_ asking: PrAsking?, _ box: ReviewBox) -> String? {
+        guard let asking, asking.first else { return nil }
+        if asking.reply != nil { return "Your answers go with \(box.reviewable ? "any of these" : "a comment") too" }
+        return "The questions above come first\(box.reviewable ? "; Approve still works" : "")"
+    }
+
     var body: some View {
         let box = reviewBox(pr: pr, draft: draft, reviews: reviews)
+        let asking = store.asking(pr)
         VStack(alignment: .leading, spacing: 8) {
-            ReviewCapsule(pr: pr, box: box, show: show)
-                // Off the bar's edge, which the page's words go under.
+            if let asking {
+                Apart {
+                    PrAskedOver(pr: pr, asking: asking, whyNot: whyNot, crowded: typing, written: !text.isEmpty, writing: $writingAnswer, opened: { typing = false }, edit: { reply in
+                        text = [text.trimmingCharacters(in: .whitespacesAndNewlines), reply].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                        typing = true
+                    }, done: { answered = $0 })
+                }
                 .padding(.top, 6)
-            if let line = failed ?? (sending == nil ? nil : "Sending to GitHub…") ?? whyNot ?? wanting.map(Self.write) ?? said ?? box.note {
+            }
+            // With the keyboard up for an answer of your own, the room is the question's.
+            if !writingAnswer {
+                ReviewCapsule(pr: pr, box: box, show: show)
+                    // Off the bar's edge, which the page's words go under.
+                    .padding(.top, asking == nil ? 6 : 0)
+            }
+            if let line = failed ?? (sending == nil ? nil : "Sending to GitHub…") ?? whyNot ?? wanting.map(Self.write) ?? answered ?? said ?? Self.note(asking, box) ?? box.note {
                 Text(line)
                     .font(.footnote)
                     .foregroundStyle(failed == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
@@ -1380,7 +1427,11 @@ private struct ReviewBoxView: View {
                         .onKeyPress(.return, phases: .down) { press in
                             guard press.modifiers.contains(.command) else { return .ignored }
                             let verdict: PrVerdict = box.reviewable && !press.modifiers.contains(.option) ? .approve : .comment
-                            if can(verdict) { Task { await send(verdict) } }
+                            // What it asks comes before a key's approval: one with it open is a decision
+                            // nobody made. Approve is still a tap away.
+                            if verdict == .approve, asking?.first == true {
+                                failed = asking?.bot == nil && !text.isEmpty ? "The questions above still wait. Comment posts this as your answer, or tap Approve to approve with it." : "Answer or dismiss the questions above first, or tap Approve."
+                            } else if can(verdict, asking) { Task { await send(verdict, asking) } }
                             return .handled
                         }
                         .padding(.horizontal, 6)
@@ -1394,8 +1445,8 @@ private struct ReviewBoxView: View {
                 }
                 // With less room (a larger text size), Request changes and Comment show as icons.
                 ViewThatFits(in: .horizontal) {
-                    verdicts(box, short: false)
-                    verdicts(box, short: true)
+                    verdicts(box, asking, short: false)
+                    verdicts(box, asking, short: true)
                 }
             }
             .padding(10)
@@ -1416,17 +1467,20 @@ private struct ReviewBoxView: View {
 
     /// Request changes and Comment, then Approve at the far end, filled until your approval stands,
     /// when it reads Approved, or Approve again while your review is asked for again. Where only a
-    /// comment goes, Comment is at the end, filled.
-    private func verdicts(_ box: ReviewBox, short: Bool) -> some View {
-        HStack(spacing: 8) {
+    /// comment goes, Comment is at the end, filled. While a card of what the PR asks waits, its button is
+    /// the filled one, unless you're writing the answer here (PrBox.tsx `leadVerdict`).
+    private func verdicts(_ box: ReviewBox, _ asking: PrAsking?, short: Bool) -> some View {
+        let first = asking?.first == true
+        let answers = first && asking?.bot == nil && !text.isEmpty
+        return HStack(spacing: 8) {
             if box.reviewable {
-                button(.requestChanges, short: short, filled: false)
-                button(.comment, short: short, filled: false)
+                button(.requestChanges, asking, short: short, filled: false)
+                button(.comment, asking, short: short, filled: answers)
                 Spacer(minLength: 0)
-                button(.approve, short: false, filled: !box.approved, approved: box.approved, again: box.again)
+                button(.approve, asking, short: false, filled: !box.approved && !first, approved: box.approved, again: box.again)
             } else {
                 Spacer(minLength: 0)
-                button(.comment, short: false, filled: true)
+                button(.comment, asking, short: false, filled: !first || answers)
             }
         }
         .controlSize(.small)
@@ -1435,16 +1489,17 @@ private struct ReviewBoxView: View {
 
     /// A verdict's button: the filled one says what it is with its icon too, as Approved does, and
     /// with little room the others are only their icons. One with nothing to say yet still reads as
-    /// a button, its tap asking for the words (`tapped`).
+    /// a button, its tap asking for the words (`tapped`). With an answer to each thing the PR asks,
+    /// Approve says it takes them along.
     @ViewBuilder
-    private func button(_ verdict: PrVerdict, short: Bool, filled: Bool, approved: Bool = false, again: Bool = false) -> some View {
+    private func button(_ verdict: PrVerdict, _ asking: PrAsking?, short: Bool, filled: Bool, approved: Bool = false, again: Bool = false) -> some View {
         let (label, icon): (String, String) = switch verdict {
-        case .approve: (sending == .approve ? "Approve" : approved ? "Approved" : again ? "Approve again" : "Approve", "checkmark")
+        case .approve: (sending == .approve ? "Approve" : asking?.reply != nil ? "Approve with reply" : approved ? "Approved" : again ? "Approve again" : "Approve", "checkmark")
         case .comment: ("Comment", "text.bubble")
         case .requestChanges: ("Request changes", "exclamationmark.bubble")
         }
         let button = Button {
-            tapped(verdict)
+            tapped(verdict, asking)
         } label: {
             Group {
                 if short {
@@ -1459,7 +1514,7 @@ private struct ReviewBoxView: View {
         }
         .disabled(!read || whyNot != nil || sending != nil)
         .accessibilityLabel(label)
-        .accessibilityHint(hint(verdict, approved: approved))
+        .accessibilityHint(hint(verdict, asking, approved: approved))
         if filled {
             button.buttonStyle(.borderedProminent)
         } else {
@@ -1468,8 +1523,8 @@ private struct ReviewBoxView: View {
     }
 
     /// What a verdict's button does, beyond its name, for VoiceOver.
-    private func hint(_ verdict: PrVerdict, approved: Bool) -> String {
-        if !reviewSaysSomething(verdict: verdict, written: text, draft: draft) {
+    private func hint(_ verdict: PrVerdict, _ asking: PrAsking?, approved: Bool) -> String {
+        if !reviewSaysSomething(verdict: verdict, written: saying(asking), draft: draft) {
             return verdict == .requestChanges ? "Write what should change first" : "Write your comment first"
         }
         let again = verdict == .approve && approved ? "Approves it again" : ""
@@ -1484,9 +1539,9 @@ private struct ReviewBoxView: View {
 
     /// A verdict tapped: sent, or where it needs words and has none, the keyboard opens to write
     /// them and the line says so.
-    private func tapped(_ verdict: PrVerdict) {
-        if reviewSaysSomething(verdict: verdict, written: text, draft: draft) {
-            Task { await send(verdict) }
+    private func tapped(_ verdict: PrVerdict, _ asking: PrAsking?) {
+        if reviewSaysSomething(verdict: verdict, written: saying(asking), draft: draft) {
+            Task { await send(verdict, asking) }
         } else {
             failed = nil
             wanting = verdict
@@ -1494,25 +1549,38 @@ private struct ReviewBoxView: View {
         }
     }
 
-    private func can(_ verdict: PrVerdict) -> Bool {
-        read && whyNot == nil && sending == nil && reviewSaysSomething(verdict: verdict, written: text, draft: draft)
+    private func can(_ verdict: PrVerdict, _ asking: PrAsking?) -> Bool {
+        read && whyNot == nil && sending == nil && reviewSaysSomething(verdict: verdict, written: saying(asking), draft: draft)
     }
 
-    private func send(_ verdict: PrVerdict) async {
-        guard can(verdict) else { return }
+    /// Sends a verdict, with your answers to what the PR asks ahead of what's written once each has one.
+    /// Said anything of yours, it answers the reviewer's questions that show (PrAsked.tsx `answeredBy`):
+    /// they go at once, are put away once GitHub has it, and are back should it refuse. An approval
+    /// without a word answers nothing.
+    private func send(_ verdict: PrVerdict, _ asking: PrAsking?) async {
+        guard can(verdict, asking) else { return }
         sending = verdict
         failed = nil
         wanting = nil
+        answered = nil
         defer { sending = nil }
-        let written = text
+        let (written, body) = (text, saying(asking))
+        let answers = body.isEmpty ? [] : asking?.card?.questions.map(\.question) ?? []
+        store.settleAsked(pr, answers)
         do {
-            let went = try await store.prReview(pr, verdict: verdict, body: written.trimmingCharacters(in: .whitespacesAndNewlines), draft: draft?.stamp)
+            let went = try await store.prReview(pr, verdict: verdict, body: body, draft: draft?.stamp)
             // Only what went: the page left and opened again meanwhile may have more written.
             if text == written { text = "" }
             typing = false
             sent += 1
+            if !answers.isEmpty {
+                store.closeAsked(pr, answers)
+                // Not said when it can't: what you said on the PR answers them too, once GitHub is read.
+                Task { _ = try? await store.putAskedAway(pr, questions: answers) }
+            }
             done(reviewedWords(verdict: verdict, number: pr.number, draft: went))
         } catch {
+            store.settleAsked(pr, answers, back: true)
             failed = words(error)
         }
     }

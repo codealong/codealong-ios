@@ -9,6 +9,38 @@ use crate::md::{self, MdPart};
 /// The language its block of comments names on its fence.
 pub(crate) const FENCE: &str = "review-comments";
 
+/// The language its block of what the PR asks you names on its fence (autoreview/questions.rs, since
+/// 0.66), which its Mac takes out of the review for you alone (asked.rs).
+pub(crate) const QUESTIONS_FENCE: &str = "questions-for-you";
+
+/// A question of such a block, and the answer its reviewer would pick.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct SuggestedAnswer {
+    pub question: Vec<MdPart>,
+    pub answer: Option<String>,
+}
+
+/// The questions in a `questions-for-you` block (reviewReply.ts `questionsIn`); None when it doesn't
+/// read, so it shows as written.
+pub(crate) fn questions_in(json: &str) -> Option<Vec<SuggestedAnswer>> {
+    let items: serde_json::Value = serde_json::from_str(json).ok()?;
+    let said = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    items
+        .as_array()?
+        .iter()
+        .map(|it| {
+            let picked = it.get("options").and_then(|o| o.as_array()).and_then(|o| o.iter().find(|o| o.get("recommended").and_then(|r| r.as_bool()) == Some(true)));
+            let question = md::parts(&said(it.get("question"))?).into_iter().map(|(depth, block)| MdPart { depth, block }).collect();
+            Some(SuggestedAnswer { question, answer: said(picked.and_then(|o| o.get("label"))) })
+        })
+        .collect()
+}
+
+/// "2 questions for you, shown over the PR\u{2019}s box".
+pub(crate) fn questions_said(n: usize) -> String {
+    format!("{n} {} for you, shown over the PR\u{2019}s box", if n == 1 { "question" } else { "questions" })
+}
+
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewVerdict {
     Approve,
@@ -136,6 +168,19 @@ mod tests {
     use crate::md::{markdown, prompt_markdown, MdBlock};
 
     const REVIEW: &str = "Two things.\n\n```review-comments\n[{\"path\": \"b/src/retry.rs\", \"line\": 42, \"body\": \"The delay isn't capped at `1.5` s. It grows forever.\"}, {\"path\": \"a.rs\", \"line\": \"7\", \"body\": \"**Unused.**\"}]\n```\n\n**Verdict: Request-changes.**";
+
+    #[test]
+    fn what_a_pr_asks_you_is_a_card_of_its_questions() {
+        let block = "```questions-for-you\n[{\"question\": \"Five **retries**?\", \"options\": [{\"label\": \"Three\"}, {\"label\": \"Five\", \"recommended\": true}]}, {\"question\": \"Ship today?\"}]\n```";
+        let parts = markdown(format!("Looks right.\n\n{block}\n\nVerdict: approve"));
+        let MdBlock::Asked { count, questions } = &parts[1].block else { panic!("{:?}", parts[1]) };
+        assert_eq!((count.as_str(), questions.iter().map(|q| q.answer.as_deref()).collect::<Vec<_>>()), ("2 questions for you, shown over the PR\u{2019}s box", vec![Some("Five"), None]));
+        assert_eq!(questions[0].question.len(), 1);
+        assert!(matches!(parts[2].block, MdBlock::Review { verdict: Some(ReviewVerdict::Approve), .. }), "its verdict is a card of its own under it");
+        // One that doesn't read shows as it was written, and so does one in a prompt.
+        assert!(matches!(markdown("```questions-for-you\n[{\"question\": \" \"}]\n```".into())[0].block, MdBlock::Code { .. }));
+        assert!(matches!(prompt_markdown(block.into(), None)[0].block, MdBlock::Code { .. }));
+    }
 
     #[test]
     fn a_review_is_a_card_of_its_verdict_and_comments() {

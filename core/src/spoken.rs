@@ -46,6 +46,11 @@ pub fn spoken_turn(row: SessionRow, pending: Option<Pending>, items: Vec<Item>, 
         let why = paged.and_then(|a| a.note.as_deref()).map(spoken).filter(|p| !p.is_empty()).or_else(|| row.detail.as_deref().map(|d| spoken(&times_out(d)))).unwrap_or_default();
         return SpokenTurn { lead: format!("{title}{place}. {how}{waited}."), ahead: format!("{how}."), pieces: why, wants: SpokenWants::Look };
     }
+    // Its bot asked you something and works on: what it asks is answered in its page, by its card.
+    if row.asked_midturn {
+        let how = "It asks you something";
+        return SpokenTurn { lead: format!("{title}{place}. {how}{waited}."), ahead: format!("{how}."), pieces: row.list_detail.as_deref().map(spoken).unwrap_or_default(), wants: SpokenWants::Look };
+    }
     // Why it goes ahead of the rest is why you'd hear it now.
     let ahead = row.ahead.iter().filter(|a| matches!(a.kind, RaisedAs::Paged | RaisedAs::Urgent)).map(|a| {
         let why = a.note.as_deref().map(|n| format!(": {}", ended_off(&words(n)))).unwrap_or_default();
@@ -139,6 +144,7 @@ fn say(block: MdBlock, out: &mut Vec<String>, cards: u8) {
             out.extend(text.map(|t| sentence(&words(&t))));
         }
         // Each is about lines you'd have to see; its verdict is a line of its own, said as one.
+        MdBlock::Asked { questions, .. } => out.push(format!("It has {} {} for you.", questions.len(), if questions.len() == 1 { "question" } else { "questions" })),
         MdBlock::Review { comments, .. } => out.push(match comments.len() {
             0 => "It has no comments on the code.".into(),
             1 => "There's a comment on the code here.".into(),
@@ -303,6 +309,11 @@ mod tests {
         let ahead = |kind: RaisedAs, note: &str| crate::Raised { label: if kind == RaisedAs::Paged { "Paged you" } else { "Urgent" }.into(), note: Some(note.into()), ..crate::Raised::moved(NOW - 300_000, true).as_a(kind) };
         let base = SessionRow { project: "Atlas".into(), ..row("maps", "Offline maps", Status::Working, NOW - 300_000) };
         // Its turn goes on: why it paged you, and it's left for the screen.
+        // A bot's question, open while it works on, is for its card on the screen.
+        let asks = SessionRow { asked_midturn: true, list_detail: Some("2 questions \u{b7} Storage".into()), ..base.clone() };
+        let said = spoken_turn(asks, None, Vec::new(), NOW);
+        assert!(said.lead.contains("It asks you something"), "{}", said.lead);
+        assert_eq!((said.ahead.as_str(), said.pieces.len(), said.wants), ("It asks you something.", 1, SpokenWants::Look));
         let mid = SessionRow { paged_midturn: true, ahead: vec![ahead(RaisedAs::Paged, "Customers can't pay."), ahead(RaisedAs::Urgent, "Down")], ..base.clone() };
         let got = spoken_turn(mid.clone(), None, vec![item(ItemKind::Agent, "Looking.")], NOW);
         assert_eq!((got.lead.as_str(), got.pieces, got.wants), ("Offline maps, in Atlas. It paged you, 5 minutes ago.", vec!["Customers can't pay.".to_string()], SpokenWants::Look));

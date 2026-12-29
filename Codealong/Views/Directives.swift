@@ -204,6 +204,40 @@ struct ReviewCard: View {
     }
 }
 
+/// What the PR an agent reviewed asks you, as it passes it on (Markdown.tsx `SuggestedAnswers`): each
+/// question with the answer it would pick. You answer over the PR's box (`PrAskedCard`).
+struct SuggestedAnswersCard: View {
+    let count: String
+    let questions: [SuggestedAnswer]
+    var files: [SentFile] = []
+    var cards = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Label(count, systemImage: "questionmark.bubble")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+            ForEach(Array(questions.enumerated()), id: \.offset) { _, asked in
+                Divider()
+                VStack(alignment: .leading, spacing: 5) {
+                    MarkdownText(text: "", files: files, cards: cards, read: asked.question)
+                        .font(.subheadline)
+                    if let answer = asked.answer {
+                        Text("Suggests: \(answer)").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 9)
+                .padding(.bottom, 11)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: .rect(cornerRadius: 12))
+    }
+}
+
 private extension ReviewVerdict {
     var words: String {
         switch self {

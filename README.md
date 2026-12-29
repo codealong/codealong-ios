@@ -117,13 +117,18 @@ place. They fold to a line to read the conversation above them, as they do by th
 write in the box, and in the conversation an open one is a line too, which brings it up over the box.
 The question showing and its choices stay in sight while what's said ahead of them scrolls, for one of
 several and for one with plain choices. The pictures it shows you, in what it says and in what it asks, show
-in their places (a choice's under its button), and the files it links or names open on a tap, read from its Mac (0.62 or later).
+in their places (a choice's under its button), and the files it links or names open on a tap, read from its Mac (0.62 or later). Files it puts in
+front of you are the card a session's are, where it did, above its reply about them (0.66 or later).
 A choice that merges a PR (a Mac of 0.55 or later) is set apart
 from the rest, as the Mac's tray has it: the bot's label for it, the PR, the commit and how it
 merges, and the terms it merges on; only your click in Codealong on the bot's Mac merges it, so here
-it says so in place of a button, or that the PR merged, closed or moved on since the bot asked. One
+it says so in place of a button, or that the PR merged, closed or moved on since the bot asked. One that
+archives idle sessions (0.66 or later) is set apart too: each session with why the bot thinks it's
+done with, a check to keep any open, or why it can't be archived any more (*Working now*, *Active
+since it asked*), and a button that archives the ones left checked, each looked at again first, on a
+Mac newer than 0.66.0 with remote control on; an older one has it picked there. One
 that's answered, dismissed or withdrawn folds to a line (*Asked you* or *Dismissed*, and what it
-asked, with *Merged* or *Queued* where its merge answered it) that opens to its questions with what
+asked, with *Merged* or *Queued* where its merge answered it, or *Archived*) that opens to its questions with what
 you picked, and what you answered stays in the conversation as yours, a question's header beside
 each answer. A box at the foot writes to it, as yours (remote control on there, as for a reply),
 with photos or a pasted image, as a reply takes them; what you wrote to its
@@ -204,8 +209,8 @@ Share sends the HTML file itself.
 The PRs and commits a message in a session names without a link, by number (`#1075`, or `infra #574`
 for another repo's) and by hash, are links too, where the session's repo is on GitHub and a Mac's
 PRs say the number can be one: a PR this phone lists opens its page here. A review an agent wrote for
-Codealong is a card of its verdict and each comment under its file and line, rather than the JSON it's
-written in.
+Codealong is a card of its verdict and each comment under its file and line, and of what the PR asks you
+with the answer it suggests, rather than the JSON it's written in.
 
 The prompt a session was started with is a card where you didn't write it: another session's agent's
 says whose brief it is over its first lines, and Codealong's, for its review of a PR, says which PR
@@ -294,7 +299,7 @@ on, or marks it done after too. A PR's page has the same line under its review b
 brings it round again later, the caret there snoozes it instead, and a review you give goes on by
 itself once GitHub has it. The next one is read ahead,
 so it shows at once. On the last one the line says nothing else waits, and going on goes to a page that says so,
-with how many sessions are working; whatever comes to wait on you while it's open shows up there,
+with how many sessions are working and a light going round its check for each; whatever comes to wait on you while it's open shows up there,
 a swipe away. Replies an
 agent suggested for a session (a supervisor going over what waits on you, with `codealong session
 suggest`) show above its box, in a card of suggestions' color whose sparkle says who suggested
@@ -495,7 +500,14 @@ draft with it as GitHub's *Finish your review* does. Once your approval stands, 
 *Approved*, or *Approve again* when your review is asked for again. A capsule of one line over the
 box, as on the Mac, says where its review stands: how and when you last reviewed it, else Codealong's
 own review, with what that suggests (*Suggests approving*) or why it's back (*Asked again*), and its
-checks; a tap shows its reviews. *Merge…*, beside its state, is its merge box
+checks; a tap shows its reviews. What a PR asks you in its description or its discussion (a decision, a
+rating, a sign-off) shows over the box first, from a Mac newer than 0.66.0, with the answers suggested by
+the agent that reviewed it for you, one question at a time: pick one or write your own, and your picks
+make one reply, shown as it will be posted. *Post reply* posts it as your comment, *Edit* puts it in the
+box to change first, *Approve with reply* and the other verdicts take it with them, and *Dismiss* puts the
+questions away without a word. A bot of yours that asks you about the PR has its own card there instead,
+or a line says it's getting answers ready, with the reviewer's a tap away. The PR's row says so too
+(*Answers ready*, *Ops asks you*). *Merge…*, beside its state, is its merge box
 as on the Mac: the way to merge and the commit's words, auto-merge, the merge queue, updating the
 branch, ready for review and the branch's deletion. Your Mac's `gh` does it as you, so reviewing and merging need remote control on
 that Mac; reading and snoozing a review don't.

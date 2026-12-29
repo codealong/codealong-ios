@@ -26,7 +26,9 @@
 # its agent left running in the background with the first one's output shown, PRESS=terminal
 # opens its terminals' sheet on the one it waits on, PRESS=taskstop
 # presses Stop on the first of those still running, PRESS=pr presses Open PR in its menu,
-# PRESS=details brings its details down from its title (a PR's too, with OPEN=pr:),
+# PRESS=details brings its details down from its title (a PR's too, with OPEN=pr:), PRESS=asked:<acts>
+# acts on what a PR OPEN=pr: opens asks you, acts split by `;`: pick:<label>, fold or see (the reviewer's
+# while a bot has them), never posting any,
 # PRESS=label:<name> puts that
 # label on it, or takes it off where it wears it, PRESS=link:<url> opens that link as a tap on
 # it in the conversation does (a `codealong://session/…` one, named as that session's Mac names
@@ -56,6 +58,7 @@
 # bot's page OPEN=bot: opens, once its conversation is read: acts split by `;`, each send:<words>
 # (written to it as its box does), answer:<words>|<words> (the ask over its box answered, each
 # question with its words in turn, as its buttons do), dismiss (that ask dismissed, as its Dismiss does),
+# uncheck:<title> (that session of those it offers to archive kept open, or checked again), archive (those left checked archived),
 # ask:<n> (the nth of its open asks brought up over the box), fold (them folded to a line),
 # question:<n> (the nth question of the one over the box), pick:<label> (that choice of the question showing),
 # earlier (the page before read), opens:<path> (the file it named so, as a tap on it does), rename (its Rename… opened), call (as PRESS=call), quiet or loud (on or off), fresh, pause or resume (as its menu's Start

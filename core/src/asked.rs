@@ -1,0 +1,343 @@
+//! What a PR asks you (the main repo's board/asked.rs, prAsked.ts and PrAsked.tsx, since 0.66): the
+//! questions its description or its discussion has for you, with the answers the agent that reviewed
+//! it suggests, over the PR's box. A bot of yours that asks you about the PR goes first, in its own
+//! card. Your picks make one reply, shown as it will be posted: posted as a comment, or going with a
+//! verdict as its text. Each Mac says what asks you as its own windows have it
+//! (`PrCard::asked`), less what you put away there.
+
+use codealong_peer::client::Device;
+use codealong_peer::feed::{remote_key, Replica};
+use codealong_peer::pr::{self, PrCard};
+
+use crate::bots::{BotAskOver, BotAskQuestion, BotAskView, BotChoice, BotPick};
+use crate::{ChoicePreview, Core, CoreError, Feeds, PrRow};
+
+/// The feed read a Mac says what a PR asks you from (`PrCard::asked`): one before it says nothing of
+/// it either way.
+const ASKED_READS: u32 = 64;
+
+/// What a PR asks you, and by whom.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct PrAsked {
+    /// Its rows' words for it, in place of where the PR stands: "Answers ready", "Ops asks you", or
+    /// "Answers coming" while a bot has the questions to put to you.
+    pub words: String,
+    /// "#12 asks you 2 questions".
+    pub title: String,
+    /// It's yours to answer now: not while a bot has a while to ask you first.
+    pub yours: bool,
+    /// The reviewer's questions as a bot's ask has them, so one card's draft and choices serve both;
+    /// none where a bot asks.
+    pub card: Option<BotAskView>,
+    /// What each of `card`'s questions comes to, in their order.
+    pub answers: Vec<PrAskedAnswers>,
+    /// Who suggests them: "Codex".
+    pub agent: Option<String>,
+    /// The bot of yours that asks you about it, by its key here, in place of `card`
+    /// (`Core::pr_bot_ask`).
+    pub bot: Option<String>,
+    /// That a bot of yours has them to put to you, in a sentence, with the reviewer's a tap away.
+    pub preparing: Option<String>,
+    /// The Macs that ask it (`DeviceRow::key`), each of which is told once it's answered or put away.
+    pub macs: Vec<String>,
+}
+
+/// The answers suggested to one question.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct PrAskedAnswers {
+    /// What each choice says on the PR as your reply, in the choices' order.
+    pub replies: Vec<String>,
+    /// What names it in a reply to several.
+    pub header: Option<String>,
+    /// What the reviewer couldn't check that the answer rests on.
+    pub unchecked: Option<String>,
+}
+
+fn questions(n: usize) -> String {
+    if n == 1 { "1 question".into() } else { format!("{n} questions") }
+}
+
+/// Whether something a bot's ask is about is the PR known by `keys` (lower case): by its link, or as
+/// `owner/name#12`.
+fn names(about: &str, keys: &[String]) -> bool {
+    let it = about.trim();
+    let link = crate::quick::pr_key(it, it).to_lowercase();
+    keys.iter().any(|k| *k == link)
+}
+
+/// What a Mac lists of a PR, for what it says the PR asks.
+pub(crate) struct Listed<'a> {
+    pub mac: &'a Device,
+    pub replica: &'a Replica,
+    pub card: &'a PrCard,
+}
+
+impl Listed<'_> {
+    /// What it asks here. None where the bot said to ask has no card about it yet, its Mac's bots being
+    /// behind its PRs.
+    fn asked(&self, keys: &[String]) -> Option<&pr::PrAsked> {
+        let a = self.card.asked.as_ref()?;
+        match a.bot.as_ref().filter(|b| !b.preparing) {
+            Some(b) => self.bot_asks(&b.id, keys).then_some(a),
+            None => (!a.questions.is_empty()).then_some(a),
+        }
+    }
+
+    fn bot_asks(&self, id: &str, keys: &[String]) -> bool {
+        self.replica.bots.iter().find(|b| b.id == id).is_some_and(|b| crate::bots::asks_of(b).iter().any(|a| a.about.iter().any(|x| names(x, keys))))
+    }
+}
+
+/// What a PR asks you, of the Macs of your account that list it (`on`, the one it's asked of first): a
+/// bot's card on any of them, else its reviewer's questions as the first says them. One that's away
+/// has it as it was, so it's asked only where none that's here says.
+pub(crate) fn asked_of(number: u64, keys: &[String], on: &[Listed]) -> Option<PrAsked> {
+    let here: Vec<&Listed> = on.iter().filter(|l| l.mac.online && l.replica.reads >= ASKED_READS).collect();
+    let on: Vec<&Listed> = if here.is_empty() { on.iter().collect() } else { here };
+    let asks: Vec<(&Listed, &pr::PrAsked)> = on.iter().filter_map(|l| Some((*l, l.asked(keys)?))).collect();
+    let by_bot = asks.iter().find(|(_, a)| a.bot.as_ref().is_some_and(|b| !b.preparing));
+    let (from, a) = by_bot.or(asks.first())?;
+    let macs = asks.iter().filter(|(_, a)| !a.questions.is_empty()).map(|(l, _)| l.mac.key.clone()).collect();
+    let title = format!("#{number} asks you {}", questions(a.count));
+    if let Some(b) = a.bot.as_ref().filter(|b| !b.preparing) {
+        return Some(PrAsked { words: format!("{} asks you", b.name), title, yours: true, card: None, answers: Vec::new(), agent: None, bot: Some(remote_key(&from.mac.short, &b.id)), preparing: None, macs });
+    }
+    let has = a.bot.as_ref().map(|b| b.name.clone());
+    Some(PrAsked {
+        words: if has.is_some() { "Answers coming" } else { "Answers ready" }.into(),
+        yours: has.is_none(),
+        card: Some(card(&title, a)),
+        answers: a
+            .questions
+            .iter()
+            .map(|q| PrAskedAnswers {
+                replies: q.replies.clone(),
+                header: q.question.header.clone().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()),
+                unchecked: q.unchecked.clone().filter(|u| !u.trim().is_empty()),
+            })
+            .collect(),
+        agent: a.agent.clone(),
+        bot: None,
+        preparing: has.map(|bot| format!("{title}. {bot} is getting answers ready.")),
+        title,
+        macs,
+    })
+}
+
+fn card(title: &str, a: &pr::PrAsked) -> BotAskView {
+    BotAskView {
+        key: "asked".into(),
+        at: a.at,
+        title: None,
+        text: String::new(),
+        questions: a
+            .questions
+            .iter()
+            .map(|q| BotAskQuestion {
+                question: q.question.question.clone(),
+                header: q.question.header.clone().filter(|h| !h.trim().is_empty()),
+                options: q.question.options.iter().map(|o| BotChoice { label: o.label.clone(), description: crate::choice_says(o), preview: ChoicePreview::of(o), recommended: o.recommended, files: Vec::new() }).collect(),
+                multi_select: q.question.multi_select,
+            })
+            .collect(),
+        about: String::new(),
+        headline: title.into(),
+        merge: None,
+        archive: None,
+        files: Vec::new(),
+    }
+}
+
+/// Your answers as one comment on the PR (prAsked.ts `askedReply`): the reply alone to one question,
+/// else a list, each under the name of its question. None until every question has an answer.
+#[uniffi::export]
+pub fn pr_asked_reply(asked: PrAsked, picks: Vec<BotPick>) -> Option<String> {
+    let card = asked.card?;
+    let said: Vec<(Option<&String>, String)> = card
+        .questions
+        .iter()
+        .zip(&asked.answers)
+        .map(|(q, a)| {
+            // A choice says what its reviewer wrote for it, and words of your own say themselves.
+            let given = picks.iter().find(|p| p.question == q.question)?;
+            let says = |pick: &String| q.options.iter().position(|o| o.label == *pick).and_then(|i| a.replies.get(i)).unwrap_or(pick).trim().to_string();
+            let reply = given.picks.iter().map(says).filter(|r| !r.is_empty()).collect::<Vec<_>>().join(" ");
+            (!reply.is_empty()).then_some((a.header.as_ref(), reply))
+        })
+        .collect::<Option<_>>()?;
+    match said.as_slice() {
+        [] => None,
+        [(_, reply)] => Some(reply.clone()),
+        _ => Some(said.iter().map(|(header, reply)| format!("- {}{}", header.map(|h| format!("**{h}:** ")).unwrap_or_default(), indented(reply))).collect::<Vec<_>>().join("\n")),
+    }
+}
+
+/// What follows its first line kept in the list's item, blank lines as they are.
+fn indented(reply: &str) -> String {
+    reply.lines().enumerate().map(|(i, l)| if i == 0 || l.is_empty() { l.to_string() } else { format!("  {l}") }).collect::<Vec<_>>().join("\n")
+}
+
+/// What goes on the PR with a verdict: your answers to what it asks, then what's written.
+#[uniffi::export]
+pub fn pr_answers_with(reply: Option<String>, written: String) -> String {
+    [reply.unwrap_or_default(), written.trim().to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// The asks about the PR of the bot that asks you about it, for over its box: those alone, and none
+/// saying which PR, which is the one shown.
+pub(crate) fn bot_ask(feeds: &Feeds, pr: &PrRow) -> Option<BotAskOver> {
+    let key = pr.asked.as_ref()?.bot.clone()?;
+    let (short, id) = codealong_peer::feed::split_remote(&key)?;
+    let (_, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
+    let about: Vec<String> = crate::bots::asks_of(replica.bots.iter().find(|b| b.id == id)?).iter().filter(|a| a.about.iter().any(|x| names(x, &pr.known_as))).map(|a| a.target_key()).collect();
+    let mut over = crate::bots::ask_over(feeds, &key, id, None, &[])?;
+    over.asks.retain(|a| about.contains(&a.key));
+    for a in &mut over.asks {
+        a.about = a.about.split(' ').filter(|x| !names(x, &pr.known_as)).collect::<Vec<_>>().join(" ");
+    }
+    (!over.asks.is_empty()).then_some(over)
+}
+
+#[uniffi::export]
+impl Core {
+    /// The asks about `pr` of the bot that asks you about it (`PrAsked::bot`), answered over the PR's
+    /// box as over its own.
+    pub fn pr_bot_ask(&self, pr: PrRow) -> Option<BotAskOver> {
+        self.client.with_feeds(|feeds| bot_ask(feeds, &pr))
+    }
+
+    /// Posts `text`, your answers to `questions` that `pr` asks you, as your comment on it, from the Mac
+    /// the PR is asked of, which puts them away there. The other Macs that ask them are told too, in case
+    /// they're a while in seeing the comment.
+    pub fn answer_pr(&self, pr: PrRow, questions: Vec<String>, text: String) -> Result<(), CoreError> {
+        let others: Vec<String> = pr.asked.iter().flat_map(|a| a.macs.clone()).filter(|m| *m != pr.device).collect();
+        // The one its reviews go from, unless that's from before it could.
+        let from = std::iter::once(&pr.device).chain(&others).find(|m| self.client.takes_asks(m)).unwrap_or(&pr.device).clone();
+        self.client.pr_answer(&from, &pr.key, &questions, &text).map_err(CoreError::Failed)?;
+        for mac in others.iter().chain([&pr.device]).filter(|m| **m != from && self.client.takes_asks(m)) {
+            // Not said when it can't be: your comment answers them there too, once GitHub is read.
+            let _ = self.client.pr_questions_away(mac, &pr.key, &questions);
+        }
+        Ok(())
+    }
+
+    /// Puts `questions` that `pr` asks you away on every Mac that asks them, without a word on the PR.
+    pub fn put_pr_questions_away(&self, pr: PrRow, questions: Vec<String>) -> Result<(), CoreError> {
+        let mut went = Err(CoreError::Failed("None of your Macs asks that any more.".into()));
+        for mac in pr.asked.map(|a| a.macs).unwrap_or_default() {
+            match self.client.pr_questions_away(&mac, &pr.key, &questions) {
+                Ok(()) => went = Ok(()),
+                // One that's away, or is from before, still asks it, so it's said unless another took it.
+                Err(e) if went.is_err() => went = Err(CoreError::Failed(e)),
+                Err(_) => {}
+            }
+        }
+        went
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codealong_peer::api::{Choice, Question};
+    use codealong_peer::bots::{BotAsk, BotCard};
+    use codealong_peer::pr::{AskingBot, PrQuestion};
+
+    const URL: &str = "https://github.com/northwind/web/pull/12";
+
+    fn question(text: &str, header: Option<&str>, choices: &[(&str, &str)]) -> PrQuestion {
+        let options = choices.iter().enumerate().map(|(i, (label, _))| Choice { label: (*label).into(), description: None, recommended: i == 0, preview: None }).collect();
+        PrQuestion { question: Question { question: text.into(), header: header.map(String::from), options, multi_select: false, form: None }, replies: choices.iter().map(|(_, r)| (*r).to_string()).collect(), unchecked: Some("The queue's own limit".into()), since: 1 }
+    }
+
+    fn asks(questions: Vec<PrQuestion>, bot: Option<(&str, bool)>) -> pr::PrAsked {
+        pr::PrAsked { count: questions.len().max(1), at: 5, questions, agent: Some("Codex".into()), session: None, bot: bot.map(|(id, preparing)| AskingBot { id: id.into(), name: "Ops".into(), preparing }) }
+    }
+
+    fn retries() -> PrQuestion {
+        question("Five retries?", Some("Retries"), &[("Five", "Five retries is right."), ("Three", "Make it three.\n\nFive hides an outage.")])
+    }
+
+    /// A Mac that lists the PR and says it asks `asked`, with a bot that asks about `about`.
+    fn mac(short: &str, online: bool, asked: Option<pr::PrAsked>, about: Option<&str>) -> (Device, Replica) {
+        let device = Device { key: format!("{short}-key"), short: short.into(), name: short.into(), online, since: None, last_seen: None, remote_control: true, app: "0.67.0".into(), loading: false, linked_back: true };
+        let mut card = crate::quick::tests::card_with(serde_json::json!({ "key": "northwind/web#12", "repo": "northwind/web", "number": 12, "url": URL, "state": "open", "checks": { "passed": 0, "failed": 1, "pending": 0, "skipped": 0, "failing": [] } }));
+        card.asked = asked;
+        let ask = |about: &str| BotAsk { id: format!("ask {about}"), at: 3, question: "Ship it?".into(), about: vec![about.into(), "https://northwind.example/plan".into()], ..Default::default() };
+        let bots = about.map(|a| BotCard { id: "b-1".into(), slug: "ops".into(), name: "Ops".into(), asks: vec![ask(a), ask("northwind/web#120")], ..Default::default() }).into_iter().collect();
+        (device, Replica { prs: vec![card], reads: ASKED_READS, bots, ..Default::default() })
+    }
+
+    fn row(macs: &[(Device, Replica)]) -> PrRow {
+        let feeds: Vec<(Device, &Replica)> = macs.iter().map(|(d, r)| (d.clone(), r)).collect();
+        crate::quick::all_prs(&feeds, &crate::github::You::default()).remove(0)
+    }
+
+    #[test]
+    fn a_reviewers_questions_are_yours_to_answer_and_your_picks_make_one_reply() {
+        let p = row(&[mac("m1", true, Some(asks(vec![retries()], None)), None)]);
+        let a = p.asked.clone().unwrap();
+        assert_eq!((a.words.as_str(), a.title.as_str(), a.yours, a.agent.as_deref(), a.macs.as_slice()), ("Answers ready", "#12 asks you 1 question", true, Some("Codex"), ["m1-key".to_string()].as_slice()));
+        assert_eq!((p.standing.kind.clone(), p.standing.words.as_str()), (crate::quick::PrStandingKind::Asked { yours: true }, "Answers ready"));
+        let card = a.card.clone().unwrap();
+        assert_eq!(card.questions[0].options.iter().map(|o| (o.label.as_str(), o.recommended)).collect::<Vec<_>>(), [("Five", true), ("Three", false)]);
+        assert_eq!(a.answers[0].unchecked.as_deref(), Some("The queue's own limit"));
+        let pick = |q: &str, a: &str| BotPick { question: q.into(), picks: vec![a.into()] };
+        assert_eq!(pr_asked_reply(a.clone(), vec![pick("Five retries?", "Five")]).as_deref(), Some("Five retries is right."));
+        assert_eq!(pr_asked_reply(a.clone(), vec![pick("Five retries?", " Four, then. ")]).as_deref(), Some("Four, then."));
+        assert_eq!(pr_asked_reply(a, vec![BotPick { question: "Five retries?".into(), picks: vec![] }]), None);
+        // Several are a list, each by its name, and none until all have an answer.
+        let two = row(&[mac("m1", true, Some(asks(vec![retries(), question("Ship today?", None, &[("Yes", "Ship it today.")])], None)), None)]).asked.unwrap();
+        assert_eq!(pr_asked_reply(two.clone(), vec![pick("Five retries?", "Three")]), None);
+        assert_eq!(pr_asked_reply(two, vec![pick("Ship today?", "Yes"), pick("Five retries?", "Three")]).as_deref(), Some("- **Retries:** Make it three.\n\n  Five hides an outage.\n- Ship it today."));
+        // It goes ahead of what's written with a verdict.
+        assert_eq!(pr_answers_with(Some("Five.".into()), " Nice work. ".into()), "Five.\n\nNice work.");
+        assert_eq!((pr_answers_with(None, " ".into()), pr_answers_with(Some("Five.".into()), String::new())), (String::new(), "Five.".to_string()));
+    }
+
+    #[test]
+    fn a_bots_card_about_the_pr_goes_first_and_shows_only_what_is_about_it() {
+        let macs = [mac("m1", true, Some(asks(vec![retries()], None)), None), mac("m2", true, Some(asks(vec![], Some(("b-1", false)))), Some(URL))];
+        let p = row(&macs);
+        let a = p.asked.clone().unwrap();
+        assert_eq!((a.words.as_str(), a.bot.as_deref(), a.card.is_none(), a.macs.as_slice()), ("Ops asks you", Some("@m2:b-1"), true, ["m1-key".to_string()].as_slice()));
+        let feeds: Vec<(Device, &Replica)> = macs.iter().map(|(d, r)| (d.clone(), r)).collect();
+        let over = bot_ask(&feeds, &p).unwrap();
+        assert_eq!((over.name.as_str(), over.asks.iter().map(|a| (a.key.as_str(), a.about.as_str())).collect::<Vec<_>>()), ("Ops", vec![(format!("ask {URL}").as_str(), "https://northwind.example/plan")]));
+        // Its Mac's bots behind its PRs, there's no card to show, so the reviewer's still do.
+        let behind = [macs[0].clone(), mac("m2", true, Some(asks(vec![], Some(("b-1", false)))), None)];
+        assert_eq!(row(&behind).asked.unwrap().words, "Answers ready");
+        // One that has them to ask yet isn't yours to answer, though the reviewer's are a tap away.
+        let mut waits = [mac("m1", true, Some(asks(vec![retries()], Some(("b-1", true)))), None)];
+        let p = row(&waits);
+        assert_eq!(p.standing.kind, crate::quick::PrStandingKind::Failing, "what's wrong comes before what isn't yours to answer yet");
+        let a = p.asked.unwrap();
+        assert_eq!((a.words.as_str(), a.yours, a.preparing.as_deref(), a.card.is_some()), ("Answers coming", false, Some("#12 asks you 1 question. Ops is getting answers ready."), true));
+        waits[0].1.prs[0].checks.failed = 0;
+        assert_eq!(row(&waits).standing.kind, crate::quick::PrStandingKind::Asked { yours: false });
+    }
+
+    #[test]
+    fn a_mac_thats_away_says_what_a_pr_asks_only_where_none_here_does() {
+        let asking = || Some(asks(vec![retries()], None));
+        assert_eq!(row(&[mac("m1", true, None, None), mac("m2", false, asking(), None)]).asked, None, "answered since");
+        assert!(row(&[mac("m2", false, asking(), None)]).asked.is_some());
+        // One from before it says so says nothing either way.
+        let mut older = mac("m1", true, None, None);
+        older.1.reads = ASKED_READS - 1;
+        assert!(row(&[older, mac("m2", false, asking(), None)]).asked.is_some());
+        // Closed, it asks nothing.
+        let mut closed = mac("m1", true, asking(), None);
+        closed.1.prs[0].state = codealong_peer::model::PrState::Closed;
+        assert_eq!(row(&[closed]).asked, None);
+    }
+
+    #[test]
+    fn what_an_ask_is_about_names_the_pr_by_its_link_or_its_key() {
+        let keys = ["northwind/web#12".to_string()];
+        for it in [URL, "Northwind/Web#12", " https://github.com/Northwind/web/pull/12/files "] {
+            assert!(names(it, &keys), "{it}");
+        }
+        assert!(!names("northwind/web#120", &keys) && !names("https://github.com/northwind/web/pull/1", &keys));
+    }
+}

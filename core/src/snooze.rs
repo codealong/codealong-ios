@@ -176,6 +176,8 @@ pub(crate) fn for_session(s: &Session, pr: Option<&Pr>, c: &SnoozeClock) -> Auto
 
 fn session_pick(s: &Session, pr: Option<&Pr>, c: &SnoozeClock) -> Pick {
     let now = c.now;
+    // A bot's open questions outlast its turn, even when you snooze it again.
+    let status = if s.status == PeerStatus::Working && s.bot.as_ref().is_some_and(|b| b.current && b.asked_at.is_some()) { PeerStatus::Needs } else { s.status };
     let working = s.status == PeerStatus::Working;
     let worth = |t: i64| t - now >= crate::SNOOZE_WORTH_MS;
     // Until its usage limit lifts, or its account has room again where that can come sooner.
@@ -199,7 +201,7 @@ fn session_pick(s: &Session, pr: Option<&Pr>, c: &SnoozeClock) -> Pick {
     if let Some(p) = open.filter(|p| p.checks.pending > 0) {
         return Pick::new(now + 30 * MIN, "Until CI finishes", format!("CI checks are running on PR #{} (30 minutes at most)", p.number)).waking(SnoozeWake::ChecksDone);
     }
-    if working && s.agents.is_empty() && s.background.is_none() {
+    if status == PeerStatus::Working && s.agents.is_empty() && s.background.is_none() {
         return Pick::new(now + 30 * MIN, "Until turn ends", "it wakes when this turn ends (30 minutes at most)").waking(SnoozeWake::TurnDone);
     }
     if s.background.is_some() {
@@ -232,7 +234,7 @@ fn session_pick(s: &Session, pr: Option<&Pr>, c: &SnoozeClock) -> Pick {
     if let Some(p) = in_review {
         return three_hours_or_morning(c, format!("waiting on review of PR #{}; it wakes sooner on activity", p.number)).waking(SnoozeWake::PrActivity);
     }
-    match s.status {
+    match status {
         PeerStatus::Needs | PeerStatus::Error => Pick::new(now + HOUR, "For 1 hour", "the usual for a session that needs you"),
         PeerStatus::Working => Pick::new(now + 30 * MIN, "Until turn ends", "it wakes when this turn ends (30 minutes at most)").waking(SnoozeWake::TurnDone),
         PeerStatus::Unread => later_today_or_morning(c, "to come back to later today", "to come back to in the morning"),
@@ -323,6 +325,11 @@ mod tests {
 
         let a = for_session(&session(PeerStatus::Working), None, &c);
         assert_eq!((a.wake, a.label.as_str()), (Some(SnoozeWake::TurnDone), "Auto \u{b7} Until turn ends"));
+        // A bot's open question outlasts its turn, however often you snooze it.
+        let bot = |current| Session { bot: Some(codealong_peer::model::SessionBot { id: "b-1".into(), current, asked_at: Some(NOW - MIN), ..Default::default() }), ..session(PeerStatus::Working) };
+        let a = for_session(&bot(true), None, &c);
+        assert_eq!((a.until, a.wake, a.label.as_str()), (NOW + HOUR, None, "Auto \u{b7} For 1 hour"));
+        assert_eq!(for_session(&bot(false), None, &c).wake, Some(SnoozeWake::TurnDone), "a session it had before");
         // A limit while it works again is no reason.
         let working = Session { limit: Some(SessionLimit { resets_at: Some(NOW + 2 * HOUR), ..SessionLimit::default() }), ..session(PeerStatus::Working) };
         assert_eq!(for_session(&working, None, &c).wake, Some(SnoozeWake::TurnDone));

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use codealong_peer::api::{self, params, BotAsk, BotCard, BotConversation, BotEnded, BotEntry, BotEntryKind};
-use codealong_peer::bots::BotAlong;
+use codealong_peer::bots::{BotAlong, BotHanded};
 use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
@@ -74,6 +74,22 @@ impl SaidFiles<'_> {
 }
 
 impl SaidFiles<'_> {
+    /// The files a bot put in front of you in its session `session`, by the entry at `at` that has them;
+    /// or, of one on another Mac than it's on now, only their names: this Mac hasn't them.
+    fn handed(&self, session: &str, at: i64, paths: &[String]) -> (Vec<SentFile>, Vec<String>) {
+        if !self.finds || !said_here(session) {
+            return (Vec::new(), paths.iter().map(|p| SentFile::of(p).name).collect());
+        }
+        let (cursor, n) = said_at(at);
+        let mut files: Vec<SentFile> = Vec::new();
+        for path in paths {
+            if !files.iter().any(|f| f.path == *path) {
+                files.push(SentFile { cursor, n, index: named::place_of(path), shown: true, ..SentFile::of(path) });
+            }
+        }
+        (files, Vec::new())
+    }
+
     /// Of the files in what a bot said at `at`, those one part of it (`text`) names.
     fn named_in(&self, session: &str, at: i64, text: &str) -> Vec<SentFile> {
         let names = named_by_a_bot(&[text.to_string()], self.home);
@@ -273,6 +289,9 @@ pub struct BotAskView {
     /// The PR one of its choices merges when you pick it (`AskMerge`), which is that choice, left
     /// out of its question's: only where it asks one question, as the Mac's tray shows it.
     pub merge: Option<BotMerge>,
+    /// The idle sessions one of its choices archives when you pick it (`AskArchive`), which is that
+    /// choice, left out of its question's as `merge` is.
+    pub archive: Option<BotArchive>,
     /// The pictures and files its words and questions show and name, for them to show and link to.
     pub files: Vec<SentFile>,
 }
@@ -300,6 +319,157 @@ pub struct BotMerge {
     pub repo: String,
     pub number: u64,
     pub head: String,
+}
+
+/// The choice of a bot's ask that archives idle sessions when you pick it (`bots::AskArchive`, Macs from
+/// 0.66), set apart from its other choices as the Mac's tray has it (BotArchiveChoice.tsx,
+/// botArchive.ts): its Mac archives those left checked, each looked at again first (`BotTalk::archive`).
+/// Its label is refused as a plain answer, so a Mac that takes no tap for it from a phone
+/// (`DeviceRow::takes_asks`) has `there` in the button's place.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotArchive {
+    /// The choice it rides on: the bot's label, inline Markdown.
+    pub option: String,
+    /// "Archives 3 sessions".
+    pub does: String,
+    pub sessions: Vec<BotArchiveSession>,
+    /// Why there's no button for it, where its Mac takes none from here.
+    pub there: String,
+}
+
+/// One idle session a bot's ask offers to archive.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotArchiveSession {
+    /// Its key here, which its page goes by.
+    pub key: String,
+    /// Its title as the bot asked, or its key where it had none.
+    pub title: String,
+    /// Why the bot thinks it's done with, in a few words.
+    pub reason: Option<String>,
+    /// Why it can't be archived as asked any more ("Working now"), by its Mac's list as it is now; none
+    /// while it can.
+    pub stale: Option<String>,
+    /// A worktree made for it can go with it.
+    pub worktree: bool,
+}
+
+/// What the card of a `BotArchive` says with some of its sessions checked (`bot_archive_says`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct BotArchiveSays {
+    /// Those a tap archives, by their keys here: checked, and still as the bot asked.
+    pub keys: Vec<String>,
+    /// "Archive 2 of 3 sessions".
+    pub button: String,
+    /// The terms it archives on, at the tap.
+    pub terms: String,
+    /// Said in place of the button once none of them can be archived.
+    pub stale: Option<String>,
+}
+
+/// Why a session a bot offered to archive (`at`: its last activity as the bot asked) can't be as asked
+/// any more, by its Mac's list (botArchive.ts `archiveSessionState`).
+fn stale_archive(at: i64, s: &codealong_peer::model::Session) -> Option<&'static str> {
+    use codealong_peer::model::Status as S;
+    Some(match s.status {
+        _ if s.archived => "Archived already",
+        _ if s.bot.is_some() || s.orchestrator.is_some() => "Bot session",
+        S::Working => "Working now",
+        S::Needs | S::Error => "Waiting on you",
+        S::Unread => "Has an unread reply",
+        _ if s.background.is_some() || s.running.is_some() => "Running a command",
+        _ if s.stalled_since.is_some() => "Stuck mid-turn",
+        _ if s.listening => "Listening to a meeting",
+        _ if s.snoozed_until.is_some() => "Snoozed",
+        _ if s.held_back() => "Held back",
+        _ if s.queued_at.is_some() || !s.queued.is_empty() => "Has a queued message",
+        _ if at > 0 && s.last_activity > at => "Active since it asked",
+        _ => return None,
+    })
+}
+
+/// A bot's ask's archive, its sessions as the bot had them (`stale_in` says how they are now).
+fn archive_view(a: &codealong_peer::bots::AskArchive, short: &str) -> BotArchive {
+    let n = a.sessions.len();
+    BotArchive {
+        option: a.option.clone(),
+        does: if n == 1 { "Archives a session".into() } else { format!("Archives {n} sessions") },
+        sessions: a
+            .sessions
+            .iter()
+            .map(|s| BotArchiveSession {
+                key: remote_key(short, &s.key),
+                title: if s.title.trim().is_empty() { s.key.clone() } else { s.title.clone() },
+                reason: Some(s.reason.trim().to_string()).filter(|r| !r.is_empty()),
+                stale: None,
+                worktree: s.worktree,
+            })
+            .collect(),
+        there: "Its Mac archives them: pick it in Codealong there.".into(),
+    }
+}
+
+/// Says of the sessions `asks` offer to archive how they are now, on the Mac whose bot asks: as the bot
+/// asked them, one that has since moved on isn't to be archived for having been idle then.
+fn stale_in(asks: &mut [BotAskView], raw: &[BotAsk], replica: &codealong_peer::feed::Replica) {
+    for (view, ask) in asks.iter_mut().zip(raw) {
+        let (Some(card), Some(offered)) = (view.archive.as_mut(), ask.archive.as_ref()) else { continue };
+        for (row, s) in card.sessions.iter_mut().zip(&offered.sessions) {
+            let now = replica.lanes.iter().flat_map(|l| l.sessions.iter()).find(|n| n.key == s.key);
+            row.stale = now.and_then(|n| stale_archive(s.at, n)).map(str::to_string);
+        }
+    }
+}
+
+/// What the card says with the sessions in `unchecked` kept open (botArchive.ts `archiveButton`,
+/// `archiveTerms`, `allStaleNote`).
+#[uniffi::export]
+pub fn bot_archive_says(archive: BotArchive, unchecked: Vec<String>) -> BotArchiveSays {
+    let able: Vec<&BotArchiveSession> = archive.sessions.iter().filter(|s| s.stale.is_none()).collect();
+    let checked: Vec<&BotArchiveSession> = able.iter().copied().filter(|s| !unchecked.contains(&s.key)).collect();
+    let several = able.len() > 1;
+    let button = match checked.len() {
+        _ if !several => "Archive session".to_string(),
+        0 => "Select sessions to archive".to_string(),
+        n if n == able.len() => format!("Archive {n} sessions"),
+        n => format!("Archive {n} of {} sessions", able.len()),
+    };
+    let theirs: Vec<&BotArchiveSession> = checked.iter().copied().filter(|s| s.worktree).collect();
+    let worktrees = match theirs.as_slice() {
+        [] => String::new(),
+        [_] if !several => "Its worktree is removed only if nothing in it would be lost. ".into(),
+        [one] => format!("The worktree of \u{201c}{}\u{201d} is removed only if nothing in it would be lost. ", one.title),
+        all if all.len() == checked.len() => "Each one\u{2019}s worktree is removed only if nothing in it would be lost. ".into(),
+        some => format!("{} of them have a worktree made for them, each removed only if nothing in it would be lost. ", some.len()),
+    };
+    let what = if several { "the checked sessions" } else { "this session" };
+    let whether = if several { "each is" } else { "it\u{2019}s" };
+    let stale = able.is_empty().then(|| {
+        let already = archive.sessions.iter().all(|s| s.stale.as_deref() == Some("Archived already"));
+        match archive.sessions.as_slice() {
+            [_] if already => "This session has been archived already.".to_string(),
+            [one] => format!("{}: nothing left to archive.", one.stale.as_deref().unwrap_or_default()),
+            _ if already => "All of these sessions have been archived already.".to_string(),
+            _ => "None of these sessions are still idle and unchanged.".to_string(),
+        }
+    });
+    BotArchiveSays {
+        keys: checked.iter().map(|s| s.key.clone()).collect(),
+        button,
+        terms: format!("At your tap, Codealong archives {what} if {whether} still idle and unchanged. {worktrees}Conversations stay on its Mac to unarchive."),
+        stale,
+    }
+}
+
+/// What its bot's open asks want of you, for the row of a session that waits on you for them, at work
+/// or between turns (queueView.ts `queueWants`): how many questions there are and what the first is,
+/// which its card opens on. None for one that waits on you for something else, which comes first.
+pub(crate) fn wants(s: &codealong_peer::model::Session, cards: &[BotCard]) -> Option<String> {
+    let asking = if s.status == codealong_peer::model::Status::Needs { s.asks } else { s.midturn_wait().is_some() && s.paged.is_none() };
+    let of = s.bot.as_ref().filter(|b| asking && b.current)?;
+    let asks = asks_of(cards.iter().find(|c| c.id == of.id)?);
+    let count: usize = asks.iter().map(|a| a.questions.len().max(1)).sum();
+    let first = one_line(&md::plain_words(asks.first()?.headline()));
+    Some(if count > 1 { format!("{count} questions \u{b7} {first}") } else { first })
 }
 
 /// A commit as the card names it.
@@ -376,7 +546,7 @@ pub struct BotAskRef {
 
 /// Every bot's asks still open on the Macs, by their bots' keys and their own.
 pub(crate) fn open_ask_refs(feeds: &Feeds) -> Vec<BotAskRef> {
-    feeds.iter().flat_map(|(d, r)| r.bots.iter().flat_map(move |b| open_asks(b, SaidFiles::default()).into_iter().map(move |a| BotAskRef { bot: remote_key(&d.short, &b.id), ask: a.key }))).collect()
+    feeds.iter().flat_map(|(d, r)| r.bots.iter().flat_map(move |b| open_asks(b, &d.short, SaidFiles::default()).into_iter().map(move |a| BotAskRef { bot: remote_key(&d.short, &b.id), ask: a.key }))).collect()
 }
 
 /// What answering an ask came to: where it went, in a sentence, and what you answered as its Mac
@@ -396,7 +566,7 @@ pub struct BotPick {
 
 /// An ask as the phone shows it, its questions as its Mac normalized them, or for an ask from
 /// before it did, the one its words and choices make.
-fn ask_view(a: &BotAsk, files: SaidFiles) -> BotAskView {
+fn ask_view(a: &BotAsk, short: &str, files: SaidFiles) -> BotAskView {
     let questions: Vec<BotAskQuestion> = if a.questions.is_empty() {
         vec![BotAskQuestion { question: a.question.clone(), header: None, options: a.choices.iter().map(|c| BotChoice { label: c.clone(), description: None, preview: None, recommended: false, files: Vec::new() }).collect(), multi_select: false }]
     } else {
@@ -410,14 +580,17 @@ fn ask_view(a: &BotAsk, files: SaidFiles) -> BotAskView {
             })
             .collect()
     };
-    // The choice that merges is its own card, never a pick an answer sends: its Mac refuses that.
+    // The choice that merges, or archives, is its own card, never a pick an answer sends: its Mac
+    // refuses that.
     let merge = a.merge.as_ref().filter(|_| questions.len() == 1);
-    let questions = match merge {
-        Some(m) => questions.into_iter().map(|q| BotAskQuestion { options: q.options.into_iter().filter(|o| o.label != m.option).collect(), ..q }).collect(),
+    let archive = a.archive.as_ref().filter(|_| questions.len() == 1 && merge.is_none());
+    let questions = match merge.map(|m| &m.option).or(archive.map(|a| &a.option)) {
+        Some(card) => questions.into_iter().map(|q| BotAskQuestion { options: q.options.into_iter().filter(|o| o.label != *card).collect(), ..q }).collect(),
         None => questions,
     };
     BotAskView {
         merge: merge.map(merge_view),
+        archive: archive.map(|a| archive_view(a, short)),
         files: files.of(&a.session, a.at, ask_texts(a)),
         key: a.target_key(),
         at: a.at,
@@ -431,8 +604,15 @@ fn ask_view(a: &BotAsk, files: SaidFiles) -> BotAskView {
 
 /// A card's asks still open, the oldest first: all of them from a Mac that sends them all
 /// (`BotCard::asks`), else its one (`BotCard::ask`).
-fn open_asks(b: &BotCard, files: SaidFiles) -> Vec<BotAskView> {
-    asks_of(b).iter().map(|a| ask_view(a, files)).collect()
+fn open_asks(b: &BotCard, short: &str, files: SaidFiles) -> Vec<BotAskView> {
+    asks_of(b).iter().map(|a| ask_view(a, short, files)).collect()
+}
+
+/// The same on `replica`, their sessions to archive as they are there now (`stale_in`).
+fn open_asks_now(b: &BotCard, short: &str, files: SaidFiles, replica: &codealong_peer::feed::Replica) -> Vec<BotAskView> {
+    let mut asks = open_asks(b, short, files);
+    stale_in(&mut asks, asks_of(b), replica);
+    asks
 }
 
 /// The same, as its Mac sends them.
@@ -486,7 +666,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 takes: b.takes.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string),
                 status: b.status.as_ref().map(|s| s.line.clone()).filter(|l| !l.trim().is_empty()),
                 status_at: b.status.as_ref().filter(|s| !s.line.trim().is_empty()).map(|s| s.at),
-                asks: open_asks(b, SaidFiles::on(&d.app)),
+                asks: open_asks_now(b, &d.short, SaidFiles::on(&d.app), replica),
                 stands,
                 badge: badge(standing, row),
                 standing,
@@ -721,7 +901,7 @@ pub(crate) fn ask_over(feeds: &Feeds, page: &str, bot: &str, looks: Option<&name
     let (d, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
     let card = replica.bots.iter().find(|b| b.id == bot)?;
     let closed = closed_in(read);
-    let mut asks = open_asks(card, SaidFiles { looks, home: home_on(replica), ..SaidFiles::on(&d.app) });
+    let mut asks = open_asks_now(card, &d.short, SaidFiles { looks, home: home_on(replica), ..SaidFiles::on(&d.app) }, replica);
     asks.retain(|a| !closed.contains(&a.key));
     if asks.is_empty() {
         return None;
@@ -785,8 +965,27 @@ pub enum BotLineKind {
     /// `merged` says what its merge's own click came to, where that answered it: "Merged", or
     /// "Queued" where its base merges through a queue, and `merge_said` what its Mac said of it
     /// (the commit it merged as, or why it didn't need to), which the line opens to (BotAsk.tsx
-    /// `PastBotAsk`), since what you answered shows the choice you picked.
-    Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String>, merged: Option<String>, merge_said: Option<String> },
+    /// `PastBotAsk`), since what you answered shows the choice you picked. `archived` is that its
+    /// archive's own tap answered it, what its Mac said of it being the answer after it.
+    Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String>, merged: Option<String>, merge_said: Option<String>, archived: bool },
+    /// Files it put in front of you (`BotEntry::handed`, Macs from 0.66), where it did, as the card its
+    /// session's page has: above its reply about them, and out of the line a quiet turn or an update
+    /// folds into (BotConversation.tsx `Files`).
+    Files {
+        /// What it said of them.
+        caption: Option<String>,
+        files: Vec<SentFile>,
+        /// The names of those it put there on another Mac before it moved to this one, which hasn't
+        /// them, in place of `files`.
+        elsewhere: Vec<String>,
+        at: i64,
+        /// The words of its turn are folded away, so nothing under the card says when it was.
+        alone: bool,
+        /// What woke that turn.
+        cause: Option<String>,
+        /// The session the turn was in, by its key here.
+        session: Option<String>,
+    },
     /// Another of its sessions took over.
     TookOver { text: String, at: i64 },
     /// What it said along a turn of yours, in a row, as one line open to each in full
@@ -956,7 +1155,22 @@ pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, 
     // conversation as yours, says what it answered by them (botConversation.ts `botRows`), wherever
     // it sorts (`ask_state`).
     let asks: HashMap<String, Vec<api::Question>> = entries.iter().filter(|e| e.kind == BotEntryKind::Ask).filter_map(BotAsk::from_entry).map(|a| (a.target_key(), a.questions)).collect();
-    for (i, e) in entries.iter().enumerate() {
+    // Each entry, and ahead of it the files it has, at the time each was handed over.
+    let mut steps: Vec<(i64, usize, Option<&BotHanded>)> = entries.iter().enumerate().flat_map(|(i, e)| e.handed.iter().map(move |h| (h.at, i, Some(h))).chain([(e.at, i, None)])).collect();
+    steps.sort_by_key(|(at, ..)| *at);
+    for (_, i, handed) in steps {
+        let e = &entries[i];
+        if let Some(h) = handed {
+            fold(&mut quiet, &mut out);
+            fold_updates(&mut updates, &mut out);
+            let alone = e.along == Some(BotAlong::Update) || is_quiet(e);
+            let (named, elsewhere) = files.handed(&e.session, e.at, &h.sent.files);
+            let caption = h.sent.caption.clone().filter(|c| !c.trim().is_empty());
+            let cause = Some(e.cause.clone()).filter(|c| !c.trim().is_empty());
+            let id = format!("files{}{}", h.at, h.sent.files.first().map(String::as_str).unwrap_or_default());
+            out.push(BotLine { id, kind: BotLineKind::Files { caption, files: named, elsewhere, at: h.at, alone, cause, session: here(e) } });
+            continue;
+        }
         // What closes an ask without a word of yours shows on the ask's line.
         if e.kind == BotEntryKind::Dismiss {
             continue;
@@ -985,7 +1199,8 @@ pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, 
                 let asked = ask.questions.iter().map(|q| crate::question_with(q, picked, false)).collect();
                 let merged = ask.merge.as_ref().filter(|m| state == BotAskState::Answered && picked.is_some_and(|p| p.values().flatten().any(|l| *l == m.option))).map(|m| if m.queue { "Queued" } else { "Merged" }.to_string());
                 let merge_said = by.filter(|_| merged.is_some()).map(|b| b.text.trim().to_string()).filter(|t| !t.is_empty());
-                BotLineKind::Ask { ask: ask_view(&ask, files), state, asked, dismissed, merged, merge_said }
+                let archived = ask.archive.as_ref().is_some_and(|a| state == BotAskState::Answered && picked.is_some_and(|p| p.values().flatten().any(|l| *l == a.option)));
+                BotLineKind::Ask { ask: ask_view(&ask, short, files), state, asked, dismissed, merged, merge_said, archived }
             }
             BotEntryKind::Dismiss => continue,
             BotEntryKind::You => {
@@ -1315,12 +1530,34 @@ impl BotTalk {
         self.wrote(dismissed_here(&ask, crate::now_ms()));
         Ok(changed.message)
     }
+
+    /// Archives the sessions `keys` (their keys here) of those its ask `ask` (`BotAskView::key`) offers,
+    /// at your tap on that choice's own button: its Mac looks at each again, archives those still idle
+    /// and unchanged, and answers the ask with what came of it, which this says too. Refused where none
+    /// could be, the ask left open.
+    pub fn archive(&self, ask: String, keys: Vec<String>) -> Result<String, CoreError> {
+        let own: Vec<String> = keys.iter().filter_map(|k| split_remote(k)).filter(|(short, _)| *short == self.device).map(|(_, key)| key.to_string()).collect();
+        let changed = self.client.bot_ask_archive(&self.device, &self.id, &ask, &own).map_err(|e| self.refused_to(e, "archive what bots offer from here"))?;
+        let asked = self.client.with_feeds(|feeds| {
+            let card = feeds.iter().find(|(d, _)| d.short == self.device)?.1.bots.iter().find(|b| b.id == self.id)?;
+            asks_of(card).iter().find(|a| a.target_key() == ask).cloned()
+        });
+        self.wrote(archived_here(&ask, asked.as_ref(), &changed.message, crate::now_ms()));
+        Ok(changed.message)
+    }
 }
 
 /// The id its Mac knows an ask by, from its key here (`BotAsk::target_key`): none for one from
 /// before asks had ids, which goes by when it was asked.
 fn ask_id_of(key: &str) -> Option<&str> {
     (!key.is_empty() && !key.starts_with("at:")).then_some(key)
+}
+
+/// What stands for your answer in the conversation once a tap has archived what the ask `key` offered
+/// (archive.rs `record_answer`), until a read brings its Mac's own.
+fn archived_here(key: &str, asked: Option<&BotAsk>, said: &str, at: i64) -> BotEntry {
+    let picked = asked.and_then(|a| Some((a.questions.first()?.question.clone(), vec![a.archive.as_ref()?.option.clone()])));
+    BotEntry { kind: BotEntryKind::You, at, text: said.into(), reply_to: Some(key.into()), answers: picked.into_iter().collect(), ..BotEntry::default() }
 }
 
 /// What its Mac writes in the conversation when you dismiss the ask `key` there (voice.rs
@@ -1518,6 +1755,7 @@ pub(crate) mod tests {
                 BotLineKind::Ask { .. } => "ask",
                 BotLineKind::TookOver { .. } => "took-over",
                 BotLineKind::Updates { .. } => "updates",
+                BotLineKind::Files { .. } => "files",
             })
             .collect()
     }
@@ -1748,6 +1986,122 @@ pub(crate) mod tests {
         assert_eq!(ask.questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Now", "Later"]);
     }
 
+    /// Files a bot put in front of you are a card where it did, above its reply about them and out of the
+    /// line its quiet turns and its updates fold into (botConversation.ts `botRows`), asked for by the
+    /// entry that has them; those it put there on another Mac are only named.
+    #[test]
+    fn files_a_bot_put_in_front_of_you_are_a_card_where_it_did() {
+        let here = |kind, at, text: &str| BotEntry { session: "claude:atlas:s1".into(), ..entry(kind, at, text) };
+        let handed = |at, files: &[&str]| vec![BotHanded { at, sent: api::SentFiles { files: files.iter().map(|f| f.to_string()).collect(), caption: Some("The tour".into()) } }];
+        let entries = [
+            entry(BotEntryKind::You, 10, "Show me the tour"),
+            BotEntry { handed: handed(20, &["/w/tour.html", "/w/hero.png", "/w/tour.html"]), ..here(BotEntryKind::Reply, 30, "It's open above.") },
+            BotEntry { cause: "Weekday sweep".into(), ..here(BotEntryKind::Turn, 40, "All quiet") },
+            BotEntry { cause: "Weekday sweep".into(), handed: handed(50, &["/w/report.pdf"]), ..here(BotEntryKind::Turn, 60, "Drew the report") },
+            BotEntry { along: Some(BotAlong::Update), handed: handed(70, &["/w/draft.md"]), ..here(BotEntryKind::Reply, 80, "A first draft") },
+            BotEntry { session: "@m2:claude:atlas:s0".into(), handed: handed(90, &["/w/then/old.png"]), ..entry(BotEntryKind::Reply, 100, "As it was") },
+        ];
+        let lines = bot_lines(&entries, "m1", None, SaidFiles::on("0.66.0"));
+        assert_eq!(kinds(&lines), ["you", "files", "said", "quiet", "files", "quiet", "files", "updates", "files", "said"]);
+        let card = |i: usize| match &lines[i].kind {
+            BotLineKind::Files { caption, files, elsewhere, at, alone, cause, session } => {
+                assert_eq!(caption.as_deref(), Some("The tour"));
+                (files.iter().map(|f| (f.request("bot:b-1").path, f.cursor, f.n)).collect::<Vec<_>>(), elsewhere.clone(), *at, *alone, cause.clone(), session.is_some())
+            }
+            _ => panic!(),
+        };
+        let file = |path: &str, at: u64| (path.to_string(), at, api::BOT_SAID);
+        // Asked for by its reply, which is under it and says when.
+        assert_eq!(card(1), (vec![file("/w/tour.html", 30), file("/w/hero.png", 30)], vec![], 20, false, None, true));
+        assert_eq!(card(4), (vec![file("/w/report.pdf", 60)], vec![], 50, true, Some("Weekday sweep".into()), true));
+        assert_eq!((card(6).2, card(6).3), (70, true));
+        assert_eq!(card(8), (vec![], vec!["old.png".into()], 90, false, None, true));
+        assert_eq!(lines.iter().map(|l| l.id.as_str()).collect::<std::collections::HashSet<_>>().len(), lines.len(), "each is its own row");
+    }
+
+    /// A bot's ask that offers to archive idle sessions shows that choice apart, with how each session is
+    /// now, and says what a tap does with those left checked (botArchive.ts).
+    #[test]
+    fn a_choice_that_archives_says_which_sessions_still_can_be() {
+        use codealong_peer::bots::{AskArchive, AskArchiveSession};
+        use codealong_peer::model::{Harness, Session, Status as S};
+        let options = ["Archive ready sessions", "Keep open"].map(|l| api::Choice { label: l.into(), description: None, recommended: false, preview: None }).to_vec();
+        let offered = |key: &str, title: &str, worktree| AskArchiveSession { key: key.into(), title: title.into(), reason: "Merged".into(), at: 100, worktree };
+        let raw = BotAsk::from_entry(&BotEntry {
+            id: "ask-a".into(),
+            questions: vec![api::Question { question: "Archive these?".into(), header: None, options, multi_select: false, form: None }],
+            archive: Some(AskArchive { option: "Archive ready sessions".into(), sessions: vec![offered("claude:c:one", "Disk cleanup", true), offered("claude:c:two", "Smoke test", false), offered("claude:c:three", "", false), offered("claude:c:gone", "Gone", false)] }),
+            ..entry(BotEntryKind::Ask, 200, "")
+        })
+        .unwrap();
+        let one = |key: &str, f: &dyn Fn(&mut Session)| {
+            let mut s = Session { key: format!("claude:c:{key}"), status: S::Idle, last_activity: 100, ..Session::new(Harness::Claude, "c", key) };
+            f(&mut s);
+            s
+        };
+        let replica = |two: &dyn Fn(&mut Session)| codealong_peer::feed::Replica { lanes: vec![codealong_peer::model::Lane { sessions: vec![one("one", &|_| {}), one("two", two), one("three", &|_| {})], ..codealong_peer::model::Lane::new("/w", "App", "app") }], ..Default::default() };
+        let view = |two: &dyn Fn(&mut Session)| {
+            let mut asks = vec![ask_view(&raw, "m1", SaidFiles::default())];
+            stale_in(&mut asks, std::slice::from_ref(&raw), &replica(two));
+            assert_eq!(asks[0].questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Keep open"]);
+            asks[0].archive.clone().unwrap()
+        };
+        let card = view(&|_| {});
+        assert_eq!((card.option.as_str(), card.does.as_str(), card.sessions[0].key.as_str(), card.sessions[2].title.as_str()), ("Archive ready sessions", "Archives 4 sessions", "@m1:claude:c:one", "claude:c:three"));
+        assert!(card.sessions.iter().all(|s| s.stale.is_none()), "one its Mac doesn't list any more is that Mac's to say");
+        let says = |c: &BotArchive, unchecked: &[&str]| bot_archive_says(c.clone(), unchecked.iter().map(|k| format!("@m1:claude:c:{k}")).collect());
+        assert_eq!((says(&card, &[]).button.as_str(), says(&card, &["two"]).button.as_str(), says(&card, &["one", "two", "three", "gone"]).button.as_str()), ("Archive 4 sessions", "Archive 3 of 4 sessions", "Select sessions to archive"));
+        assert_eq!(says(&card, &["two", "three"]).keys, ["@m1:claude:c:one", "@m1:claude:c:gone"]);
+        assert_eq!(says(&card, &[]).terms, "At your tap, Codealong archives the checked sessions if each is still idle and unchanged. The worktree of \u{201c}Disk cleanup\u{201d} is removed only if nothing in it would be lost. Conversations stay on its Mac to unarchive.");
+        assert!(!says(&card, &["one"]).terms.contains("worktree"), "none of those checked has one");
+        // Each why it can't be, the first that holds.
+        for (f, why) in [
+            (&(|s: &mut Session| s.archived = true) as &dyn Fn(&mut Session), "Archived already"),
+            (&|s| s.status = S::Working, "Working now"),
+            (&|s| s.status = S::Needs, "Waiting on you"),
+            (&|s| s.status = S::Unread, "Has an unread reply"),
+            (&|s| s.background = Some("cargo build".into()), "Running a command"),
+            (&|s| s.snoozed_until = Some(9), "Snoozed"),
+            (&|s| s.queued_at = Some(9), "Has a queued message"),
+            (&|s| s.last_activity = 101, "Active since it asked"),
+        ] {
+            let card = view(f);
+            assert_eq!(card.sessions[1].stale.as_deref(), Some(why));
+            assert_eq!(says(&card, &[]).button, "Archive 3 sessions");
+        }
+        // One alone is this session, and with none left the card says so in the button's place.
+        let mut alone = BotArchive { sessions: vec![card.sessions[0].clone()], ..card.clone() };
+        assert_eq!((says(&alone, &[]).button.as_str(), says(&alone, &[]).stale), ("Archive session", None));
+        assert!(says(&alone, &[]).terms.starts_with("At your tap, Codealong archives this session if it\u{2019}s still idle and unchanged. Its worktree is removed only"));
+        alone.sessions[0].stale = Some("Working now".into());
+        assert_eq!((says(&alone, &[]).keys.len(), says(&alone, &[]).stale.as_deref()), (0, Some("Working now: nothing left to archive.")));
+        // Answered by its tap, its line says so, until its Mac's own words come in the place of these.
+        let asked = BotEntry { id: "ask-a".into(), questions: raw.questions.clone(), archive: raw.archive.clone(), ..entry(BotEntryKind::Ask, 200, "") };
+        let archived = |e: BotEntry| matches!(&bot_lines(&[asked.clone(), e], "m1", None, SaidFiles::default())[0].kind, BotLineKind::Ask { archived: true, state: BotAskState::Answered, .. });
+        assert!(archived(archived_here("ask-a", Some(&raw), "Archived 2 sessions.", 300)));
+        assert!(!archived(BotEntry { reply_to: Some("ask-a".into()), answers: [("Archive these?".to_string(), vec!["Keep open".to_string()])].into(), ..entry(BotEntryKind::You, 300, "Keep open") }));
+    }
+
+    /// What a bot's row in Queue says it wants: its open questions, the oldest ask's first, at work or
+    /// between turns, unless something else has it wait on you (queueView.ts `queueWants`).
+    #[test]
+    fn a_bots_row_says_how_many_questions_wait_and_the_first() {
+        use codealong_peer::model::{Harness, Raised, Session, SessionBot, Status as S};
+        let q = |text: &str| api::Question { question: text.into(), header: None, options: Vec::new(), multi_select: false, form: None };
+        let storage = BotAsk { title: "Storage".into(), questions: vec![q("Which disk?"), q("How much?")], ..Default::default() };
+        let start = BotAsk { questions: vec![q("When to **start**?")], ..Default::default() };
+        let cards = |asks: Vec<BotAsk>| vec![BotCard { id: "b-1".into(), asks, ..Default::default() }];
+        let working = Session { status: S::Working, bot: Some(SessionBot { id: "b-1".into(), current: true, asked_at: Some(5), ..Default::default() }), ..Session::new(Harness::Claude, "c", "s") };
+        assert_eq!(wants(&working, &cards(vec![storage.clone(), start.clone()])).as_deref(), Some("3 questions \u{b7} Storage"));
+        assert_eq!(wants(&working, &cards(vec![start.clone()])).as_deref(), Some("When to start?"));
+        assert_eq!(wants(&Session { status: S::Needs, asks: true, ..working.clone() }, &cards(vec![start.clone()])).as_deref(), Some("When to start?"));
+        // A call to allow, a page or a snooze comes first, and answered it asks nothing.
+        for s in [Session { status: S::Needs, ..working.clone() }, Session { paged: Some(Raised { at: 9, ..Default::default() }), ..working.clone() }, Session { snoozed_until: Some(9), ..working.clone() }] {
+            assert_eq!(wants(&s, &cards(vec![start.clone()])), None);
+        }
+        assert_eq!(wants(&working, &cards(Vec::new())), None);
+    }
+
     /// A bot's ask whose one question has a choice that merges a PR shows that choice apart, in
     /// Codealong's words, and never as a pick; once its click answered it, the ask's line says
     /// Merged, or Queued through a merge queue (botMerge.ts, BotAsk.tsx `PastBotAsk`).
@@ -1758,7 +2112,7 @@ pub(crate) mod tests {
         let q = |text: &str| api::Question { question: text.into(), header: None, options: ["Merge now", "Wait"].map(|l| api::Choice { label: l.into(), description: Some("Squash and merge northwind/web#12".into()), recommended: false, preview: None }).to_vec(), multi_select: false, form: None };
         let merge = AskMerge { option: "Merge now".into(), repo: "northwind/web".into(), number: 12, title: "Add teams".into(), head: "1a2b3c4d5e6f".into(), method: Some(Method::Squash), ..AskMerge::default() };
         let ask = |qs: Vec<api::Question>, m: Option<AskMerge>| BotEntry { kind: BotEntryKind::Ask, at: 8, id: "ask-1".into(), questions: qs, merge: m, ..BotEntry::default() };
-        let view = ask_view(&BotAsk::from_entry(&ask(vec![q("Merge #12?")], Some(merge.clone()))).unwrap(), SaidFiles::default());
+        let view = ask_view(&BotAsk::from_entry(&ask(vec![q("Merge #12?")], Some(merge.clone()))).unwrap(), "m1", SaidFiles::default());
         assert_eq!(view.questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Wait"]);
         let m = view.merge.expect("its merge");
         assert_eq!((m.option.as_str(), m.title.as_str(), m.what.as_str()), ("Merge now", "Add teams", "northwind/web#12 at 1a2b3c4 \u{b7} Squash and merge"));
@@ -1770,7 +2124,7 @@ pub(crate) mod tests {
         assert_eq!((q2.title.as_str(), q2.what.as_str()), ("#12", "northwind/web#12 at 1a2b3c4 \u{b7} Through its merge queue"));
         assert_eq!(q2.terms, "At your click, under your GitHub sign-in, if it\u{2019}s at that commit, no review needed here, and its required checks passed; the queue runs them again.");
         // Asking more than one question, it isn't set apart, as the Mac's tray has it.
-        let two = ask_view(&BotAsk::from_entry(&ask(vec![q("Merge #12?"), q("And #13?")], Some(merge.clone()))).unwrap(), SaidFiles::default());
+        let two = ask_view(&BotAsk::from_entry(&ask(vec![q("Merge #12?"), q("And #13?")], Some(merge.clone()))).unwrap(), "m1", SaidFiles::default());
         assert!(two.merge.is_none() && two.questions[0].options.len() == 2);
         // Answered by its click it says so on its line; answered otherwise, it doesn't.
         let you = |picked: &str| BotEntry { kind: BotEntryKind::You, at: 9, text: "Merged #12 as 9f8e7d6.".into(), reply_to: Some("ask-1".into()), answers: [("Merge #12?".to_string(), vec![picked.to_string()])].into(), ..BotEntry::default() };

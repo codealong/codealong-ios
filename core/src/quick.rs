@@ -10,6 +10,7 @@ use codealong_peer::api;
 use codealong_peer::feed::{remote_key, split_remote};
 use codealong_peer::model::{Merge, PrState};
 
+use crate::asked::PrAsked;
 use crate::bots::BotRow;
 use crate::queue::Waits;
 use crate::todos::DueRow;
@@ -189,6 +190,9 @@ pub struct PrRow {
     pub agent_work: Option<PrAgentWork>,
     /// The bot it's with on one of its Macs; none for a PR that's no bot's, and from Macs before 0.66.
     pub bot: Option<PrBotRow>,
+    /// What it asks you in its description or its discussion, over its box (asked.rs); none where it
+    /// asks nothing, once you've answered, and from Macs that don't say.
+    pub asked: Option<PrAsked>,
 }
 
 /// The bot a PR is with (the main repo's bots/owner.rs, PrBot.tsx): the one it was handed to, or whose
@@ -245,14 +249,14 @@ pub enum PrAgentWork {
 /// otherwise put all of their PRs at work), not archived, and working, or set aside until its side
 /// conversation answers, its reply waiting a moment to be read, or its turn over while its
 /// reporting helpers work, which are listed with what's working (lanes.ts `listedStatus`); one that
-/// paged you mid-turn is listed with what needs you. Not a session of Codealong's own
+/// paged you mid-turn, or whose bot asked you something, is listed with what needs you. Not a session of Codealong's own
 /// review of it while it works for that review: Agent reviewing is that one's. One you're talking
 /// to works for you.
 fn works_on_pr(s: &codealong_peer::model::Session) -> bool {
     use codealong_peer::model::Status as S;
     let working = s.status == S::Working || (s.aside.is_some() && s.status == S::Needs) || (s.reading.is_some() && s.status == S::Unread) || s.waiting_on_helpers();
     let reviewing = s.helper.as_ref().is_some_and(|h| h.pr.is_some()) && s.helps_an_agent();
-    s.visitor.is_none() && !s.archived && working && !s.paged_midturn() && !reviewing
+    s.visitor.is_none() && !s.archived && working && s.midturn_wait().is_none() && !reviewing
 }
 
 /// Whether a Mac's PR card has a session at work on it there (`works_on_pr`): each of its sessions
@@ -291,6 +295,9 @@ pub struct PrStanding {
 pub enum PrStandingKind {
     Merged,
     Closed,
+    /// It asks you something its review doesn't answer (`PrRow::asked`): yours to answer now, or a
+    /// bot's to put to you first.
+    Asked { yours: bool },
     Failing,
     /// Codealong's agent approves it.
     AgentApproves,
@@ -334,8 +341,16 @@ pub(crate) fn pr_standing(pr: &PrRow) -> PrStanding {
         "closed" => return said(K::Closed, "Closed"),
         _ => {}
     }
+    // Something waits for your words, which nothing else on its row says (rowEnds.ts `prEndWord`).
+    let asked = |a: &PrAsked| said(K::Asked { yours: a.yours }, &a.words);
+    if let Some(a) = pr.asked.as_ref().filter(|a| a.yours) {
+        return asked(a);
+    }
     if pr.failing > 0 {
         return said(K::Failing, &if pr.failing == 1 { "1 check failing".to_string() } else { format!("{} checks failing", pr.failing) });
+    }
+    if let Some(a) = &pr.asked {
+        return asked(a);
     }
     // Where the agent stands says more still, a draft's too, as the Mac's pill leads with it.
     if let Some(a) = &pr.agent {
@@ -1093,6 +1108,8 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
     let mut rows_yours = std::collections::HashSet::new();
     // The PRs, by their place in `out`, that a session on any Mac is at work on (`pr_agent_work`).
     let mut at_work = std::collections::HashSet::new();
+    // What each Mac of your account has of the PRs, by their place in `out`, for what they ask you.
+    let mut lists: HashMap<usize, Vec<crate::asked::Listed>> = HashMap::new();
     // The PRs, by their place in `out`, that another Mac's queue can have though the row's own
     // leaves them out: that Mac says they wait and keeps the kind out of its queue, or, for one to
     // merge, is from before 0.63 or signed in as an account that didn't open it, and doesn't say.
@@ -1134,6 +1151,9 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 // of your account has said whose move it is, it can, while the Mac it's asked of
                 // has it open.
                 if let Some(i) = place(&mut at, &key, &p.key, None) {
+                    if ours {
+                        lists.entry(i).or_default().push(crate::asked::Listed { mac: d, replica, card: p });
+                    }
                     add_sessions(&mut out[i].worked_on, sessions.clone());
                     add_sessions(&mut out[i].sessions, sessions);
                     add_sessions(&mut out[i].sessions, parents);
@@ -1191,6 +1211,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 unsaid.insert(out.len());
             }
             if ours {
+                lists.entry(out.len()).or_default().push(crate::asked::Listed { mac: d, replica, card: p });
                 told.insert(out.len());
                 rows_yours.insert(out.len());
                 if p.auto_review.is_some() {
@@ -1257,6 +1278,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 known_as: Vec::new(),
                 agent_work: None,
                 bot: pr_bot(p, open_now.has(p), d, &replica.bots),
+                asked: None,
             });
         }
     }
@@ -1338,6 +1360,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 known_as: Vec::new(),
                 agent_work: None,
                 bot: None,
+                asked: None,
             });
         }
     }
@@ -1350,6 +1373,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
     for (i, pr) in out.iter_mut().enumerate() {
         pr.agent_work = pr_agent_work(pr, at_work.contains(&i));
         pr.known_as.sort();
+        pr.asked = lists.get(&i).filter(|_| pr.open).and_then(|on| crate::asked::asked_of(pr.number, &pr.known_as, on));
         let first = pr.primary.as_ref().and_then(|p| pr.sessions.iter().position(|s| *s == p.key));
         if let Some(i) = first {
             pr.sessions[..=i].rotate_right(1);
@@ -1944,6 +1968,7 @@ pub(crate) mod tests {
             ahead: Vec::new(),
             out_of_line: false,
             paged_midturn: false,
+            asked_midturn: false,
             calls: true,
             listens: true,
             clears_urgent: false,
@@ -2244,6 +2269,7 @@ pub(crate) mod tests {
             known_as: Vec::new(),
             agent_work: None,
             bot: None,
+            asked: None,
         }
     }
 
@@ -2425,7 +2451,7 @@ pub(crate) mod tests {
     }
 
     /// A card as a Mac sends it, with `extra` over its fields.
-    fn card_with(extra: serde_json::Value) -> codealong_peer::pr::PrCard {
+    pub(crate) fn card_with(extra: serde_json::Value) -> codealong_peer::pr::PrCard {
         let mut v = serde_json::json!({"key": "o/app#7", "repo": "o/app", "project": "App", "number": 7, "title": "T", "url": "https://github.com/o/app/pull/7", "state": "changes", "author": "ken", "head": "b"});
         v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         serde_json::from_value(v).unwrap()

@@ -103,6 +103,8 @@ final class Store {
     /// same over its session's box as on its own page, as the Mac's windows share it (`BotAskUi`),
     /// until none of its asks is open.
     private(set) var askTrays: [String: AskTray] = [:]
+    /// What you've done with what PRs ask you (`asking`), by the PR's key.
+    private(set) var prAsks: [String: PrAskState] = [:]
     /// Asks answered or dismissed here, by the keys their drafts go by: they leave the box at once,
     /// the next taking their place, as the Mac's tray goes on to it, before the feed brings the bot
     /// without them.
@@ -1021,8 +1023,9 @@ final class Store {
     /// can't be had, `stale` says why, in a sentence. `last` is the last thing in it, by its id.
     func spoken(_ row: SessionRow) async -> (row: SessionRow, turn: SpokenTurn, pending: Pending?, last: String?, stale: String?) {
         var row = self.row(row.key) ?? row
-        // One that paged you with its turn still going has why to say, and nothing to wait for.
-        if row.pagedMidturn { return (row, spokenTurn(row: row, pending: nil, items: [], now: Date.now.ms), nil, nil, nil) }
+        // One that paged you, or whose bot asked you something, with its turn still going has why to say,
+        // and nothing to wait for.
+        if row.pagedMidturn || row.askedMidturn { return (row, spokenTurn(row: row, pending: nil, items: [], now: Date.now.ms), nil, nil, nil) }
         var why = cannotRead(row)
         if why == nil, let conv = conversation(row.key) {
             // Once more, or twice, when it changed as it was read.
@@ -1364,6 +1367,62 @@ final class Store {
     func prReview(_ pr: PrRow, verdict: PrVerdict, body: String, draft: String?) async throws -> UInt64? {
         let core = try running()
         return try await Task.detached { try core.prReview(device: pr.device, repo: pr.slug, number: pr.number, verdict: verdict, body: body, draft: draft) }.value
+    }
+
+    /// What `pr` asks you as its page shows it: the bot of yours that asks, else its reviewer's
+    /// questions, less those answered or put away here; none once there's nothing left of it.
+    func asking(_ pr: PrRow) -> PrAsking? {
+        guard var asked = pr.asked else { return nil }
+        if asked.bot != nil {
+            _ = tick
+            guard var over = core?.prBotAsk(pr: pr) else { return nil }
+            over.asks.removeAll { asksClosed.contains(AskDraft.key(bot: over.key, ask: $0.key)) }
+            return over.asks.isEmpty ? nil : PrAsking(asked: asked, bot: over, card: nil, preparing: nil, reply: nil)
+        }
+        let state = prAsks[pr.key] ?? PrAskState()
+        guard var card = asked.card else { return nil }
+        let left = zip(card.questions, asked.answers).filter { !state.settled.contains($0.0.question) }
+        if left.isEmpty { return nil }
+        (card.questions, asked.answers) = (left.map(\.0), left.map(\.1))
+        asked.card = card
+        if let preparing = asked.preparing, !state.seen { return PrAsking(asked: asked, bot: nil, card: nil, preparing: preparing, reply: nil) }
+        let picks = askDrafts[PrAsking.draftKey(pr.key)]?.answers(to: card) ?? []
+        return PrAsking(asked: asked, bot: nil, card: card, preparing: nil, reply: prAskedReply(asked: asked, picks: picks))
+    }
+
+    /// Folds a PR's questions over its box to a line, or opens them again.
+    func foldAsked(_ pr: PrRow, _ folded: Bool = true) {
+        if (prAsks[pr.key]?.folded ?? false) != folded { prAsks[pr.key, default: PrAskState()].folded = folded }
+    }
+
+    /// Shows the reviewer's questions while a bot has them to put to you.
+    func seeAsked(_ pr: PrRow) { prAsks[pr.key, default: PrAskState()].seen = true }
+
+    /// Has `questions` that `pr` asks gone from here now, or back where answering them failed.
+    func settleAsked(_ pr: PrRow, _ questions: [String], back: Bool = false) {
+        if back { prAsks[pr.key]?.settled.subtract(questions) } else { prAsks[pr.key, default: PrAskState()].settled.formUnion(questions) }
+    }
+
+    /// Posts `text`, your answers to `questions` that `pr` asks you, as your comment on it.
+    func answerAsked(_ pr: PrRow, questions: [String], text: String) async throws -> String {
+        let core = try running()
+        try await Task.detached { try core.answerPr(pr: pr, questions: questions, text: text) }.value
+        closeAsked(pr, questions)
+        return "Answered \(questions.count == 1 ? "1 question" : "\(questions.count) questions") on #\(pr.number)."
+    }
+
+    /// Puts `questions` that `pr` asks you away, telling nobody.
+    func putAskedAway(_ pr: PrRow, questions: [String]) async throws -> String {
+        let core = try running()
+        try await Task.detached { try core.putPrQuestionsAway(pr: pr, questions: questions) }.value
+        closeAsked(pr, questions)
+        return "Put away what #\(pr.number) asks. Nobody was told."
+    }
+
+    /// Lets go of what was picked for `questions`, answered now, by a verdict's text too.
+    func closeAsked(_ pr: PrRow, _ questions: [String]) {
+        askDrafts[PrAsking.draftKey(pr.key)] = nil
+        settleAsked(pr, questions)
     }
 
     /// Does one thing a PR's merge box does, as you on GitHub, through its Mac.

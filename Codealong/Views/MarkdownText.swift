@@ -83,6 +83,8 @@ struct MarkdownText: View {
             CodeCommentCard(title: title, place: place, text: text)
         case .review(let verdict, let count, let comments):
             ReviewCard(verdict: verdict, count: count, comments: comments, files: files, cards: cards)
+        case .asked(let count, let questions):
+            SuggestedAnswersCard(count: count, questions: questions, files: files, cards: cards)
         case .step(let icon, let text, let detail):
             StepLine(icon: icon, text: text, detail: detail)
         }

@@ -157,6 +157,10 @@ private struct EndMessage: View {
             } icon: {
                 Image(systemName: nothing ? "checkmark.circle" : "tray.and.arrow.down")
                     .symbolEffect(.drawOn, isActive: nothing && !drawn)
+                    .padding(nothing ? 44 : 0)
+                    .background {
+                        if nothing { EndOrbits(working: Int(store.workingCount(project: project))) }
+                    }
             }
         } description: {
             if let words {
@@ -183,6 +187,59 @@ private struct EndMessage: View {
         let comes = nothing ? "What waits on you next shows up here as it comes." : nil
         let both = [atWork, comes].compactMap { $0 }
         return both.isEmpty ? nil : both.joined(separator: " ")
+    }
+}
+
+/// Round the end's check, a light for each session at work, going round it with a trail, as the Mac's end
+/// of what waits has them (QueueEnd.tsx `Orbits`): up to twelve, which is what its three rings have room
+/// for, the words under it saying how many there are. Bare rings with none at work, and still for one who
+/// has motion reduced.
+private struct EndOrbits: View {
+    let working: Int
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    /// How many lights each ring has room for, the nearest first.
+    private static let room = [3, 4, 5]
+
+    /// How many go round on each ring: the next on the ring it leaves the most room on, so they're spread
+    /// out however many there are.
+    private static func rings(_ working: Int) -> [Int] {
+        var on = room.map { _ in 0 }
+        for _ in 0..<min(working, room.reduce(0, +)) {
+            let next = room.indices.min { Double(on[$0] + 1) / Double(room[$0]) < Double(on[$1] + 1) / Double(room[$1]) } ?? 0
+            on[next] += 1
+        }
+        return on
+    }
+
+    var body: some View {
+        let on = Self.rings(working)
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: still || working == 0)) { context in
+            let now = still ? 0 : context.date.timeIntervalSinceReferenceDate
+            Canvas { drawing, size in
+                let middle = CGPoint(x: size.width / 2, y: size.height / 2)
+                for (ring, lights) in on.enumerated() {
+                    // The farther out, the slower, each having set out from somewhere else.
+                    let radius = min(size.width, size.height) / 2 * [0.54, 0.74, 0.94][ring]
+                    let turned = Angle.degrees((now / (26 + Double(ring) * 14) + Double(ring) * 0.37).truncatingRemainder(dividingBy: 1) * 360)
+                    let line = Path(ellipseIn: CGRect(x: middle.x - radius, y: middle.y - radius, width: radius * 2, height: radius * 2))
+                    drawing.stroke(line, with: .color(.secondary.opacity(0.28 - Double(ring) * 0.07)), lineWidth: 1)
+                    for light in 0..<lights {
+                        let at = turned + .degrees(360 / Double(lights) * Double(light))
+                        // Its trail: the last eighth of the ring up to it, fainter the farther back.
+                        for step in 0..<12 {
+                            var trail = Path()
+                            trail.addArc(center: middle, radius: radius, startAngle: at - .degrees(Double(step + 1) * 4), endAngle: at - .degrees(Double(step) * 4), clockwise: false)
+                            drawing.stroke(trail, with: .color(.green.opacity(0.7 * (1 - Double(step) / 12))), lineWidth: 2)
+                        }
+                        let dot = CGPoint(x: middle.x + radius * cos(at.radians), y: middle.y + radius * sin(at.radians))
+                        drawing.fill(Path(ellipseIn: CGRect(x: dot.x - 3.5, y: dot.y - 3.5, width: 7, height: 7)), with: .color(.green))
+                    }
+                }
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .accessibilityHidden(true)
     }
 }
 

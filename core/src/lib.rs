@@ -26,6 +26,7 @@ const _CHECKOUT: Option<&str> = option_env!("CODEALONG_IOS_CHECKOUT");
 
 mod github;
 mod archive;
+mod asked;
 mod bots;
 mod briefs;
 mod calls;
@@ -164,6 +165,9 @@ pub struct DeviceRow {
     pub takes_calls: bool,
     /// Its sessions and bots can be made Loud from here (`Core::loud`): it's here, and is new enough.
     pub takes_loud: bool,
+    /// It takes your answers to what a PR asks you (`Core::answer_pr`), and archives what a bot's ask
+    /// offers (`BotTalk::archive`), from here: it's here, takes remote control, and is new enough.
+    pub takes_asks: bool,
     /// Why it tells this phone nothing of what asks you something there, once it was asked to
     /// (`notices`): none when it does, and while it isn't known.
     pub notices_missing: Option<String>,
@@ -191,10 +195,10 @@ pub struct DeviceRow {
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct MachineLoad {
     /// In a word, from the most room to the least (`LoadLevel`): "Calm" (CPUs to spare and memory
-    /// enough), "Busy" (every CPU busy, or memory getting short, but keeping up) or "Strained" (far
-    /// more work than CPUs, or memory critical: everything there waits, a new session too).
+    /// enough), "Busy" (CPUs mostly in use, or memory getting short, but keeping up) or "Strained" (next
+    /// to no CPU time left, or memory critical: everything there waits, a new session too).
     pub word: String,
-    /// Its numbers, as the Mac's tooltip says them: "load 2.5 per CPU of 10, 40% of memory free,
+    /// Its numbers, as the Mac's tooltip says them: "45% of its 10 CPUs busy, 40% of memory free,
     /// 120 GB of disk free".
     pub numbers: String,
     /// Its disk, where it's getting full: "Disk getting full", or "Disk almost full" (a build or a
@@ -223,7 +227,11 @@ fn machine_load(load: Option<&codealong_peer::model::Load>, current: bool) -> Op
         LoadLevel::Strained => "Strained",
     };
     let mut parts = Vec::new();
-    if let Some(per) = l.per_cpu {
+    // How much of their time its CPUs are in use, which its level goes by; the load average only where
+    // that isn't said, which can be high with CPUs to spare.
+    if let Some(idle) = l.cpu_idle {
+        parts.push(format!("{}% of its {} CPUs busy", 100u32.saturating_sub(idle), l.cpus));
+    } else if let Some(per) = l.per_cpu {
         parts.push(format!("load {per} per CPU of {}", l.cpus));
     }
     if let Some(free) = l.memory_free {
@@ -308,7 +316,7 @@ pub struct SessionRow {
     pub last_prompt_at: i64,
     pub last_activity: i64,
     /// When its status began, as it's listed: when it paged you, where its turn goes on
-    /// (`paged_midturn`; the Mac's lanes.ts `statusAt`).
+    /// (`paged_midturn`; the Mac's lanes.ts `statusAt`), or its bot last asked you (`asked_midturn`).
     pub status_since: Option<i64>,
     /// What its time in the list counts from: while it's listed with what's working, when it
     /// began on what you last asked (the Mac's lanes.ts `workingSince`, which its row's time says
@@ -567,6 +575,10 @@ pub struct SessionRow {
     /// It paged you while its turn goes on (`Session::paged_midturn`): it's with what needs you, since
     /// when it paged you, though its status is working and it can be steered or stopped as any.
     pub paged_midturn: bool,
+    /// A bot's session whose question to you is open while its turn goes on (`Session::midturn_wait`,
+    /// Macs from 0.66): it's with what needs you too, since the latest was asked, in the order any
+    /// question is, and can be snoozed as one.
+    pub asked_midturn: bool,
     /// It can be called, as far as it goes: it isn't archived, or it is and its Mac takes it out of the
     /// archive for that (`talks`).
     pub calls: bool,
@@ -1115,8 +1127,8 @@ pub enum Mark {
 
 /// What a session's status mark draws (`Mark`). A snoozed one waits apart, unmarked, as on the
 /// Mac's list, and one set aside, or waiting on its reporting helpers (`helpers_waited_on`), is
-/// drawn as it's listed: waiting, with what's working; so is one that paged you while its turn goes
-/// on, which needs you. One whose reply its Mac waits to have read
+/// drawn as it's listed: waiting, with what's working; so is one that paged you, or a bot's that asked
+/// you something, while its turn goes on, which needs you. One whose reply its Mac waits to have read
 /// (`reading`) is drawn working, as it's listed (glyphs.tsx).
 fn mark_of(s: &Session, status: Status, snoozed: bool, aside: bool, reading: bool, done: bool) -> Mark {
     let helpers = helpers_waited_on(s).is_some();
@@ -1128,7 +1140,7 @@ fn mark_of(s: &Session, status: Status, snoozed: bool, aside: bool, reading: boo
         _ if archived => Mark::Archived,
         _ if snoozed => Mark::Quiet,
         _ if s.stalled_since.is_some() => Mark::Stuck,
-        _ if s.paged_midturn() => Mark::Needs,
+        _ if s.midturn_wait().is_some() => Mark::Needs,
         _ if aside || helpers || s.waits_in_background() => Mark::Waiting,
         _ if reading => Mark::Working,
         Status::Needs => Mark::Needs,
@@ -1410,10 +1422,11 @@ fn ahead(s: &Session, raised: Option<&Raised>) -> Vec<Raised> {
 }
 
 impl SessionRow {
-    /// The status it's listed and counted by (lanes.ts `listedStatus`): one that paged you while its
-    /// turn goes on needs you. One held back under Working says so by its section.
+    /// The status it's listed and counted by (lanes.ts `listedStatus`): one that paged you, or a bot's
+    /// that asked you something, while its turn goes on needs you. One held back under Working says so
+    /// by its section.
     pub(crate) fn listed_status(&self) -> Status {
-        if self.paged_midturn { Status::Needs } else { self.status }
+        if self.paged_midturn || self.asked_midturn { Status::Needs } else { self.status }
     }
 }
 
@@ -2402,7 +2415,7 @@ impl Core {
         // Asked before the feeds are read, which holds the client.
         let macs: Vec<String> = self.client.devices().into_iter().map(|d| d.key).collect();
         let takes = |what: fn(&Client, &str) -> bool| -> Vec<String> { macs.iter().filter(|key| what(&self.client, key)).cloned().collect() };
-        let (takes_ears, takes_calls, takes_loud) = (takes(Client::takes_ears), takes(Client::takes_calls), takes(Client::takes_loud));
+        let (takes_ears, takes_calls, takes_loud, takes_asks) = (takes(Client::takes_ears), takes(Client::takes_calls), takes(Client::takes_loud), takes(Client::takes_asks));
         let notices: Vec<(String, Option<String>)> = self.client.devices().iter().map(|d| (d.key.clone(), notices::why_none(&self.client, d))).collect();
         self.client.with_feeds(|feeds| {
             let now = now_ms();
@@ -2427,6 +2440,7 @@ impl Core {
                     takes_ears: d.remote_control && takes_ears.contains(&d.key),
                     takes_calls: d.remote_control && takes_calls.contains(&d.key),
                     takes_loud: takes_loud.contains(&d.key),
+                    takes_asks: d.remote_control && takes_asks.contains(&d.key),
                     notices_missing: notices.iter().find(|(key, _)| *key == d.key).and_then(|(_, why)| why.clone()),
                     last_seen: d.last_seen,
                     linked_back: d.linked_back,
@@ -2919,6 +2933,8 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
             let helpers = helpers_waited_on(s);
             // It paged you with its turn still going: listed with what needs you, since then.
             let paged_at = s.paged.as_ref().filter(|_| s.paged_midturn()).map(|p| p.at);
+            // Or its bot asked you something and works on: with what needs you too, since the latest.
+            let waits_midturn = s.midturn_wait();
             let raised = s.raised.as_ref().map(|r| Raised::of(r, r.by.as_deref().and_then(|k| raiser(feeds, feed, &by_key, k)), &s.key));
             let (done, kept) = done_stage(s, builds_since(&d.app, DONE_KEPT_SINCE), week_start, now);
             // Signed out, its account is signed in from beside that, where its Mac can for the phone.
@@ -2932,7 +2948,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
             // worked on what you last asked, which its detail no longer leads with; waiting on its
             // helpers, how long since the earliest began (`workingSince`).
             let working_since = match helpers {
-                _ if paged_at.is_some() => None,
+                _ if waits_midturn.is_some() => None,
                 Some(w) => Some(w.since).filter(|t| *t > 0),
                 None => s.status_since.map(|t| t.max(s.last_prompt_at)).filter(|_| status == Status::Working || aside || reading),
             };
@@ -2950,7 +2966,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 title: s.title.clone(),
                 headline: s.headline.clone(),
                 detail: s.detail.clone(),
-                list_detail: if working_since.is_some() { without_working_for(s.detail.as_deref()) } else { s.detail.clone() },
+                list_detail: if let Some(asks) = bots::wants(s, &replica.bots) { Some(asks) } else if working_since.is_some() { without_working_for(s.detail.as_deref()) } else { s.detail.clone() },
                 status,
                 stalled: s.stalled_since.is_some(),
                 harness: s.harness.word().to_string(),
@@ -2965,12 +2981,12 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 branch: s.branch.clone().or_else(|| lane.branch.clone()),
                 last_prompt_at: s.last_prompt_at,
                 last_activity: s.last_activity,
-                status_since: paged_at.or(s.status_since),
-                since: working_since.or(paged_at).or(s.status_since).unwrap_or(s.last_activity),
+                status_since: waits_midturn.or(s.status_since),
+                since: working_since.or(waits_midturn).or(s.status_since).unwrap_or(s.last_activity),
                 waits_on_helpers: helpers.is_some(),
                 at_work: working_since.is_some(),
                 hosted: s.hosted,
-                section: if paged_at.is_some() { InboxSection::NeedsYou } else { section(status, snoozed_until, aside || reading || helpers.is_some()) },
+                section: if waits_midturn.is_some() { InboxSection::NeedsYou } else { section(status, snoozed_until, aside || reading || helpers.is_some()) },
                 snoozed_until,
                 snoozed_for_room: s.snoozed_for_room && snoozed_until.is_some(),
                 snoozed: snoozed_now,
@@ -3050,6 +3066,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 out_of_line: raised.as_ref().is_some_and(|r| !matches!(r.kind, RaisedAs::Urgent | RaisedAs::Loud)),
                 raised,
                 paged_midturn: paged_at.is_some(),
+                asked_midturn: paged_at.is_none() && waits_midturn.is_some(),
                 calls: talks(s, &d.app, &replica.bots),
                 listens: talks(s, &d.app, &replica.bots) && !(s.archived && s.waits_at_a_prompt()),
                 helps_an_agent: s.helps_an_agent(),
@@ -7927,6 +7944,9 @@ mod tests {
             machine_load(Some(&strained), true),
             Some(MachineLoad { word: "Strained".into(), numbers: "load 2.5 per CPU of 10, 40% of memory free, memory getting short".into(), disk: None })
         );
+        // By how idle its CPUs are where it says, whatever its load average.
+        let idle = Load { level: LoadLevel::Calm, cpu_idle: Some(60), memory_short: false, ..strained.clone() };
+        assert_eq!(machine_load(Some(&idle), true).unwrap().numbers, "40% of its 10 CPUs busy, 40% of memory free");
         // Windows keeps no load average; a Mac away, or back but not yet heard from, says nothing
         // of now.
         let windows = Load { level: LoadLevel::Calm, per_cpu: None, cpus: 8, memory_free: Some(70), memory_short: false, cpu_level: None, memory_level: None, cpu_idle: None, disk: None };
@@ -9584,6 +9604,7 @@ mod order_tests {
             ahead: Vec::new(),
             out_of_line: false,
             paged_midturn: false,
+            asked_midturn: false,
             calls: true,
             listens: true,
             clears_urgent: false,
@@ -9799,6 +9820,39 @@ mod order_tests {
         cut.sessions = vec![Session { cut_off: Some(5), paged: paged(None), ..s("cut", PeerStatus::Error) }, s("failed", PeerStatus::Error)];
         let cut = all_rows(&[(mac("0.64.0"), &Replica { lanes: vec![cut], ..Replica::default() })]);
         assert_eq!(cut.iter().map(|r| (r.id.as_str(), r.seenable)).collect::<Vec<_>>(), [("cut", true), ("failed", false)]);
+    }
+
+    /// A bot's session whose question to you is open while it works on needs you, since the latest was
+    /// asked, as the Mac's queue has it (lanes.ts `midturnWait`, queueView.ts `queueWants`): in the
+    /// order any question is, its turn as it was, and out of the way once it's snoozed or answered.
+    #[test]
+    fn a_bots_question_waits_on_you_while_its_turn_goes_on() {
+        use codealong_peer::bots::{BotAsk, BotCard};
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::SessionBot;
+        let s = |id: &str| Session { status: PeerStatus::Working, status_since: Some(500), last_prompt_at: 500, last_activity: 900, detail: Some("{for:500} \u{b7} Building".into()), ..Session::new(Harness::Claude, "claude", id) };
+        let bot = |id: &str, current: bool, asked_at: Option<i64>| Some(SessionBot { id: id.into(), current, asked_at, ..Default::default() });
+        let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
+        lane.sessions = vec![
+            Session { bot: bot("b-1", true, Some(300)), ..s("asks") },
+            Session { bot: bot("b-1", true, Some(300)), snoozed_until: Some(i64::MAX), ..s("snoozed") },
+            Session { bot: bot("b-1", false, Some(300)), ..s("before") },
+            Session { bot: bot("b-1", true, None), ..s("answered") },
+        ];
+        let asks = vec![BotAsk { id: "ask-1".into(), at: 300, title: "Storage".into(), questions: ["Which disk?", "How much?"].map(|q| api::Question { question: q.into(), header: None, options: Vec::new(), multi_select: false, form: None }).to_vec(), ..Default::default() }];
+        let replica = Replica { lanes: vec![lane], bots: vec![BotCard { id: "b-1".into(), asks, ..Default::default() }], ..Replica::default() };
+        let mac = codealong_peer::client::Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: "0.66.0".into(), loading: false, linked_back: true };
+        let rows = all_rows(&[(mac, &replica)]);
+        let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        let asking = row("asks");
+        assert_eq!((asking.section, asking.mark, asking.asked_midturn, asking.paged_midturn), (InboxSection::NeedsYou, Mark::Needs, true, false));
+        assert_eq!((asking.status, asking.mid_turn, asking.at_work, asking.listed_status()), (Status::Working, true, false, Status::Needs), "its turn goes on, and can be steered or stopped");
+        assert_eq!((asking.since, asking.status_since, status_at(asking)), (300, Some(300), 300));
+        assert_eq!(asking.list_detail.as_deref(), Some("2 questions \u{b7} Storage"));
+        assert!(!asking.out_of_line && !asking.seenable, "a question isn't seen away, nor ahead of the rest");
+        for id in ["snoozed", "before", "answered"] {
+            assert_eq!((row(id).section, row(id).asked_midturn, row(id).since), (InboxSection::Working, false, 500), "{id}");
+        }
     }
 
     /// How much you hear of a session, and of a bot by the session it has (lanes.ts `madeQuiet` and

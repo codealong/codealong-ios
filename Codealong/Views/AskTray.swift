@@ -33,6 +33,8 @@ struct BotAskTray: View {
     /// They were opened, or one was picked: the page puts away what crowds them.
     var opened: () -> Void = {}
     let dismiss: (BotAskView) async throws -> Void
+    /// Archives the sessions of an ask's offer left checked, by their keys, on its own button's tap.
+    let archive: (BotAskView, [String]) async throws -> Void
     let answer: (BotAskView, [BotPick]) async throws -> Void
     @Environment(Store.self) private var store
     /// Every other ask is listed, past `most`.
@@ -57,7 +59,7 @@ struct BotAskTray: View {
                 } else {
                     AskCard(name: over.name, draftKey: draftKey(shown), ask: shown, whyNot: BotView.whyNot(device: over.device, store: store), writing: writingOwn, fold: {
                         withAnimation(.snappy) { store.foldAsks(of: over.key) }
-                    }, dismiss: { try await dismiss(shown) }) { picks in
+                    }, dismiss: { try await dismiss(shown) }, archive: { try await archive(shown, $0) }) { picks in
                         try await answer(shown, picks)
                     }
                     .id(shown.key)
@@ -66,6 +68,8 @@ struct BotAskTray: View {
                 }
             }
             .modifier(WaitingCard())
+            // Its pictures, its merge and what it takes from here are its Mac's, whatever page this is on.
+            .environment(\.imageMac, over.device)
             .onChange(of: crowded, initial: true) { _, now in
                 if now { withAnimation(.snappy) { store.foldAsks(of: over.key) } }
             }

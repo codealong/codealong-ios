@@ -250,6 +250,14 @@ struct BotView: View {
                     said = words(error)
                     saidFailed = true
                 }
+            } else if act.hasPrefix("uncheck:"), let ask = asks?.shown(store.askTrays[key]), let offered = ask.archive?.sessions.first(where: { $0.title == act.dropFirst("uncheck:".count) }) {
+                withAnimation(.snappy) { store.askDrafts[AskDraft.key(bot: key, ask: ask.key), default: AskDraft()].toggle(offered.key) }
+            } else if act == "archive", let ask = asks?.shown(store.askTrays[key]), let offer = ask.archive {
+                let unchecked = store.askDrafts[AskDraft.key(bot: key, ask: ask.key)]?.unchecked ?? []
+                do { try await archive(ask, botArchiveSays(archive: offer, unchecked: Array(unchecked)).keys) } catch {
+                    said = words(error)
+                    saidFailed = true
+                }
             } else if act == "dismiss", let ask = asks?.shown(store.askTrays[key]) {
                 do { try await dismiss(ask) } catch {
                     said = words(error)
@@ -453,7 +461,7 @@ struct BotView: View {
             }
             // What it asks you, however far up it asked, as over its session's box.
             if let asks {
-                BotAskTray(over: asks, crowded: typing, writingOwn: $writingAsk, opened: { typing = false }, dismiss: dismiss, answer: answer)
+                BotAskTray(over: asks, crowded: typing, writingOwn: $writingAsk, opened: { typing = false }, dismiss: dismiss, archive: archive, answer: answer)
                     .padding(.vertical, 4)
             }
             if let session = bot?.session, store.listening.on?.key == session {
@@ -792,6 +800,19 @@ struct BotView: View {
         lines = talk.lines()
         closed(ask)
     }
+
+    /// Archives the sessions `keys` of those its ask offers: throws why none could be, for the ask to
+    /// say.
+    private func archive(_ ask: BotAskView, _ keys: [String]) async throws {
+        guard let talk else { throw Busy() }
+        guard !sending && !acting && !answering else { throw Busy() }
+        answering = true
+        defer { answering = false }
+        said = try await Task.detached { try talk.archive(ask: ask.key, keys: keys) }.value
+        saidFailed = false
+        lines = talk.lines()
+        closed(ask)
+    }
 }
 
 /// What an answer says while something else asked of its Mac waits on its answer.
@@ -990,19 +1011,63 @@ private struct BotLineView: View {
             }
         case .quiet(let count, let what, let at, let turns):
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
-        case .ask(let ask, let state, let asked, let dismissed, let merged, let mergeSaid):
+        case .files(let caption, let files, let elsewhere, let at, let alone, let cause, let session):
+            HandedFiles(caption: caption, files: files, elsewhere: elsewhere, at: at, alone: alone, cause: cause, session: session, show: show)
+        case .ask(let ask, let state, let asked, let dismissed, let merged, let mergeSaid, let archived):
             // Open, it's answered over the box, and its line brings it up there; closed, or not there
             // to answer, it folds to a line that opens to what it asked, what you wrote after it a row
             // of its own, as the Mac's conversation has it since ab497393.
             if state == .open, open.contains(ask.key) {
                 OpenAskLine(ask: ask) { bringUp(ask.key) }
             } else {
-                PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, merged: merged, mergeSaid: mergeSaid, pressed: pastOpen)
+                PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, merged: merged, mergeSaid: mergeSaid, archived: archived, pressed: pastOpen)
             }
         case .tookOver(let text, let at):
             TookOverLine(text: text, at: at)
         case .updates(let count, let latest, let at, let updates):
             UpdatesLine(count: count, latest: latest, at: at, updates: updates, show: show, pressed: updatesOpen)
+        }
+    }
+}
+
+/// Files it put in front of you, where it did (BotConversation.tsx `Files`): the card its session's page
+/// has. Its reply under them says when; where that's folded away, the card does, with what woke its
+/// turn and the way there. Those it put there on another Mac before it moved are only named.
+private struct HandedFiles: View {
+    let caption: String?
+    let files: [SentFile]
+    let elsewhere: [String]
+    let at: Int64
+    let alone: Bool
+    let cause: String?
+    let session: String?
+    let show: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if elsewhere.isEmpty {
+                SentFilesView(files: files, caption: caption, headed: true)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(caption ?? (elsewhere.count == 1 ? "1 file" : "\(elsewhere.count) files"), systemImage: "paperclip")
+                    Text("\(elsewhere.joined(separator: ", ")), on the Mac it was on then").foregroundStyle(.secondary)
+                }
+                .font(.caption)
+            }
+            if alone {
+                HStack(spacing: 8) {
+                    Ago(at: at)
+                    if let cause { Text(cause).lineLimit(1) }
+                    Spacer(minLength: 0)
+                    if let session {
+                        Button { show(session) } label: { Image(systemName: "doc.text") }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Show it in the session")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -1098,6 +1163,8 @@ private struct PastAskLine: View {
     /// what its Mac said of it.
     var merged: String?
     var mergeSaid: String?
+    /// Its archive's own tap answered it.
+    var archived = false
     /// A test asked for it open (`PRESS=bot:past`).
     var pressed = false
     @State private var open = false
@@ -1120,6 +1187,9 @@ private struct PastAskLine: View {
                             .fontWeight(.semibold)
                             .foregroundStyle(.purple)
                             .fixedSize()
+                    }
+                    if archived {
+                        Label("Archived", systemImage: "archivebox").fontWeight(.semibold).fixedSize()
                     }
                     Spacer(minLength: 0)
                     Ago(at: ask.at).fixedSize()
@@ -1278,12 +1348,19 @@ struct AskDraft: Equatable {
     var own: [String: String] = [:]
     /// The question showing, by its place.
     var at = 0
+    /// The sessions of its offer to archive you've unchecked, by their keys, which stay open.
+    var unchecked: Set<String> = []
 
     /// Where one is kept (`Store.askDrafts`): by its bot's key and its ask's.
     static func key(bot: String, ask: String) -> String { "\(bot) \(ask)" }
 
     /// Nothing's picked nor written, or what was has been taken back.
-    var isEmpty: Bool { picks.values.allSatisfy(\.isEmpty) && own.values.allSatisfy { $0.allSatisfy(\.isWhitespace) } }
+    var isEmpty: Bool { unchecked.isEmpty && picks.values.allSatisfy(\.isEmpty) && own.values.allSatisfy { $0.allSatisfy(\.isWhitespace) } }
+
+    /// Checks one of the sessions it offers to archive, or unchecks it.
+    mutating func toggle(_ session: String) {
+        if unchecked.remove(session) == nil { unchecked.insert(session) }
+    }
 
     /// The place of the question showing.
     func shown(of ask: BotAskView) -> Int { max(0, min(at, ask.questions.count - 1)) }
@@ -1354,11 +1431,14 @@ struct AskCard: View {
     let fold: () -> Void
     /// Dismisses it, as Dismiss on it in its Mac's windows does.
     let dismiss: () async throws -> Void
+    /// Archives those of its offer left checked, by their keys.
+    let archive: ([String]) async throws -> Void
     /// Sends the answer.
     let answer: ([BotPick]) async throws -> Void
     @Environment(Store.self) private var store
-    /// Its dismissal is on its way from this card.
+    /// Its dismissal is on its way from this card, or what it offers is being archived.
     @State private var dismissing = false
+    @State private var archiving = false
     /// The question whose words of your own have the keyboard.
     @FocusState private var ownFocused: String?
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1380,7 +1460,7 @@ struct AskCard: View {
         guard !typeSize.isAccessibilitySize, tall != .compact else { return false }
         if stepped { return true }
         guard quick, let q = ask.questions.first else { return false }
-        return ask.merge == nil && q.options.count <= 4 && !FlowChoices.detailed(q.options)
+        return ask.merge == nil && ask.archive == nil && q.options.count <= 4 && !FlowChoices.detailed(q.options)
     }
 
     var body: some View {
@@ -1485,7 +1565,7 @@ struct AskCard: View {
         // Its words over the buttons at the largest text sizes, where they left each a few letters.
         let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         return row {
-            Text(dismissing ? "Dismissing…" : busy ? "Answering…" : whyNot.map { "\($0): it can be answered once it's on." } ?? "Keeps working until you answer")
+            Text(dismissing ? "Dismissing…" : archiving ? "Archiving…" : busy ? "Answering…" : whyNot.map { "\($0): it can be answered once it's on." } ?? "Keeps working until you answer")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -1559,6 +1639,12 @@ struct AskCard: View {
             // The choice that merges a PR, apart from the others, as the Mac's tray leads with it.
             if let merge = ask.merge {
                 BotMergeCard(merge: merge)
+            }
+            // So is the one that archives sessions.
+            if let offer = ask.archive {
+                BotArchiveCard(archive: offer, unchecked: draft.unchecked, busy: busy || whyNot != nil, toggle: { key in
+                    withAnimation(.snappy) { store.askDrafts[draftKey, default: AskDraft()].toggle(key) }
+                }) { keys in Task { await archiveThem(keys) } }
             }
         }
     }
@@ -1651,6 +1737,13 @@ struct AskCard: View {
         await act(dismiss)
     }
 
+    private func archiveThem(_ keys: [String]) async {
+        guard whyNot == nil, !keys.isEmpty, !busy else { return }
+        archiving = true
+        defer { archiving = false }
+        await act { try await archive(keys) }
+    }
+
     /// Answers or dismisses it, one at a time: its draft goes once it has, and why it didn't is kept
     /// where its line says so too, as it can be folded, or another brought up, by then.
     private func act(_ close: () async throws -> Void) async {
@@ -1671,7 +1764,7 @@ struct AskCard: View {
 /// A question's choices as buttons, as many to a line as fit, those picked filled in, the one the
 /// bot recommends saying so, and each one's words under it where it has some. What one would look
 /// like is under its button rather than in it, so its words can be selected without picking it.
-private struct FlowChoices: View {
+struct FlowChoices: View {
     let choices: [BotChoice]
     let picked: [String]
     let busy: Bool
@@ -1768,6 +1861,88 @@ private struct BotMergeCard: View {
     }
 }
 
+/// The choice of a bot's ask that archives idle sessions (`BotArchive`), set apart from its other choices
+/// as the Mac's tray has it (BotArchiveChoice.tsx): the bot's label for it, each session with why the bot
+/// thinks it's done with, or why it can't be archived as asked any more, a check for each where there are
+/// several, the terms, and its own button. A tap on a title opens its session.
+private struct BotArchiveCard: View {
+    let archive: BotArchive
+    let unchecked: Set<String>
+    /// It's answered, or can't be from here now.
+    let busy: Bool
+    let toggle: (String) -> Void
+    let go: ([String]) -> Void
+    @Environment(Store.self) private var store
+    @Environment(\.imageMac) private var mac
+
+    /// Its Mac archives at a tap from here.
+    private var takes: Bool { store.devices.first { $0.key == mac }?.takesAsks == true }
+
+    var body: some View {
+        let says = botArchiveSays(archive: archive, unchecked: Array(unchecked))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "archivebox").foregroundStyle(.tint)
+                Text(MarkdownText.label(markdownLineMarked(text: archive.option))).fontWeight(.semibold)
+                Spacer(minLength: 4)
+                Text(archive.does).font(.caption2.weight(.semibold)).foregroundStyle(.tint).fixedSize()
+            }
+            .accessibilityElement(children: .combine)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(archive.sessions, id: \.key) { session($0) }
+            }
+            if says.stale == nil {
+                Text(says.terms).font(.caption).foregroundStyle(.secondary)
+            }
+            // Its Mac away, the card's own foot says so.
+            if let stale = says.stale ?? (takes || busy ? nil : archive.there) {
+                Text(stale).font(.footnote.weight(.medium))
+            } else {
+                Button { go(says.keys) } label: {
+                    Label(says.button, systemImage: "archivebox").font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(busy || says.keys.isEmpty)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.tint.opacity(0.08), in: .rect(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint.opacity(0.35)))
+    }
+
+    private func session(_ s: BotArchiveSession) -> some View {
+        let on = s.stale == nil && !unchecked.contains(s.key)
+        return HStack(alignment: .firstTextBaseline, spacing: 4) {
+            if archive.sessions.count > 1 {
+                Button { toggle(s.key) } label: {
+                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                        .frame(width: 30, height: 34, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(busy || s.stale != nil)
+                .accessibilityLabel("Archive \(s.title)")
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+            Button { store.openWhenListed = s.key } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(s.title).font(.subheadline).lineLimit(2).multilineTextAlignment(.leading)
+                    if let under = s.stale ?? s.reason {
+                        Text(under).font(.caption).foregroundStyle(s.stale == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange)).multilineTextAlignment(.leading)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens the session")
+        }
+    }
+}
+
 /// A choice's button: bordered, filled in once picked. A rounded rectangle, not a capsule: a long
 /// choice wraps, and a capsule several lines tall is an oval.
 private struct ChoiceStyle: ButtonStyle {
@@ -1810,8 +1985,9 @@ private extension BotLine {
     var files: [SentFile] {
         switch kind {
         case .said(_, _, _, _, _, _, _, let files): files
-        case .ask(let ask, _, _, _, _, _): ask.files
+        case .ask(let ask, _, _, _, _, _, _): ask.files
         case .updates(_, _, _, let updates): updates.flatMap(\.files)
+        case .files(_, let files, _, _, _, _, _): files
         case .you, .quiet, .tookOver: []
         }
     }

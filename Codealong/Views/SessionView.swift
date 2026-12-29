@@ -1163,7 +1163,7 @@ struct SessionView: View {
             // `BotAskOver`): answered here as on the bot's page. It, the raised comment and the
             // session's own questions don't fit open together.
             if let over = botAsk, !boxless {
-                BotAskTray(over: over, crowded: typing || raisedOpen || questionsOpen, writingOwn: $writingAsk, opened: { (typing, raisedOpen, questionsOpen) = (false, false, false) }, dismiss: { try await dismissBot(over, $0) }) { ask, picks in
+                BotAskTray(over: over, crowded: typing || raisedOpen || questionsOpen, writingOwn: $writingAsk, opened: { (typing, raisedOpen, questionsOpen) = (false, false, false) }, dismiss: { try await dismissBot(over, $0) }, archive: { try await archiveForBot(over, $0, $1) }) { ask, picks in
                     try await answerBot(over, ask, picks)
                 }
             }
@@ -1728,6 +1728,14 @@ struct SessionView: View {
     private func dismissBot(_ over: BotAskOver, _ ask: BotAskView) async throws {
         guard let talk = store.botTalk(over.key) else { return }
         said = try await Task.detached { try talk.dismiss(ask: ask.key, at: ask.at) }.value
+        closedHere(ask, of: over)
+    }
+
+    /// Archives the sessions `keys` of those its ask offers, from over this session's box: what came of
+    /// it is said over the box; why none could be, on the ask.
+    private func archiveForBot(_ over: BotAskOver, _ ask: BotAskView, _ keys: [String]) async throws {
+        guard let talk = store.botTalk(over.key) else { return }
+        said = try await Task.detached { try talk.archive(ask: ask.key, keys: keys) }.value
         closedHere(ask, of: over)
     }
 
@@ -6267,7 +6275,7 @@ struct SessionGlance: View {
             }
             // Its bot's asks over its box, as the page draws them, so nothing moves as it takes over.
             if let bot = row?.bot, bot.current, !boxless, let over = store.sessionBotAsk(key, bot: bot.id) {
-                BotAskTray(over: over, dismiss: { _ in }) { _, _ in }
+                BotAskTray(over: over, dismiss: { _ in }, archive: { _, _ in }) { _, _ in }
                     .allowsHitTesting(false)
             }
             if let suggestions = row?.suggestions, !boxless {

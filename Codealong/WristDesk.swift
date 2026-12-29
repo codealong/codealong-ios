@@ -129,8 +129,9 @@ final class WristDesk: NSObject {
 
     private static func row(_ row: SessionRow) -> WristRow {
         let state: WristRow.State = switch row.status {
-        // It paged you while its turn goes on: it needs you, as Queue has it.
-        case _ where row.pagedMidturn: .needs
+        // It paged you, or its bot asked you something, while its turn goes on: it needs you, as Queue
+        // has it.
+        case _ where row.pagedMidturn || row.askedMidturn: .needs
         case .needs: .needs
         case .error: .error
         case .unread: .turn
@@ -196,9 +197,9 @@ final class WristDesk: NSObject {
         ))
     }
 
-    /// What one at work is doing; or that it paged you, and why.
+    /// What one at work is doing; or that it paged you, or its bot asks you something, and what.
     private static func doing(_ row: SessionRow) -> [String] {
-        guard row.pagedMidturn else { return [cut(spokenHeadline(headline: row.headline), to: 400)].filter { !$0.isEmpty } }
+        guard row.pagedMidturn || row.askedMidturn else { return [cut(spokenHeadline(headline: row.headline), to: 400)].filter { !$0.isEmpty } }
         let turn = spokenTurn(row: row, pending: nil, items: [], now: Date.now.ms)
         return short([turn.ahead] + turn.pieces)
     }

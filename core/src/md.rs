@@ -19,7 +19,7 @@
 use crate::directives::{self, CardField, CardKind, CardVersion, StepKind};
 use crate::named;
 use crate::refs::{self, RepoHere};
-use crate::review_reply::{self, ReviewComment, ReviewVerdict};
+use crate::review_reply::{self, ReviewComment, ReviewVerdict, SuggestedAnswer};
 use crate::run::{code_run, fence_lang, CodeRun};
 
 /// A block of what an agent wrote.
@@ -53,6 +53,9 @@ pub enum MdBlock {
     /// A review an agent wrote for Codealong, as a card (review_reply.rs, the Mac's Markdown.tsx
     /// `Review`): the verdict it ends on, once it's written, how many comments it has, and each.
     Review { verdict: Option<ReviewVerdict>, count: String, comments: Vec<ReviewComment> },
+    /// What the PR it reviews asks you, as its reviewer passes it on (Markdown.tsx
+    /// `SuggestedAnswers`): how many questions there are, and each with the answer it would pick.
+    Asked { count: String, questions: Vec<SuggestedAnswer> },
     /// What Codex says it did, on a line of its own: its steps in git as one, an inbox item, a
     /// chat it started, with a line under it (plain words).
     Step { icon: StepKind, text: String, detail: Option<String> },
@@ -228,6 +231,7 @@ fn settled(b: MdBlock, by: Settle) -> MdBlock {
         MdBlock::Step { icon, text, detail } => MdBlock::Step { icon, text: inline_with(&text, by), detail },
         MdBlock::Comment { title, place, text } => MdBlock::Comment { title: inline_with(&title, by), place, text: text.map(|t| inline_with(&t, by)) },
         MdBlock::Review { verdict, count, comments } => MdBlock::Review { verdict, count, comments: comments.into_iter().map(|c| ReviewComment { says: c.says.into_iter().map(|p| MdPart { block: settled(p.block, by), ..p }).collect(), ..c }).collect() },
+        MdBlock::Asked { count, questions } => MdBlock::Asked { count, questions: questions.into_iter().map(|q| SuggestedAnswer { question: q.question.into_iter().map(|p| MdPart { block: settled(p.block, by), ..p }).collect(), ..q }).collect() },
         MdBlock::Table { align, head, rows } => MdBlock::Table { align, head: head.iter().map(|c| inline_with(c, by)).collect(), rows: rows.iter().map(|r| r.iter().map(|c| inline_with(c, by)).collect()).collect() },
         other => other,
     }
@@ -326,6 +330,14 @@ fn marked_words(b: MdBlock, words: &mut Vec<String>, cards: u8) {
                 for p in c.says {
                     marked_words(p.block, words, cards);
                 }
+            }
+        }
+        MdBlock::Asked { questions, .. } => {
+            for q in questions {
+                for p in q.question {
+                    marked_words(p.block, words, cards);
+                }
+                words.extend(q.answer.map(|a| escaped(&a)));
             }
         }
         MdBlock::Card { label, versions, .. } => {
@@ -738,6 +750,10 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
             // agent to check.
             if let Some(comments) = (closed && !written && lang == review_reply::FENCE).then(|| review_reply::comments_in(&text)).flatten() {
                 out.push((depth, MdBlock::Review { verdict: None, count: review_reply::comments_said(comments.len()), comments }));
+                continue;
+            }
+            if let Some(questions) = (closed && !written && lang == review_reply::QUESTIONS_FENCE).then(|| review_reply::questions_in(&text)).flatten() {
+                out.push((depth, MdBlock::Asked { count: review_reply::questions_said(questions.len()), questions }));
                 continue;
             }
             let run = code_run(&lang, &text, closed);
@@ -1735,6 +1751,14 @@ fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool, cards: u8,
                 for p in c.says {
                     block_words(p.block, words, links, cards, by);
                 }
+            }
+        }
+        MdBlock::Asked { questions, .. } => {
+            for q in questions {
+                for p in q.question {
+                    block_words(p.block, words, links, cards, by);
+                }
+                words.extend(q.answer);
             }
         }
         MdBlock::Card { label, fields, versions, .. } => {

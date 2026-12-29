@@ -560,6 +560,8 @@ extension PrStanding {
         switch kind {
         case .merged: "arrow.triangle.merge"
         case .closed: "xmark.circle"
+        // It waits for your words, or a bot has it to put to you.
+        case .asked(let yours): yours ? "questionmark.bubble" : "ellipsis.bubble"
         case .failing: "xmark"
         case .agentApproves: "checkmark.seal"
         case .agentReviewing: "hourglass"
@@ -579,7 +581,7 @@ extension PrStanding {
         case .merged: .purple
         case .failing: .red
         case .agentApproves, .approved, .checksPassed: .prPassed
-        case .turn(_, let yours): yours ? .orange : .secondary
+        case .turn(_, let yours), .asked(let yours): yours ? .orange : .secondary
         case .changes, .conflicts, .staleApproval: .orange
         case .closed, .agentReviewing, .draft, .checksRunning, .open: .secondary
         }
