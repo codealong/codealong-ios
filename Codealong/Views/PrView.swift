@@ -793,7 +793,7 @@ private struct AgentReviewLabel: View {
 
     var body: some View {
         Label {
-            Text(review.suggests.map { "\(review.says) · \($0)" } ?? review.says)
+            Text([review.says, review.suggests, review.behind ? "New commits since" : nil].compactMap { $0 }.joined(separator: " · "))
         } icon: {
             Image(systemName: ReviewCapsule.symbol(review.stage)).foregroundStyle(ReviewCapsule.tint(review.stage))
         }

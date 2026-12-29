@@ -454,6 +454,27 @@ pub struct AgentReviewLine {
     pub suggests: Option<String>,
     /// The verdict `suggests` puts in words, for its color.
     pub verdict: Option<crate::prs::PrVerdict>,
+    /// Commits came after the one it's of, so what it suggests was of an earlier one
+    /// (`of_earlier_commits`).
+    pub behind: bool,
+}
+
+/// The round a card has of a PR, as its page says it.
+fn agent_round(p: &codealong_peer::pr::PrCard) -> Option<AgentReviewLine> {
+    let r = p.auto_review.as_ref()?;
+    Some(AgentReviewLine { behind: of_earlier_commits(p, r), ..agent_review_line(r) })
+}
+
+/// The round on a PR's card is of an earlier commit than the PR is at, which the card names nowhere:
+/// but it has its Mac's own round of that commit, and when that Mac last finished one (the engine's
+/// autoreview.rs `shared_review`). So it's behind where the round of the PR's commit is another, or
+/// there's none and this is the one its Mac last finished. Another machine's round shown there is
+/// of the PR's commit always, and a Mac that sends neither doesn't say.
+fn of_earlier_commits(p: &codealong_peer::pr::PrCard, r: &codealong_peer::pr::AutoReview) -> bool {
+    p.shared_review.as_ref().is_some_and(|s| match &s.round {
+        Some(now) => now.head != r.head,
+        None => s.last_done == Some(r.at),
+    })
 }
 
 /// What a PR's card says of Codealong's own review of it, from the round a Mac sends.
@@ -467,7 +488,7 @@ fn agent_review_line(r: &codealong_peer::pr::AutoReview) -> AgentReviewLine {
             Verdict::RequestChanges => format!("Agent requested changes on {at} for you"),
             Verdict::Comment => format!("Agent commented on {at} for you"),
         };
-        return AgentReviewLine { stage: "submitted".into(), says, suggests: None, verdict: None };
+        return AgentReviewLine { stage: "submitted".into(), says, suggests: None, verdict: None, behind: false };
     }
     let (stage, says) = match r.stage {
         ReviewStage::Queued => ("queued", format!("Agent review of {at} to come")),
@@ -488,7 +509,7 @@ fn agent_review_line(r: &codealong_peer::pr::AutoReview) -> AgentReviewLine {
         })
         .map(|(words, verdict)| (words.to_string(), verdict))
         .unzip();
-    AgentReviewLine { stage: stage.into(), says, suggests, verdict }
+    AgentReviewLine { stage: stage.into(), says, suggests, verdict, behind: false }
 }
 
 /// A PR's primary session, on the Mac that says so: each Mac works out its own from its own
@@ -1151,7 +1172,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                     if ours && !done && current && p.auto_review.is_some() && reviewed.insert(i) {
                         out[i].agent = agent_pill(p);
                         if out[i].agent_review.is_none() {
-                            out[i].agent_review = p.auto_review.as_ref().map(agent_review_line);
+                            out[i].agent_review = agent_round(p);
                         }
                     }
                 }
@@ -1223,7 +1244,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
                 primary: primary_of(p, d),
                 labels: p.labels.iter().map(PrLabelRow::of).collect(),
                 stale,
-                agent_review: p.auto_review.as_ref().map(agent_review_line),
+                agent_review: agent_round(p),
                 turn: if ours { turn(p) } else { None },
                 back: p.turn.as_ref().filter(|_| ours).and_then(turn_line),
                 // Your sign-off, as whose move it is, is asked of the account a Mac is signed in as.
@@ -2490,6 +2511,23 @@ pub(crate) mod tests {
         let before = card_with(serde_json::json!({"reviewRequested": true, "autoReview": {"stage": "posted", "head": HEAD, "at": 5, "suggests": "approve"}, "sharedReview": {"would": true, "round": {"head": HEAD, "state": "done", "at": 5}}}));
         assert_eq!(agent_pill(&before), None);
         assert_eq!(agent_pill(&card_with(serde_json::json!({"reviewRequested": true}))), None);
+    }
+
+    #[test]
+    fn a_round_of_an_earlier_commit_is_told_from_one_of_the_prs() {
+        let behind = |shared: serde_json::Value| {
+            agent_round(&card_with(serde_json::json!({"autoReview": {"stage": "posted", "head": "1a2b3c4", "at": 5, "suggests": "approve"}, "sharedReview": shared}))).unwrap().behind
+        };
+        // Its Mac's round of the PR's commit is this one, or another, under way or not.
+        assert!(!behind(serde_json::json!({"round": {"head": "1a2b3c4", "state": "done", "at": 5}, "lastDone": 5})));
+        assert!(behind(serde_json::json!({"round": {"head": "309811a", "state": "under-way", "at": 9}, "lastDone": 5})));
+        // None of the PR's commit yet: this is the last that Mac finished, whether or not it still
+        // holds the PR for the next.
+        assert!(behind(serde_json::json!({"lastDone": 5})));
+        // Another machine's round, of the PR's commit, with one of this Mac's before it or none.
+        assert!(!behind(serde_json::json!({"lastDone": 3})));
+        assert!(!behind(serde_json::json!({"would": true})));
+        assert!(!behind(serde_json::Value::Null));
     }
 
     #[test]
