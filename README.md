@@ -487,12 +487,15 @@ draft), whose merge or work waits on it, then the rest under the tab's own headi
 *Drafts* under Mine, *Not asking you* under Others), snoozed reviews, and the last week's merged
 and closed ones folded away. Yours are the ones opened by the GitHub account
 most of your Macs are signed in as; when one is signed in as another (a bot your agents open PRs
-as, or a work account), the menu's *Your GitHub accounts* picks which count as you. Open one to see where it stands (checks, whether it can merge, its size, who asked you, its labels, an approval of earlier commits, whose move it is where its review state doesn't say, as the Mac's *Author replied* or *Re-review asked* does, and Codealong's own review of it), the
-sessions that worked on it on every Mac (tap one to open it), the one its Mac tells of what happens on it first, tagged Primary (the session that started a helper that made it, once that helper is done), the bot it's with, which is the one that asks you about it, and how it came to have it (from a Mac of 0.66 or later; its face is on the PR's row too, and a tap opens the bot), your draft review of it if you began one, its description, reviews, comments and changed files with
+as, or a work account), the menu's *Your GitHub accounts* picks which count as you. Open one to see where it stands (checks, whether it can merge, its size, who asked you, its labels, an approval of earlier commits, whose move it is where its review state doesn't say, as the Mac's *Author replied* or *Re-review asked* does), the
+sessions that worked on it on every Mac (tap one to open it), the one its Mac tells of what happens on it first, tagged Primary (the session that started a helper that made it, once that helper is done), the bot it's with, which is the one that asks you about it, and how it came to have it (from a Mac of 0.66 or later; its face is on the PR's row too, and a tap opens the bot), your draft review of it if you began one, its description, reviews (Codealong's own first), comments and changed files with
 their diffs. The box at its foot reviews it, as the Mac's does: write what to say, then *Request
 changes*, *Comment* or *Approve* (only *Comment* on your own PR or a closed one), submitting your
 draft with it as GitHub's *Finish your review* does. Once your approval stands, *Approve* reads
-*Approved*, or *Approve again* when your review is asked for again. *Merge…*, beside its state, is its merge box
+*Approved*, or *Approve again* when your review is asked for again. A capsule of one line over the
+box, as on the Mac, says where its review stands: how and when you last reviewed it, else Codealong's
+own review, with what that suggests (*Suggests approving*) or why it's back (*Asked again*), and its
+checks; a tap shows its reviews. *Merge…*, beside its state, is its merge box
 as on the Mac: the way to merge and the commit's words, auto-merge, the merge queue, updating the
 branch, ready for review and the branch's deletion. Your Mac's `gh` does it as you, so reviewing and merging need remote control on
 that Mac; reading and snoozing a review don't.

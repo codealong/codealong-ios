@@ -452,10 +452,13 @@ pub struct AgentReviewLine {
     /// What its agent would do with the PR, while its review hasn't gone as yours: "Suggests
     /// approving".
     pub suggests: Option<String>,
+    /// The verdict `suggests` puts in words, for its color.
+    pub verdict: Option<crate::prs::PrVerdict>,
 }
 
 /// What a PR's card says of Codealong's own review of it, from the round a Mac sends.
 fn agent_review_line(r: &codealong_peer::pr::AutoReview) -> AgentReviewLine {
+    use crate::prs::PrVerdict;
     use codealong_peer::pr::{ReviewStage, Verdict};
     let at = r.head.get(..7).unwrap_or(&r.head);
     if let Some(v) = r.submitted {
@@ -464,7 +467,7 @@ fn agent_review_line(r: &codealong_peer::pr::AutoReview) -> AgentReviewLine {
             Verdict::RequestChanges => format!("Agent requested changes on {at} for you"),
             Verdict::Comment => format!("Agent commented on {at} for you"),
         };
-        return AgentReviewLine { stage: "submitted".into(), says, suggests: None };
+        return AgentReviewLine { stage: "submitted".into(), says, suggests: None, verdict: None };
     }
     let (stage, says) = match r.stage {
         ReviewStage::Queued => ("queued", format!("Agent review of {at} to come")),
@@ -475,15 +478,17 @@ fn agent_review_line(r: &codealong_peer::pr::AutoReview) -> AgentReviewLine {
         ReviewStage::Skipped => ("skipped", format!("Agent passed on {at}")),
         ReviewStage::Failed | ReviewStage::Other => ("failed", format!("Agent\u{2019}s review of {at} didn\u{2019}t get done")),
     };
-    let suggests = r.suggests.filter(|_| matches!(r.stage, ReviewStage::Posted | ReviewStage::Drafted | ReviewStage::Kept)).map(|v| {
-        match v {
-            Verdict::Approve => "Suggests approving",
-            Verdict::RequestChanges => "Suggests changes",
-            Verdict::Comment => "Suggests a comment",
-        }
-        .to_string()
-    });
-    AgentReviewLine { stage: stage.into(), says, suggests }
+    let (suggests, verdict) = r
+        .suggests
+        .filter(|_| matches!(r.stage, ReviewStage::Posted | ReviewStage::Drafted | ReviewStage::Kept))
+        .map(|v| match v {
+            Verdict::Approve => ("Suggests approving", PrVerdict::Approve),
+            Verdict::RequestChanges => ("Suggests changes", PrVerdict::RequestChanges),
+            Verdict::Comment => ("Suggests a comment", PrVerdict::Comment),
+        })
+        .map(|(words, verdict)| (words.to_string(), verdict))
+        .unzip();
+    AgentReviewLine { stage: stage.into(), says, suggests, verdict }
 }
 
 /// A PR's primary session, on the Mac that says so: each Mac works out its own from its own

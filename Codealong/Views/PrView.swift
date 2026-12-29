@@ -167,7 +167,7 @@ struct PrView: View {
     private var content: some View {
         if let pr {
             let whyNot = Self.whyNot(pr, store: store)
-            ScrollView {
+            ScrollViewReader { scroll in ScrollView {
                 PrContent(pr: pr, detail: detail, problem: problem, canMerge: whyNot == nil && !pr.slug.isEmpty) { merging = true }
                     .padding()
             }
@@ -184,7 +184,7 @@ struct PrView: View {
                 VStack(spacing: 8) {
                     OutcomeLines(outcomes: $outcomes)
                         .padding(.horizontal)
-                    ReviewBoxView(pr: pr, draft: detail?.draft, reviews: detail?.reviews ?? [], read: detail != nil, whyNot: whyNot ?? (pr.slug.isEmpty ? "Its Mac can't review this PR: its repo has no GitHub name there." : nil), said: said, on: goesOn, goesOn: goingThrough && onward != nil) { words in
+                    ReviewBoxView(pr: pr, draft: detail?.draft, reviews: detail?.reviews ?? [], read: detail != nil, whyNot: whyNot ?? (pr.slug.isEmpty ? "Its Mac can't review this PR: its repo has no GitHub name there." : nil), said: said, on: goesOn, goesOn: goingThrough && onward != nil, showReviews: { withAnimation(.snappy) { scroll.scrollTo(ReviewsSection.place, anchor: .top) } }) { words in
                         said = words
                         actedSaid = words
                         // A review submitted is the one asked of you, whatever its verdict.
@@ -207,7 +207,7 @@ struct PrView: View {
                 // Solid, as a session's foot is: the line under the box would be written over the
                 // page's words.
                 .background(.background, ignoresSafeAreaEdges: .bottom)
-            }
+            } }
             .sheet(isPresented: $merging) {
                 MergeSheet(pr: pr) { words, noted, merged in
                     said = words
@@ -446,7 +446,8 @@ private struct PrContent: View {
                     DraftSection(draft: draft)
                 }
                 DescriptionSection(body: detail.body)
-                ReviewsSection(reviews: detail.reviews, requested: detail.requested)
+                ReviewsSection(reviews: detail.reviews, requested: detail.requested, agent: pr.agentReview)
+                    .id(ReviewsSection.place)
                 if !detail.comments.isEmpty {
                     CommentsSection(comments: detail.comments)
                 }
@@ -557,9 +558,6 @@ private struct PrHeader: View {
                 AgentLabel(agent: agent)
             } else if let turn = pr.turn {
                 TurnLabel(turn: turn)
-            }
-            if let review = pr.agentReview {
-                AgentReviewLabel(review: review)
             }
             if pr.waits {
                 Label {
@@ -779,38 +777,140 @@ struct FlowLayout: Layout {
     }
 }
 
-/// Where Codealong's own review of a PR stands on its Mac, as the line over the Mac's review box
-/// says it: the latest round, and what its agent suggests until its review goes as yours.
-struct AgentReviewLabel: View {
+/// Where Codealong's own review of a PR stands on its Mac, in full, first among its reviews, as the
+/// Mac's Reviews tab has it: the latest round, and what its agent suggests until its review goes as
+/// yours.
+private struct AgentReviewLabel: View {
     let review: AgentReviewLine
 
     var body: some View {
         Label {
             Text(review.suggests.map { "\(review.says) · \($0)" } ?? review.says)
         } icon: {
-            Image(systemName: icon).foregroundStyle(tint)
+            Image(systemName: ReviewCapsule.symbol(review.stage)).foregroundStyle(ReviewCapsule.tint(review.stage))
+        }
+        .font(.subheadline)
+    }
+}
+
+/// Where a PR's review stands, over its review box, as the Mac's has it: a capsule as wide as the
+/// box and one line at any text size. Your own review leads, else the agent's round, with what the
+/// agent suggests or why the PR is back as a tag (the core's `ReviewLine`), and then its checks, so
+/// a verdict isn't given with failing ones unseen. Short of room, checks that passed go first, then
+/// the words are cut short, then the tag goes: a tap shows its reviews, which say all of it. With no
+/// review to speak of, it has the PR's state and checks, and nothing to tap.
+private struct ReviewCapsule: View {
+    let pr: PrRow
+    let box: ReviewBox
+    let show: () -> Void
+    /// The least the words are cut short to; it grows with the text size.
+    @ScaledMetric(relativeTo: .footnote) private var least: CGFloat = 120
+
+    var body: some View {
+        if let line = box.line {
+            Button(action: show) {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    let says = Clock.text(line.says, now: context.date)
+                    let troubled = pr.failing + pr.pending > 0
+                    ViewThatFits(in: .horizontal) {
+                        row(line, says, cut: false, tag: true, checks: true)
+                        row(line, says, cut: false, tag: true, checks: troubled)
+                        row(line, says, cut: true, tag: true, checks: troubled)
+                        row(line, says, cut: true, tag: false, checks: troubled)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    // In full, as the Mac's tooltip has it.
+                    .accessibilityLabel([box.yours.map { String(Clock.text($0, now: context.date).characters) } ?? String(says.characters), line.tag?.words, checks.words].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". "))
+                }
+                .modifier(Glass(taps: true))
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows its reviews")
+        } else {
+            HStack(spacing: 8) {
+                StateChip(state: pr.state, turn: pr.turn, agent: pr.agent)
+                Spacer(minLength: 0)
+                checks
+            }
+            .lineLimit(1)
+            .modifier(Glass(taps: false))
+        }
+    }
+
+    private var checks: ChecksLine { ChecksLine(passed: pr.passed, failed: pr.failing, pending: pr.pending) }
+
+    /// One line of it. `cut`, the words take what's left, down to `least`.
+    private func row(_ line: ReviewLine, _ says: AttributedString, cut: Bool, tag: Bool, checks shown: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: Self.symbol(line.icon)).foregroundStyle(Self.tint(line.icon))
+            if cut {
+                Text(says).frame(minWidth: 0, idealWidth: least, maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(says).fixedSize()
+            }
+            if tag, let tag = line.tag {
+                let color = Self.color(tag)
+                Text(tag.words)
+                    .font(.caption.weight(.semibold))
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .foregroundStyle(color)
+                    .background(color.opacity(0.14), in: .capsule)
+            }
+            if !cut { Spacer(minLength: 0) }
+            if shown { checks.fixedSize() }
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
+        .lineLimit(1)
     }
 
-    private var icon: String {
-        switch review.stage {
+    /// The capsule: glass, as the box under it is.
+    private struct Glass: ViewModifier {
+        let taps: Bool
+
+        func body(content: Content) -> some View {
+            content
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .contentShape(.capsule)
+                .glassEffect(.regular.interactive(taps), in: .capsule)
+        }
+    }
+
+    /// The icon of a review of yours, or of a round of the agent's.
+    static func symbol(_ icon: String) -> String {
+        switch icon {
+        case "changes": "exclamationmark.circle"
+        case "commented", "posted": "text.bubble"
+        case "dismissed", "skipped": "circle.dashed"
         case "queued": "hourglass"
         case "reviewing": "eye"
-        case "posted": "text.bubble"
         case "drafted": "note.text"
-        case "skipped": "circle.dashed"
         case "failed": "exclamationmark.triangle"
         default: "checkmark.circle"
         }
     }
 
-    private var tint: Color {
-        switch review.stage {
-        case "failed": .orange
+    static func tint(_ icon: String) -> Color {
+        switch icon {
+        case "approved": .green
+        case "changes", "failed": .orange
         case "reviewing", "queued": .blue
         default: .secondary
+        }
+    }
+
+    /// What the agent suggests in its verdict's color, as the Mac's; what's asked of you in amber.
+    private static func color(_ tag: ReviewTag) -> Color {
+        switch tag.verdict {
+        case .approve: .green
+        case .comment: .gray
+        case .requestChanges, nil: .orange
         }
     }
 }
@@ -928,7 +1028,12 @@ private struct ChecksLine: View {
         .font(.caption.monospacedDigit())
         .labelStyle(.titleAndIcon)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([failed > 0 ? "\(failed) checks failed" : nil, pending > 0 ? "\(pending) running" : nil, passed > 0 ? "\(passed) passed" : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel(words)
+    }
+
+    /// What it says, for VoiceOver.
+    var words: String {
+        [failed > 0 ? "\(failed) checks failed" : nil, pending > 0 ? "\(pending) running" : nil, passed > 0 ? "\(passed) passed" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -1016,13 +1121,20 @@ private struct DescriptionSection: View {
 }
 
 private struct ReviewsSection: View {
+    /// Where the capsule over the review box scrolls to.
+    static let place = "reviews"
     let reviews: [PrReview]
     let requested: [String]
+    /// Codealong's own review of it on its Mac.
+    let agent: AgentReviewLine?
 
     var body: some View {
-        if !reviews.isEmpty || !requested.isEmpty {
+        if !reviews.isEmpty || !requested.isEmpty || agent != nil {
             VStack(alignment: .leading, spacing: 8) {
                 Heading(text: "Reviews")
+                if let agent {
+                    AgentReviewLabel(review: agent)
+                }
                 ForEach(Array(reviews.enumerated()), id: \.offset) { _, r in
                     HStack(spacing: 8) {
                         Image(systemName: icon(r.state)).foregroundStyle(color(r.state))
@@ -1192,8 +1304,8 @@ private struct DiffView: View {
 /// that's closed, takes a comment (the core's `review_box`). A verdict submits your draft review
 /// when there's one, which the page shows first, so they wait until the page has read the PR. It
 /// floats over the page in glass, as a session's reply box does, and what's written is kept with
-/// the PR while you look at others. Over it, where the PR stands and how you last reviewed it, as
-/// the top of the page says, so a verdict isn't given twice or with failing checks unseen. Once
+/// the PR while you look at others. Over it, a capsule says where its review stands
+/// (`ReviewCapsule`), so a verdict isn't given twice or with failing checks unseen. Once
 /// your approval stands, Approve reads Approved and steps back, as the Mac's does. Request changes
 /// and Comment read as buttons with nothing written too: a tap then opens the keyboard to write
 /// it, rather than their being dimmed past reading on the glass.
@@ -1211,6 +1323,8 @@ private struct ReviewBoxView: View {
     let on: GoOn<ReviewSwipeOn>?
     /// A verdict goes on to what waits next once it's gone (`PrView`), for VoiceOver to say.
     var goesOn = false
+    /// Scrolls the page to its reviews, which the capsule over the box sums up.
+    var showReviews: () -> Void = {}
     let done: (String) -> Void
     @Environment(Store.self) private var store
     @FocusState private var typing: Bool
@@ -1233,20 +1347,10 @@ private struct ReviewBoxView: View {
 
     var body: some View {
         let box = reviewBox(pr: pr, draft: draft, reviews: reviews)
-        VStack(alignment: .leading, spacing: 6) {
-            // On one line where it fits; with less room (a larger text size), how you reviewed it
-            // goes under the state, wrapping rather than losing its time.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    standing
-                    yours(box).fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    standing
-                    yours(box)
-                }
-            }
-            .padding(.horizontal, 10)
+        VStack(alignment: .leading, spacing: 8) {
+            ReviewCapsule(pr: pr, box: box, show: showReviews)
+                // Off the bar's edge, which the page's words go under.
+                .padding(.top, 6)
             if let line = failed ?? (sending == nil ? nil : "Sending to GitHub…") ?? whyNot ?? wanting.map(Self.write) ?? said ?? box.note {
                 Text(line)
                     .font(.footnote)
@@ -1296,27 +1400,6 @@ private struct ReviewBoxView: View {
         .animation(.snappy(duration: 0.25), value: under == nil)
         .animation(.snappy, value: failed)
         .sensoryFeedback(.success, trigger: sent)
-    }
-
-    /// The PR's state and checks, as the top of the page has them.
-    private var standing: some View {
-        HStack(spacing: 8) {
-            StateChip(state: pr.state, turn: pr.turn, agent: pr.agent)
-            ChecksLine(passed: pr.passed, failed: pr.failing, pending: pr.pending)
-        }
-        .fixedSize()
-    }
-
-    /// How you last reviewed it, and when.
-    @ViewBuilder
-    private func yours(_ box: ReviewBox) -> some View {
-        if let yours = box.yours {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                Text(Clock.text(yours, now: context.date))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
     }
 
     /// Request changes and Comment, then Approve at the far end, filled until your approval stands,
