@@ -1512,7 +1512,8 @@ private struct ReviewBoxView: View {
             }
             .font(.footnote.weight(filled ? .semibold : .medium))
         }
-        .disabled(!read || whyNot != nil || sending != nil || store.answeringAsked(pr))
+        // Your answers show whole, as they'll be posted, before a verdict takes them.
+        .disabled(!read || whyNot != nil || sending != nil || store.answeringAsked(pr) || (writingAnswer && asking?.card != nil))
         .accessibilityLabel(label)
         .accessibilityHint(hint(verdict, asking, approved: approved))
         if filled {
@@ -1550,7 +1551,7 @@ private struct ReviewBoxView: View {
     }
 
     private func can(_ verdict: PrVerdict, _ asking: PrAsking?) -> Bool {
-        read && whyNot == nil && sending == nil && !store.answeringAsked(pr) && reviewSaysSomething(verdict: verdict, written: saying(asking), draft: draft)
+        read && whyNot == nil && sending == nil && !store.answeringAsked(pr) && !(writingAnswer && asking?.card != nil) && reviewSaysSomething(verdict: verdict, written: saying(asking), draft: draft)
     }
 
     /// Sends a verdict, with your answers to what the PR asks ahead of what's written once each has one.

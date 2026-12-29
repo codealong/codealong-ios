@@ -1426,9 +1426,9 @@ final class Store {
     /// Posts `text`, your answers to `questions` that `pr` asks you, as your comment on it.
     func answerAsked(_ pr: PrRow, questions: [String], text: String) async throws -> String {
         let core = try running()
-        try await Task.detached { try core.answerPr(pr: pr, questions: questions, text: text) }.value
+        let but = try await Task.detached { try core.answerPr(pr: pr, questions: questions, text: text) }.value
         closeAsked(pr, questions)
-        return "Answered \(questions.count == 1 ? "1 question" : "\(questions.count) questions") on #\(pr.number)."
+        return but ?? "Answered \(questions.count == 1 ? "1 question" : "\(questions.count) questions") on #\(pr.number)."
     }
 
     /// Puts `questions` that `pr` asks you away, telling nobody.
@@ -1451,6 +1451,17 @@ final class Store {
     private func closeAsked(_ pr: PrRow, _ questions: [String]) {
         spendAsked(pr, questions)
         settleAsked(pr, questions)
+    }
+
+    /// Lets go of a pick that `card` no longer offers, a later review having asked the same with other
+    /// choices: offered again, it's not yours until you pick it.
+    func dropUnoffered(_ pr: PrRow, _ card: BotAskView) {
+        let key = PrAsking.draftKey(pr.key)
+        guard var kept = askDrafts[key] else { return }
+        for q in card.questions {
+            if let pick = kept.picks[q.question]?.first, !q.options.contains(where: { $0.label == pick }) { kept.picks[q.question] = nil }
+        }
+        if kept != askDrafts[key] { askDrafts[key] = kept.isEmpty ? nil : kept }
     }
 
     /// Lets go of what was picked for `questions` alone: another that came meanwhile keeps its answer.

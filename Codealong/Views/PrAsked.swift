@@ -137,6 +137,7 @@ private struct PrAskedCard: View {
             withAnimation(.snappy) { writing = now != nil }
         }
         .onDisappear { writing = false }
+        .onChange(of: card.questions, initial: true) { store.dropUnoffered(pr, card) }
     }
 
     /// What it folds to.
@@ -244,7 +245,8 @@ private struct PrAskedCard: View {
                     .buttonStyle(.bordered)
                     .disabled(busy || cannot.dismiss != nil)
                     .accessibilityHint("Puts the questions away. Nobody is told.")
-                if let reply, ownFocused == nil {
+                // Not into a box whose review goes as another account, whose words aren't yours.
+                if let reply, asked.rides, ownFocused == nil {
                     Button("Edit") {
                         // In the box it's yours to change, and the picks it was made of are spent.
                         store.spendAsked(pr, card.questions.map(\.question))
@@ -320,7 +322,8 @@ private struct PrAskedCard: View {
         guard !busy, cannot.dismiss == nil else { return }
         dismissing = true
         defer { dismissing = false }
-        await settle { try await store.putAskedAway(pr, questions: card.questions.map(\.question)) }
+        // Nor does a verdict take the reply along meanwhile.
+        await settle { try await store.whileAnswering(pr) { try await store.putAskedAway(pr, questions: card.questions.map(\.question)) } }
     }
 
     private func settle(_ act: () async throws -> String) async {

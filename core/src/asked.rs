@@ -218,6 +218,26 @@ pub fn pr_asked_reply(asked: PrAsked, given: Vec<PrGiven>) -> Option<String> {
     }
 }
 
+/// How its Mac begins what it says when your comment went up and putting the questions away didn't (the
+/// main repo's pranswers.rs `answer`).
+const IS_ON_THE_PR: &str = "Your answer is on the PR";
+
+/// What posting your answers came to: a Mac that says they're on the PR and that something went wrong
+/// after has posted them, and asked again it would post them twice.
+fn posted(said: Result<(), String>) -> Result<Option<String>, String> {
+    match said {
+        Ok(()) => Ok(None),
+        Err(e) if e.starts_with(IS_ON_THE_PR) => Ok(Some(e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// The Macs left to tell that the questions are answered, once `from` has posted them as `key`: the rest,
+/// and that one too where it knows the PR by another name, which is the one it keeps them under.
+fn told_after(on: Vec<PrAskedOn>, from: &PrAskedOn, key: &str) -> Vec<PrAskedOn> {
+    on.into_iter().filter(|o| o.mac != from.mac || !o.pr.eq_ignore_ascii_case(key)).collect()
+}
+
 /// The Macs of those that ask (`on`) that can be told from here, the one the PR is asked of (`first`)
 /// ahead of the rest; or why none can, by the first. Answering acts as you on GitHub, so it needs remote
 /// control there (`control`); putting them away only changes what's shown.
@@ -278,16 +298,17 @@ impl Core {
     }
 
     /// Posts `text`, your answers to `questions` that `pr` asks you, as your comment on it, from one of the
-    /// Macs of your account that ask them, which puts them away there. The others are told too, in case
-    /// they're a while in seeing the comment.
-    pub fn answer_pr(&self, pr: PrRow, questions: Vec<String>, text: String) -> Result<(), CoreError> {
+    /// Macs of your account that ask them, and puts them away on each. Says what went wrong once your
+    /// comment was on the PR, where something did: it's answered all the same.
+    pub fn answer_pr(&self, pr: PrRow, questions: Vec<String>, text: String) -> Result<Option<String>, CoreError> {
         let from = self.asked_through(&pr, true).map_err(CoreError::Failed)?.remove(0);
-        self.client.pr_answer(&from.mac, &from.pr, &questions, &text).map_err(CoreError::Failed)?;
-        for on in self.asked_through(&pr, false).unwrap_or_default().iter().filter(|on| on.mac != from.mac) {
+        // By its name on GitHub now: another repo can have taken the one a Mac still knows it by.
+        let said = posted(self.client.pr_answer(&from.mac, &pr.key, &questions, &text)).map_err(CoreError::Failed)?;
+        for on in told_after(self.asked_through(&pr, false).unwrap_or_default(), &from, &pr.key) {
             // Not said when it can't be: your comment answers them there too, once GitHub is read.
             let _ = self.client.pr_questions_away(&on.mac, &on.pr, &questions);
         }
-        Ok(())
+        Ok(said)
     }
 
     /// Puts `questions` that `pr` asks you away on every Mac that asks them, without a word on the PR.
@@ -450,6 +471,18 @@ mod tests {
         assert_eq!(to(&macs(&|one, _| one.online = false), "m2-key", true), Err("Update Codealong on m2 to answer from here".into()));
         assert_eq!(to(&macs(&|one, two| (one.remote_control, two.remote_control) = (false, false)), "", true), Err("Remote control is off on m2".into()));
         assert_eq!(to(&macs(&|one, two| (one.online, two.online) = (false, false)), "", false), Err("m2 isn't connected".into()));
+    }
+
+    #[test]
+    fn answers_on_the_pr_are_posted_whatever_came_after() {
+        assert_eq!(posted(Ok(())), Ok(None));
+        let after = "Your answer is on the PR, but Codealong couldn't put the questions away: the disk is full".to_string();
+        assert_eq!(posted(Err(after.clone())), Ok(Some(after)));
+        assert_eq!(posted(Err("Your answer is on its way.".into())), Err("Your answer is on its way.".into()));
+        // The one it went from keeps them by the name it had for the PR, where that's another.
+        let old = PrAskedOn { mac: "m1-key".into(), pr: "northwind/old-web#12".into() };
+        assert_eq!(told_after(vec![on("m1"), on("m2")], &on("m1"), "Northwind/web#12"), [on("m2")]);
+        assert_eq!(told_after(vec![old.clone(), on("m2")], &old, "northwind/web#12"), [old, on("m2")]);
     }
 
     #[test]
