@@ -184,7 +184,7 @@ struct PrView: View {
                 VStack(spacing: 8) {
                     OutcomeLines(outcomes: $outcomes)
                         .padding(.horizontal)
-                    ReviewBoxView(pr: pr, draft: detail?.draft, reviews: detail?.reviews ?? [], read: detail != nil, whyNot: whyNot ?? (pr.slug.isEmpty ? "Its Mac can't review this PR: its repo has no GitHub name there." : nil), said: said, on: goesOn, goesOn: goingThrough && onward != nil, showReviews: { withAnimation(.snappy) { scroll.scrollTo(ReviewsSection.place, anchor: .top) } }) { words in
+                    ReviewBoxView(pr: pr, draft: detail?.draft, reviews: detail?.reviews ?? [], read: detail != nil, whyNot: whyNot ?? (pr.slug.isEmpty ? "Its Mac can't review this PR: its repo has no GitHub name there." : nil), said: said, on: goesOn, goesOn: goingThrough && onward != nil, show: detail == nil && problem == nil ? nil : { place in withAnimation(.snappy) { scroll.scrollTo(place, anchor: .top) } }) { words in
                         said = words
                         actedSaid = words
                         // A review submitted is the one asked of you, whatever its verdict.
@@ -423,6 +423,11 @@ struct PrView: View {
     }
 }
 
+/// Where on a PR's page the capsule over its review box scrolls to: what it sums up.
+private enum PrPlace {
+    case draft, reviews
+}
+
 /// What a PR's page shows over its review box, from what was read of it: where it stands, then
 /// what was read, or why it couldn't be. The page and the glance a swipe brings in draw it alike.
 private struct PrContent: View {
@@ -443,17 +448,20 @@ private struct PrContent: View {
             }
             if let detail {
                 if let draft = detail.draft {
-                    DraftSection(draft: draft)
+                    DraftSection(draft: draft).id(PrPlace.draft)
                 }
                 DescriptionSection(body: detail.body)
                 ReviewsSection(reviews: detail.reviews, requested: detail.requested, agent: pr.agentReview)
-                    .id(ReviewsSection.place)
+                    .id(PrPlace.reviews)
                 if !detail.comments.isEmpty {
                     CommentsSection(comments: detail.comments)
                 }
                 FilesSection(files: detail.files, more: detail.moreFiles, changed: pr.changedFiles)
             } else if let problem {
                 Text(problem).font(.footnote).foregroundStyle(.red)
+                // Its Mac says this much of its reviews without reading the PR.
+                ReviewsSection(reviews: [], requested: [], agent: pr.agentReview)
+                    .id(PrPlace.reviews)
             } else {
                 ProgressView().frame(maxWidth: .infinity).padding(.top, 30)
             }
@@ -495,7 +503,7 @@ struct PrGlance: View {
                     let goesOn = onward.flatMap { next in
                         (store.drafts[PrView.prefix + key] ?? "").isEmpty ? GoOn<ReviewSwipeOn>(next: next, left: after.count, going: Going.of(.later, pr: pr, acted: false), offers: ReviewSwipeOn.offers(pr: pr, acted: false)) { _ in } : nil
                     }
-                    ReviewBoxView(pr: pr, draft: detail?.draft, reviews: detail?.reviews ?? [], read: detail != nil, whyNot: whyNot, said: nil, on: goesOn) { _ in }
+                    ReviewBoxView(pr: pr, draft: detail?.draft, reviews: detail?.reviews ?? [], read: detail != nil, whyNot: whyNot, said: nil, on: goesOn, show: detail == nil ? nil : { _ in }) { _ in }
                 }
             }
             .allowsHitTesting(false)
@@ -797,50 +805,54 @@ private struct AgentReviewLabel: View {
 /// box and one line at any text size. Your own review leads, else the agent's round, with what the
 /// agent suggests or why the PR is back as a tag (the core's `ReviewLine`), and then its checks, so
 /// a verdict isn't given with failing ones unseen. Short of room, checks that passed go first, then
-/// the words are cut short, then the tag goes: a tap shows its reviews, which say all of it. With no
-/// review to speak of, it has the PR's state and checks, and nothing to tap.
+/// the words are cut short, then the tag goes: a tap shows its reviews, which say all of it, or your
+/// draft where that's all there is, once the page has them. With no review to speak of, it has the
+/// PR's state and checks, and nothing to tap.
 private struct ReviewCapsule: View {
     let pr: PrRow
     let box: ReviewBox
-    let show: () -> Void
+    /// Scrolls the page to what it sums up. None while the page has yet to read the PR.
+    let show: ((PrPlace) -> Void)?
     /// The least the words are cut short to; it grows with the text size.
     @ScaledMetric(relativeTo: .footnote) private var least: CGFloat = 120
 
     var body: some View {
         if let line = box.line {
-            Button(action: show) {
+            Button { show?(line.icon == "draft" ? .draft : .reviews) } label: {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     let says = Clock.text(line.says, now: context.date)
-                    let troubled = pr.failing + pr.pending > 0
                     ViewThatFits(in: .horizontal) {
-                        row(line, says, cut: false, tag: true, checks: true)
-                        row(line, says, cut: false, tag: true, checks: troubled)
-                        row(line, says, cut: true, tag: true, checks: troubled)
-                        row(line, says, cut: true, tag: false, checks: troubled)
+                        row(line, says, cut: false, tag: true, passed: true)
+                        row(line, says, cut: false, tag: true, passed: false)
+                        row(line, says, cut: true, tag: true, passed: false)
+                        row(line, says, cut: true, tag: false, passed: false)
                     }
                     .accessibilityElement(children: .ignore)
-                    // In full, as the Mac's tooltip has it.
-                    .accessibilityLabel([box.yours.map { String(Clock.text($0, now: context.date).characters) } ?? String(says.characters), line.tag?.words, checks.words].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". "))
+                    .accessibilityLabel([String(Clock.text(line.spoken, now: context.date).characters), checks(passed: true).words].filter { !$0.isEmpty }.joined(separator: ". "))
                 }
-                .modifier(Glass(taps: true))
+                .modifier(Glass(taps: show != nil))
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Shows its reviews")
+            .allowsHitTesting(show != nil)
+            .accessibilityHint(show == nil ? "" : line.icon == "draft" ? "Shows your draft review" : "Shows its reviews")
         } else {
             HStack(spacing: 8) {
                 StateChip(state: pr.state, turn: pr.turn, agent: pr.agent)
                 Spacer(minLength: 0)
-                checks
+                checks(passed: true)
             }
             .lineLimit(1)
             .modifier(Glass(taps: false))
         }
     }
 
-    private var checks: ChecksLine { ChecksLine(passed: pr.passed, failed: pr.failing, pending: pr.pending) }
+    private func checks(passed: Bool) -> ChecksLine {
+        ChecksLine(passed: passed ? pr.passed : 0, failed: pr.failing, pending: pr.pending)
+    }
 
-    /// One line of it. `cut`, the words take what's left, down to `least`.
-    private func row(_ line: ReviewLine, _ says: AttributedString, cut: Bool, tag: Bool, checks shown: Bool) -> some View {
+    /// One line of it. `cut`, the words take what's left, down to `least`; its failing and running
+    /// checks always show, the `passed` where there's room.
+    private func row(_ line: ReviewLine, _ says: AttributedString, cut: Bool, tag: Bool, passed: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: Self.symbol(line.icon)).foregroundStyle(Self.tint(line.icon))
             if cut {
@@ -859,10 +871,11 @@ private struct ReviewCapsule: View {
                     .background(color.opacity(0.14), in: .capsule)
             }
             if !cut { Spacer(minLength: 0) }
-            if shown { checks.fixedSize() }
+            if pr.failing + pr.pending > 0 || passed { checks(passed: passed).fixedSize() }
             Image(systemName: "chevron.right")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.tertiary)
+                .opacity(show == nil ? 0 : 1)
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
@@ -890,6 +903,7 @@ private struct ReviewCapsule: View {
         case "dismissed", "skipped": "circle.dashed"
         case "queued": "hourglass"
         case "reviewing": "eye"
+        case "draft": "pencil.and.list.clipboard"
         case "drafted": "note.text"
         case "failed": "exclamationmark.triangle"
         default: "checkmark.circle"
@@ -907,10 +921,10 @@ private struct ReviewCapsule: View {
 
     /// What the agent suggests in its verdict's color, as the Mac's; what's asked of you in amber.
     private static func color(_ tag: ReviewTag) -> Color {
-        switch tag.verdict {
+        switch tag.tone {
         case .approve: .green
-        case .comment: .gray
-        case .requestChanges, nil: .orange
+        case .changes, .asked: .orange
+        case .plain: .gray
         }
     }
 }
@@ -1121,8 +1135,6 @@ private struct DescriptionSection: View {
 }
 
 private struct ReviewsSection: View {
-    /// Where the capsule over the review box scrolls to.
-    static let place = "reviews"
     let reviews: [PrReview]
     let requested: [String]
     /// Codealong's own review of it on its Mac.
@@ -1323,8 +1335,8 @@ private struct ReviewBoxView: View {
     let on: GoOn<ReviewSwipeOn>?
     /// A verdict goes on to what waits next once it's gone (`PrView`), for VoiceOver to say.
     var goesOn = false
-    /// Scrolls the page to its reviews, which the capsule over the box sums up.
-    var showReviews: () -> Void = {}
+    /// Scrolls the page to what the capsule over the box sums up, once the page has it.
+    var show: ((PrPlace) -> Void)?
     let done: (String) -> Void
     @Environment(Store.self) private var store
     @FocusState private var typing: Bool
@@ -1348,7 +1360,7 @@ private struct ReviewBoxView: View {
     var body: some View {
         let box = reviewBox(pr: pr, draft: draft, reviews: reviews)
         VStack(alignment: .leading, spacing: 8) {
-            ReviewCapsule(pr: pr, box: box, show: showReviews)
+            ReviewCapsule(pr: pr, box: box, show: show)
                 // Off the bar's edge, which the page's words go under.
                 .padding(.top, 6)
             if let line = failed ?? (sending == nil ? nil : "Sending to GitHub…") ?? whyNot ?? wanting.map(Self.write) ?? said ?? box.note {

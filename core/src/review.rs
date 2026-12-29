@@ -21,10 +21,6 @@ pub struct ReviewBox {
     /// What sending does that the buttons don't say: only a comment goes, or your draft review
     /// goes with it.
     pub note: Option<String>,
-    /// Your standing review of it, and when: "You approved it {ago:<ms>}", after your sign-off,
-    /// asked for where Codealong's agent approves it. None when you haven't reviewed it and no
-    /// sign-off is asked, or its Mac doesn't say which review is yours.
-    pub yours: Option<String>,
     /// Where its review stands, in the capsule over the box. None with no review to speak of.
     pub line: Option<ReviewLine>,
     /// Your approval stands and nothing asks for your review again: Approve reads Approved and
@@ -45,19 +41,34 @@ pub struct ReviewBox {
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct ReviewLine {
     /// For its icon: `approved`, `changes`, `commented` or `dismissed` for your review, else the
-    /// agent's round's (`AgentReviewLine::stage`), or `drafted` for your draft.
+    /// agent's round's (`AgentReviewLine::stage`), or `draft` for a draft of yours alone, which is
+    /// what it sums up then, rather than the PR's reviews.
     pub icon: String,
     /// "You approved it {ago:<ms>}", "Agent reviewed 1a2b3c4 and commented".
     pub says: String,
     /// What's asked of you or suggested, as a tag beside it: "Suggests approving", "Asked again".
     pub tag: Option<ReviewTag>,
+    /// All of it in sentences, for VoiceOver, as the Mac's tooltip has it: who asked again, and when.
+    pub spoken: String,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct ReviewTag {
     pub words: String,
-    /// The verdict the agent suggests, for its color. None where it's you who's asked for one.
-    pub verdict: Option<PrVerdict>,
+    pub tone: ReviewTone,
+}
+
+/// What a tag's color says.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewTone {
+    /// The agent suggests approving.
+    Approve,
+    /// The agent suggests asking for changes.
+    Changes,
+    /// Something's asked of you.
+    Asked,
+    /// Neither: the agent suggests a comment, or is at work on it.
+    Plain,
 }
 
 /// "4 comments".
@@ -76,6 +87,7 @@ fn mine(reviews: &[PrReview]) -> Option<&PrReview> {
 /// Mac's line over its box has it since 0.61 (review.ts `reAskedWords`). A
 /// review given through its Mac, as from here, ends the ask on its Mac at once (engine.rs
 /// `approved`), so the PR it lists says so by the time the review is said to have gone.
+#[derive(Clone, Copy)]
 enum Asked<'a> {
     SignOff(&'a str),
     Again,
@@ -171,13 +183,21 @@ fn yours(pr: &PrRow, reviews: &[PrReview]) -> Option<String> {
 /// suggests, unless your verdict stands, as on the Mac (PrBox.tsx `yourVerdictStands`), or else why
 /// the PR is back: the phone isn't told which commit yours was of, so an approval stands until the
 /// ones it has are all of earlier commits (`stale`) or your sign-off is asked, and a request for
-/// changes until your review is asked for again.
+/// changes until your review is asked for again. While the agent reviews the commits since, what it
+/// suggested was of an earlier one, which the tag has no room to say: it says that it's reviewing.
 fn line(pr: &PrRow, draft: Option<&PrDraft>, reviews: &[PrReview]) -> Option<ReviewLine> {
     let agent = pr.agent_review.as_ref();
+    let whole = yours(pr, reviews);
     let suggests = |words: &dyn Fn(&str) -> String| {
         let a = agent?;
-        Some(ReviewTag { words: words(a.suggests.as_deref()?), verdict: a.verdict })
+        let tone = match a.verdict? {
+            PrVerdict::Approve => ReviewTone::Approve,
+            PrVerdict::RequestChanges => ReviewTone::Changes,
+            PrVerdict::Comment => ReviewTone::Plain,
+        };
+        Some(ReviewTag { words: words(a.suggests.as_deref()?), tone })
     };
+    let and = |says: &str, tag: Option<&ReviewTag>| tag.map_or_else(|| says.to_string(), |t| format!("{says}. {}", t.words));
     if let Some((r, did)) = mine(reviews).and_then(|r| Some((r, did(r)?))) {
         let asked = asked(pr);
         let (icon, stands) = match r.state.as_str() {
@@ -191,21 +211,30 @@ fn line(pr: &PrRow, draft: Option<&PrDraft>, reviews: &[PrReview]) -> Option<Rev
                 Asked::SignOff(_) => "Sign-off asked".to_string(),
                 Asked::Again => came_back(pr).map_or_else(|| if asked_since(pr, r.at) { "Asked again" } else { "Asked for" }.to_string(), |(did, _)| did),
             };
-            Some(ReviewTag { words, verdict: None })
+            Some(ReviewTag { words, tone: ReviewTone::Asked })
         };
-        // "Agent suggests approving": the line's own words are of you.
-        let tag = if stands { None } else { suggests(&|w| format!("Agent {}", w.to_lowercase())) };
+        let at_work = pr.agent.as_ref().filter(|a| a.kind != crate::quick::PrAgentKind::Approves);
+        let agents = match at_work {
+            _ if stands => None,
+            Some(a) => Some(ReviewTag { words: a.words.clone(), tone: ReviewTone::Plain }),
+            // "Agent suggests approving": the line's own words are of you.
+            None => suggests(&|w| format!("Agent {}", w.to_lowercase())),
+        };
         let says = did.map_or_else(|| "Your review was dismissed".to_string(), |did| format!("You {did}"));
-        return Some(ReviewLine { icon: icon.into(), says, tag: tag.or_else(back) });
+        // Why it's back is said there already, and that the agent approves it, asking your sign-off.
+        let spoken = and(whole.as_deref().unwrap_or(&says), agents.as_ref().filter(|_| !matches!(asked, Some(Asked::SignOff(_)))));
+        return Some(ReviewLine { icon: icon.into(), says, tag: agents.or_else(back), spoken });
     }
     if let Some(a) = agent {
-        return Some(ReviewLine { icon: a.stage.clone(), says: a.says.clone(), tag: suggests(&str::to_string) });
+        let tag = suggests(&str::to_string);
+        let spoken = whole.unwrap_or_else(|| and(&a.says, tag.as_ref()));
+        return Some(ReviewLine { icon: a.stage.clone(), says: a.says.clone(), tag, spoken });
     }
     let says = match draft?.count {
         0 => "Your draft review".to_string(),
         n => format!("Your draft review, {}", comments(n)),
     };
-    Some(ReviewLine { icon: "drafted".into(), says, tag: None })
+    Some(ReviewLine { icon: "draft".into(), spoken: says.clone(), says, tag: None })
 }
 
 /// The box for `pr`, with your draft review of it and its reviews as its page read them.
@@ -245,7 +274,7 @@ pub fn review_box(pr: PrRow, draft: Option<PrDraft>, reviews: Vec<PrReview>) -> 
     // asking your review is one to give too, though its words leave the ask out.
     let yes = reviewable && mine(&reviews).is_some_and(|r| r.state == "APPROVED");
     let approved = yes && asked(&pr).is_none() && !pr.review_requested && pr.stale.is_none();
-    ReviewBox { reviewable, hint, note, yours: yours(&pr, &reviews), line, approved, again: yes && asked(&pr).is_some() && pr.stale.is_none() }
+    ReviewBox { reviewable, hint, note, line, approved, again: yes && asked(&pr).is_some() && pr.stale.is_none() }
 }
 
 /// Whether `verdict` has something to say (`saysSomething`): what's written, or a draft with text
@@ -345,7 +374,7 @@ mod tests {
 
     #[test]
     fn your_own_review_is_said_with_when() {
-        let yours = |reviews: Vec<PrReview>| review_box(pr("approved", false), None, reviews).yours;
+        let yours = |reviews: Vec<PrReview>| super::yours(&pr("approved", false), &reviews);
         assert_eq!(yours(vec![review("ann", "APPROVED", Some(5), false), review("me", "APPROVED", Some(9), true)]).as_deref(), Some("You approved it {ago:9}"));
         assert_eq!(yours(vec![review("me", "CHANGES_REQUESTED", Some(9), true)]).as_deref(), Some("You asked for changes {ago:9}"));
         assert_eq!(yours(vec![review("me", "COMMENTED", None, true)]).as_deref(), Some("You commented"));
@@ -361,7 +390,7 @@ mod tests {
         let yours = |state: &str, requested: bool, reviews: Vec<PrReview>| {
             let mut p = pr(state, false);
             p.review_requested = requested;
-            review_box(p, None, reviews).yours
+            super::yours(&p, &reviews)
         };
         let approved = || vec![review("me", "APPROVED", Some(9), true)];
         assert_eq!(yours("approved", true, approved()).as_deref(), Some("Your review was asked for again: you approved it {ago:9}"));
@@ -376,13 +405,13 @@ mod tests {
         let mut p = pr("approved", false);
         (p.review_requested, p.requested_by, p.requested_at) = (true, Some("mira".into()), Some(12));
         let b = review_box(p.clone(), None, approved());
-        assert_eq!((b.yours.as_deref(), b.again, b.approved), (Some("mira asked for your review again {ago:12}: you approved it {ago:9}"), true, false));
+        assert_eq!((super::yours(&p, &approved()).as_deref(), b.again, b.approved), (Some("mira asked for your review again {ago:12}: you approved it {ago:9}"), true, false));
         // Asked for before the review you gave, it isn't again; assigned or replied to, it says so,
         // unless you've been asked since (review.test.ts).
         let says = |f: &dyn Fn(&mut PrRow)| {
             let mut p = p.clone();
             f(&mut p);
-            review_box(p, None, approved()).yours.unwrap()
+            super::yours(&p, &approved()).unwrap()
         };
         let turn = |kind: &str, since: Option<i64>| Some(crate::quick::PrTurn { kind: kind.into(), words: String::new(), yours: true, says: String::new(), who: "ana".into(), since });
         assert_eq!(says(&|p| p.requested_at = Some(5)), "mira asked for your review {ago:5}: you approved it {ago:9}");
@@ -407,7 +436,7 @@ mod tests {
             let mut p = pr("changes", false);
             p.review_requested = true;
             p.agent = Some(agent);
-            review_box(p, None, reviews).yours
+            super::yours(&p, &reviews)
         };
         // Its first round asked for changes as your review; its second approves the fixed commit.
         let changes = || vec![review("me", "CHANGES_REQUESTED", Some(9), true)];
@@ -433,17 +462,17 @@ mod tests {
             let mut p = pr("open", false);
             f(&mut p);
             let l = review_box(p, draft, reviews).line?;
-            Some((l.icon, l.says, l.tag.map(|t| (t.words, t.verdict))))
+            Some((l.icon, l.says, l.tag.map(|t| (t.words, t.tone))))
         };
-        let said = |icon: &str, says: &str, tag: Option<(&str, Option<PrVerdict>)>| Some((icon.to_string(), says.to_string(), tag.map(|(w, v)| (w.to_string(), v))));
+        let said = |icon: &str, says: &str, tag: Option<(&str, ReviewTone)>| Some((icon.to_string(), says.to_string(), tag.map(|(w, v)| (w.to_string(), v))));
         // None to speak of, and no capsule words for it, as on the Mac.
         assert_eq!(line(&|_| {}, None, vec![review("ann", "APPROVED", Some(5), false)]), None);
         // The agent's round, with what it suggests; under way, it suggests nothing.
-        assert_eq!(line(&|p| p.agent_review = approving(), Some(draft("x", 2)), vec![]), said("posted", "Agent reviewed 309811a and commented", Some(("Suggests approving", Some(PrVerdict::Approve)))));
+        assert_eq!(line(&|p| p.agent_review = approving(), Some(draft("x", 2)), vec![]), said("posted", "Agent reviewed 309811a and commented", Some(("Suggests approving", ReviewTone::Approve))));
         assert_eq!(line(&|p| p.agent_review = Some(round(None)), None, vec![]), said("posted", "Agent reviewed 309811a and commented", None));
         // Your draft, with no review given.
-        assert_eq!(line(&|_| {}, Some(draft("x", 2)), vec![]), said("drafted", "Your draft review, 2 comments", None));
-        assert_eq!(line(&|_| {}, Some(draft("x", 0)), vec![]), said("drafted", "Your draft review", None));
+        assert_eq!(line(&|_| {}, Some(draft("x", 2)), vec![]), said("draft", "Your draft review, 2 comments", None));
+        assert_eq!(line(&|_| {}, Some(draft("x", 0)), vec![]), said("draft", "Your draft review", None));
         // Yours leads, and while it stands the agent's suggestion goes.
         let approved = || vec![review("me", "APPROVED", Some(9), true)];
         let changes = || vec![review("me", "CHANGES_REQUESTED", Some(9), true)];
@@ -451,19 +480,44 @@ mod tests {
         assert_eq!(line(&|p| p.agent_review = approving(), None, changes()), said("changes", "You asked for changes {ago:9}", None));
         // Asked again on the commit you approved, it says so; once your approval is of an earlier
         // commit, or the agent asks your sign-off, what the agent suggests of this one is news.
-        let agents = Some(("Agent suggests approving", Some(PrVerdict::Approve)));
+        let agents = Some(("Agent suggests approving", ReviewTone::Approve));
         let again = |p: &mut PrRow| (p.review_requested, p.agent_review) = (true, approving());
-        assert_eq!(line(&again, None, approved()), said("approved", "You approved it {ago:9}", Some(("Asked again", None))));
+        assert_eq!(line(&again, None, approved()), said("approved", "You approved it {ago:9}", Some(("Asked again", ReviewTone::Asked))));
         assert_eq!(line(&|p| { again(p); p.stale = Some("me approved 1a2b3c4".into()) }, None, approved()), said("approved", "You approved it {ago:9}", agents));
         let signs = PrAgent { kind: PrAgentKind::Approves, words: String::new(), says: String::new(), approves: Some("309811a".into()) };
         assert_eq!(line(&|p| { again(p); p.agent = Some(signs.clone()) }, None, approved()), said("approved", "You approved it {ago:9}", agents));
-        assert_eq!(line(&|p| p.agent = Some(signs.clone()), None, changes()), said("changes", "You asked for changes {ago:9}", Some(("Sign-off asked", None))));
+        assert_eq!(line(&|p| p.agent = Some(signs.clone()), None, changes()), said("changes", "You asked for changes {ago:9}", Some(("Sign-off asked", ReviewTone::Asked))));
         assert_eq!(line(&again, None, changes()), said("changes", "You asked for changes {ago:9}", agents));
-        assert_eq!(line(&|p| p.review_requested = true, None, vec![review("me", "DISMISSED", Some(9), true)]), said("dismissed", "Your review was dismissed", Some(("Asked again", None))));
+        assert_eq!(line(&|p| p.review_requested = true, None, vec![review("me", "DISMISSED", Some(9), true)]), said("dismissed", "Your review was dismissed", Some(("Asked again", ReviewTone::Asked))));
+        // While it reviews the commits since, what it suggested of an earlier one goes.
+        let works = |kind: PrAgentKind| Some(PrAgent { kind, words: "Agent re-reviewing".into(), says: String::new(), approves: None });
+        let commented = || vec![review("me", "COMMENTED", Some(9), true)];
+        assert_eq!(line(&|p| (p.agent_review, p.agent) = (approving(), works(PrAgentKind::Rereviewing)), None, commented()), said("commented", "You commented {ago:9}", Some(("Agent re-reviewing", ReviewTone::Plain))));
+        assert_eq!(line(&|p| p.agent_review = approving(), None, commented()), said("commented", "You commented {ago:9}", agents));
         // Why it's back, where its Mac says, and one asked for before the review you gave.
         let back = |kind: &str| Some(crate::quick::PrTurn { kind: kind.into(), words: String::new(), yours: true, says: String::new(), who: "ana".into(), since: Some(14) });
-        assert_eq!(line(&|p| (p.review_requested, p.back) = (true, back("author-replied")), None, approved()), said("approved", "You approved it {ago:9}", Some(("ana replied", None))));
-        assert_eq!(line(&|p| (p.review_requested, p.requested_at) = (true, Some(5)), None, approved()), said("approved", "You approved it {ago:9}", Some(("Asked for", None))));
+        assert_eq!(line(&|p| (p.review_requested, p.back) = (true, back("author-replied")), None, approved()), said("approved", "You approved it {ago:9}", Some(("ana replied", ReviewTone::Asked))));
+        assert_eq!(line(&|p| (p.review_requested, p.requested_at) = (true, Some(5)), None, approved()), said("approved", "You approved it {ago:9}", Some(("Asked for", ReviewTone::Asked))));
+    }
+
+    #[test]
+    fn the_capsule_is_spoken_in_full_and_each_thing_once() {
+        use crate::quick::{AgentReviewLine, PrAgent, PrAgentKind};
+        let spoken = |f: &dyn Fn(&mut PrRow), reviews: Vec<PrReview>| {
+            let mut p = pr("open", false);
+            p.agent_review = Some(AgentReviewLine { stage: "posted".into(), says: "Agent reviewed 309811a and commented".into(), suggests: Some("Suggests approving".into()), verdict: Some(PrVerdict::Approve) });
+            f(&mut p);
+            review_box(p, None, reviews).line.unwrap().spoken
+        };
+        let mine = |state: &str| vec![review("me", state, Some(9), true)];
+        assert_eq!(spoken(&|_| {}, vec![]), "Agent reviewed 309811a and commented. Suggests approving");
+        assert_eq!(spoken(&|_| {}, mine("COMMENTED")), "You commented {ago:9}. Agent suggests approving");
+        // Why it's back is in the sentence, not said again after it.
+        assert_eq!(spoken(&|p| p.review_requested = true, mine("APPROVED")), "Your review was asked for again: you approved it {ago:9}");
+        // So is that the agent approves it, whether or not you'd reviewed it.
+        let signs = |p: &mut PrRow| p.agent = Some(PrAgent { kind: PrAgentKind::Approves, words: String::new(), says: String::new(), approves: Some("309811a".into()) });
+        assert_eq!(spoken(&signs, mine("APPROVED")), "Your sign-off is asked for again: Codealong’s agent approves 309811a. You approved it {ago:9}");
+        assert_eq!(spoken(&signs, vec![]), "Your sign-off is asked for: Codealong’s agent approves 309811a");
     }
 
     #[test]
