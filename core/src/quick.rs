@@ -469,7 +469,9 @@ fn agent_round(p: &codealong_peer::pr::PrCard) -> Option<AgentReviewLine> {
 /// but it has its Mac's own round of that commit, and when that Mac last finished one (the engine's
 /// autoreview.rs `shared_review`). So it's behind where the round of the PR's commit is another, or
 /// there's none and this is the one its Mac last finished. Another machine's round shown there is
-/// of the PR's commit always, and a Mac that sends neither doesn't say.
+/// of the PR's commit always, and a Mac that sends neither doesn't say. Nor does one that keeps
+/// another's review of a PR of yours (own.rs `import`), which is in neither: that reads as of the
+/// PR's commit, as it mostly is, and names its own.
 fn of_earlier_commits(p: &codealong_peer::pr::PrCard, r: &codealong_peer::pr::AutoReview) -> bool {
     p.shared_review.as_ref().is_some_and(|s| match &s.round {
         Some(now) => now.head != r.head,
