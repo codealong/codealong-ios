@@ -963,11 +963,12 @@ pub enum BotLineKind {
     /// `askState`). `asked` is its questions, with what you picked once it's answered, for the line
     /// it folds to (BotAsk.tsx `PastBotAsk`); what you wrote is a row of its own after it.
     /// `merged` says what its merge's own click came to, where that answered it: "Merged", or
-    /// "Queued" where its base merges through a queue, and `merge_said` what its Mac said of it
+    /// "Queued" where its base merges through a queue, and `came` what its Mac said of it
     /// (the commit it merged as, or why it didn't need to), which the line opens to (BotAsk.tsx
     /// `PastBotAsk`), since what you answered shows the choice you picked. `archived` is that its
-    /// archive's own tap answered it, what its Mac said of it being the answer after it.
-    Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String>, merged: Option<String>, merge_said: Option<String>, archived: bool },
+    /// archive's own tap answered it, with what its Mac said of it (which were archived and which stayed
+    /// open, and why) in `came` too.
+    Ask { ask: BotAskView, state: BotAskState, asked: Vec<Question>, dismissed: Option<String>, merged: Option<String>, came: Option<String>, archived: bool },
     /// Files it put in front of you (`BotEntry::handed`, Macs from 0.66), where it did, as the card its
     /// session's page has: above its reply about them, and out of the line a quiet turn or an update
     /// folds into (BotConversation.tsx `Files`).
@@ -1198,9 +1199,9 @@ pub(crate) fn bot_lines(logged: &[BotEntry], short: &str, current: Option<(u32, 
                 let picked = by.map(|b| &b.answers).filter(|a| !a.is_empty());
                 let asked = ask.questions.iter().map(|q| crate::question_with(q, picked, false)).collect();
                 let merged = ask.merge.as_ref().filter(|m| state == BotAskState::Answered && picked.is_some_and(|p| p.values().flatten().any(|l| *l == m.option))).map(|m| if m.queue { "Queued" } else { "Merged" }.to_string());
-                let merge_said = by.filter(|_| merged.is_some()).map(|b| b.text.trim().to_string()).filter(|t| !t.is_empty());
                 let archived = ask.archive.as_ref().is_some_and(|a| state == BotAskState::Answered && picked.is_some_and(|p| p.values().flatten().any(|l| *l == a.option)));
-                BotLineKind::Ask { ask: ask_view(&ask, short, files), state, asked, dismissed, merged, merge_said, archived }
+                let came = by.filter(|_| merged.is_some() || archived).map(|b| b.text.trim().to_string()).filter(|t| !t.is_empty());
+                BotLineKind::Ask { ask: ask_view(&ask, short, files), state, asked, dismissed, merged, came, archived }
             }
             BotEntryKind::Dismiss => continue,
             BotEntryKind::You => {
@@ -2077,9 +2078,12 @@ pub(crate) mod tests {
         assert_eq!((says(&alone, &[]).keys.len(), says(&alone, &[]).stale.as_deref()), (0, Some("Working now: nothing left to archive.")));
         // Answered by its tap, its line says so, until its Mac's own words come in the place of these.
         let asked = BotEntry { id: "ask-a".into(), questions: raw.questions.clone(), archive: raw.archive.clone(), ..entry(BotEntryKind::Ask, 200, "") };
-        let archived = |e: BotEntry| matches!(&bot_lines(&[asked.clone(), e], "m1", None, SaidFiles::default())[0].kind, BotLineKind::Ask { archived: true, state: BotAskState::Answered, .. });
-        assert!(archived(archived_here("ask-a", Some(&raw), "Archived 2 sessions.", 300)));
-        assert!(!archived(BotEntry { reply_to: Some("ask-a".into()), answers: [("Archive these?".to_string(), vec!["Keep open".to_string()])].into(), ..entry(BotEntryKind::You, 300, "Keep open") }));
+        let archived = |e: BotEntry| match &bot_lines(&[asked.clone(), e], "m1", None, SaidFiles::default())[0].kind {
+            BotLineKind::Ask { archived, state: BotAskState::Answered, came, .. } => (*archived, came.clone()),
+            _ => panic!(),
+        };
+        assert_eq!(archived(archived_here("ask-a", Some(&raw), "Archived 2 sessions (1 kept open).", 300)), (true, Some("Archived 2 sessions (1 kept open).".into())));
+        assert_eq!(archived(BotEntry { reply_to: Some("ask-a".into()), answers: [("Archive these?".to_string(), vec!["Keep open".to_string()])].into(), ..entry(BotEntryKind::You, 300, "Keep open") }), (false, None));
     }
 
     /// What a bot's row in Queue says it wants: its open questions, the oldest ask's first, at work or
@@ -2129,7 +2133,7 @@ pub(crate) mod tests {
         // Answered by its click it says so on its line; answered otherwise, it doesn't.
         let you = |picked: &str| BotEntry { kind: BotEntryKind::You, at: 9, text: "Merged #12 as 9f8e7d6.".into(), reply_to: Some("ask-1".into()), answers: [("Merge #12?".to_string(), vec![picked.to_string()])].into(), ..BotEntry::default() };
         let merged = |m: AskMerge, picked: &str| match &bot_lines(&[ask(vec![q("Merge #12?")], Some(m)), you(picked)], "m1", None, SaidFiles::default())[0].kind {
-            BotLineKind::Ask { merged, merge_said, .. } => (merged.clone(), merge_said.clone()),
+            BotLineKind::Ask { merged, came, .. } => (merged.clone(), came.clone()),
             _ => panic!(),
         };
         // What its Mac said of the merge goes with it, for the line to open to.

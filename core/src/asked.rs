@@ -9,12 +9,14 @@ use codealong_peer::client::Device;
 use codealong_peer::feed::{remote_key, Replica};
 use codealong_peer::pr::{self, PrCard};
 
-use crate::bots::{BotAskOver, BotAskQuestion, BotAskView, BotChoice, BotPick};
+use crate::bots::{BotAskOver, BotAskQuestion, BotAskView, BotChoice};
 use crate::{ChoicePreview, Core, CoreError, Feeds, PrRow};
 
-/// The feed read a Mac says what a PR asks you from (`PrCard::asked`): one before it says nothing of
-/// it either way.
+/// How a kept feed has to have been read here to have what a PR asks you (`PrCard::asked`).
 const ASKED_READS: u32 = 64;
+/// The first release that says it: one from before says nothing either way, so its silence isn't that a
+/// PR asks you nothing.
+const ASKED_SINCE: (u32, u32, u32) = (0, 67, 0);
 
 /// What a PR asks you, and by whom.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -38,8 +40,38 @@ pub struct PrAsked {
     pub bot: Option<String>,
     /// That a bot of yours has them to put to you, in a sentence, with the reviewer's a tap away.
     pub preparing: Option<String>,
-    /// The Macs that ask it (`DeviceRow::key`), each of which is told once it's answered or put away.
-    pub macs: Vec<String>,
+    /// The Macs of your account whose reviewer's questions these are, each of which is told once
+    /// they're answered or put away.
+    pub on: Vec<PrAskedOn>,
+    /// A verdict given in the box answers them too: the Mac it goes from isn't signed in to GitHub as
+    /// another account, whose words wouldn't be yours.
+    pub rides: bool,
+}
+
+/// A Mac that says a PR asks you something.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct PrAskedOn {
+    /// Its key (`DeviceRow::key`).
+    pub mac: String,
+    /// The PR as that Mac names it, which can be by its repo's name from before a rename, and is how it
+    /// keeps what you answered.
+    pub pr: String,
+}
+
+/// Your answer to one of the questions as it stands: words of your own go before a choice.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct PrGiven {
+    pub question: String,
+    pub pick: Option<String>,
+    pub words: String,
+}
+
+/// Why the questions can't be answered, or put away, from here now, in a sentence each; none where they
+/// can.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct PrAskedCannot {
+    pub post: Option<String>,
+    pub dismiss: Option<String>,
 }
 
 /// The answers suggested to one question.
@@ -73,6 +105,11 @@ pub(crate) struct Listed<'a> {
 }
 
 impl Listed<'_> {
+    /// Its Mac is here, and says whether the PR asks you anything.
+    fn says(&self) -> bool {
+        self.mac.online && self.replica.reads >= ASKED_READS && (self.card.asked.is_some() || crate::builds_since(&self.mac.app, ASKED_SINCE))
+    }
+
     /// What it asks here. None where the bot said to ask has no card about it yet, its Mac's bots being
     /// behind its PRs.
     fn asked(&self, keys: &[String]) -> Option<&pr::PrAsked> {
@@ -90,17 +127,19 @@ impl Listed<'_> {
 
 /// What a PR asks you, of the Macs of your account that list it (`on`, the one it's asked of first): a
 /// bot's card on any of them, else its reviewer's questions as the first says them. One that's away
-/// has it as it was, so it's asked only where none that's here says.
-pub(crate) fn asked_of(number: u64, keys: &[String], on: &[Listed]) -> Option<PrAsked> {
-    let here: Vec<&Listed> = on.iter().filter(|l| l.mac.online && l.replica.reads >= ASKED_READS).collect();
+/// has it as it was, so it's asked only where none that's here says. `from`: the Mac its verdicts go
+/// from (`PrRow::device`).
+pub(crate) fn asked_of(number: u64, keys: &[String], from: &str, on: &[Listed]) -> Option<PrAsked> {
+    let rides = on.iter().any(|l| l.mac.key == from);
+    let here: Vec<&Listed> = on.iter().filter(|l| l.says()).collect();
     let on: Vec<&Listed> = if here.is_empty() { on.iter().collect() } else { here };
     let asks: Vec<(&Listed, &pr::PrAsked)> = on.iter().filter_map(|l| Some((*l, l.asked(keys)?))).collect();
     let by_bot = asks.iter().find(|(_, a)| a.bot.as_ref().is_some_and(|b| !b.preparing));
-    let (from, a) = by_bot.or(asks.first())?;
-    let macs = asks.iter().filter(|(_, a)| !a.questions.is_empty()).map(|(l, _)| l.mac.key.clone()).collect();
+    let (says, a) = by_bot.or(asks.first())?;
+    let on = asks.iter().filter(|(_, a)| !a.questions.is_empty()).map(|(l, _)| PrAskedOn { mac: l.mac.key.clone(), pr: l.card.key.clone() }).collect();
     let title = format!("#{number} asks you {}", questions(a.count));
     if let Some(b) = a.bot.as_ref().filter(|b| !b.preparing) {
-        return Some(PrAsked { words: format!("{} asks you", b.name), title, yours: true, card: None, answers: Vec::new(), agent: None, bot: Some(remote_key(&from.mac.short, &b.id)), preparing: None, macs });
+        return Some(PrAsked { words: format!("{} asks you", b.name), title, yours: true, card: None, answers: Vec::new(), agent: None, bot: Some(remote_key(&says.mac.short, &b.id)), preparing: None, on, rides });
     }
     let has = a.bot.as_ref().map(|b| b.name.clone());
     Some(PrAsked {
@@ -120,7 +159,8 @@ pub(crate) fn asked_of(number: u64, keys: &[String], on: &[Listed]) -> Option<Pr
         bot: None,
         preparing: has.map(|bot| format!("{title}. {bot} is getting answers ready.")),
         title,
-        macs,
+        on,
+        rides,
     })
 }
 
@@ -149,20 +189,26 @@ fn card(title: &str, a: &pr::PrAsked) -> BotAskView {
 }
 
 /// Your answers as one comment on the PR (prAsked.ts `askedReply`): the reply alone to one question,
-/// else a list, each under the name of its question. None until every question has an answer.
+/// else a list, each under the name of its question. None until every question has an answer: a choice a
+/// later review no longer offers is none, as the Mac drops it (QuestionList.tsx `stillOffered`).
 #[uniffi::export]
-pub fn pr_asked_reply(asked: PrAsked, picks: Vec<BotPick>) -> Option<String> {
+pub fn pr_asked_reply(asked: PrAsked, given: Vec<PrGiven>) -> Option<String> {
     let card = asked.card?;
     let said: Vec<(Option<&String>, String)> = card
         .questions
         .iter()
         .zip(&asked.answers)
         .map(|(q, a)| {
-            // A choice says what its reviewer wrote for it, and words of your own say themselves.
-            let given = picks.iter().find(|p| p.question == q.question)?;
-            let says = |pick: &String| q.options.iter().position(|o| o.label == *pick).and_then(|i| a.replies.get(i)).unwrap_or(pick).trim().to_string();
-            let reply = given.picks.iter().map(says).filter(|r| !r.is_empty()).collect::<Vec<_>>().join(" ");
-            (!reply.is_empty()).then_some((a.header.as_ref(), reply))
+            let g = given.iter().find(|g| g.question == q.question)?;
+            // Words of your own say themselves; a choice says what its reviewer wrote for it.
+            let words = g.words.trim();
+            let reply = if words.is_empty() {
+                let at = q.options.iter().position(|o| Some(&o.label) == g.pick.as_ref())?;
+                a.replies.get(at).map(|r| r.trim()).filter(|r| !r.is_empty()).unwrap_or(&q.options[at].label)
+            } else {
+                words
+            };
+            Some((a.header.as_ref(), reply.to_string()))
         })
         .collect::<Option<_>>()?;
     match said.as_slice() {
@@ -170,6 +216,26 @@ pub fn pr_asked_reply(asked: PrAsked, picks: Vec<BotPick>) -> Option<String> {
         [(_, reply)] => Some(reply.clone()),
         _ => Some(said.iter().map(|(header, reply)| format!("- {}{}", header.map(|h| format!("**{h}:** ")).unwrap_or_default(), indented(reply))).collect::<Vec<_>>().join("\n")),
     }
+}
+
+/// The Macs of those that ask (`on`) that can be told from here, the one the PR is asked of (`first`)
+/// ahead of the rest; or why none can, by the first. Answering acts as you on GitHub, so it needs remote
+/// control there (`control`); putting them away only changes what's shown.
+fn through<'a>(on: &'a [PrAskedOn], first: &str, macs: &[Device], takes: &dyn Fn(&str) -> bool, control: bool) -> Result<Vec<&'a PrAskedOn>, String> {
+    let why = |a: &PrAskedOn| match macs.iter().find(|d| d.key == a.mac) {
+        None => Some("Its Mac isn't linked any more".to_string()),
+        Some(d) if !d.online => Some(format!("{} isn't connected", d.name)),
+        Some(d) if !takes(&d.key) => Some(format!("Update Codealong on {} to answer from here", d.name)),
+        Some(d) if control && !d.remote_control => Some(format!("Remote control is off on {}", d.name)),
+        Some(_) => None,
+    };
+    let mut order: Vec<&PrAskedOn> = on.iter().collect();
+    order.sort_by_key(|a| a.mac != first);
+    let able: Vec<&PrAskedOn> = order.iter().copied().filter(|a| why(a).is_none()).collect();
+    if !able.is_empty() {
+        return Ok(able);
+    }
+    Err(order.first().and_then(|a| why(a)).unwrap_or_else(|| "None of your Macs asks that any more".into()))
 }
 
 /// What follows its first line kept in the list's item, blank lines as they are.
@@ -206,33 +272,43 @@ impl Core {
         self.client.with_feeds(|feeds| bot_ask(feeds, &pr))
     }
 
-    /// Posts `text`, your answers to `questions` that `pr` asks you, as your comment on it, from the Mac
-    /// the PR is asked of, which puts them away there. The other Macs that ask them are told too, in case
+    /// Why what `pr` asks you can't be answered or put away from here now, where it can't.
+    pub fn pr_asked_cannot(&self, pr: PrRow) -> PrAskedCannot {
+        PrAskedCannot { post: self.asked_through(&pr, true).err(), dismiss: self.asked_through(&pr, false).err() }
+    }
+
+    /// Posts `text`, your answers to `questions` that `pr` asks you, as your comment on it, from one of the
+    /// Macs of your account that ask them, which puts them away there. The others are told too, in case
     /// they're a while in seeing the comment.
     pub fn answer_pr(&self, pr: PrRow, questions: Vec<String>, text: String) -> Result<(), CoreError> {
-        let others: Vec<String> = pr.asked.iter().flat_map(|a| a.macs.clone()).filter(|m| *m != pr.device).collect();
-        // The one its reviews go from, unless that's from before it could.
-        let from = std::iter::once(&pr.device).chain(&others).find(|m| self.client.takes_asks(m)).unwrap_or(&pr.device).clone();
-        self.client.pr_answer(&from, &pr.key, &questions, &text).map_err(CoreError::Failed)?;
-        for mac in others.iter().chain([&pr.device]).filter(|m| **m != from && self.client.takes_asks(m)) {
+        let from = self.asked_through(&pr, true).map_err(CoreError::Failed)?.remove(0);
+        self.client.pr_answer(&from.mac, &from.pr, &questions, &text).map_err(CoreError::Failed)?;
+        for on in self.asked_through(&pr, false).unwrap_or_default().iter().filter(|on| on.mac != from.mac) {
             // Not said when it can't be: your comment answers them there too, once GitHub is read.
-            let _ = self.client.pr_questions_away(mac, &pr.key, &questions);
+            let _ = self.client.pr_questions_away(&on.mac, &on.pr, &questions);
         }
         Ok(())
     }
 
     /// Puts `questions` that `pr` asks you away on every Mac that asks them, without a word on the PR.
     pub fn put_pr_questions_away(&self, pr: PrRow, questions: Vec<String>) -> Result<(), CoreError> {
-        let mut went = Err(CoreError::Failed("None of your Macs asks that any more.".into()));
-        for mac in pr.asked.map(|a| a.macs).unwrap_or_default() {
-            match self.client.pr_questions_away(&mac, &pr.key, &questions) {
-                Ok(()) => went = Ok(()),
-                // One that's away, or is from before, still asks it, so it's said unless another took it.
-                Err(e) if went.is_err() => went = Err(CoreError::Failed(e)),
-                Err(_) => {}
+        let mut went = Ok(());
+        let mut told = false;
+        for on in self.asked_through(&pr, false).map_err(CoreError::Failed)? {
+            match self.client.pr_questions_away(&on.mac, &on.pr, &questions) {
+                Ok(()) => told = true,
+                Err(e) => went = Err(CoreError::Failed(e)),
             }
         }
-        went
+        // One that still asks them is put right by hand there: gone from the first, they're gone here.
+        if told { Ok(()) } else { went }
+    }
+}
+
+impl Core {
+    fn asked_through(&self, pr: &PrRow, control: bool) -> Result<Vec<PrAskedOn>, String> {
+        let on = pr.asked.as_ref().map(|a| a.on.as_slice()).unwrap_or_default();
+        through(on, &pr.device, &self.client.devices(), &|mac| self.client.takes_asks(mac), control).map(|on| on.into_iter().cloned().collect())
     }
 }
 
@@ -268,6 +344,10 @@ mod tests {
         (device, Replica { prs: vec![card], reads: ASKED_READS, bots, ..Default::default() })
     }
 
+    fn on(short: &str) -> PrAskedOn {
+        PrAskedOn { mac: format!("{short}-key"), pr: "northwind/web#12".into() }
+    }
+
     fn row(macs: &[(Device, Replica)]) -> PrRow {
         let feeds: Vec<(Device, &Replica)> = macs.iter().map(|(d, r)| (d.clone(), r)).collect();
         crate::quick::all_prs(&feeds, &crate::github::You::default()).remove(0)
@@ -277,15 +357,20 @@ mod tests {
     fn a_reviewers_questions_are_yours_to_answer_and_your_picks_make_one_reply() {
         let p = row(&[mac("m1", true, Some(asks(vec![retries()], None)), None)]);
         let a = p.asked.clone().unwrap();
-        assert_eq!((a.words.as_str(), a.title.as_str(), a.yours, a.agent.as_deref(), a.macs.as_slice()), ("Answers ready", "#12 asks you 1 question", true, Some("Codex"), ["m1-key".to_string()].as_slice()));
+        assert_eq!((a.words.as_str(), a.title.as_str(), a.yours, a.agent.as_deref(), a.on.as_slice()), ("Answers ready", "#12 asks you 1 question", true, Some("Codex"), [on("m1")].as_slice()));
         assert_eq!((p.standing.kind.clone(), p.standing.words.as_str()), (crate::quick::PrStandingKind::Asked { yours: true }, "Answers ready"));
         let card = a.card.clone().unwrap();
         assert_eq!(card.questions[0].options.iter().map(|o| (o.label.as_str(), o.recommended)).collect::<Vec<_>>(), [("Five", true), ("Three", false)]);
         assert_eq!(a.answers[0].unchecked.as_deref(), Some("The queue's own limit"));
-        let pick = |q: &str, a: &str| BotPick { question: q.into(), picks: vec![a.into()] };
+        let given = |q: &str, pick: Option<&str>, words: &str| PrGiven { question: q.into(), pick: pick.map(String::from), words: words.into() };
+        let pick = |q: &str, a: &str| given(q, Some(a), "");
         assert_eq!(pr_asked_reply(a.clone(), vec![pick("Five retries?", "Five")]).as_deref(), Some("Five retries is right."));
-        assert_eq!(pr_asked_reply(a.clone(), vec![pick("Five retries?", " Four, then. ")]).as_deref(), Some("Four, then."));
-        assert_eq!(pr_asked_reply(a, vec![BotPick { question: "Five retries?".into(), picks: vec![] }]), None);
+        // Your own words are said as you wrote them, a choice's label among them, whatever's picked.
+        assert_eq!(pr_asked_reply(a.clone(), vec![given("Five retries?", Some("Three"), " Four, then. ")]).as_deref(), Some("Four, then."));
+        assert_eq!(pr_asked_reply(a.clone(), vec![given("Five retries?", None, "Five")]).as_deref(), Some("Five"));
+        // Nothing yet, or what a later review no longer offers, is no answer.
+        assert_eq!(pr_asked_reply(a.clone(), vec![given("Five retries?", None, " ")]), None);
+        assert_eq!(pr_asked_reply(a, vec![pick("Five retries?", "Seven")]), None);
         // Several are a list, each by its name, and none until all have an answer.
         let two = row(&[mac("m1", true, Some(asks(vec![retries(), question("Ship today?", None, &[("Yes", "Ship it today.")])], None)), None)]).asked.unwrap();
         assert_eq!(pr_asked_reply(two.clone(), vec![pick("Five retries?", "Three")]), None);
@@ -300,7 +385,7 @@ mod tests {
         let macs = [mac("m1", true, Some(asks(vec![retries()], None)), None), mac("m2", true, Some(asks(vec![], Some(("b-1", false)))), Some(URL))];
         let p = row(&macs);
         let a = p.asked.clone().unwrap();
-        assert_eq!((a.words.as_str(), a.bot.as_deref(), a.card.is_none(), a.macs.as_slice()), ("Ops asks you", Some("@m2:b-1"), true, ["m1-key".to_string()].as_slice()));
+        assert_eq!((a.words.as_str(), a.bot.as_deref(), a.card.is_none(), a.on.as_slice()), ("Ops asks you", Some("@m2:b-1"), true, [on("m1")].as_slice()));
         let feeds: Vec<(Device, &Replica)> = macs.iter().map(|(d, r)| (d.clone(), r)).collect();
         let over = bot_ask(&feeds, &p).unwrap();
         assert_eq!((over.name.as_str(), over.asks.iter().map(|a| (a.key.as_str(), a.about.as_str())).collect::<Vec<_>>()), ("Ops", vec![(format!("ask {URL}").as_str(), "https://northwind.example/plan")]));
@@ -322,14 +407,49 @@ mod tests {
         let asking = || Some(asks(vec![retries()], None));
         assert_eq!(row(&[mac("m1", true, None, None), mac("m2", false, asking(), None)]).asked, None, "answered since");
         assert!(row(&[mac("m2", false, asking(), None)]).asked.is_some());
-        // One from before it says so says nothing either way.
+        // One from before it could, or kept from before this phone read it, says nothing either way.
         let mut older = mac("m1", true, None, None);
-        older.1.reads = ASKED_READS - 1;
-        assert!(row(&[older, mac("m2", false, asking(), None)]).asked.is_some());
+        older.0.app = "0.66.0".into();
+        let mut kept = mac("m1", true, None, None);
+        kept.1.reads = ASKED_READS - 1;
+        for silent in [older, kept] {
+            assert!(row(&[silent, mac("m2", false, asking(), None)]).asked.is_some());
+        }
         // Closed, it asks nothing.
         let mut closed = mac("m1", true, asking(), None);
         closed.1.prs[0].state = codealong_peer::model::PrState::Closed;
         assert_eq!(row(&[closed]).asked, None);
+    }
+
+    #[test]
+    fn each_mac_is_told_by_its_own_name_for_the_pr_and_only_one_of_your_account() {
+        let asking = || Some(asks(vec![retries()], None));
+        let mut renamed = mac("m2", true, asking(), None);
+        renamed.1.prs[0].key = "northwind/old-web#12".into();
+        let a = row(&[mac("m1", true, asking(), None), renamed]).asked.unwrap();
+        assert_eq!(a.on, [on("m1"), PrAskedOn { mac: "m2-key".into(), pr: "northwind/old-web#12".into() }]);
+        assert!(a.rides);
+        // A verdict from a Mac signed in as another account wouldn't be your answer.
+        let (d, r) = mac("m1", true, asking(), None);
+        let listed = [Listed { mac: &d, replica: &r, card: &r.prs[0] }];
+        assert!(!asked_of(12, &["northwind/web#12".to_string()], "work-key", &listed).unwrap().rides);
+
+        // Posting needs remote control there, putting away doesn't, and either a Mac that's here and new
+        // enough: the one the PR is asked of first.
+        let macs = |f: &dyn Fn(&mut Device, &mut Device)| {
+            let (mut one, mut two) = (mac("m1", true, None, None).0, mac("m2", true, None, None).0);
+            f(&mut one, &mut two);
+            [one, two]
+        };
+        let ask_on = [on("m1"), on("m2")];
+        let to = |macs: &[Device], old: &str, control: bool| through(&ask_on, "m2-key", macs, &|m| m != old, control).map(|on| on.iter().map(|o| o.mac.clone()).collect::<Vec<_>>());
+        let names = |n: &[&str]| Ok(n.iter().map(|n| format!("{n}-key")).collect::<Vec<_>>());
+        assert_eq!(to(&macs(&|_, _| {}), "", true), names(&["m2", "m1"]));
+        let off = macs(&|_, two| two.remote_control = false);
+        assert_eq!((to(&off, "", true), to(&off, "", false)), (names(&["m1"]), names(&["m2", "m1"])));
+        assert_eq!(to(&macs(&|one, _| one.online = false), "m2-key", true), Err("Update Codealong on m2 to answer from here".into()));
+        assert_eq!(to(&macs(&|one, two| (one.remote_control, two.remote_control) = (false, false)), "", true), Err("Remote control is off on m2".into()));
+        assert_eq!(to(&macs(&|one, two| (one.online, two.online) = (false, false)), "", false), Err("m2 isn't connected".into()));
     }
 
     #[test]

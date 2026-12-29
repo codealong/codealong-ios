@@ -22,8 +22,11 @@ struct PrAsking {
     let card: BotAskView?
     /// That a bot has them to put to you, while they don't.
     let preparing: String?
-    /// What your picks say on the PR, once every question has one: a verdict's text begins with it.
+    /// What your picks say on the PR, once every question has one.
     let reply: String?
+
+    /// The same, where a verdict takes it along ahead of what's written.
+    var riding: String? { asked.rides ? reply : nil }
 
     /// A card waits, and comes before a verdict.
     var first: Bool { bot != nil || card != nil }
@@ -38,7 +41,6 @@ struct PrAsking {
 struct PrAskedOver: View {
     let pr: PrRow
     let asking: PrAsking
-    let whyNot: String?
     /// The box has the keyboard, or words of yours in it.
     let crowded: Bool
     let written: Bool
@@ -60,8 +62,10 @@ struct PrAskedOver: View {
             }) { ask, picks in
                 try await told(bot, ask) { try $0.answer(ask: ask.key, at: ask.at, picks: picks).message }
             }
+            // The pictures it shows are asked for by the bot, as on its own page.
+            .environment(\.conversationKey, botAddress(bot: bot.key))
         } else if let card = asking.card {
-            PrAskedCard(pr: pr, asked: asking.asked, card: card, reply: asking.reply, whyNot: whyNot, crowded: crowded, written: written, writing: $writing, opened: opened, edit: edit, done: done)
+            PrAskedCard(pr: pr, asked: asking.asked, card: card, reply: asking.reply, crowded: crowded, written: written, writing: $writing, opened: opened, edit: edit, done: done)
         } else if let preparing = asking.preparing {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "ellipsis.bubble")
@@ -96,7 +100,6 @@ private struct PrAskedCard: View {
     let asked: PrAsked
     let card: BotAskView
     let reply: String?
-    let whyNot: String?
     let crowded: Bool
     let written: Bool
     @Binding var writing: Bool
@@ -114,13 +117,10 @@ private struct PrAskedCard: View {
     private var draftKey: String { PrAsking.draftKey(pr.key) }
     private var draft: AskDraft { store.askDrafts[draftKey] ?? AskDraft() }
     private var folded: Bool { store.prAsks[pr.key]?.folded == true }
-    private var busy: Bool { posting || dismissing }
-    /// Why nothing goes from here now, its Mac being from before it took this among the reasons.
-    private var cannot: String? {
-        if let whyNot { return whyNot }
-        guard let mac = store.devices.first(where: { $0.key == pr.device }), !mac.takesAsks else { return nil }
-        return store.devices.contains { $0.takesAsks && asked.macs.contains($0.key) } ? nil : "Update Codealong on \(mac.name) to answer from here"
-    }
+    /// Something of yours is on its way to the PR with these answers, from here or as a verdict's text.
+    private var busy: Bool { dismissing || store.answeringAsked(pr) }
+    /// Why it can't be posted, or put away, from here now.
+    private var cannot: PrAskedCannot { store.askedCannot(pr) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -163,7 +163,7 @@ private struct PrAskedCard: View {
     /// How far you are, for its line.
     private var under: String? {
         if failed != nil { return "Didn’t go" }
-        if posting { return "Posting…" }
+        if busy { return posting ? "Posting…" : "Sending…" }
         guard !draft.isEmpty else { return nil }
         if reply != nil { return "Reply ready" }
         return "\(draft.answered(of: card).count { $0 }) of \(card.questions.count)"
@@ -230,10 +230,11 @@ private struct PrAskedCard: View {
     }
 
     private var foot: some View {
+        let cannot = cannot
         // Why it can't go from here is a sentence, which the buttons leave no room for beside them.
-        let row = typeSize.isAccessibilitySize || cannot != nil ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        let row = typeSize.isAccessibilitySize || cannot.post != nil ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         return row {
-            Text(posting ? "Posting…" : dismissing ? "Putting them away…" : cannot ?? (reply == nil ? "\(asked.agent.map { "Answers by \($0). " } ?? "")Your picks make one reply" : ""))
+            Text(note(cannot))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(3)
@@ -241,12 +242,12 @@ private struct PrAskedCard: View {
             HStack(spacing: 8) {
                 Button("Dismiss") { Task { await dismiss() } }
                     .buttonStyle(.bordered)
-                    .disabled(busy || cannot != nil)
+                    .disabled(busy || cannot.dismiss != nil)
                     .accessibilityHint("Puts the questions away. Nobody is told.")
-                if let reply {
+                if let reply, ownFocused == nil {
                     Button("Edit") {
                         // In the box it's yours to change, and the picks it was made of are spent.
-                        store.askDrafts[draftKey] = nil
+                        store.spendAsked(pr, card.questions.map(\.question))
                         withAnimation(.snappy) { store.foldAsked(pr) }
                         edit(reply)
                     }
@@ -258,23 +259,32 @@ private struct PrAskedCard: View {
                     Button("Next") { step(next) }
                         .buttonStyle(.borderedProminent)
                         .disabled(busy)
+                } else if ownFocused != nil {
+                    // The reply shows whole before it can be posted.
+                    Button("Done") { ownFocused = nil }.buttonStyle(.borderedProminent)
                 } else if written {
                     // Words of yours in the box, which Comment posts, are what's filled then.
-                    postButton.buttonStyle(.bordered)
+                    post(cannot).buttonStyle(.bordered)
                 } else {
-                    postButton.buttonStyle(.borderedProminent)
+                    post(cannot).buttonStyle(.borderedProminent)
                 }
             }
             .lineLimit(1)
             .minimumScaleFactor(0.7)
             .layoutPriority(1)
-            .frame(maxWidth: cannot == nil ? nil : .infinity, alignment: .trailing)
+            .frame(maxWidth: cannot.post == nil ? nil : .infinity, alignment: .trailing)
         }
     }
 
-    private var postButton: some View {
+    private func note(_ cannot: PrAskedCannot) -> String {
+        if busy { return posting ? "Posting…" : dismissing ? "Putting them away…" : "Your answers are on their way…" }
+        if let why = cannot.post { return why }
+        return reply == nil ? "\(asked.agent.map { "Answers by \($0). " } ?? "")Your picks make one reply" : ""
+    }
+
+    private func post(_ cannot: PrAskedCannot) -> some View {
         Button("Post reply") { Task { await post() } }
-            .disabled(busy || cannot != nil || reply == nil)
+            .disabled(busy || cannot.post != nil || reply == nil)
             .accessibilityHint(reply == nil ? "Answer every question first" : "Posts it on the PR as your comment")
     }
 
@@ -300,14 +310,14 @@ private struct PrAskedCard: View {
     }
 
     private func post() async {
-        guard let reply, !busy, cannot == nil else { return }
+        guard let reply, !busy, cannot.post == nil else { return }
         posting = true
         defer { posting = false }
-        await settle { try await store.answerAsked(pr, questions: card.questions.map(\.question), text: reply) }
+        await settle { try await store.whileAnswering(pr) { try await store.answerAsked(pr, questions: card.questions.map(\.question), text: reply) } }
     }
 
     private func dismiss() async {
-        guard !busy, cannot == nil else { return }
+        guard !busy, cannot.dismiss == nil else { return }
         dismissing = true
         defer { dismissing = false }
         await settle { try await store.putAskedAway(pr, questions: card.questions.map(\.question)) }

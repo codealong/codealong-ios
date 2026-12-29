@@ -1013,14 +1013,14 @@ private struct BotLineView: View {
             QuietLine(count: count, what: what, at: at, turns: turns, show: show)
         case .files(let caption, let files, let elsewhere, let at, let alone, let cause, let session):
             HandedFiles(caption: caption, files: files, elsewhere: elsewhere, at: at, alone: alone, cause: cause, session: session, show: show)
-        case .ask(let ask, let state, let asked, let dismissed, let merged, let mergeSaid, let archived):
+        case .ask(let ask, let state, let asked, let dismissed, let merged, let came, let archived):
             // Open, it's answered over the box, and its line brings it up there; closed, or not there
             // to answer, it folds to a line that opens to what it asked, what you wrote after it a row
             // of its own, as the Mac's conversation has it since ab497393.
             if state == .open, open.contains(ask.key) {
                 OpenAskLine(ask: ask) { bringUp(ask.key) }
             } else {
-                PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, merged: merged, mergeSaid: mergeSaid, archived: archived, pressed: pastOpen)
+                PastAskLine(ask: ask, state: state, asked: asked, dismissed: dismissed, merged: merged, came: came, archived: archived, pressed: pastOpen)
             }
         case .tookOver(let text, let at):
             TookOverLine(text: text, at: at)
@@ -1159,10 +1159,10 @@ private struct PastAskLine: View {
     let state: BotAskState
     let asked: [Question]
     let dismissed: String?
-    /// What its merge's own click came to, where that answered it: "Merged", or "Queued", and
-    /// what its Mac said of it.
+    /// What its merge's own click came to, where that answered it: "Merged", or "Queued".
     var merged: String?
-    var mergeSaid: String?
+    /// What its Mac said came of its merge, or of what it archived.
+    var came: String?
     /// Its archive's own tap answered it.
     var archived = false
     /// A test asked for it open (`PRESS=bot:past`).
@@ -1208,8 +1208,8 @@ private struct PastAskLine: View {
                     if let dismissed {
                         Text(dismissed).font(.caption).foregroundStyle(.secondary)
                     }
-                    if let mergeSaid {
-                        Text(mergeSaid).font(.caption).foregroundStyle(.secondary)
+                    if let came {
+                        Text(came).font(.caption).foregroundStyle(.secondary)
                     }
                     if state == .superseded {
                         Text("It asked again since: the newer question takes your answer.").font(.caption).foregroundStyle(.secondary)
@@ -1369,7 +1369,8 @@ struct AskDraft: Equatable {
     func answers(to ask: BotAskView) -> [BotPick] {
         ask.questions.map { q in
             let typed = (own[q.question] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let picked = picks[q.question] ?? []
+            // A choice that's no longer offered, the question asked again with others, is no pick.
+            let picked = (picks[q.question] ?? []).filter { label in q.options.contains { $0.label == label } }
             if !q.multiSelect { return BotPick(question: q.question, picks: typed.isEmpty ? Array(picked.prefix(1)) : [typed]) }
             return BotPick(question: q.question, picks: picked + (typed.isEmpty ? [] : [typed]))
         }
@@ -1883,16 +1884,19 @@ private struct BotArchiveCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "archivebox").foregroundStyle(.tint)
-                Text(MarkdownText.label(markdownLineMarked(text: archive.option))).fontWeight(.semibold)
-                Spacer(minLength: 4)
-                Text(archive.does).font(.caption2.weight(.semibold)).foregroundStyle(.tint).fixedSize()
+                // Its button says how many it archives, so the bot's label has the line where they'd not fit.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        option.fixedSize()
+                        Spacer(minLength: 4)
+                        Text(archive.does).font(.caption2.weight(.semibold)).foregroundStyle(.tint).fixedSize()
+                    }
+                    option
+                }
             }
             .accessibilityElement(children: .combine)
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(archive.sessions, id: \.key) { session($0) }
-            }
-            if says.stale == nil {
-                Text(says.terms).font(.caption).foregroundStyle(.secondary)
             }
             // Its Mac away, the card's own foot says so.
             if let stale = says.stale ?? (takes || busy ? nil : archive.there) {
@@ -1905,11 +1909,19 @@ private struct BotArchiveCard: View {
                 .controlSize(.small)
                 .disabled(busy || says.keys.isEmpty)
             }
+            // Under the button, which a card with hardly the height for both keeps in sight.
+            if says.stale == nil {
+                Text(says.terms).font(.caption).foregroundStyle(.secondary)
+            }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.tint.opacity(0.08), in: .rect(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint.opacity(0.35)))
+    }
+
+    private var option: some View {
+        Text(MarkdownText.label(markdownLineMarked(text: archive.option))).fontWeight(.semibold)
     }
 
     private func session(_ s: BotArchiveSession) -> some View {

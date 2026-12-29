@@ -1373,7 +1373,7 @@ pub(crate) fn all_prs(feeds: &Feeds, you: &crate::github::You) -> Vec<PrRow> {
     for (i, pr) in out.iter_mut().enumerate() {
         pr.agent_work = pr_agent_work(pr, at_work.contains(&i));
         pr.known_as.sort();
-        pr.asked = lists.get(&i).filter(|_| pr.open).and_then(|on| crate::asked::asked_of(pr.number, &pr.known_as, on));
+        pr.asked = lists.get(&i).filter(|_| pr.open).and_then(|on| crate::asked::asked_of(pr.number, &pr.known_as, &pr.device, on));
         let first = pr.primary.as_ref().and_then(|p| pr.sessions.iter().position(|s| *s == p.key));
         if let Some(i) = first {
             pr.sessions[..=i].rotate_right(1);

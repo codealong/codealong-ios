@@ -1382,12 +1382,12 @@ private struct ReviewBoxView: View {
     }
 
     /// What a verdict says of yours: your answers to what the PR asks, then what's written.
-    private func saying(_ asking: PrAsking?) -> String { prAnswersWith(reply: asking?.reply, written: text) }
+    private func saying(_ asking: PrAsking?) -> String { prAnswersWith(reply: asking?.riding, written: text) }
 
     /// What the line says while what the PR asks comes first.
     private static func note(_ asking: PrAsking?, _ box: ReviewBox) -> String? {
         guard let asking, asking.first else { return nil }
-        if asking.reply != nil { return "Your answers go with \(box.reviewable ? "any of these" : "a comment") too" }
+        if asking.riding != nil { return "Your answers go with \(box.reviewable ? "any of these" : "a comment") too" }
         return "The questions above come first\(box.reviewable ? "; Approve still works" : "")"
     }
 
@@ -1397,7 +1397,7 @@ private struct ReviewBoxView: View {
         VStack(alignment: .leading, spacing: 8) {
             if let asking {
                 Apart {
-                    PrAskedOver(pr: pr, asking: asking, whyNot: whyNot, crowded: typing, written: !text.isEmpty, writing: $writingAnswer, opened: { typing = false }, edit: { reply in
+                    PrAskedOver(pr: pr, asking: asking, crowded: typing, written: !text.isEmpty, writing: $writingAnswer, opened: { typing = false }, edit: { reply in
                         text = [text.trimmingCharacters(in: .whitespacesAndNewlines), reply].filter { !$0.isEmpty }.joined(separator: "\n\n")
                         typing = true
                     }, done: { answered = $0 })
@@ -1494,7 +1494,7 @@ private struct ReviewBoxView: View {
     @ViewBuilder
     private func button(_ verdict: PrVerdict, _ asking: PrAsking?, short: Bool, filled: Bool, approved: Bool = false, again: Bool = false) -> some View {
         let (label, icon): (String, String) = switch verdict {
-        case .approve: (sending == .approve ? "Approve" : asking?.reply != nil ? "Approve with reply" : approved ? "Approved" : again ? "Approve again" : "Approve", "checkmark")
+        case .approve: (sending == .approve ? "Approve" : asking?.riding != nil ? "Approve with reply" : approved ? "Approved" : again ? "Approve again" : "Approve", "checkmark")
         case .comment: ("Comment", "text.bubble")
         case .requestChanges: ("Request changes", "exclamationmark.bubble")
         }
@@ -1512,7 +1512,7 @@ private struct ReviewBoxView: View {
             }
             .font(.footnote.weight(filled ? .semibold : .medium))
         }
-        .disabled(!read || whyNot != nil || sending != nil)
+        .disabled(!read || whyNot != nil || sending != nil || store.answeringAsked(pr))
         .accessibilityLabel(label)
         .accessibilityHint(hint(verdict, asking, approved: approved))
         if filled {
@@ -1550,7 +1550,7 @@ private struct ReviewBoxView: View {
     }
 
     private func can(_ verdict: PrVerdict, _ asking: PrAsking?) -> Bool {
-        read && whyNot == nil && sending == nil && reviewSaysSomething(verdict: verdict, written: saying(asking), draft: draft)
+        read && whyNot == nil && sending == nil && !store.answeringAsked(pr) && reviewSaysSomething(verdict: verdict, written: saying(asking), draft: draft)
     }
 
     /// Sends a verdict, with your answers to what the PR asks ahead of what's written once each has one.
@@ -1565,19 +1565,17 @@ private struct ReviewBoxView: View {
         answered = nil
         defer { sending = nil }
         let (written, body) = (text, saying(asking))
-        let answers = body.isEmpty ? [] : asking?.card?.questions.map(\.question) ?? []
+        // Not one given as another account, whose words aren't yours.
+        let answers = body.isEmpty || asking?.asked.rides != true ? [] : asking?.card?.questions.map(\.question) ?? []
         store.settleAsked(pr, answers)
         do {
-            let went = try await store.prReview(pr, verdict: verdict, body: body, draft: draft?.stamp)
+            // Held as answered while it's on its way, so Post reply doesn't post the same beside it.
+            let went = try await store.whileAnswering(pr) { try await store.prReview(pr, verdict: verdict, body: body, draft: draft?.stamp) }
             // Only what went: the page left and opened again meanwhile may have more written.
             if text == written { text = "" }
             typing = false
             sent += 1
-            if !answers.isEmpty {
-                store.closeAsked(pr, answers)
-                // Not said when it can't: what you said on the PR answers them too, once GitHub is read.
-                Task { _ = try? await store.putAskedAway(pr, questions: answers) }
-            }
+            if !answers.isEmpty { store.answeredByVerdict(pr, questions: answers) }
             done(reviewedWords(verdict: verdict, number: pr.number, draft: went))
         } catch {
             store.settleAsked(pr, answers, back: true)

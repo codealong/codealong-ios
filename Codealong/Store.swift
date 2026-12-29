@@ -1386,8 +1386,9 @@ final class Store {
         (card.questions, asked.answers) = (left.map(\.0), left.map(\.1))
         asked.card = card
         if let preparing = asked.preparing, !state.seen { return PrAsking(asked: asked, bot: nil, card: nil, preparing: preparing, reply: nil) }
-        let picks = askDrafts[PrAsking.draftKey(pr.key)]?.answers(to: card) ?? []
-        return PrAsking(asked: asked, bot: nil, card: card, preparing: nil, reply: prAskedReply(asked: asked, picks: picks))
+        let draft = askDrafts[PrAsking.draftKey(pr.key)] ?? AskDraft()
+        let given = card.questions.map { PrGiven(question: $0.question, pick: draft.picks[$0.question]?.first, words: draft.own[$0.question] ?? "") }
+        return PrAsking(asked: asked, bot: nil, card: card, preparing: nil, reply: prAskedReply(asked: asked, given: given))
     }
 
     /// Folds a PR's questions over its box to a line, or opens them again.
@@ -1401,6 +1402,25 @@ final class Store {
     /// Has `questions` that `pr` asks gone from here now, or back where answering them failed.
     func settleAsked(_ pr: PrRow, _ questions: [String], back: Bool = false) {
         if back { prAsks[pr.key]?.settled.subtract(questions) } else { prAsks[pr.key, default: PrAskState()].settled.formUnion(questions) }
+    }
+
+    /// Why what `pr` asks you can't be answered, or put away, from here now, where it can't.
+    func askedCannot(_ pr: PrRow) -> PrAskedCannot {
+        // Read again as the core reports changes: a Mac comes and goes.
+        _ = tick
+        return core?.prAskedCannot(pr: pr) ?? PrAskedCannot(post: nil, dismiss: nil)
+    }
+
+    /// Something you said is on its way to `pr` with your answers in it: by Post reply or a verdict, never
+    /// both.
+    func answeringAsked(_ pr: PrRow) -> Bool { askSending.contains(PrAsking.draftKey(pr.key)) }
+
+    /// Holds a PR's answers as sent while `send` has them on their way, so they go once.
+    func whileAnswering<T>(_ pr: PrRow, _ send: () async throws -> T) async rethrows -> T {
+        let key = PrAsking.draftKey(pr.key)
+        askSending.insert(key)
+        defer { askSending.remove(key) }
+        return try await send()
     }
 
     /// Posts `text`, your answers to `questions` that `pr` asks you, as your comment on it.
@@ -1419,10 +1439,26 @@ final class Store {
         return "Put away what #\(pr.number) asks. Nobody was told."
     }
 
-    /// Lets go of what was picked for `questions`, answered now, by a verdict's text too.
-    func closeAsked(_ pr: PrRow, _ questions: [String]) {
-        askDrafts[PrAsking.draftKey(pr.key)] = nil
+    /// The same, once a verdict's text has answered them: nothing's said where it can't, since what you
+    /// said on the PR answers them too, once GitHub is read.
+    func answeredByVerdict(_ pr: PrRow, questions: [String]) {
+        closeAsked(pr, questions)
+        guard let core else { return }
+        Task.detached { try? core.putPrQuestionsAway(pr: pr, questions: questions) }
+    }
+
+    /// `questions` are answered or put away: they're gone from here, with what was picked for them.
+    private func closeAsked(_ pr: PrRow, _ questions: [String]) {
+        spendAsked(pr, questions)
         settleAsked(pr, questions)
+    }
+
+    /// Lets go of what was picked for `questions` alone: another that came meanwhile keeps its answer.
+    func spendAsked(_ pr: PrRow, _ questions: [String]) {
+        let key = PrAsking.draftKey(pr.key)
+        guard var kept = askDrafts[key] else { return }
+        for q in questions { (kept.picks[q], kept.own[q]) = (nil, nil) }
+        askDrafts[key] = kept.isEmpty ? nil : kept
     }
 
     /// Does one thing a PR's merge box does, as you on GitHub, through its Mac.

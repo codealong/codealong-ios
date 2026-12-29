@@ -165,8 +165,8 @@ pub struct DeviceRow {
     pub takes_calls: bool,
     /// Its sessions and bots can be made Loud from here (`Core::loud`): it's here, and is new enough.
     pub takes_loud: bool,
-    /// It takes your answers to what a PR asks you (`Core::answer_pr`), and archives what a bot's ask
-    /// offers (`BotTalk::archive`), from here: it's here, takes remote control, and is new enough.
+    /// It archives what a bot's ask offers from here (`BotTalk::archive`): it's here and new enough, and
+    /// remote control, which that needs too, is `remote_control`.
     pub takes_asks: bool,
     /// Why it tells this phone nothing of what asks you something there, once it was asked to
     /// (`notices`): none when it does, and while it isn't known.
@@ -2440,7 +2440,7 @@ impl Core {
                     takes_ears: d.remote_control && takes_ears.contains(&d.key),
                     takes_calls: d.remote_control && takes_calls.contains(&d.key),
                     takes_loud: takes_loud.contains(&d.key),
-                    takes_asks: d.remote_control && takes_asks.contains(&d.key),
+                    takes_asks: takes_asks.contains(&d.key),
                     notices_missing: notices.iter().find(|(key, _)| *key == d.key).and_then(|(_, why)| why.clone()),
                     last_seen: d.last_seen,
                     linked_back: d.linked_back,
