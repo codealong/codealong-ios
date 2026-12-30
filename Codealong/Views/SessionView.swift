@@ -1163,8 +1163,8 @@ struct SessionView: View {
             // `BotAskOver`): answered here as on the bot's page. It, the raised comment and the
             // session's own questions don't fit open together.
             if let over = botAsk, !boxless {
-                BotAskTray(over: over, crowded: typing || raisedOpen || questionsOpen, writingOwn: $writingAsk, opened: { (typing, raisedOpen, questionsOpen) = (false, false, false) }, dismiss: { try await dismissBot(over, $0) }, archive: { try await archiveForBot(over, $0, $1) }) { ask, picks in
-                    try await answerBot(over, ask, picks)
+                BotAskTray(over: over, crowded: typing || raisedOpen || questionsOpen, writingOwn: $writingAsk, opened: { (typing, raisedOpen, questionsOpen) = (false, false, false) }) { ask, act in
+                    try await toldBot(over, ask, act)
                 }
             }
             if let suggestions = row?.suggestions, !boxless {
@@ -1715,36 +1715,22 @@ struct SessionView: View {
         }
     }
 
-    /// Answers its bot's ask from over this session's box, as on its page: what it did is said over
-    /// the box; why it didn't, on the ask.
-    private func answerBot(_ over: BotAskOver, _ ask: BotAskView, _ picks: [BotPick]) async throws {
+    /// Has its bot's Mac do `act` with an ask of its from over this session's box, as on its page:
+    /// what it did is said over the box, or by the next once it goes on; why it didn't, on the ask.
+    private func toldBot(_ over: BotAskOver, _ ask: BotAskView, _ act: BotAskAct) async throws {
         guard let talk = store.botTalk(over.key) else { return }
-        said = try await Task.detached { try talk.answer(ask: ask.key, at: ask.at, picks: picks) }.value.message
-        closedHere(ask, of: over)
-    }
-
-    /// Dismisses `bot`'s ask from over this session's box, as on its page: what it did is said
-    /// over the box; why it didn't, on the ask.
-    private func dismissBot(_ over: BotAskOver, _ ask: BotAskView) async throws {
-        guard let talk = store.botTalk(over.key) else { return }
-        said = try await Task.detached { try talk.dismiss(ask: ask.key, at: ask.at) }.value
-        closedHere(ask, of: over)
-    }
-
-    /// Archives the sessions `keys` of those its ask offers, from over this session's box: what came of
-    /// it is said over the box; why none could be, on the ask.
-    private func archiveForBot(_ over: BotAskOver, _ ask: BotAskView, _ keys: [String]) async throws {
-        guard let talk = store.botTalk(over.key) else { return }
-        said = try await Task.detached { try talk.archive(ask: ask.key, keys: keys) }.value
-        closedHere(ask, of: over)
-    }
-
-    /// An ask over the box answered or dismissed here goes from it now, for its bot's next.
-    private func closedHere(_ ask: BotAskView, of over: BotAskOver) {
+        let result = try await Task.detached { try act.settle(ask, with: talk) }.value
         withAnimation(.snappy) {
             store.closedAsk(ask.key, of: over.key)
             readBotAsk()
         }
+        // Its next ask takes its place; the last one leaves nothing of the bot's to answer here, unless
+        // its harness waits on something too.
+        guard botAsk == nil, pending == nil else {
+            said = result
+            return
+        }
+        done(result, outcome: result, thenNext: goesOnBySelf(.botAsk))
     }
 
     /// Its bot's asks still open, for over the box, where it's the session its bot keeps going.
@@ -2360,8 +2346,8 @@ struct SessionView: View {
                 return
             }
             let outcome = questions != nil ? "Answered “\(title)”." : choice == .deny ? "Denied “\(title)”." : "Allowed “\(title)” to go on."
-            done(result, outcome: outcome)
-            await nextHeld(after: p)
+            let how: Settled = questions != nil && choice != .deny ? .answered : choice == .deny ? .denied : p.moveTo != nil ? .moveAllowed : .allowed
+            guard await settled(how, with: p, result, outcome: outcome) else { return }
             if p.moveTo != nil && choice == .allow && questions == nil && here && lease == asked {
                 moveFollow = MoveFollow(before: movedBefore, at: .now)
                 followMove()
@@ -2417,7 +2403,7 @@ struct SessionView: View {
                 said = result
                 return
             }
-            done(result, outcome: "Answered “\(title)”.")
+            _ = await settled(.answered, with: p, result, outcome: "Answered “\(title)”.")
         } catch {
             said = words(error)
             await readPending()
@@ -2691,7 +2677,7 @@ struct SessionView: View {
                 // `botanswer:<words>|<words>`: each question's in turn.
                 let given = what.dropFirst("botanswer:".count).split(separator: "|").map(String.init)
                 let picks = zip(ask.questions, given).map { BotPick(question: $0.question, picks: [$1]) }
-                do { try await answerBot(over, ask, picks) } catch { said = words(error) }
+                do { try await toldBot(over, ask, .answer(picks)) } catch { said = words(error) }
             }
             return
         }
@@ -2709,7 +2695,7 @@ struct SessionView: View {
         if what == "botdismiss" {
             for _ in 0..<20 where botAsk == nil { try? await Task.sleep(for: .milliseconds(500)) }
             if let over = botAsk, let ask = over.shown(store.askTrays[over.key]) {
-                do { try await dismissBot(over, ask) } catch { said = words(error) }
+                do { try await toldBot(over, ask, .dismiss) } catch { said = words(error) }
             }
             return
         }
@@ -3119,7 +3105,7 @@ struct SessionView: View {
             let read = pendingRead
             guard p.acceptAll, let left = await Task.detached(operation: { try? Left(pending: conv.pending()) }).value else { return }
             if left.pending == nil {
-                if answeredHere(p) { done(result, outcome: "Accept all is on for “\(title)”.") }
+                if answeredHere(p) { _ = await settled(.allowed, with: p, result, outcome: "Accept all is on for “\(title)”.") }
             } else if read == pendingRead {
                 pending = left.pending
             }
@@ -3145,6 +3131,28 @@ struct SessionView: View {
         said = after.isEmpty ? result + Self.nothingElse : result
         actedSaid = said
         withAnimation(.snappy) { acted = true }
+    }
+
+    /// Whether going through what waits goes on by itself now that `how` went (the core's
+    /// `settlingGoesOn`): only on screen still, since its Mac can take a while to say.
+    private func goesOnBySelf(_ how: Settled) -> Bool {
+        goingThrough && here && settlingGoesOn(how: how, stillWaits: pending != nil, asksLeft: UInt32(botAsk?.asks.count ?? 0), writing: typing || !draft.isEmpty)
+    }
+
+    /// What it waited on, `p`, is settled as `how`: this one is dealt with, and going through what waits,
+    /// the next takes its place, saying how this went, as the Mac's Queue has it and as a verdict on a PR
+    /// does here; or it stays, offering the next. One more held for it is read first, and answered here.
+    /// Says whether it stayed.
+    private func settled(_ how: Settled, with p: Pending, _ result: String, outcome: String) async -> Bool {
+        if !p.message, goesOnBySelf(how) {
+            done(result, outcome: outcome, thenNext: true)
+            return false
+        }
+        done(result, outcome: outcome)
+        await nextHeld(after: p)
+        guard p.message, goesOnBySelf(how), let onward else { return true }
+        moveOn(to: onward, outcome: Outcome(.sent, outcome))
+        return false
     }
 
     /// What going on to the next with `pick` does to this one.
@@ -6275,7 +6283,7 @@ struct SessionGlance: View {
             }
             // Its bot's asks over its box, as the page draws them, so nothing moves as it takes over.
             if let bot = row?.bot, bot.current, !boxless, let over = store.sessionBotAsk(key, bot: bot.id) {
-                BotAskTray(over: over, dismiss: { _ in }, archive: { _, _ in }) { _, _ in }
+                BotAskTray(over: over) { _, _ in }
                     .allowsHitTesting(false)
             }
             if let suggestions = row?.suggestions, !boxless {

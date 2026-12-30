@@ -55,13 +55,7 @@ struct PrAskedOver: View {
 
     var body: some View {
         if let bot = asking.bot {
-            BotAskTray(over: bot, crowded: crowded, writingOwn: $writing, opened: opened, dismiss: { ask in
-                try await told(bot, ask) { try $0.dismiss(ask: ask.key, at: ask.at) }
-            }, archive: { ask, keys in
-                try await told(bot, ask) { try $0.archive(ask: ask.key, keys: keys) }
-            }) { ask, picks in
-                try await told(bot, ask) { try $0.answer(ask: ask.key, at: ask.at, picks: picks).message }
-            }
+            BotAskTray(over: bot, crowded: crowded, writingOwn: $writing, opened: opened) { ask, act in try await told(bot, ask, act) }
             // The pictures it shows are asked for by the bot, as on its own page.
             .environment(\.conversationKey, botAddress(bot: bot.key))
         } else if let card = asking.card {
@@ -82,10 +76,10 @@ struct PrAskedOver: View {
         }
     }
 
-    /// Asks the bot's Mac what `act` does with its ask, which goes from here once it's done.
-    private func told(_ bot: BotAskOver, _ ask: BotAskView, _ act: @escaping @Sendable (BotTalk) throws -> String) async throws {
+    /// Has the bot's Mac do `act` with its ask, which goes from here once it's done.
+    private func told(_ bot: BotAskOver, _ ask: BotAskView, _ act: BotAskAct) async throws {
         guard let talk = store.botTalk(bot.key) else { return }
-        done(try await Task.detached { try act(talk) }.value)
+        done(try await Task.detached { try act.settle(ask, with: talk) }.value)
         withAnimation(.snappy) { store.closedAsk(ask.key, of: bot.key) }
     }
 }

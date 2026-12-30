@@ -299,9 +299,9 @@ pub struct BotAskView {
 /// The choice of a bot's ask that merges a PR when you pick it (`bots::AskMerge`, Macs from 0.55),
 /// set apart from its other choices as the Mac's tray has it (BotMergeChoice.tsx, botMerge.ts):
 /// the bot's label for it, then what picking it does in Codealong's words, from what GitHub said
-/// as the bot asked. Only a click in a window on the bot's own Mac merges it: the engine refuses
-/// its label as a plain answer from anywhere else, a phone too, so here it says so in place of the
-/// button, as the Mac's card does for a bot on another machine.
+/// as the bot asked. Its own button merges it (`BotTalk::merge`): the engine refuses its label as a plain
+/// answer. A Mac from before it took that from a phone (`DeviceRow::takes_merges`) has `there` in the
+/// button's place, as the Mac's card does for a bot on another machine.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct BotMerge {
     /// The choice it rides on: the bot's label, inline Markdown.
@@ -310,9 +310,12 @@ pub struct BotMerge {
     pub title: String,
     /// What it merges and how: "northwind/web#12 at 1a2b3c4 \u{b7} Squash and merge".
     pub what: String,
-    /// The terms it merges on, at the click.
+    /// The terms it merges on, at your tap.
     pub terms: String,
-    /// Why there's no button for it here.
+    /// Its button, and what that says while GitHub is at it: "Squash and merge #12", "Merging…".
+    pub button: String,
+    pub working: String,
+    /// Why there's no button for it, where its Mac takes none from here.
     pub there: String,
     /// The PR's repo (`owner/name`), number and the head commit the bot judged it at, by which its
     /// merge box is read to say whether it has merged, closed or moved on since (`bot_merge_stale`).
@@ -485,11 +488,14 @@ fn merge_view(m: &codealong_peer::bots::AskMerge) -> BotMerge {
         None => "Through its merge queue".to_string(),
     };
     let review = if m.no_review { "no review needed here" } else { "still approved" };
+    let (button, working) = crate::merge::ask_button(m.method.filter(|_| !queued).map(crate::prs::method_of), m.number);
     BotMerge {
+        button,
+        working: working.into(),
         option: m.option.clone(),
         title: if m.title.trim().is_empty() { format!("#{}", m.number) } else { m.title.clone() },
         what: format!("{}#{} at {} \u{b7} {how}", m.repo, m.number, short_head(&m.head)),
-        terms: format!("At your click, under your GitHub sign-in, if it\u{2019}s at that commit, {review}, and its required checks passed{}.", if m.queue { "; the queue runs them again" } else { "" }),
+        terms: format!("At your tap, under your GitHub sign-in, if it\u{2019}s at that commit, {review}, and its required checks passed{}.", if m.queue { "; the queue runs them again" } else { "" }),
         there: "Its Mac merges it: pick it in Codealong there.".into(),
         repo: m.repo.clone(),
         number: m.number,
@@ -1537,13 +1543,23 @@ impl BotTalk {
     /// and unchanged, and answers the ask with what came of it, which this says too. Refused where none
     /// could be, the ask left open.
     pub fn archive(&self, ask: String, keys: Vec<String>) -> Result<String, CoreError> {
+        let asked = self.open_ask(&ask);
         let own: Vec<String> = keys.iter().filter_map(|k| split_remote(k)).filter(|(short, _)| *short == self.device).map(|(_, key)| key.to_string()).collect();
         let changed = self.client.bot_ask_archive(&self.device, &self.id, &ask, &own).map_err(|e| self.refused_to(e, "archive what bots offer from here"))?;
-        let asked = self.client.with_feeds(|feeds| {
-            let card = feeds.iter().find(|(d, _)| d.short == self.device)?.1.bots.iter().find(|b| b.id == self.id)?;
-            asks_of(card).iter().find(|a| a.target_key() == ask).cloned()
-        });
-        self.wrote(archived_here(&ask, asked.as_ref(), &changed.message, crate::now_ms()));
+        let option = asked.as_ref().and_then(|a| a.archive.as_ref()).map(|a| a.option.clone());
+        self.wrote(picked_here(&ask, asked.as_ref(), option, &changed.message, crate::now_ms()));
+        Ok(changed.message)
+    }
+
+    /// Merges the PR its ask `ask` (`BotAskView::key`) offers, or puts it in its merge queue, at your tap on
+    /// that choice's own button: its Mac asks GitHub again where the PR stands and merges it, as you, only
+    /// at the commit the card shows (`head`), with its reviews and required checks as GitHub needs them.
+    /// Says what came of it. Refused, with why, where it can't, the ask left open.
+    pub fn merge(&self, ask: String, head: String) -> Result<String, CoreError> {
+        let asked = self.open_ask(&ask);
+        let changed = self.client.bot_ask_merge(&self.device, &self.id, &ask, &head).map_err(|e| self.refused_to(e, "merge what bots ask about from here"))?;
+        let option = asked.as_ref().and_then(|a| a.merge.as_ref()).map(|m| m.option.clone());
+        self.wrote(picked_here(&ask, asked.as_ref(), option, &changed.message, crate::now_ms()));
         Ok(changed.message)
     }
 }
@@ -1554,10 +1570,21 @@ fn ask_id_of(key: &str) -> Option<&str> {
     (!key.is_empty() && !key.starts_with("at:")).then_some(key)
 }
 
-/// What stands for your answer in the conversation once a tap has archived what the ask `key` offered
-/// (archive.rs `record_answer`), until a read brings its Mac's own.
-fn archived_here(key: &str, asked: Option<&BotAsk>, said: &str, at: i64) -> BotEntry {
-    let picked = asked.and_then(|a| Some((a.questions.first()?.question.clone(), vec![a.archive.as_ref()?.option.clone()])));
+impl BotTalk {
+    /// Its open ask `ask` as its Mac last sent it, read before what closes it.
+    fn open_ask(&self, ask: &str) -> Option<BotAsk> {
+        self.client.with_feeds(|feeds| {
+            let card = feeds.iter().find(|(d, _)| d.short == self.device)?.1.bots.iter().find(|b| b.id == self.id)?;
+            asks_of(card).iter().find(|a| a.target_key() == ask).cloned()
+        })
+    }
+}
+
+/// What stands for your answer in the conversation once a tap on the button of a choice of its own
+/// (`option`) has archived or merged what the ask `key` offered (the main repo's archive.rs
+/// `record_answer`, merge.rs `kept`), until a read brings its Mac's own.
+fn picked_here(key: &str, asked: Option<&BotAsk>, option: Option<String>, said: &str, at: i64) -> BotEntry {
+    let picked = asked.and_then(|a| a.questions.first()).zip(option).map(|(q, option)| (q.question.clone(), vec![option]));
     BotEntry { kind: BotEntryKind::You, at, text: said.into(), reply_to: Some(key.into()), answers: picked.into_iter().collect(), ..BotEntry::default() }
 }
 
@@ -2082,7 +2109,7 @@ pub(crate) mod tests {
             BotLineKind::Ask { archived, state: BotAskState::Answered, came, .. } => (*archived, came.clone()),
             _ => panic!(),
         };
-        assert_eq!(archived(archived_here("ask-a", Some(&raw), "Archived 2 sessions (1 kept open).", 300)), (true, Some("Archived 2 sessions (1 kept open).".into())));
+        assert_eq!(archived(picked_here("ask-a", Some(&raw), Some("Archive ready sessions".into()), "Archived 2 sessions (1 kept open).", 300)), (true, Some("Archived 2 sessions (1 kept open).".into())));
         assert_eq!(archived(BotEntry { reply_to: Some("ask-a".into()), answers: [("Archive these?".to_string(), vec!["Keep open".to_string()])].into(), ..entry(BotEntryKind::You, 300, "Keep open") }), (false, None));
     }
 
@@ -2120,13 +2147,14 @@ pub(crate) mod tests {
         assert_eq!(view.questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Wait"]);
         let m = view.merge.expect("its merge");
         assert_eq!((m.option.as_str(), m.title.as_str(), m.what.as_str()), ("Merge now", "Add teams", "northwind/web#12 at 1a2b3c4 \u{b7} Squash and merge"));
-        assert_eq!(m.terms, "At your click, under your GitHub sign-in, if it\u{2019}s at that commit, still approved, and its required checks passed.");
-        assert_eq!(m.there, "Its Mac merges it: pick it in Codealong there.");
+        assert_eq!(m.terms, "At your tap, under your GitHub sign-in, if it\u{2019}s at that commit, still approved, and its required checks passed.");
+        assert_eq!((m.button.as_str(), m.working.as_str(), m.there.as_str()), ("Squash and merge #12", "Merging\u{2026}", "Its Mac merges it: pick it in Codealong there."));
         // Through a queue, which picks the method, with no review asked of it.
         let queued = AskMerge { method: None, queue: true, no_review: true, title: String::new(), ..merge.clone() };
         let q2 = merge_view(&queued);
         assert_eq!((q2.title.as_str(), q2.what.as_str()), ("#12", "northwind/web#12 at 1a2b3c4 \u{b7} Through its merge queue"));
-        assert_eq!(q2.terms, "At your click, under your GitHub sign-in, if it\u{2019}s at that commit, no review needed here, and its required checks passed; the queue runs them again.");
+        assert_eq!((q2.button.as_str(), q2.working.as_str()), ("Add #12 to the merge queue", "Adding to the queue\u{2026}"));
+        assert_eq!(q2.terms, "At your tap, under your GitHub sign-in, if it\u{2019}s at that commit, no review needed here, and its required checks passed; the queue runs them again.");
         // Asking more than one question, it isn't set apart, as the Mac's tray has it.
         let two = ask_view(&BotAsk::from_entry(&ask(vec![q("Merge #12?"), q("And #13?")], Some(merge.clone()))).unwrap(), "m1", SaidFiles::default());
         assert!(two.merge.is_none() && two.questions[0].options.len() == 2);

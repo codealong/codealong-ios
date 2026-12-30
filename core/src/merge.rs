@@ -92,6 +92,16 @@ pub fn method_label(method: MergeMethod) -> String {
     words(method).label.into()
 }
 
+/// What a button that merges PR `number` by `method` says ("Squash and merge #12"), or with none, that
+/// puts it in its base's merge queue, and what it says while GitHub is at it (botMerge.ts `mergeButton`,
+/// `mergeWorking`).
+pub(crate) fn ask_button(method: Option<MergeMethod>, number: u64) -> (String, &'static str) {
+    match method {
+        Some(m) => (format!("{} #{number}", words(m).button), "Merging\u{2026}"),
+        None => (format!("Add #{number} to the merge queue"), "Adding to the queue\u{2026}"),
+    }
+}
+
 #[uniffi::export]
 pub fn method_what(method: MergeMethod) -> String {
     words(method).what.into()

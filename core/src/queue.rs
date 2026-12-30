@@ -127,6 +127,31 @@ pub struct QueueSection {
     pub indices: Vec<u32>,
 }
 
+/// What you did, going through what waits, with what a session waits on you for.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// A call allowed, once or from now on, with Accept all too, or another session's message let in.
+    Allowed,
+    /// Its move to another account allowed: its page follows it there.
+    MoveAllowed,
+    /// Its questions answered, by your picks or a message held for it.
+    Answered,
+    /// Turned down, which is where you're likeliest to have more to say.
+    Denied,
+    /// An ask of its bot's answered or dismissed, or what it offers archived or merged.
+    BotAsk,
+}
+
+/// Whether going through what waits goes on by itself once what you did went, rather than stay and offer
+/// the next, as the Mac's Queue, waiting window and notch have it (queue.ts `clickAdvances`,
+/// SessionApproval.tsx `promptAllow`, SessionPanel.tsx `showsBotAsks`, BotAsk.tsx `trayAdvance`): not
+/// while it still waits on you for something, by its harness (`still_waits`) or its bot (`asks_left`),
+/// nor while you're writing to it.
+#[uniffi::export]
+pub fn settling_goes_on(how: Settled, still_waits: bool, asks_left: u32, writing: bool) -> bool {
+    !matches!(how, Settled::MoveAllowed | Settled::Denied) && !still_waits && asks_left == 0 && !writing
+}
+
 /// The page starts at the top, so each kind is together, except that raised items of every
 /// kind lead under one heading. The reviews that go first have a heading of their own only where
 /// another kind comes between them and the rest (quick.ts `attentionRows`). A simulator check can
@@ -498,5 +523,17 @@ mod tests {
         places.push(urgent("passed", 60));
         places.push(urgent("since", 150));
         assert_eq!(left_after(places, "C".into(), none(), None, Some(100)), ["since", "D", "passed", "A", "B"]);
+    }
+
+    #[test]
+    fn what_you_settle_goes_on_unless_there_is_more_to_do_there() {
+        for how in [Settled::Allowed, Settled::Answered, Settled::BotAsk] {
+            assert!(settling_goes_on(how, false, 0, false), "{how:?}");
+            assert!(!settling_goes_on(how, true, 0, false), "{how:?}: another message held for it, say");
+            assert!(!settling_goes_on(how, false, 1, false), "{how:?}: its bot asks more");
+            assert!(!settling_goes_on(how, false, 0, true), "{how:?}: you're writing to it");
+        }
+        assert!(!settling_goes_on(Settled::Denied, false, 0, false));
+        assert!(!settling_goes_on(Settled::MoveAllowed, false, 0, false), "its page follows it");
     }
 }

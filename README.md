@@ -121,8 +121,10 @@ in their places (a choice's under its button), and the files it links or names o
 front of you are the card a session's are, where it did, above its reply about them (0.66 or later).
 A choice that merges a PR (a Mac of 0.55 or later) is set apart
 from the rest, as the Mac's tray has it: the bot's label for it, the PR, the commit and how it
-merges, and the terms it merges on; only your click in Codealong on the bot's Mac merges it, so here
-it says so in place of a button, or that the PR merged, closed or moved on since the bot asked. One that
+merges, its own button (*Squash and merge #12*, *Add #12 to the merge queue*), and the terms it merges
+on, asked of GitHub again at your tap (a Mac newer than 0.66.0 with remote control on; an older one has
+it picked there). In the button's place it says that the PR merged, closed or moved on since the bot
+asked. One that
 archives idle sessions (0.66 or later) is set apart too: each session with why the bot thinks it's
 done with, a check to keep any open, or why it can't be archived any more (*Working now*, *Active
 since it asked*), and a button that archives the ones left checked, each looked at again first, on a
@@ -295,7 +297,9 @@ for it at once rather than keeping it a few days, so it's Archived rather than D
 Mac it only archives it. Swipe
 right to go back to the one you came from, leaving this one as it is. One you replied to, one
 still working, and one waiting on you to allow something are left as they are, and holding *Send* sends and goes straight
-on, or marks it done after too. A PR's page has the same line under its review box: swiping on from a review you haven't given
+on, or marks it done after too. Allowing a call, answering its questions, or settling the last of its bot's asks goes on
+by itself too, as the Mac's Queue does, saying on the next how it went; it stays where you turned a call
+down, allowed a move to another account, are writing to it, or it waits on you for more. A PR's page has the same line under its review box: swiping on from a review you haven't given
 brings it round again later, the caret there snoozes it instead, and a review you give goes on by
 itself once GitHub has it. The next one is read ahead,
 so it shows at once. On the last one the line says nothing else waits, and going on goes to a page that says so,

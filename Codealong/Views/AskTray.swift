@@ -16,6 +16,28 @@ extension BotAskOver {
     }
 }
 
+/// What you do with a bot's ask, each by a button of its own on its card.
+enum BotAskAct {
+    /// Its questions' answers, a choice or words of your own for each.
+    case answer([BotPick])
+    /// It closes, and the bot is told quietly to drop it.
+    case dismiss
+    /// The sessions of its offer left checked, by their keys, archived.
+    case archive([String])
+    /// The PR it offers merged, at the commit the card shows.
+    case merge(head: String)
+
+    /// Has the bot's Mac do it, and says what came of it; throws why it didn't.
+    func settle(_ ask: BotAskView, with talk: BotTalk) throws -> String {
+        switch self {
+        case .answer(let picks): try talk.answer(ask: ask.key, at: ask.at, picks: picks).message
+        case .dismiss: try talk.dismiss(ask: ask.key, at: ask.at)
+        case .archive(let keys): try talk.archive(ask: ask.key, keys: keys)
+        case .merge(let head): try talk.merge(ask: ask.key, head: head)
+        }
+    }
+}
+
 /// A bot's open asks over a box, its session's or its own page's, as the Mac docks them over its
 /// composer (BotAsk.tsx `BotAskOver`): one of them to answer, the oldest until another's picked,
 /// and each of the others a line under it that a tap brings up in its place. However much is said
@@ -32,10 +54,8 @@ struct BotAskTray: View {
     var writingOwn: Binding<Bool> = .constant(false)
     /// They were opened, or one was picked: the page puts away what crowds them.
     var opened: () -> Void = {}
-    let dismiss: (BotAskView) async throws -> Void
-    /// Archives the sessions of an ask's offer left checked, by their keys, on its own button's tap.
-    let archive: (BotAskView, [String]) async throws -> Void
-    let answer: (BotAskView, [BotPick]) async throws -> Void
+    /// Does what's been tapped with an ask: throws why it didn't go, for the ask to say.
+    let settle: (BotAskView, BotAskAct) async throws -> Void
     @Environment(Store.self) private var store
     /// Every other ask is listed, past `most`.
     @State private var allListed = false
@@ -59,9 +79,7 @@ struct BotAskTray: View {
                 } else {
                     AskCard(name: over.name, draftKey: draftKey(shown), ask: shown, whyNot: BotView.whyNot(device: over.device, store: store), writing: writingOwn, fold: {
                         withAnimation(.snappy) { store.foldAsks(of: over.key) }
-                    }, dismiss: { try await dismiss(shown) }, archive: { try await archive(shown, $0) }) { picks in
-                        try await answer(shown, picks)
-                    }
+                    }) { act in try await settle(shown, act) }
                     .id(shown.key)
                     // With the keyboard up for your answer, the room is the question's.
                     if !others.isEmpty, !writingOwn.wrappedValue { queue(others) }

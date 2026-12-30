@@ -168,6 +168,8 @@ pub struct DeviceRow {
     /// It archives what a bot's ask offers from here (`BotTalk::archive`): it's here and new enough, and
     /// remote control, which that needs too, is `remote_control`.
     pub takes_asks: bool,
+    /// It merges the PR a bot's ask offers from here (`BotTalk::merge`), the same.
+    pub takes_merges: bool,
     /// Why it tells this phone nothing of what asks you something there, once it was asked to
     /// (`notices`): none when it does, and while it isn't known.
     pub notices_missing: Option<String>,
@@ -2415,7 +2417,8 @@ impl Core {
         // Asked before the feeds are read, which holds the client.
         let macs: Vec<String> = self.client.devices().into_iter().map(|d| d.key).collect();
         let takes = |what: fn(&Client, &str) -> bool| -> Vec<String> { macs.iter().filter(|key| what(&self.client, key)).cloned().collect() };
-        let (takes_ears, takes_calls, takes_loud, takes_asks) = (takes(Client::takes_ears), takes(Client::takes_calls), takes(Client::takes_loud), takes(Client::takes_asks));
+        let (takes_ears, takes_calls, takes_loud) = (takes(Client::takes_ears), takes(Client::takes_calls), takes(Client::takes_loud));
+        let (takes_asks, takes_merges) = (takes(Client::takes_asks), takes(Client::takes_merges));
         let notices: Vec<(String, Option<String>)> = self.client.devices().iter().map(|d| (d.key.clone(), notices::why_none(&self.client, d))).collect();
         self.client.with_feeds(|feeds| {
             let now = now_ms();
@@ -2441,6 +2444,7 @@ impl Core {
                     takes_calls: d.remote_control && takes_calls.contains(&d.key),
                     takes_loud: takes_loud.contains(&d.key),
                     takes_asks: takes_asks.contains(&d.key),
+                    takes_merges: takes_merges.contains(&d.key),
                     notices_missing: notices.iter().find(|(key, _)| *key == d.key).and_then(|(_, why)| why.clone()),
                     last_seen: d.last_seen,
                     linked_back: d.linked_back,

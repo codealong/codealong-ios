@@ -84,7 +84,7 @@ the core whenever `core/` isn't what it was last built from).
   `pr-snooze`, `pr-questions-away` (only a Mac that says `phone-asks-1`)) with any Mac. It can only act (`call-start`, `session-send`, `session-answer`,
   `session-cancel`, `session-steer`, `session-unqueue`, `session-discard-held`, `session-use-held`, `session-task-stop`, `session-run-command`, `session-listen`, `session-resume`,
   `session-model`, `session-effort`, `session-mode`, `session-accept-all`, `session-fork`, `session-edit`,
-  `session-done`, `session-done-after`, `start`, `side-ask`, `side-stop`, `side-steer`, `side-unqueue`, `side-close`, `side-forget`, `bot-send`, `bot-answer`, `bot-pause`, `bot-fresh`, `bot-dismiss`, `bot-ask-archive` and `pr-answer` (only a Mac that says `phone-asks-1`), `pr-review`, `pr-merge`,
+  `session-done`, `session-done-after`, `start`, `side-ask`, `side-stop`, `side-steer`, `side-unqueue`, `side-close`, `side-forget`, `bot-send`, `bot-answer`, `bot-pause`, `bot-fresh`, `bot-dismiss`, `bot-ask-archive` and `pr-answer` (only a Mac that says `phone-asks-1`), `bot-ask-merge` (only one that says `phone-merges-1`), `pr-review`, `pr-merge`,
   `image-keep`, `todo-change`, `terminal-input`, `terminal-open`, `terminal-resize`, `terminal-close`, `account-sign-in` with its `-code`, `-state` and `-cancel`) where the Mac has remote control on (Settings › Devices there), and each of those is written
   to that Mac's `devices.log`. Who may ask for what is the main repo's `api::REQUESTS`; a Mac of an older
   build refuses a request it doesn't know, and the phone says why.

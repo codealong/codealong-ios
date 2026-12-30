@@ -246,7 +246,7 @@ struct BotView: View {
                 // `answer:<words>|<words>`: each question's in turn.
                 let given = act.dropFirst("answer:".count).split(separator: "|").map(String.init)
                 let picks = zip(ask.questions, given).map { BotPick(question: $0.question, picks: [$1]) }
-                do { try await answer(ask, picks) } catch {
+                do { try await settle(ask, .answer(picks)) } catch {
                     said = words(error)
                     saidFailed = true
                 }
@@ -254,12 +254,12 @@ struct BotView: View {
                 withAnimation(.snappy) { store.askDrafts[AskDraft.key(bot: key, ask: ask.key), default: AskDraft()].toggle(offered.key) }
             } else if act == "archive", let ask = asks?.shown(store.askTrays[key]), let offer = ask.archive {
                 let unchecked = store.askDrafts[AskDraft.key(bot: key, ask: ask.key)]?.unchecked ?? []
-                do { try await archive(ask, botArchiveSays(archive: offer, unchecked: Array(unchecked)).keys) } catch {
+                do { try await settle(ask, .archive(botArchiveSays(archive: offer, unchecked: Array(unchecked)).keys)) } catch {
                     said = words(error)
                     saidFailed = true
                 }
             } else if act == "dismiss", let ask = asks?.shown(store.askTrays[key]) {
-                do { try await dismiss(ask) } catch {
+                do { try await settle(ask, .dismiss) } catch {
                     said = words(error)
                     saidFailed = true
                 }
@@ -461,7 +461,7 @@ struct BotView: View {
             }
             // What it asks you, however far up it asked, as over its session's box.
             if let asks {
-                BotAskTray(over: asks, crowded: typing, writingOwn: $writingAsk, opened: { typing = false }, dismiss: dismiss, archive: archive, answer: answer)
+                BotAskTray(over: asks, crowded: typing, writingOwn: $writingAsk, opened: { typing = false }, settle: settle)
                     .padding(.vertical, 4)
             }
             if let session = bot?.session, store.listening.on?.key == session {
@@ -775,40 +775,13 @@ struct BotView: View {
         lines = talk.lines()
     }
 
-    /// Answers one of its asks: throws why it didn't go, for the ask to say.
-    private func answer(_ ask: BotAskView, _ picks: [BotPick]) async throws {
+    /// Has its Mac do `act` with one of its asks: throws why it didn't go, for the ask to say.
+    private func settle(_ ask: BotAskView, _ act: BotAskAct) async throws {
         guard let talk else { throw Busy() }
         guard !sending && !acting && !answering else { throw Busy() }
         answering = true
         defer { answering = false }
-        let done = try await Task.detached { try talk.answer(ask: ask.key, at: ask.at, picks: picks) }.value
-        said = done.message
-        saidFailed = false
-        lines = talk.lines()
-        closed(ask)
-    }
-
-    /// Dismisses its ask, as Dismiss on it in its Mac's windows does: throws why it didn't go, for
-    /// the ask to say.
-    private func dismiss(_ ask: BotAskView) async throws {
-        guard let talk else { throw Busy() }
-        guard !sending && !acting && !answering else { throw Busy() }
-        answering = true
-        defer { answering = false }
-        said = try await Task.detached { try talk.dismiss(ask: ask.key, at: ask.at) }.value
-        saidFailed = false
-        lines = talk.lines()
-        closed(ask)
-    }
-
-    /// Archives the sessions `keys` of those its ask offers: throws why none could be, for the ask to
-    /// say.
-    private func archive(_ ask: BotAskView, _ keys: [String]) async throws {
-        guard let talk else { throw Busy() }
-        guard !sending && !acting && !answering else { throw Busy() }
-        answering = true
-        defer { answering = false }
-        said = try await Task.detached { try talk.archive(ask: ask.key, keys: keys) }.value
+        said = try await Task.detached { try act.settle(ask, with: talk) }.value
         saidFailed = false
         lines = talk.lines()
         closed(ask)
@@ -1430,16 +1403,11 @@ struct AskCard: View {
     @Binding var writing: Bool
     /// Folds it to its line.
     let fold: () -> Void
-    /// Dismisses it, as Dismiss on it in its Mac's windows does.
-    let dismiss: () async throws -> Void
-    /// Archives those of its offer left checked, by their keys.
-    let archive: ([String]) async throws -> Void
-    /// Sends the answer.
-    let answer: ([BotPick]) async throws -> Void
+    /// Does what's been tapped with it.
+    let settle: (BotAskAct) async throws -> Void
     @Environment(Store.self) private var store
-    /// Its dismissal is on its way from this card, or what it offers is being archived.
-    @State private var dismissing = false
-    @State private var archiving = false
+    /// What this card has on its way but an answer, in a word: "Dismissing…".
+    @State private var under: String?
     /// The question whose words of your own have the keyboard.
     @FocusState private var ownFocused: String?
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1566,14 +1534,14 @@ struct AskCard: View {
         // Its words over the buttons at the largest text sizes, where they left each a few letters.
         let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         return row {
-            Text(dismissing ? "Dismissing…" : archiving ? "Archiving…" : busy ? "Answering…" : whyNot.map { "\($0): it can be answered once it's on." } ?? "Keeps working until you answer")
+            Text(busy ? under ?? "Answering…" : whyNot.map { "\($0): it can be answered once it's on." } ?? "Keeps working until you answer")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 8) {
                 // As the Mac's: it closes the ask, and the bot is told quietly to drop it.
-                Button("Dismiss") { Task { await dismissIt() } }
+                Button("Dismiss") { Task { await settle(.dismiss, saying: "Dismissing…") } }
                     .buttonStyle(.bordered)
                     .disabled(busy || whyNot != nil)
                     .accessibilityHint("Closes the ask and tells \(name) you're dropping it")
@@ -1639,13 +1607,13 @@ struct AskCard: View {
             }
             // The choice that merges a PR, apart from the others, as the Mac's tray leads with it.
             if let merge = ask.merge {
-                BotMergeCard(merge: merge)
+                BotMergeCard(merge: merge, busy: busy || whyNot != nil, merging: under == merge.working) { Task { await settle(.merge(head: merge.head), saying: merge.working) } }
             }
             // So is the one that archives sessions.
             if let offer = ask.archive {
                 BotArchiveCard(archive: offer, unchecked: draft.unchecked, busy: busy || whyNot != nil, toggle: { key in
                     withAnimation(.snappy) { store.askDrafts[draftKey, default: AskDraft()].toggle(key) }
-                }) { keys in Task { await archiveThem(keys) } }
+                }) { keys in Task { if !keys.isEmpty { await settle(.archive(keys), saying: "Archiving…") } } }
             }
         }
     }
@@ -1727,22 +1695,16 @@ struct AskCard: View {
     private var complete: Bool { collected.allSatisfy { !$0.picks.isEmpty } }
 
     private func go(_ picks: [BotPick]) async {
-        guard whyNot == nil, picks.allSatisfy({ !$0.picks.isEmpty }) else { return }
-        await act { try await answer(picks) }
+        guard picks.allSatisfy({ !$0.picks.isEmpty }) else { return }
+        await settle(.answer(picks), saying: nil)
     }
 
-    private func dismissIt() async {
-        guard whyNot == nil else { return }
-        dismissing = true
-        defer { dismissing = false }
-        await act(dismiss)
-    }
-
-    private func archiveThem(_ keys: [String]) async {
-        guard whyNot == nil, !keys.isEmpty, !busy else { return }
-        archiving = true
-        defer { archiving = false }
-        await act { try await archive(keys) }
+    /// `saying`: what it says meanwhile, for anything but an answer.
+    private func settle(_ what: BotAskAct, saying words: String?) async {
+        guard whyNot == nil, !busy else { return }
+        under = words
+        defer { under = nil }
+        await act { try await settle(what) }
     }
 
     /// Answers or dismisses it, one at a time: its draft goes once it has, and why it didn't is kept
@@ -1821,16 +1783,23 @@ struct FlowChoices: View {
 
 /// The choice of a bot's ask that merges a PR (`BotMerge`), set apart from its other choices as the
 /// Mac's tray has it (BotMergeChoice.tsx): the merge's mark and the bot's label for it, the PR as
-/// GitHub named it and what picking it does, the terms it merges on, and in place of a button, that
-/// its Mac merges it, since only a click there does; or that the PR merged, closed or moved on since
-/// the bot asked, by its merge box as its Mac reads it now.
+/// GitHub named it and what picking it does, its own button, which alone merges it, and the terms it
+/// merges on. In the button's place, that the PR merged, closed or moved on since the bot asked, by its
+/// merge box as its Mac reads it now, or that its Mac takes no tap for it from here.
 private struct BotMergeCard: View {
     let merge: BotMerge
+    /// It's answered, or can't be from here now.
+    let busy: Bool
+    /// GitHub is at it.
+    let merging: Bool
+    let go: () -> Void
     @Environment(Store.self) private var store
     @Environment(\.imageMac) private var mac
     @State private var stale: String?
 
     private var online: Bool { store.devices.first { $0.key == mac }?.online == true }
+    /// Its Mac merges at a tap from here.
+    private var takes: Bool { store.devices.first { $0.key == mac }?.takesMerges == true }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1844,14 +1813,26 @@ private struct BotMergeCard: View {
                 Text(merge.title).font(.subheadline.weight(.medium))
                 Text(merge.what).font(.caption.monospaced()).foregroundStyle(.secondary)
             }
+            // Its Mac away, the card's own foot says so.
+            if let why = stale ?? (takes || busy ? nil : merge.there) {
+                Text(why).font(.footnote.weight(.medium))
+            } else {
+                Button(action: go) {
+                    Label(merging ? merge.working : merge.button, systemImage: "arrow.triangle.merge").font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.purple)
+                .controlSize(.small)
+                .disabled(busy)
+                .padding(.vertical, 2)
+            }
             Text(merge.terms).font(.caption).foregroundStyle(.secondary)
-            Text(stale ?? merge.there).font(.footnote.weight(.medium))
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.purple.opacity(0.08), in: .rect(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.purple.opacity(0.35)))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         // Read again once its Mac is back, and not while it's away; a read that fails, or that a
         // newer one replaced, leaves what was known.
         .task(id: "\(merge.repo)#\(merge.number)@\(merge.head) \(mac ?? "") \(online)") {
