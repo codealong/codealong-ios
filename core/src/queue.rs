@@ -152,13 +152,13 @@ pub fn settling_goes_on(how: Settled, still_waits: bool, asks_left: u32, writing
     !matches!(how, Settled::MoveAllowed | Settled::Denied) && !still_waits && asks_left == 0 && !writing
 }
 
-/// What a session is dealt with by (`handled`, which `left_after` goes by), once you've done what it
-/// waited `since` for: that, or what it `was` by already where that's the later. With an ask of its bot's
-/// still open (`bot_asks`), nothing: that waits on you whatever else you did there, and what the row says
-/// it waits since can go back to before the ask (a turn that asked, then went quiet).
+/// What's been dealt with (`handled`, which `left_after` goes by), but for the sessions whose bot has an
+/// ask open still (`asking`): that waits on you whatever else you did there, before it asked or since. No
+/// time says so: what a row waits since can go back to before the ask (a turn that asked, then went quiet).
 #[uniffi::export]
-pub fn dealt_since(since: i64, was: Option<i64>, bot_asks: bool) -> i64 {
-    if bot_asks { 0 } else { was.map_or(since, |w| w.max(since)) }
+pub fn still_dealt(mut handled: HashMap<String, i64>, asking: Vec<String>) -> HashMap<String, i64> {
+    handled.retain(|key, _| !asking.contains(key));
+    handled
 }
 
 /// How long after your answer a Mac can still say the session waits on the same, under another id
@@ -568,16 +568,18 @@ mod tests {
 
     #[test]
     fn an_open_ask_of_its_bots_keeps_a_session_in_the_queue_whatever_else_you_did_there() {
-        // It began its turn at 100, its bot asked at 200, and it waits since either: the ask's time, or once
-        // the turn went quiet, its own.
-        for (dealt, waits) in [(100, 200), (200, 100), (200, 200), (300, 100)] {
-            let handled = |bot_asks: bool, was: Option<i64>| HashMap::from([("bot".to_string(), dealt_since(dealt, was, bot_asks))]);
-            let left = |handled: HashMap<String, i64>| left_after(vec![place("bot", Waits::Needs, waits)], String::new(), handled, None, None);
-            assert_eq!(left(handled(true, Some(250))), ["bot"], "{dealt} {waits}");
-            // With none open, it's dealt with until it waits anew.
-            assert_eq!(left(handled(false, None)).is_empty(), waits <= dealt, "{dealt} {waits}");
+        // Its turn began at 100 and its bot asked at 200: the row waits since the ask, or since its turn
+        // began once that went quiet. Its call was allowed before the ask, or since.
+        for (dealt, since) in [(150, 100), (150, 200), (250, 100), (250, 200)] {
+            let left = |asking: &[&str]| {
+                let handled = HashMap::from([("bot".to_string(), dealt), ("A".to_string(), 10)]);
+                let places = vec![place("bot", Waits::Needs, since), place("A", Waits::Needs, 10)];
+                left_after(places, String::new(), still_dealt(handled, asking.iter().map(|k| k.to_string()).collect()), None, None)
+            };
+            assert_eq!(left(&["bot"]), ["bot"], "{dealt} {since}");
+            // Answered, it's dealt with until it waits anew.
+            assert_eq!(left(&[]).is_empty(), since <= dealt, "{dealt} {since}");
         }
-        assert_eq!((dealt_since(100, Some(250), false), dealt_since(300, Some(250), false)), (250, 300));
     }
 
     #[test]

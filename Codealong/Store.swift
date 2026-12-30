@@ -222,7 +222,7 @@ final class Store {
     @ObservationIgnored private lazy var liveStatus = LiveStatus(.init(inFront: { [weak self] in self?.inFront == true }, read: { [weak self] in
         guard let self, let core else { return nil }
         if devices.isEmpty { return .unlinked }
-        let glance = core.glance(projects: focus, handled: handled)
+        let glance = core.glance(projects: focus, handled: dealt)
         return connected && hearsAMac ? .live(glance) : .saved(glance, heard: devices.compactMap(\.lastSeen).max().map(Date.init(ms:)))
     }, picture: { [weak self] in await self?.image(mac: $0, path: $1) }))
     /// A Mac is connected and has sent its feed since: one that forgot this phone sends none.
@@ -857,7 +857,7 @@ final class Store {
         }
         let all = waitingNow(project: project)
         let byKey = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
-        return leftAfter(places: all.map(\.place), key: key, handled: handled, was: was, came: key == showing ? came : nil, order: queueOrder, passed: passed.compactMap { $0 }).compactMap { byKey[$0] }
+        return leftAfter(places: all.map(\.place), key: key, handled: dealt, was: was, came: key == showing ? came : nil, order: queueOrder, passed: passed.compactMap { $0 }).compactMap { byKey[$0] }
     }
 
     /// What Queue lists, in its order: what a swipe goes along (`queue`), and the todos that are
@@ -868,7 +868,7 @@ final class Store {
         guard testQueue == nil else { return rows }
         let todos = due.filter { inQueue($0.project, project, true) }.map { (place: $0.place, row: QuickRow.todo(todo: $0)) }
         let byKey = Dictionary((rows + todos).map { ($0.place.key, $0) }, uniquingKeysWith: { first, _ in first })
-        return leftAfter(places: (rows + todos).map(\.place), key: "", handled: handled, was: nil, came: nil, order: queueOrder, passed: []).compactMap { byKey[$0] }
+        return leftAfter(places: (rows + todos).map(\.place), key: "", handled: dealt, was: nil, came: nil, order: queueOrder, passed: []).compactMap { byKey[$0] }
     }
 
     /// Keeps where the page shown stands while it waits on you (`was`).
@@ -950,20 +950,24 @@ final class Store {
     /// You replied to or answered `key`, a session; or reviewed it, a PR (its key after
     /// `PrView.prefix`), which GitHub takes as the review asked of you.
     func dealtWith(_ key: String) {
-        if let since = waiting(key)?.since { handled[key] = dealtSince(since: since, was: nil, botAsks: botAsks(key)) }
+        if let since = waiting(key)?.since { handled[key] = since }
     }
 
     /// `key` was dealt with as it waited `since` (`waiting(key)?.since` when asked): what waits on
     /// you anew meanwhile, while its Mac took its time, still waits.
     func dealtWith(_ key: String, since: Int64?) {
         guard let since else { return }
-        handled[key] = dealtSince(since: since, was: handled[key], botAsks: botAsks(key))
+        handled[key] = max(handled[key] ?? since, since)
     }
 
-    /// An ask is still open of the bot whose session `key` is, the one it keeps going.
-    private func botAsks(_ key: String) -> Bool {
-        guard let bot = sessions.first(where: { $0.key == key })?.bot, bot.current else { return false }
-        return sessionBotAsk(key, bot: bot.id) != nil
+    /// What's been dealt with here, as what's left goes by it (the core's `stillDealt`): not a session
+    /// whose bot asks you something still.
+    private var dealt: [String: Int64] {
+        let asking = sessions.filter { row in
+            guard handled[row.key] != nil, let bot = row.bot, bot.current else { return false }
+            return sessionBotAsk(row.key, bot: bot.id) != nil
+        }
+        return asking.isEmpty ? handled : stillDealt(handled: handled, asking: asking.map(\.key))
     }
 
     /// `key`, dealt with here, waits on you again with nothing on its row to say so (another
@@ -974,7 +978,7 @@ final class Store {
 
     /// `key`, a session dealt with here, waits on you again since: it's back in what waits, as the
     /// core's `leftAfter` has it.
-    func waitsAnew(_ key: String) -> Bool { handled[key].map { waits(key, after: $0) } ?? false }
+    func waitsAnew(_ key: String) -> Bool { handled[key] != nil && waits(key, after: dealt[key] ?? 0) }
 
     /// `key`, a session, waits on you for what began after `since`: not one that went back to work then.
     func waits(_ key: String, after since: Int64) -> Bool {
