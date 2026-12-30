@@ -3157,9 +3157,11 @@ struct SessionView: View {
 
     private func askedNow() -> Asked { Asked(lease: lease, since: store.waiting(key)?.since) }
 
-    /// It waits on you for something newer than what was `asked`: a turn that ended meanwhile, say.
+    /// It waits on you for something newer than what was `asked`: a turn that ended meanwhile, say, which
+    /// going on would mark seen, though Queue doesn't list it until its Mac has read its reply.
     private func waitsNewer(_ asked: Asked) -> Bool {
-        asked.since.map { store.waits(key, after: $0) } ?? false
+        guard let was = asked.since else { return false }
+        return store.waits(key, after: was) || (row?.seenable == true && (row?.statusSince ?? 0) > was)
     }
 
     /// Whether going through what waits goes on by itself now that `how` went (the core's

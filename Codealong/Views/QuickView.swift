@@ -365,14 +365,20 @@ struct QuickView: View {
             PrView(key: pr, kept: store.prDetails[pr], go: goOn).id(key)
         } else if key.hasPrefix(BotView.prefix) {
             // A bot's is `bot:` and its key, opened from its face; it isn't among what waits.
-            BotView(key: String(key.dropFirst(BotView.prefix.count)), follow: { path.append($0) }).id(key)
+            BotView(key: String(key.dropFirst(BotView.prefix.count)), follow: follow).id(key)
         } else {
             // Swapped for another in its own place, the pages under it stay (a move's copy).
-            SessionView(key: key, opening: store.slidIn.flatMap { $0.key == key ? $0.opening : nil }, go: goOn, follow: { path.append($0) }, swap: { next in
+            SessionView(key: key, opening: store.slidIn.flatMap { $0.key == key ? $0.opening : nil }, go: goOn, follow: follow, swap: { next in
                 if store.cameByQueue(key) { store.openedInQueue(next) }
                 if let at = path.lastIndex(of: key) { path[at] = next } else { path = [next] }
             }).id(key)
         }
+    }
+
+    /// Opens a session a link on this page names, over it.
+    private func follow(_ next: String) {
+        store.openedByLink(next)
+        path.append(next)
     }
 
     /// Goes on to `next`, or back to it, in this one's place.
@@ -2014,7 +2020,7 @@ struct QuickView: View {
             store.openWhenListed = nil
             // A start that hadn't been listed yet has been now.
             problem = nil
-            if inQueue { store.openedInQueue(key) }
+            inQueue ? store.openedInQueue(key) : store.openedByLink(key)
             path = [key]
         }
     }

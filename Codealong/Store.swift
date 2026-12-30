@@ -907,6 +907,10 @@ final class Store {
     /// `key`, a session's page, was opened from Queue's list, or gone on or back to.
     func openedInQueue(_ key: String) { queueOpened.insert(key) }
 
+    /// `key`, a session's page, was opened by a link or a notification, though you came to it by Queue
+    /// before.
+    func openedByLink(_ key: String) { queueOpened.remove(key) }
+
     /// Going on from `key` to the end of what waits: it's left out there as it is now, taken as
     /// you go on rather than once the end shows, so what comes to it during the slide still is.
     func goingToEnd(from key: String) {
