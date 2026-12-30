@@ -1359,9 +1359,12 @@ struct Shown {
 }
 
 /// Whether `a` and `b` are one entry: two dismissals in one millisecond, with no reason, are of
-/// two asks where they reply to two.
+/// two asks where they reply to two. An ask is answered once, so your answer to one is the same
+/// however it's told: what stands for a merge's here (`picked_here`) has this phone's clock and what its
+/// Mac said of it, and its Mac's own the time and the words it kept.
 fn same_entry(a: &BotEntry, b: &BotEntry) -> bool {
-    a.kind == b.kind && a.at == b.at && a.text == b.text && a.reply_to == b.reply_to
+    let answers = |e: &BotEntry| e.kind == BotEntryKind::You && e.reply_to.is_some() && !e.answers.is_empty();
+    a.kind == b.kind && a.reply_to == b.reply_to && ((a.at == b.at && a.text == b.text) || (answers(a) && answers(b)))
 }
 
 impl Shown {
@@ -2572,6 +2575,16 @@ pub(crate) mod tests {
         st.take(n, page(vec![a.clone(), e.clone(), post.clone()]));
         assert_eq!(ats(&st), [1, 2, 3]);
         assert!(st.written.is_empty());
+        // A merge's answer, read as its Mac kept it before its tap here is told: once, as kept.
+        let picked = |at: i64, text: &str| BotEntry { reply_to: Some("ask-1".into()), answers: [("Merge #12?".to_string(), vec!["Merge now".to_string()])].into(), ..entry(BotEntryKind::You, at, text) };
+        let mut st = Shown::default();
+        let n = st.ask();
+        st.take(n, page(vec![a.clone(), picked(2, "Codealong merged northwind/web#12 as 9f8e7d6, at your tap.")]));
+        st.wrote(picked(5, "Merged #12 as 9f8e7d6."));
+        assert_eq!(ats(&st), [1, 2]);
+        // One to another ask is another.
+        st.wrote(BotEntry { reply_to: Some("ask-2".into()), ..picked(6, "Merged #13 as 1a2b3c4.") });
+        assert_eq!(ats(&st), [1, 2, 6]);
         // One its Mac's log doesn't have once a later read answers isn't kept on.
         let mut st = Shown::default();
         let n = st.ask();

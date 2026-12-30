@@ -111,9 +111,9 @@ struct SessionView: View {
     /// You allowed its agent's move here: the page goes on as the copy once its Mac lists it, as
     /// the Mac's window follows a move confirmed there (c6cd11d8, useMoveFollow.ts).
     @State private var moveFollow: MoveFollow?
-    /// The call last answered here (`asking`). The Mac can still say it waits on it for a moment
-    /// after, and it isn't offered again.
-    @State private var answered: String?
+    /// The call last answered here. The Mac can still say it waits on it for a moment after, by the
+    /// same id or another (`promptClosing`), and it isn't offered again.
+    @State private var answered: AnsweredPrompt?
     /// Held messages discarded here whose Mac hasn't answered yet: they're out of the card
     /// meanwhile, and back if it refuses.
     @State private var discarded: Set<String> = []
@@ -1786,10 +1786,27 @@ struct SessionView: View {
             heldNext = false
             return
         }
-        let now = try? await Task.detached { try conv.pending() }.value
+        let now = await waitsOn(conv, after: answered, read: read)?.pending
         guard read == pendingRead else { return }
-        pending = now.map(asking) == answered ? nil : now
+        pending = besidesAnswered(now)
         if heldNext, pending != nil { waitsAgain() }
+    }
+
+    /// What its Mac says it waits on you for, past the moment it says what you've answered here, `p`, by
+    /// another id (`promptClosing`): it's asked again until it doesn't, or that's another. Nil where its
+    /// Mac doesn't say, or a later read than `read` was asked for meanwhile.
+    private func waitsOn(_ conv: Conversation, after p: AnsweredPrompt?, read: Int? = nil) async -> Left? {
+        while read == nil || read == pendingRead {
+            guard let left = await Task.detached(operation: { try? Left(pending: conv.pending()) }).value else { return nil }
+            guard let p, let now = left.pending, asking(now) != asking(p.prompt), promptClosing(answered: p, now: now, at: Date.now.ms) else { return left }
+            guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return nil }
+        }
+        return nil
+    }
+
+    /// `now`, what its Mac says it waits on, but for what you've answered here.
+    private func besidesAnswered(_ now: Pending?) -> Pending? {
+        now.map(asking) == answered.map { asking($0.prompt) } ? nil : now
     }
 
     /// Another message held for it came up once one was answered here: it waits on you still, here
@@ -1829,8 +1846,9 @@ struct SessionView: View {
     /// it go. Says whether that was what the card showed: not when it already shows another
     /// asking, read while the answer was on its way, which still waits on you.
     private func answeredHere(_ p: Pending) -> Bool {
-        answered = asking(p)
-        guard pending.map(asking) ?? asking(p) == asking(p) else { return false }
+        let gone = AnsweredPrompt(prompt: p, at: Date.now.ms)
+        answered = gone
+        if let pending, !promptClosing(answered: gone, now: pending, at: gone.at) { return false }
         pending = nil
         store.forgetAnswers(key)
         return true
@@ -3103,7 +3121,7 @@ struct SessionView: View {
             said = result
             pendingRead += 1
             let read = pendingRead
-            guard p.acceptAll, let left = await Task.detached(operation: { try? Left(pending: conv.pending()) }).value else { return }
+            guard p.acceptAll, let left = await waitsOn(conv, after: AnsweredPrompt(prompt: p, at: Date.now.ms)) else { return }
             if left.pending == nil {
                 if answeredHere(p) { _ = await settled(.allowed, with: p, result, asked: asked) }
             } else if read == pendingRead {
@@ -3133,6 +3151,12 @@ struct SessionView: View {
     /// answer it couldn't be sure went, or a message it kept for later, isn't one that went. More than a few
     /// words are a tap away, since the line there is cut to fit.
     private func done(_ result: String, asked: Asked, thenNext: Bool = false) {
+        // Its bot asks you something still, which can have waited longer than what was settled: it isn't
+        // dealt with.
+        guard botAsk == nil else {
+            said = result
+            return
+        }
         store.dealtWith(key, since: asked.since)
         if thenNext, let onward { return moveOn(to: onward, outcome: Outcome(.sent, "“\(title)”: \(result)", full: result.count > 30 ? result : nil)) }
         guard !waitsNewer(asked) else {
@@ -3149,17 +3173,21 @@ struct SessionView: View {
     }
 
     /// What was so as you settled something here, since its Mac can take a while to say how it went (a
-    /// merge asks GitHub): the page's lease, and since when it waited on you.
+    /// merge asks GitHub): the page's lease, since when it waited on you, and when a side conversation
+    /// of its last answered with that not seen.
     private struct Asked {
         let lease: UInt64
         let since: Int64?
+        let sideAnswer: Int64?
     }
 
-    private func askedNow() -> Asked { Asked(lease: lease, since: store.waiting(key)?.since) }
+    private func askedNow() -> Asked { Asked(lease: lease, since: store.waiting(key)?.since, sideAnswer: row?.sideAnswer?.at) }
 
     /// It waits on you for something newer than what was `asked`: a turn that ended meanwhile, say, which
-    /// going on would mark seen, though Queue doesn't list it until its Mac has read its reply.
+    /// going on would mark seen, though Queue doesn't list it until its Mac has read its reply. Or a side
+    /// conversation answered meanwhile, which one waiting on you already doesn't wait anew for.
     private func waitsNewer(_ asked: Asked) -> Bool {
+        if let at = row?.sideAnswer?.at, at > asked.sideAnswer ?? 0 { return true }
         guard let was = asked.since else { return false }
         return store.waits(key, after: was) || (row?.seenable == true && (row?.statusSince ?? 0) > was)
     }
@@ -3173,18 +3201,19 @@ struct SessionView: View {
     }
 
     /// What its Mac says it waits on you for at a prompt, asked now rather than going by the card:
-    /// another call can wait behind the one you answered, and is shown. Nil where its Mac doesn't say.
+    /// another call can wait behind the one you answered, and is shown. So does a command at a question in
+    /// its terminal, or a helper at a screen of its own, which the row says. Nil where its Mac doesn't say.
     private func asksMore() async -> Bool? {
         // A read overtaken by one the feed set off says nothing: it's asked again, a few times at most.
         for _ in 0..<4 {
-            guard row?.atAPrompt == true else { return pending != nil }
+            guard row?.atAPrompt == true else { return pending != nil || row?.inputAsked != nil || row?.helperWaits != nil }
             guard let conv = conversation else { return nil }
             pendingRead += 1
             let read = pendingRead
-            let left = await Task.detached { try? Left(pending: conv.pending()) }.value
+            let left = await waitsOn(conv, after: answered, read: read)
             guard read == pendingRead else { continue }
             guard let left else { return nil }
-            pending = left.pending.map(asking) == answered ? nil : left.pending
+            pending = besidesAnswered(left.pending)
             return pending != nil
         }
         return nil

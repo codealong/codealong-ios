@@ -276,7 +276,7 @@ struct SideSheet: View {
                         .padding(.top, 6)
                     VStack(spacing: 0) {
                         ForEach(earlier, id: \.id) { kept in
-                            EarlierRow(kept: kept, isOpen: kept.id == open?.id, stands: stands(kept)) {
+                            EarlierRow(kept: kept, isOpen: kept.id == open?.id, stands: sideStands(kept: kept, open: open, closing: closing[kept.id], unseen: row?.sideAnswer)) {
                                 shown = kept.id == open?.id ? .open : .past(kept.id)
                             }
                             .contextMenu {
@@ -297,14 +297,6 @@ struct SideSheet: View {
                     .foregroundStyle(.secondary)
             }
         }
-    }
-
-    /// Where one its Mac keeps stands, as its bubble draws it: answering, the open one or one closed
-    /// as it answered; the one whose answer the session waits on you to see (`SessionRow.sideAnswer`,
-    /// which its Mac takes off once you've seen the session); or answered.
-    private func stands(_ kept: SideKept) -> SideStands {
-        if kept.id == open?.id ? open?.running == true : closing[kept.id]?.running ?? kept.answering { return .answering }
-        return row?.sideAnswer?.id == kept.id ? .unseen : .answered
     }
 
     @ViewBuilder
@@ -900,11 +892,6 @@ private struct SideTools: View {
             }
         }
     }
-}
-
-/// Where a side conversation stands (lanes.ts `sideStatus`).
-private enum SideStands {
-    case answering, unseen, answered
 }
 
 /// A side conversation's speech bubble, as the Mac has it wherever it lists one (glyphs.tsx

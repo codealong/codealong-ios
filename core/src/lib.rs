@@ -5196,6 +5196,35 @@ pub fn side_past_shown(kept: SideKept, closing: Option<SideConversation>) -> Sid
     SidePastShown { turns: kept.turns, running: kept.answering, controls: kept.controls }
 }
 
+/// Where a side conversation stands, as its speech bubble draws it (the Mac's lanes.ts `sideStatus`):
+/// with dots, filled, or an outline.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideStands {
+    /// Its copy answers.
+    Answering,
+    /// It answered, and you haven't seen it.
+    Unseen,
+    Answered,
+}
+
+/// Where one of a session's side conversations kept on its Mac stands: the `open` one as its Mac tells
+/// of it, one closed as it answered as `side_past_shown` has it, and `unseen` the answer the session
+/// waits on you to see (`SessionRow::side_answer`), which its Mac takes off once you've seen the
+/// session. That's the latest: a Mac doesn't say of one before it whether you've seen it.
+#[uniffi::export]
+pub fn side_stands(kept: SideKept, open: Option<SideConversation>, closing: Option<SideConversation>, unseen: Option<SideAnswer>) -> SideStands {
+    let id = kept.id.clone();
+    let running = match open.filter(|o| o.id == id) {
+        Some(o) => o.running,
+        None => side_past_shown(kept, closing).running,
+    };
+    match running {
+        true => SideStands::Answering,
+        false if unseen.is_some_and(|a| a.id == id) => SideStands::Unseen,
+        false => SideStands::Answered,
+    }
+}
+
 /// A session's conversation as far as it's been read: a page back from the newest, older pages
 /// as you scroll up, and what came after as the session goes on. Each call returns the whole of
 /// it, oldest first, for the list to show as is.
@@ -9996,6 +10025,22 @@ mod order_tests {
         assert!(side_controls(true, &[turn(Some("t1"), true), turn(Some("t2"), false)]));
         assert!(!side_controls(false, &[turn(Some("t1"), true)]));
         assert!(!side_controls(true, &[turn(None, false)]));
+    }
+
+    #[test]
+    fn a_side_conversations_bubble_says_where_it_stands() {
+        let turn = |done: bool| SideTurn { id: Some("t1".into()), question: "Why?".into(), answer: String::new(), tools: vec![], tool: None, done, error: None, at: 0 };
+        let kept = |answering: bool| SideKept { id: "7-1".into(), started_at: 0, last_at: 0, controls: false, turns: vec![turn(!answering)], answering, told: 5 };
+        let told = |id: &str, running: bool, rev: u64| SideConversation { id: id.into(), turns: vec![turn(!running)], running, ended: false, closed: true, controls: false, rev };
+        let answer = |id: &str| Some(SideAnswer { id: id.into(), open: false, at: 8 });
+        // The open one, by what its Mac tells of it rather than what was kept.
+        assert_eq!(side_stands(kept(false), Some(told("7-1", true, 6)), None, answer("7-1")), SideStands::Answering);
+        // Closed as it answered: answering still, then answered, told of since it was read.
+        assert_eq!(side_stands(kept(true), None, None, None), SideStands::Answering);
+        assert_eq!(side_stands(kept(true), None, Some(told("7-1", false, 6)), answer("7-1")), SideStands::Unseen);
+        // Another's answer is the one not seen, and another is open.
+        assert_eq!(side_stands(kept(false), Some(told("8-1", true, 6)), None, answer("8-1")), SideStands::Answered);
+        assert_eq!(side_stands(kept(false), None, None, None), SideStands::Answered);
     }
 
     #[test]

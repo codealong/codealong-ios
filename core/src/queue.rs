@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use codealong_peer::feed::QueueSettings;
 
-use crate::{raised_order, Feeds, QuickGroup, Raised};
+use crate::{raised_order, Feeds, Pending, QuickGroup, Raised};
 
 /// What something waits on you as, in the order the queue goes to them unless you put them in
 /// another (queue.ts `WAITS`): a session that needs you, a PR waiting on your review, one of yours
@@ -150,6 +150,34 @@ pub enum Settled {
 #[uniffi::export]
 pub fn settling_goes_on(how: Settled, still_waits: bool, asks_left: u32, writing: bool) -> bool {
     !matches!(how, Settled::MoveAllowed | Settled::Denied) && !still_waits && asks_left == 0 && !writing
+}
+
+/// How long after your answer a Mac can still say the session waits on the same, under another id
+/// (`prompt_closing`): asked past that, it's another that asks the same.
+const CLOSING: i64 = 4_000;
+
+/// A prompt you answered here, and when its Mac said the answer went, by this phone's clock.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct AnsweredPrompt {
+    pub prompt: Pending,
+    pub at: i64,
+}
+
+/// Whether `now`, what its Mac says at `at` a session waits on you for, is the prompt you've answered
+/// here, on its way out. Its Mac can say so for a moment by the same id. And it has Claude Code's
+/// prompts from the plugin's hook under one id and, between your answer and the session going on, reads
+/// the same off its job or its record under another (the main repo's claude/pending.rs `pending`), so
+/// one that asks the same in the same words is that one too, for as long as that takes (`CLOSING`).
+/// Not another session's message held for you: the next can be from the same one.
+#[uniffi::export]
+pub fn prompt_closing(answered: AnsweredPrompt, now: Pending, at: i64) -> bool {
+    let was = answered.prompt;
+    if (&was.id, was.instance) == (&now.id, now.instance) {
+        return true;
+    }
+    let asks = |p: &Pending| p.questions.iter().map(|q| q.question.clone()).collect::<Vec<_>>();
+    let same_input = was.input.is_none() || now.input.is_none() || was.input == now.input;
+    at - answered.at < CLOSING && !now.message && was.label == now.label && same_input && asks(&was) == asks(&now)
 }
 
 /// The page starts at the top, so each kind is together, except that raised items of every
@@ -535,5 +563,27 @@ mod tests {
         }
         assert!(!settling_goes_on(Settled::Denied, false, 0, false));
         assert!(!settling_goes_on(Settled::MoveAllowed, false, 0, false), "its page follows it");
+    }
+
+    #[test]
+    fn what_you_answered_is_known_by_another_id_until_the_session_goes_on() {
+        use codealong_peer::api;
+        let q = |text: &str| api::Question { question: text.into(), header: None, options: vec![], multi_select: false, form: None };
+        let asks = |id: &str, text: &str| crate::pending_of(api::Pending { id: id.into(), label: format!("Asks you \u{b7} {text}"), questions: vec![q(text)], ..Default::default() }, false, true, &|_| None);
+        let call = |id: &str, label: &str, input: &str| crate::pending_of(api::Pending { id: id.into(), label: label.into(), input: Some(input.into()), ..Default::default() }, false, true, &|_| None);
+        let closing = |was: &Pending, now: Pending, after: i64| prompt_closing(AnsweredPrompt { prompt: was.clone(), at: 1_000 }, now, 1_000 + after);
+        // The hook's, then the job's own of the same questions, for a moment.
+        let was = asks("ask-1", "Which kettle?");
+        assert!(closing(&was, was.clone(), 60_000), "by its own id, however late");
+        assert!(closing(&was, asks("job-asks:9", "Which kettle?"), 200));
+        assert!(!closing(&was, asks("job-asks:9", "Which kettle?"), CLOSING), "it asks that again");
+        assert!(!closing(&was, asks("ask-2", "Which lamp?"), 200));
+        // A call, then the record's own of it; one beside it with as short a label is another.
+        let was = call("ask-1", "Bash \u{b7} `make`", "make\n# one");
+        assert!(closing(&was, call("toolu_1", "Bash \u{b7} `make`", "make\n# one"), 200));
+        assert!(!closing(&was, call("toolu_2", "Bash \u{b7} `make`", "make\n# two"), 200));
+        // The next message held can be from the same session.
+        let held = |id: &str| crate::pending_of(api::Pending { id: id.into(), label: "Message from kestrel".into(), message: true, ..Default::default() }, false, true, &|_| None);
+        assert!(!closing(&held("held-1"), held("held-2"), 200));
     }
 }
