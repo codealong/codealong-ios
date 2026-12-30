@@ -1990,6 +1990,7 @@ pub(crate) mod tests {
             background: None,
             input_asked: None,
             helper_waits: None,
+            waits_elsewhere: false,
             orchestrator: None,
             kept_by_orchestrator: false,
             bot: None,

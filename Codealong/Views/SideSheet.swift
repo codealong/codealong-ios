@@ -276,7 +276,7 @@ struct SideSheet: View {
                         .padding(.top, 6)
                     VStack(spacing: 0) {
                         ForEach(earlier, id: \.id) { kept in
-                            EarlierRow(kept: kept, isOpen: kept.id == open?.id, stands: sideStands(kept: kept, open: open, closing: closing[kept.id], unseen: row?.sideAnswer)) {
+                            EarlierRow(kept: kept, isOpen: kept.id == open?.id, stands: stands(kept)) {
                                 shown = kept.id == open?.id ? .open : .past(kept.id)
                             }
                             .contextMenu {
@@ -297,6 +297,14 @@ struct SideSheet: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// Where one its Mac keeps stands, as its bubble draws it. The core is asked by what it goes by alone:
+    /// what was said is long, and each row is drawn again as the open one's answer comes.
+    private func stands(_ kept: SideKept) -> SideStands {
+        let isOpen = kept.id == open?.id
+        let told = (isOpen ? open : closing[kept.id]).map { SideAt(running: $0.running, turns: UInt32($0.turns.count), rev: $0.rev) }
+        return sideStands(id: kept.id, kept: SideAt(running: kept.answering, turns: UInt32(kept.turns.count), rev: kept.told), told: told, isOpen: isOpen, unseen: row?.sideAnswer)
     }
 
     @ViewBuilder

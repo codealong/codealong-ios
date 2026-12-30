@@ -1849,6 +1849,8 @@ struct SessionView: View {
         let gone = AnsweredPrompt(prompt: p, at: Date.now.ms)
         answered = gone
         if let pending, !promptClosing(answered: gone, now: pending, at: gone.at) { return false }
+        // A read that set out before knows nothing of the answer, and could bring its card back.
+        pendingRead += 1
         pending = nil
         store.forgetAnswers(key)
         return true
@@ -2232,7 +2234,7 @@ struct SessionView: View {
                 moveOn(to: onward, outcome: Outcome(.sent, doneAfter ? "Sending to “\(title)”. Marks done when finished." : "Sending to “\(title)”…"))
                 return
             }
-            if after.isEmpty { said = "Nothing else waits on you." }
+            if after.isEmpty && botAsk == nil { said = "Nothing else waits on you." }
             actedSaid = said
             withAnimation(.snappy) { acted = true }
             withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
@@ -2264,7 +2266,7 @@ struct SessionView: View {
                 return
             }
             done(result, outcome: "\(p.questions.isEmpty ? "Denied" : "Declined") “\(title)”, saying what to do instead.", thenNext: thenNext)
-            if !thenNext { await nextHeld(after: p) }
+            if !thenNext { readNext() }
         } catch {
             said = words(error)
             // The message may have been dropped before your words were refused, and another held
@@ -2273,13 +2275,13 @@ struct SessionView: View {
         }
     }
 
-    /// After another session's message held for it is answered here: another its harness holds can
-    /// be next, with nothing on its row to say so, so its card is read again, as the Mac's is; the
-    /// read that shows one (this or one the feed started meanwhile) puts it back among what waits.
-    private func nextHeld(after p: Pending) async {
-        guard p.message else { return }
+    /// After what it waited on is answered here and the page stays: another message its harness holds, or
+    /// another call, can be next, with nothing on its row to say so, so its card is read again, as the
+    /// Mac's is; the read that shows one (this or one the feed started meanwhile) puts it back among what
+    /// waits.
+    private func readNext() {
         heldNext = true
-        await readPending()
+        Task { await readPending() }
     }
 
     /// Tells it to carry on now that its limit has lifted, as the box sends a message. One that
@@ -2363,7 +2365,7 @@ struct SessionView: View {
                 return
             }
             let how: Settled = choice == .deny ? .denied : questions != nil ? .answered : p.moveTo != nil ? .moveAllowed : .allowed
-            guard await settled(how, with: p, result, asked: asked) else { return }
+            guard await settled(how, result, asked: asked) else { return }
             if p.moveTo != nil && choice == .allow && questions == nil && here && lease == asked.lease {
                 moveFollow = MoveFollow(before: movedBefore, at: .now)
                 followMove()
@@ -2420,7 +2422,7 @@ struct SessionView: View {
                 said = result
                 return
             }
-            _ = await settled(.answered, with: p, result, asked: asked)
+            _ = await settled(.answered, result, asked: asked)
         } catch {
             said = words(error)
             await readPending()
@@ -3123,7 +3125,7 @@ struct SessionView: View {
             let read = pendingRead
             guard p.acceptAll, let left = await waitsOn(conv, after: AnsweredPrompt(prompt: p, at: Date.now.ms)) else { return }
             if left.pending == nil {
-                if answeredHere(p) { _ = await settled(.allowed, with: p, result, asked: asked) }
+                if answeredHere(p) { _ = await settled(.allowed, result, asked: asked) }
             } else if read == pendingRead {
                 pending = left.pending
             }
@@ -3151,12 +3153,6 @@ struct SessionView: View {
     /// answer it couldn't be sure went, or a message it kept for later, isn't one that went. More than a few
     /// words are a tap away, since the line there is cut to fit.
     private func done(_ result: String, asked: Asked, thenNext: Bool = false) {
-        // Its bot asks you something still, which can have waited longer than what was settled: it isn't
-        // dealt with.
-        guard botAsk == nil else {
-            said = result
-            return
-        }
         store.dealtWith(key, since: asked.since)
         if thenNext, let onward { return moveOn(to: onward, outcome: Outcome(.sent, "“\(title)”: \(result)", full: result.count > 30 ? result : nil)) }
         guard !waitsNewer(asked) else {
@@ -3167,7 +3163,8 @@ struct SessionView: View {
     }
 
     private func stays(_ result: String) {
-        said = after.isEmpty ? result + Self.nothingElse : result
+        // Its bot's ask over the box is something else that does.
+        said = after.isEmpty && botAsk == nil ? result + Self.nothingElse : result
         actedSaid = said
         withAnimation(.snappy) { acted = true }
     }
@@ -3201,12 +3198,12 @@ struct SessionView: View {
     }
 
     /// What its Mac says it waits on you for at a prompt, asked now rather than going by the card:
-    /// another call can wait behind the one you answered, and is shown. So does a command at a question in
-    /// its terminal, or a helper at a screen of its own, which the row says. Nil where its Mac doesn't say.
+    /// another call can wait behind the one you answered, and is shown. So can what isn't at a prompt
+    /// (`waitsElsewhere`), which the row says. Nil where its Mac doesn't say.
     private func asksMore() async -> Bool? {
         // A read overtaken by one the feed set off says nothing: it's asked again, a few times at most.
         for _ in 0..<4 {
-            guard row?.atAPrompt == true else { return pending != nil || row?.inputAsked != nil || row?.helperWaits != nil }
+            guard row?.atAPrompt == true else { return pending != nil || row?.waitsElsewhere == true }
             guard let conv = conversation else { return nil }
             pendingRead += 1
             let read = pendingRead
@@ -3219,10 +3216,10 @@ struct SessionView: View {
         return nil
     }
 
-    /// What it waited on, `p`, is settled as `how`: this one is dealt with, and going through what waits,
+    /// What it waited on is settled as `how`: this one is dealt with, and going through what waits,
     /// the next takes its place, saying how this went, as the Mac's Queue has it; or it stays, offering
     /// the next, or with what else it waits on you for. Says whether it stayed.
-    private func settled(_ how: Settled, with p: Pending, _ result: String, asked: Asked) async -> Bool {
+    private func settled(_ how: Settled, _ result: String, asked: Asked) async -> Bool {
         if goesOnBySelf(how, asked: asked) {
             said = result
             // Where its Mac doesn't say, it isn't taken as dealt with: the feed says once it is.
@@ -3233,7 +3230,7 @@ struct SessionView: View {
             }
         }
         done(result, asked: asked)
-        await nextHeld(after: p)
+        readNext()
         return true
     }
 

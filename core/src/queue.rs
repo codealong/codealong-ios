@@ -163,12 +163,15 @@ pub struct AnsweredPrompt {
     pub at: i64,
 }
 
+/// The start of the ids a Mac gives what Claude Code's hook hands it (asks.rs `is_ask_id`).
+const HOOKED: &str = "ask-";
+
 /// Whether `now`, what its Mac says at `at` a session waits on you for, is the prompt you've answered
 /// here, on its way out. Its Mac can say so for a moment by the same id. And it has Claude Code's
 /// prompts from the plugin's hook under one id and, between your answer and the session going on, reads
 /// the same off its job or its record under another (the main repo's claude/pending.rs `pending`), so
-/// one that asks the same in the same words is that one too, for as long as that takes (`CLOSING`).
-/// Not another session's message held for you: the next can be from the same one.
+/// one of those that asks the same in the same words is that one too, for as long as that takes
+/// (`CLOSING`). Another the hook hands over is another, however alike.
 #[uniffi::export]
 pub fn prompt_closing(answered: AnsweredPrompt, now: Pending, at: i64) -> bool {
     let was = answered.prompt;
@@ -176,8 +179,9 @@ pub fn prompt_closing(answered: AnsweredPrompt, now: Pending, at: i64) -> bool {
         return true;
     }
     let asks = |p: &Pending| p.questions.iter().map(|q| q.question.clone()).collect::<Vec<_>>();
+    let read_off = was.id.starts_with(HOOKED) && !now.id.starts_with(HOOKED) && now.instance.is_none();
     let same_input = was.input.is_none() || now.input.is_none() || was.input == now.input;
-    at - answered.at < CLOSING && !now.message && was.label == now.label && same_input && asks(&was) == asks(&now)
+    read_off && at - answered.at < CLOSING && was.label == now.label && same_input && asks(&was) == asks(&now)
 }
 
 /// The page starts at the top, so each kind is together, except that raised items of every
@@ -577,7 +581,12 @@ mod tests {
         assert!(closing(&was, was.clone(), 60_000), "by its own id, however late");
         assert!(closing(&was, asks("job-asks:9", "Which kettle?"), 200));
         assert!(!closing(&was, asks("job-asks:9", "Which kettle?"), CLOSING), "it asks that again");
-        assert!(!closing(&was, asks("ask-2", "Which lamp?"), 200));
+        // Another the hook hands over, though it asks the same.
+        assert!(!closing(&was, asks("ask-2", "Which kettle?"), 200));
+        assert!(!closing(&was, asks("job-asks:9", "Which lamp?"), 200));
+        // A form's id used again by another connection.
+        let form = |instance: i64| Pending { instance: Some(instance), ..asks("form-1", "Which kettle?") };
+        assert!(closing(&form(1), form(1), 200) && !closing(&form(1), form(2), 200));
         // A call, then the record's own of it; one beside it with as short a label is another.
         let was = call("ask-1", "Bash \u{b7} `make`", "make\n# one");
         assert!(closing(&was, call("toolu_1", "Bash \u{b7} `make`", "make\n# one"), 200));

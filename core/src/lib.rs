@@ -651,6 +651,10 @@ pub struct SessionRow {
     /// it starts (`Need::Start`), which is answered there: what that shows, and that what's sent
     /// here goes to the session (`start_note`). None from Macs before 2026-11-16.
     pub helper_waits: Option<String>,
+    /// It waits on you for something that isn't at a prompt nor what its reply asks: a command in its
+    /// terminal, a helper before it starts, or a turn gone quiet (`Need::Input`, `Start`, `Stuck`).
+    /// Answering a prompt or its bot leaves that as it is.
+    pub waits_elsewhere: bool,
     /// The orchestrator whose session it is (`Session::orchestrator`): it keeps watch over a
     /// project's sessions, or every project's without one of its own, for you, and leads the
     /// lists of what it keeps watch over rather than going among them (lists.rs
@@ -931,6 +935,12 @@ fn input_note(s: &Session) -> Option<String> {
     let asks = s.excerpt.as_deref().and_then(|e| e.strip_prefix(TERMINAL_ASKS)).map(str::trim).filter(|a| !a.is_empty());
     let what = asks.map(|a| format!(": {a}.")).unwrap_or_else(|| ".".into());
     Some(format!("A command it runs waits for you to type something in its terminal on its Mac{what} Answer it there: what you send here goes to the session, not the command."))
+}
+
+/// Whether a session waits on you for something that isn't at a prompt nor what its reply asks
+/// (`SessionRow::waits_elsewhere`).
+fn waits_elsewhere(s: &Session) -> bool {
+    matches!(s.need(), Some(Need::Input | Need::Start | Need::Stuck))
 }
 
 /// That a helper a session's agent started waits in its terminal on its Mac before it starts, on a
@@ -3093,6 +3103,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 background: background_commands(s),
                 input_asked: input_note(s),
                 helper_waits: start_note(s),
+                waits_elsewhere: waits_elsewhere(s),
                 orchestrator: s.orchestrator.as_ref().map(|o| orchestrator_of(o, |p| projects.orchestrated(&replica.lanes, p))),
                 kept_by_orchestrator: s.orchestrator.is_some() && s.bot.is_none(),
                 bot: s.bot.as_ref().map(BotOf::from),
@@ -5188,8 +5199,8 @@ pub struct SidePastShown {
 #[uniffi::export]
 pub fn side_past_shown(kept: SideKept, closing: Option<SideConversation>) -> SidePastShown {
     if let Some(c) = closing {
-        let later = if c.rev > 0 { c.rev != kept.told } else { c.turns.len() >= kept.turns.len() };
-        if later {
+        let at = |running, turns: &[SideTurn], rev| SideAt { running, turns: turns.len() as u32, rev };
+        if told_later(at(kept.answering, &kept.turns, kept.told), at(c.running, &c.turns, c.rev)) {
             return SidePastShown { turns: c.turns, running: c.running, controls: c.controls };
         }
     }
@@ -5207,18 +5218,32 @@ pub enum SideStands {
     Answered,
 }
 
-/// Where one of a session's side conversations kept on its Mac stands: the `open` one as its Mac tells
-/// of it, one closed as it answered as `side_past_shown` has it, and `unseen` the answer the session
-/// waits on you to see (`SessionRow::side_answer`), which its Mac takes off once you've seen the
-/// session. That's the latest: a Mac doesn't say of one before it whether you've seen it.
+/// A side conversation as far as where it stands goes (`side_stands`), without what was said in it.
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SideAt {
+    /// Its copy answers.
+    pub running: bool,
+    pub turns: u32,
+    /// The change its Mac told of it (`SideConversation::rev`), or for one kept, had told of by then
+    /// (`SideKept::told`).
+    pub rev: u64,
+}
+
+/// Whether what its Mac told of a side conversation closed as it answered (`told`) is later than what was
+/// read of it where the kept ones are (`side_past_shown` says why).
+fn told_later(kept: SideAt, told: SideAt) -> bool {
+    if told.rev > 0 { told.rev != kept.rev } else { told.turns >= kept.turns }
+}
+
+/// Where one of a session's side conversations kept on its Mac stands, by its `id`: as `kept`, or as its
+/// Mac told of it (`told`): the open one always, and one closed as it answered where that's the later.
+/// `unseen` is the answer the session waits on you to see (`SessionRow::side_answer`), which its Mac takes
+/// off once you've seen the session. That's the latest: a Mac doesn't say of one before it whether you've
+/// seen it.
 #[uniffi::export]
-pub fn side_stands(kept: SideKept, open: Option<SideConversation>, closing: Option<SideConversation>, unseen: Option<SideAnswer>) -> SideStands {
-    let id = kept.id.clone();
-    let running = match open.filter(|o| o.id == id) {
-        Some(o) => o.running,
-        None => side_past_shown(kept, closing).running,
-    };
-    match running {
+pub fn side_stands(id: String, kept: SideAt, told: Option<SideAt>, is_open: bool, unseen: Option<SideAnswer>) -> SideStands {
+    let now = told.filter(|t| is_open || told_later(kept, *t)).unwrap_or(kept);
+    match now.running {
         true => SideStands::Answering,
         false if unseen.is_some_and(|a| a.id == id) => SideStands::Unseen,
         false => SideStands::Answered,
@@ -9651,6 +9676,7 @@ mod order_tests {
             background: None,
             input_asked: None,
             helper_waits: None,
+            waits_elsewhere: false,
             orchestrator: None,
             kept_by_orchestrator: false,
             bot: None,
@@ -10029,18 +10055,18 @@ mod order_tests {
 
     #[test]
     fn a_side_conversations_bubble_says_where_it_stands() {
-        let turn = |done: bool| SideTurn { id: Some("t1".into()), question: "Why?".into(), answer: String::new(), tools: vec![], tool: None, done, error: None, at: 0 };
-        let kept = |answering: bool| SideKept { id: "7-1".into(), started_at: 0, last_at: 0, controls: false, turns: vec![turn(!answering)], answering, told: 5 };
-        let told = |id: &str, running: bool, rev: u64| SideConversation { id: id.into(), turns: vec![turn(!running)], running, ended: false, closed: true, controls: false, rev };
+        let at = |running: bool, turns: u32, rev: u64| SideAt { running, turns, rev };
         let answer = |id: &str| Some(SideAnswer { id: id.into(), open: false, at: 8 });
-        // The open one, by what its Mac tells of it rather than what was kept.
-        assert_eq!(side_stands(kept(false), Some(told("7-1", true, 6)), None, answer("7-1")), SideStands::Answering);
-        // Closed as it answered: answering still, then answered, told of since it was read.
-        assert_eq!(side_stands(kept(true), None, None, None), SideStands::Answering);
-        assert_eq!(side_stands(kept(true), None, Some(told("7-1", false, 6)), answer("7-1")), SideStands::Unseen);
-        // Another's answer is the one not seen, and another is open.
-        assert_eq!(side_stands(kept(false), Some(told("8-1", true, 6)), None, answer("8-1")), SideStands::Answered);
-        assert_eq!(side_stands(kept(false), None, None, None), SideStands::Answered);
+        let stands = |kept: SideAt, told: Option<SideAt>, is_open: bool, unseen: Option<SideAnswer>| side_stands("7-1".into(), kept, told, is_open, unseen);
+        // The open one, by what its Mac tells of it, whatever was kept.
+        assert_eq!(stands(at(false, 1, 6), Some(at(true, 1, 6)), true, answer("7-1")), SideStands::Answering);
+        // Closed as it answered: answering still, then answered, told of since it was read, and not by
+        // what was told of before.
+        assert_eq!(stands(at(true, 1, 5), None, false, None), SideStands::Answering);
+        assert_eq!(stands(at(true, 1, 5), Some(at(false, 1, 6)), false, answer("7-1")), SideStands::Unseen);
+        assert_eq!(stands(at(false, 2, 6), Some(at(true, 2, 6)), false, None), SideStands::Answered);
+        // Another's answer is the one not seen.
+        assert_eq!(stands(at(false, 1, 5), None, false, answer("8-1")), SideStands::Answered);
     }
 
     #[test]
@@ -10388,6 +10414,16 @@ mod order_tests {
         // Not a call to allow, nor one that's stopped needing you.
         assert_eq!(input_note(&Session { excerpt: Some("Bash \u{b7} `ls`".into()), ..base.clone() }), None);
         assert_eq!(input_note(&Session { status: PeerStatus::Working, ..input }), None);
+    }
+
+    #[test]
+    fn what_waits_on_you_past_a_prompt_is_a_terminal_a_helper_or_a_turn_gone_quiet() {
+        let says = |excerpt: &str| Session { status: PeerStatus::Needs, excerpt: Some(excerpt.into()), ..Session::new(Harness::Claude, "claude", "in") };
+        assert!(waits_elsewhere(&says(&format!("{TERMINAL_ASKS}`Continue? [y/N]`"))));
+        assert!(waits_elsewhere(&says(&format!("{START_WAITS}Codex: Hooks need review"))));
+        assert!(waits_elsewhere(&Session { stalled_since: Some(5), ..says("Asks you \u{b7} Which kettle?") }));
+        // At a prompt, or its reply asks you something, is here to answer.
+        assert!(!waits_elsewhere(&says("Asks you \u{b7} Which kettle?")) && !waits_elsewhere(&Session { asks: true, ..says("Shall I go on?") }));
     }
 
     #[test]
