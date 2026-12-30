@@ -276,7 +276,7 @@ struct SideSheet: View {
                         .padding(.top, 6)
                     VStack(spacing: 0) {
                         ForEach(earlier, id: \.id) { kept in
-                            EarlierRow(kept: kept, isOpen: kept.id == open?.id, answering: closing[kept.id]?.running ?? kept.answering) {
+                            EarlierRow(kept: kept, isOpen: kept.id == open?.id, stands: stands(kept)) {
                                 shown = kept.id == open?.id ? .open : .past(kept.id)
                             }
                             .contextMenu {
@@ -297,6 +297,14 @@ struct SideSheet: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// Where one its Mac keeps stands, as its bubble draws it: answering, the open one or one closed
+    /// as it answered; the one whose answer the session waits on you to see (`SessionRow.sideAnswer`,
+    /// which its Mac takes off once you've seen the session); or answered.
+    private func stands(_ kept: SideKept) -> SideStands {
+        if kept.id == open?.id ? open?.running == true : closing[kept.id]?.running ?? kept.answering { return .answering }
+        return row?.sideAnswer?.id == kept.id ? .unseen : .answered
     }
 
     @ViewBuilder
@@ -894,18 +902,48 @@ private struct SideTools: View {
     }
 }
 
+/// Where a side conversation stands (lanes.ts `sideStatus`).
+private enum SideStands {
+    case answering, unseen, answered
+}
+
+/// A side conversation's speech bubble, as the Mac has it wherever it lists one (glyphs.tsx
+/// `SideGlyph`): with dots while its copy answers, filled blue with an answer you haven't seen, an
+/// outline once you have.
+private struct SideGlyph: View {
+    let stands: SideStands
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.subheadline)
+            .foregroundStyle(stands == .unseen ? AnyShapeStyle(.blue) : AnyShapeStyle(.secondary))
+            .symbolEffect(.pulse, options: .repeating, isActive: stands == .answering)
+    }
+
+    private var symbol: String {
+        switch stands {
+        case .answering: "ellipsis.bubble"
+        case .unseen: "bubble.fill"
+        case .answered: "bubble"
+        }
+    }
+}
+
 /// One of a session's side conversations kept on its Mac, by what it was first asked.
 private struct EarlierRow: View {
     let kept: SideKept
     /// It's the open one, which shows instead of being read.
     let isOpen: Bool
-    /// Closed while its copy answered, and answering still, as its Mac last said.
-    let answering: Bool
+    let stands: SideStands
     let show: () -> Void
 
     var body: some View {
         Button(action: show) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // Its line says where it stands, but for an answer not seen, which only this does.
+                SideGlyph(stands: stands)
+                    .accessibilityLabel("Not seen yet")
+                    .accessibilityHidden(stands != .unseen)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: firstLine)
                         .lineLimit(2)
@@ -934,8 +972,8 @@ private struct EarlierRow: View {
         let last = Date(timeIntervalSince1970: TimeInterval(kept.lastAt) / 1000)
         let ago = last.formatted(.relative(presentation: .named))
         let asked = kept.turns.count == 1 ? "" : " · \(kept.turns.count) questions"
-        if isOpen { return "Open · last asked \(ago)\(asked)" }
-        if answering { return "Answering\(asked)" }
+        if isOpen { return stands == .answering ? "Open · answering\(asked)" : "Open · last asked \(ago)\(asked)" }
+        if stands == .answering { return "Answering\(asked)" }
         return "Answered \(ago)\(asked)"
     }
 }

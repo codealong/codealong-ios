@@ -122,13 +122,13 @@ front of you are the card a session's are, where it did, above its reply about t
 A choice that merges a PR (a Mac of 0.55 or later) is set apart
 from the rest, as the Mac's tray has it: the bot's label for it, the PR, the commit and how it
 merges, its own button (*Squash and merge #12*, *Add #12 to the merge queue*), and the terms it merges
-on, asked of GitHub again at your tap (a Mac newer than 0.66.0 with remote control on; an older one has
+on, asked of GitHub again at your tap (a Mac of 0.67 or later with remote control on; an older one has
 it picked there). In the button's place it says that the PR merged, closed or moved on since the bot
 asked. One that
 archives idle sessions (0.66 or later) is set apart too: each session with why the bot thinks it's
 done with, a check to keep any open, or why it can't be archived any more (*Working now*, *Active
 since it asked*), and a button that archives the ones left checked, each looked at again first, on a
-Mac newer than 0.66.0 with remote control on; an older one has it picked there. One
+Mac of 0.67 or later with remote control on; an older one has it picked there. One
 that's answered, dismissed or withdrawn folds to a line (*Asked you* or *Dismissed*, and what it
 asked, with *Merged* or *Queued* where its merge answered it, or *Archived*) that opens to its questions with what
 you picked, and what you answered stays in the conversation as yours, a question's header beside
@@ -436,8 +436,9 @@ long.
   `/side` and a question in its box, as on the Mac): a throwaway copy of its conversation answers
   on its Mac as you watch, saying how long it has been at it, and the session carries on and never
   hears of it. Follow-ups go to the
-  same copy until you close it, and the earlier ones are there to read, go on with or delete. One
-  that finishes brings its session back to what waits on you, and comes up as you open it. What
+  same copy until you close it, and the earlier ones are there to read, go on with or delete, each with
+  the speech bubble the Mac gives one: dots while it answers, filled blue with an answer you haven't
+  seen, an outline once you have. One that finishes brings its session back to what waits on you, and comes up as you open it. What
   you ask while it answers waits for the turn it's on; on a Mac of 0.47 or later, Stop (in the
   send button's place while the box is empty) stops that turn and puts what was queued back in the
   box, the bolt or a long press on Ask sends a question into the turn at once, and a queued one has
@@ -506,7 +507,7 @@ draft with it as GitHub's *Finish your review* does. Once your approval stands, 
 box, as on the Mac, says where its review stands: how and when you last reviewed it, else Codealong's
 own review, with what that suggests (*Suggests approving*) or why it's back (*Asked again*), and its
 checks; a tap shows its reviews. What a PR asks you in its description or its discussion (a decision, a
-rating, a sign-off) shows over the box first, from a Mac newer than 0.66.0, with the answers suggested by
+rating, a sign-off) shows over the box first, from a Mac of 0.67 or later, with the answers suggested by
 the agent that reviewed it for you, one question at a time: pick one or write your own, and your picks
 make one reply, shown as it will be posted. *Post reply* posts it as your comment, *Edit* puts it in the
 box to change first, *Approve with reply* and the other verdicts take it with them, and *Dismiss* puts the
