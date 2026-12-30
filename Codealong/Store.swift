@@ -78,6 +78,8 @@ final class Store {
     /// The sessions and PRs you went on from to the one shown, by their keys in the list's path,
     /// the latest last: swiping back goes to them in turn. Back at the list it starts again.
     private(set) var trail: [String] = []
+    /// The sessions opened from Queue's list since you were last back at it (`cameByQueue`).
+    private var queueOpened: Set<String> = []
     /// When each step of the trail had begun to wait as you went on from it, and when that was, in
     /// its order: the most recent first, those come round after everything else (the core's
     /// `leftAfter`). A step each, as a page can be on the trail twice and going back takes off only
@@ -891,9 +893,21 @@ final class Store {
     /// trail is what will be once you're there. Going on from the last of what waits goes to the
     /// end of it (`EndView`) only then, not from a session opened from the list to read.
     func goingThrough(_ key: String, project: String) -> Bool {
-        let before = trail.lastIndex(of: key).map { trail[..<$0] } ?? trail[...]
-        return !before.isEmpty || queue(after: "", project: project).contains { $0.key == key }
+        goneOnTo(key) || queue(after: "", project: project).contains { $0.key == key }
     }
+
+    /// You came to `key` going on from another.
+    private func goneOnTo(_ key: String) -> Bool {
+        !(trail.lastIndex(of: key).map { trail[..<$0] } ?? trail[...]).isEmpty
+    }
+
+    /// You came to `key` by Queue: from its list, or going on from another. What you settle there goes
+    /// on by itself, where a session opened from Sessions, a search, a link or a notification stays, as
+    /// the Mac's Queue page and its Sessions do (queue.ts `promptsAdvance`).
+    func cameByQueue(_ key: String) -> Bool { goneOnTo(key) || queueOpened.contains(key) }
+
+    /// `key`, a session's page, was opened from Queue's list.
+    func openedInQueue(_ key: String) { queueOpened.insert(key) }
 
     /// Going on from `key` to the end of what waits: it's left out there as it is now, taken as
     /// you go on rather than once the end shows, so what comes to it during the slide still is.
@@ -1254,6 +1268,7 @@ final class Store {
 
     /// Back at the list, which swiping starts again from.
     func backAtList() {
+        queueOpened.removeAll()
         trail.removeAll()
         passed.removeAll()
     }

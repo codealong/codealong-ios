@@ -1719,18 +1719,17 @@ struct SessionView: View {
     /// what it did is said over the box, or by the next once it goes on; why it didn't, on the ask.
     private func toldBot(_ over: BotAskOver, _ ask: BotAskView, _ act: BotAskAct) async throws {
         guard let talk = store.botTalk(over.key) else { return }
+        let asked = askedNow()
         let result = try await Task.detached { try act.settle(ask, with: talk) }.value
         withAnimation(.snappy) {
             store.closedAsk(ask.key, of: over.key)
             readBotAsk()
         }
+        said = result
         // Its next ask takes its place; the last one leaves nothing of the bot's to answer here, unless
-        // its harness waits on something too.
-        guard botAsk == nil, pending == nil else {
-            said = result
-            return
-        }
-        done(result, outcome: result, thenNext: goesOnBySelf(.botAsk))
+        // its harness waits on something too, which its Mac says, since the card can still be on its way.
+        guard botAsk == nil, await asksNothingMore() else { return }
+        done(result, asked: asked, thenNext: goesOnBySelf(.botAsk, asked: asked))
     }
 
     /// Its bot's asks still open, for over the box, where it's the session its bot keeps going.
@@ -2331,7 +2330,7 @@ struct SessionView: View {
         // page's lease as it went: an answer that comes once the page has gone (and come back,
         // perhaps) follows nothing.
         let movedBefore = row?.movedTo?.key
-        let asked = lease
+        let asked = askedNow()
         let sentAt = Date.now
         do {
             let result = try await Task.detached {
@@ -2345,10 +2344,9 @@ struct SessionView: View {
                 said = result
                 return
             }
-            let outcome = questions != nil ? "Answered “\(title)”." : choice == .deny ? "Denied “\(title)”." : "Allowed “\(title)” to go on."
-            let how: Settled = questions != nil && choice != .deny ? .answered : choice == .deny ? .denied : p.moveTo != nil ? .moveAllowed : .allowed
-            guard await settled(how, with: p, result, outcome: outcome) else { return }
-            if p.moveTo != nil && choice == .allow && questions == nil && here && lease == asked {
+            let how: Settled = choice == .deny ? .denied : questions != nil ? .answered : p.moveTo != nil ? .moveAllowed : .allowed
+            guard await settled(how, with: p, result, asked: asked) else { return }
+            if p.moveTo != nil && choice == .allow && questions == nil && here && lease == asked.lease {
                 moveFollow = MoveFollow(before: movedBefore, at: .now)
                 followMove()
             }
@@ -2397,13 +2395,14 @@ struct SessionView: View {
             usingHeld = nil
         }
         guard await discardsLanded(for: p) else { return }
+        let asked = askedNow()
         do {
             let result = try await Task.detached { try conv.useHeld(pending: p.id, instance: p.instance, held: m.id) }.value
             guard answeredHere(p) else {
                 said = result
                 return
             }
-            _ = await settled(.answered, with: p, result, outcome: "Answered “\(title)”.")
+            _ = await settled(.answered, with: p, result, asked: asked)
         } catch {
             said = words(error)
             await readPending()
@@ -3097,6 +3096,7 @@ struct SessionView: View {
         answering = .allow
         defer { answering = nil }
         guard await discardsLanded(for: p) else { return }
+        let asked = askedNow()
         do {
             let result = try await Task.detached { try conv.setAcceptAll(on: true) }.value
             acceptAllPicked = row?.acceptsAll == true ? nil : true
@@ -3105,7 +3105,7 @@ struct SessionView: View {
             let read = pendingRead
             guard p.acceptAll, let left = await Task.detached(operation: { try? Left(pending: conv.pending()) }).value else { return }
             if left.pending == nil {
-                if answeredHere(p) { _ = await settled(.allowed, with: p, result, outcome: "Accept all is on for “\(title)”.") }
+                if answeredHere(p) { _ = await settled(.allowed, with: p, result, asked: asked) }
             } else if read == pendingRead {
                 pending = left.pending
             }
@@ -3124,35 +3124,81 @@ struct SessionView: View {
     /// next is offered, or gone on to.
     private func done(_ result: String, outcome: String, thenNext: Bool = false) {
         store.dealtWith(key)
-        if thenNext, let onward {
-            moveOn(to: onward, outcome: Outcome(.sent, outcome))
+        if thenNext, let onward { return moveOn(to: onward, outcome: Outcome(.sent, outcome)) }
+        stays(result)
+    }
+
+    /// The same of what was settled as `asked`: only what waited then is dealt with, not what came while
+    /// its Mac took its time. Going on says how it went in its Mac's words, as the Mac's queue does: an
+    /// answer it couldn't be sure went, or a message it kept for later, isn't one that went. More than a few
+    /// words are a tap away, since the line there is cut to fit.
+    private func done(_ result: String, asked: Asked, thenNext: Bool = false) {
+        store.dealtWith(key, since: asked.since)
+        if thenNext, let onward { return moveOn(to: onward, outcome: Outcome(.sent, "“\(title)”: \(result)", full: result.count > 30 ? result : nil)) }
+        guard !waitsNewer(asked) else {
+            said = result
             return
         }
+        stays(result)
+    }
+
+    private func stays(_ result: String) {
         said = after.isEmpty ? result + Self.nothingElse : result
         actedSaid = said
         withAnimation(.snappy) { acted = true }
     }
 
+    /// What was so as you settled something here, since its Mac can take a while to say how it went (a
+    /// merge asks GitHub): the page's lease, and since when it waited on you.
+    private struct Asked {
+        let lease: UInt64
+        let since: Int64?
+    }
+
+    private func askedNow() -> Asked { Asked(lease: lease, since: store.waiting(key)?.since) }
+
+    /// It waits on you for something newer than what was `asked`: a turn that ended meanwhile, say.
+    private func waitsNewer(_ asked: Asked) -> Bool {
+        guard let was = asked.since, let now = store.waiting(key)?.since else { return false }
+        return now > was
+    }
+
     /// Whether going through what waits goes on by itself now that `how` went (the core's
-    /// `settlingGoesOn`): only on screen still, since its Mac can take a while to say.
-    private func goesOnBySelf(_ how: Settled) -> Bool {
-        goingThrough && here && settlingGoesOn(how: how, stillWaits: pending != nil, asksLeft: UInt32(botAsk?.asks.count ?? 0), writing: typing || !draft.isEmpty)
+    /// `settlingGoesOn`): where you came to it by Queue, and only from the page it was asked on, still
+    /// on screen, with nothing of yours in its box.
+    private func goesOnBySelf(_ how: Settled, asked: Asked) -> Bool {
+        goingThrough && store.cameByQueue(key) && here && lease == asked.lease
+            && settlingGoesOn(how: how, stillWaits: pending != nil || waitsNewer(asked), asksLeft: UInt32(botAsk?.asks.count ?? 0), writing: replyOpen || loadingPhotos > 0)
+    }
+
+    /// Whether its Mac says it waits on you at no other prompt, asked now rather than going by the card:
+    /// another call can wait behind the one you answered, and is shown. Not where its Mac doesn't say.
+    private func asksNothingMore() async -> Bool {
+        guard row?.atAPrompt == true else { return pending == nil }
+        guard let conv = conversation, let left = await Task.detached(operation: { try? Left(pending: conv.pending()) }).value else { return false }
+        guard let next = left.pending, asking(next) != answered else { return pending == nil }
+        // Over a read of it on its way, which can be from before.
+        pendingRead += 1
+        pending = next
+        return false
     }
 
     /// What it waited on, `p`, is settled as `how`: this one is dealt with, and going through what waits,
-    /// the next takes its place, saying how this went, as the Mac's Queue has it and as a verdict on a PR
-    /// does here; or it stays, offering the next. One more held for it is read first, and answered here.
-    /// Says whether it stayed.
-    private func settled(_ how: Settled, with p: Pending, _ result: String, outcome: String) async -> Bool {
-        if !p.message, goesOnBySelf(how) {
-            done(result, outcome: outcome, thenNext: true)
-            return false
+    /// the next takes its place, saying how this went, as the Mac's Queue has it; or it stays, offering
+    /// the next, or with what else it waits on you for. Says whether it stayed.
+    private func settled(_ how: Settled, with p: Pending, _ result: String, asked: Asked) async -> Bool {
+        if goesOnBySelf(how, asked: asked) {
+            said = result
+            let clear = await asksNothingMore()
+            guard pending == nil else { return true }
+            if clear, goesOnBySelf(how, asked: asked) {
+                done(result, asked: asked, thenNext: true)
+                return false
+            }
         }
-        done(result, outcome: outcome)
+        done(result, asked: asked)
         await nextHeld(after: p)
-        guard p.message, goesOnBySelf(how), let onward else { return true }
-        moveOn(to: onward, outcome: Outcome(.sent, outcome))
-        return false
+        return true
     }
 
     /// What going on to the next with `pick` does to this one.

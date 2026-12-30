@@ -1248,7 +1248,10 @@ struct QuickView: View {
     private func sessionButton(_ r: SessionRow, said hit: SaidHit? = nil, compact: Bool = false, branch: HelperBranch? = nil) -> some View {
         // A compact one that isn't a helper's is under its worktree's heading.
         let prs = branch != nil ? [] : store.prs(of: compact ? r.prsInWorktree : r.rowPrs)
-        return Button { path.append(r.key) } label: {
+        return Button {
+            if page == .queue, searched.isEmpty { store.openedInQueue(r.key) }
+            path.append(r.key)
+        } label: {
             QuickSessionRow(row: r, said: hit, words: matching, showDevice: store.devices.count > 1, showProject: project.isEmpty, compact: compact, helper: branch?.line, prs: prs)
                 .padding(.leading, branch?.inset ?? 0)
                 .frame(minHeight: branch == nil ? nil : 44)
@@ -1996,12 +1999,15 @@ struct QuickView: View {
             showingMacs = true
             return
         }
-        guard let key = store.listedKey(wanted) else { return }
+        // As a tap on its row in Queue opens it, for a check of going on (`OPEN=queue:<key>`).
+        let inQueue = wanted.hasPrefix("queue:")
+        guard let key = store.listedKey(inQueue ? String(wanted.dropFirst("queue:".count)) : wanted) else { return }
         let listed = key.hasPrefix(PrView.prefix) ? store.pr(String(key.dropFirst(PrView.prefix.count))) != nil : store.has(key)
         if listed {
             store.openWhenListed = nil
             // A start that hadn't been listed yet has been now.
             problem = nil
+            if inQueue { store.openedInQueue(key) }
             path = [key]
         }
     }

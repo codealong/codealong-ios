@@ -298,8 +298,9 @@ Mac it only archives it. Swipe
 right to go back to the one you came from, leaving this one as it is. One you replied to, one
 still working, and one waiting on you to allow something are left as they are, and holding *Send* sends and goes straight
 on, or marks it done after too. Allowing a call, answering its questions, or settling the last of its bot's asks goes on
-by itself too, as the Mac's Queue does, saying on the next how it went; it stays where you turned a call
-down, allowed a move to another account, are writing to it, or it waits on you for more. A PR's page has the same line under its review box: swiping on from a review you haven't given
+by itself too, as the Mac's Queue does, in a session you opened from Queue or went on to, saying on the
+next how it went; it stays where you turned a call down, allowed a move to another account, are writing
+to it, or it waits on you for more, and in one opened from Sessions, a link or a notification. A PR's page has the same line under its review box: swiping on from a review you haven't given
 brings it round again later, the caret there snoozes it instead, and a review you give goes on by
 itself once GitHub has it. The next one is read ahead,
 so it shows at once. On the last one the line says nothing else waits, and going on goes to a page that says so,

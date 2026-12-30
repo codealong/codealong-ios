@@ -7,7 +7,8 @@
 # former hands it to that bot), and OPEN=<key> opens that session
 # (`@<Mac short id>:<key there>`) once its Mac lists it, as a `codealong://session/` link does
 # without the system asking first. OPEN=queue, sessions, prs, bots or todos
-# opens that page of the list, which otherwise is the one it was last on.
+# opens that page of the list, which otherwise is the one it was last on. OPEN=queue:<key> opens a
+# session as a tap on its row in Queue does, which goes on by itself once it's settled.
 # OPEN=pr:<owner/name#number> opens a PR's page, OPEN=bot:<slug> a bot's page (by its slug, id or name, once a Mac that shares its bots lists it), OPEN=macs the Macs sheet, OPEN=talk talks with the queue (a real one, as PRESS=call below, with CALL_SAYS in place of the microphone) and OPEN=talk:shown (or talk:aside, its page put away) shows one partway with nobody on the line, and OPEN=macs:<short> a Mac's accounts there. LOOK_ONLY=1 marks nothing it goes on from seen or done, for a check that goes
 # through your real sessions and must leave them as they were, QUEUE=<key>,<key> is what it
 # goes through in place of what waits on you, IMPROVE=1 presses Improve Codealong a few
