@@ -78,7 +78,8 @@ final class Store {
     /// The sessions and PRs you went on from to the one shown, by their keys in the list's path,
     /// the latest last: swiping back goes to them in turn. Back at the list it starts again.
     private(set) var trail: [String] = []
-    /// The sessions opened from Queue's list since you were last back at it (`cameByQueue`).
+    /// The pages opened from Queue's list, and gone on or back to, since you were last at the list
+    /// (`cameByQueue`).
     private var queueOpened: Set<String> = []
     /// When each step of the trail had begun to wait as you went on from it, and when that was, in
     /// its order: the most recent first, those come round after everything else (the core's
@@ -893,20 +894,17 @@ final class Store {
     /// trail is what will be once you're there. Going on from the last of what waits goes to the
     /// end of it (`EndView`) only then, not from a session opened from the list to read.
     func goingThrough(_ key: String, project: String) -> Bool {
-        goneOnTo(key) || queue(after: "", project: project).contains { $0.key == key }
-    }
-
-    /// You came to `key` going on from another.
-    private func goneOnTo(_ key: String) -> Bool {
-        !(trail.lastIndex(of: key).map { trail[..<$0] } ?? trail[...]).isEmpty
+        let before = trail.lastIndex(of: key).map { trail[..<$0] } ?? trail[...]
+        return !before.isEmpty || queue(after: "", project: project).contains { $0.key == key }
     }
 
     /// You came to `key` by Queue: from its list, or going on from another. What you settle there goes
     /// on by itself, where a session opened from Sessions, a search, a link or a notification stays, as
-    /// the Mac's Queue page and its Sessions do (queue.ts `promptsAdvance`).
-    func cameByQueue(_ key: String) -> Bool { goneOnTo(key) || queueOpened.contains(key) }
+    /// the Mac's Queue page and its Sessions do (queue.ts `promptsAdvance`). One a link opens over a
+    /// session you went on to stays too, though the trail leads there (`goingThrough`): Back is that one.
+    func cameByQueue(_ key: String) -> Bool { queueOpened.contains(key) }
 
-    /// `key`, a session's page, was opened from Queue's list.
+    /// `key`, a session's page, was opened from Queue's list, or gone on or back to.
     func openedInQueue(_ key: String) { queueOpened.insert(key) }
 
     /// Going on from `key` to the end of what waits: it's left out there as it is now, taken as
@@ -966,10 +964,12 @@ final class Store {
 
     /// `key`, a session dealt with here, waits on you again since: it's back in what waits, as the
     /// core's `leftAfter` has it.
-    func waitsAnew(_ key: String) -> Bool {
-        guard let dealt = handled[key], let row = sessions.first(where: { $0.key == key }),
-              row.section == .needsYou || row.section == .yourTurn else { return false }
-        return Waiting.session(row).since > dealt
+    func waitsAnew(_ key: String) -> Bool { handled[key].map { waits(key, after: $0) } ?? false }
+
+    /// `key`, a session, waits on you for what began after `since`: not one that went back to work then.
+    func waits(_ key: String, after since: Int64) -> Bool {
+        guard let row = sessions.first(where: { $0.key == key }), row.section == .needsYou || row.section == .yourTurn else { return false }
+        return Waiting.session(row).since > since
     }
 
     func conversation(_ key: String) -> Conversation? {

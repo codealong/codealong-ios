@@ -359,19 +359,26 @@ struct QuickView: View {
         // last read of it. A PR's is `pr:` and its key. Going on from the last that waits goes to
         // the end of it.
         if key == EndView.key {
-            EndView(go: { next in path = [next] }).id(key)
+            EndView(go: goOn).id(key)
         } else if key.hasPrefix(PrView.prefix) {
             let pr = String(key.dropFirst(PrView.prefix.count))
-            PrView(key: pr, kept: store.prDetails[pr], go: { next in path = [next] }).id(key)
+            PrView(key: pr, kept: store.prDetails[pr], go: goOn).id(key)
         } else if key.hasPrefix(BotView.prefix) {
             // A bot's is `bot:` and its key, opened from its face; it isn't among what waits.
             BotView(key: String(key.dropFirst(BotView.prefix.count)), follow: { path.append($0) }).id(key)
         } else {
             // Swapped for another in its own place, the pages under it stay (a move's copy).
-            SessionView(key: key, opening: store.slidIn.flatMap { $0.key == key ? $0.opening : nil }, go: { next in path = [next] }, follow: { path.append($0) }, swap: { next in
+            SessionView(key: key, opening: store.slidIn.flatMap { $0.key == key ? $0.opening : nil }, go: goOn, follow: { path.append($0) }, swap: { next in
+                if store.cameByQueue(key) { store.openedInQueue(next) }
                 if let at = path.lastIndex(of: key) { path[at] = next } else { path = [next] }
             }).id(key)
         }
+    }
+
+    /// Goes on to `next`, or back to it, in this one's place.
+    private func goOn(to next: String) {
+        store.openedInQueue(next)
+        path = [next]
     }
 
     /// Asks a Mac for something from a row's menu, saying what went wrong if it didn't go.

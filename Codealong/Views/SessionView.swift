@@ -1728,7 +1728,7 @@ struct SessionView: View {
         said = result
         // Its next ask takes its place; the last one leaves nothing of the bot's to answer here, unless
         // its harness waits on something too, which its Mac says, since the card can still be on its way.
-        guard botAsk == nil, await asksNothingMore() else { return }
+        guard botAsk == nil, await asksMore() == false else { return }
         done(result, asked: asked, thenNext: goesOnBySelf(.botAsk, asked: asked))
     }
 
@@ -2325,12 +2325,12 @@ struct SessionView: View {
         guard let conv = conversation, answering == nil else { return }
         answering = choice
         defer { answering = nil }
+        let asked = askedNow()
         guard await discardsLanded(for: p) else { return }
         // The copy the row named before this answer: one it names after is the move's. And the
         // page's lease as it went: an answer that comes once the page has gone (and come back,
         // perhaps) follows nothing.
         let movedBefore = row?.movedTo?.key
-        let asked = askedNow()
         let sentAt = Date.now
         do {
             let result = try await Task.detached {
@@ -2394,8 +2394,8 @@ struct SessionView: View {
             answering = nil
             usingHeld = nil
         }
-        guard await discardsLanded(for: p) else { return }
         let asked = askedNow()
+        guard await discardsLanded(for: p) else { return }
         do {
             let result = try await Task.detached { try conv.useHeld(pending: p.id, instance: p.instance, held: m.id) }.value
             guard answeredHere(p) else {
@@ -3095,8 +3095,8 @@ struct SessionView: View {
         guard let conv = conversation, answering == nil else { return }
         answering = .allow
         defer { answering = nil }
-        guard await discardsLanded(for: p) else { return }
         let asked = askedNow()
+        guard await discardsLanded(for: p) else { return }
         do {
             let result = try await Task.detached { try conv.setAcceptAll(on: true) }.value
             acceptAllPicked = row?.acceptsAll == true ? nil : true
@@ -3159,8 +3159,7 @@ struct SessionView: View {
 
     /// It waits on you for something newer than what was `asked`: a turn that ended meanwhile, say.
     private func waitsNewer(_ asked: Asked) -> Bool {
-        guard let was = asked.since, let now = store.waiting(key)?.since else { return false }
-        return now > was
+        asked.since.map { store.waits(key, after: $0) } ?? false
     }
 
     /// Whether going through what waits goes on by itself now that `how` went (the core's
@@ -3171,16 +3170,22 @@ struct SessionView: View {
             && settlingGoesOn(how: how, stillWaits: pending != nil || waitsNewer(asked), asksLeft: UInt32(botAsk?.asks.count ?? 0), writing: replyOpen || loadingPhotos > 0)
     }
 
-    /// Whether its Mac says it waits on you at no other prompt, asked now rather than going by the card:
-    /// another call can wait behind the one you answered, and is shown. Not where its Mac doesn't say.
-    private func asksNothingMore() async -> Bool {
-        guard row?.atAPrompt == true else { return pending == nil }
-        guard let conv = conversation, let left = await Task.detached(operation: { try? Left(pending: conv.pending()) }).value else { return false }
-        guard let next = left.pending, asking(next) != answered else { return pending == nil }
-        // Over a read of it on its way, which can be from before.
-        pendingRead += 1
-        pending = next
-        return false
+    /// What its Mac says it waits on you for at a prompt, asked now rather than going by the card:
+    /// another call can wait behind the one you answered, and is shown. Nil where its Mac doesn't say.
+    private func asksMore() async -> Bool? {
+        // A read overtaken by one the feed set off says nothing: it's asked again, a few times at most.
+        for _ in 0..<4 {
+            guard row?.atAPrompt == true else { return pending != nil }
+            guard let conv = conversation else { return nil }
+            pendingRead += 1
+            let read = pendingRead
+            let left = await Task.detached { try? Left(pending: conv.pending()) }.value
+            guard read == pendingRead else { continue }
+            guard let left else { return nil }
+            pending = left.pending.map(asking) == answered ? nil : left.pending
+            return pending != nil
+        }
+        return nil
     }
 
     /// What it waited on, `p`, is settled as `how`: this one is dealt with, and going through what waits,
@@ -3189,9 +3194,9 @@ struct SessionView: View {
     private func settled(_ how: Settled, with p: Pending, _ result: String, asked: Asked) async -> Bool {
         if goesOnBySelf(how, asked: asked) {
             said = result
-            let clear = await asksNothingMore()
-            guard pending == nil else { return true }
-            if clear, goesOnBySelf(how, asked: asked) {
+            // Where its Mac doesn't say, it isn't taken as dealt with: the feed says once it is.
+            guard await asksMore() == false else { return true }
+            if goesOnBySelf(how, asked: asked) {
                 done(result, asked: asked, thenNext: true)
                 return false
             }
