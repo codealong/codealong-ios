@@ -152,6 +152,15 @@ pub fn settling_goes_on(how: Settled, still_waits: bool, asks_left: u32, writing
     !matches!(how, Settled::MoveAllowed | Settled::Denied) && !still_waits && asks_left == 0 && !writing
 }
 
+/// What a session is dealt with by (`handled`, which `left_after` goes by), once you've done what it
+/// waited `since` for: that, or what it `was` by already where that's the later. With an ask of its bot's
+/// still open (`bot_asks`), nothing: that waits on you whatever else you did there, and what the row says
+/// it waits since can go back to before the ask (a turn that asked, then went quiet).
+#[uniffi::export]
+pub fn dealt_since(since: i64, was: Option<i64>, bot_asks: bool) -> i64 {
+    if bot_asks { 0 } else { was.map_or(since, |w| w.max(since)) }
+}
+
 /// How long after your answer a Mac can still say the session waits on the same, under another id
 /// (`prompt_closing`): asked past that, it's another that asks the same.
 const CLOSING: i64 = 4_000;
@@ -555,6 +564,20 @@ mod tests {
         places.push(urgent("passed", 60));
         places.push(urgent("since", 150));
         assert_eq!(left_after(places, "C".into(), none(), None, Some(100)), ["since", "D", "passed", "A", "B"]);
+    }
+
+    #[test]
+    fn an_open_ask_of_its_bots_keeps_a_session_in_the_queue_whatever_else_you_did_there() {
+        // It began its turn at 100, its bot asked at 200, and it waits since either: the ask's time, or once
+        // the turn went quiet, its own.
+        for (dealt, waits) in [(100, 200), (200, 100), (200, 200), (300, 100)] {
+            let handled = |bot_asks: bool, was: Option<i64>| HashMap::from([("bot".to_string(), dealt_since(dealt, was, bot_asks))]);
+            let left = |handled: HashMap<String, i64>| left_after(vec![place("bot", Waits::Needs, waits)], String::new(), handled, None, None);
+            assert_eq!(left(handled(true, Some(250))), ["bot"], "{dealt} {waits}");
+            // With none open, it's dealt with until it waits anew.
+            assert_eq!(left(handled(false, None)).is_empty(), waits <= dealt, "{dealt} {waits}");
+        }
+        assert_eq!((dealt_since(100, Some(250), false), dealt_since(300, Some(250), false)), (250, 300));
     }
 
     #[test]

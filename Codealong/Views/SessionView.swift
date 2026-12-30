@@ -2265,8 +2265,7 @@ struct SessionView: View {
                 said = result
                 return
             }
-            done(result, outcome: "\(p.questions.isEmpty ? "Denied" : "Declined") “\(title)”, saying what to do instead.", thenNext: thenNext)
-            if !thenNext { readNext() }
+            if !done(result, outcome: "\(p.questions.isEmpty ? "Denied" : "Declined") “\(title)”, saying what to do instead.", thenNext: thenNext) { readNext() }
         } catch {
             said = words(error)
             // The message may have been dropped before your words were refused, and another held
@@ -3141,25 +3140,30 @@ struct SessionView: View {
     }
 
     /// A reply or an answer went: this one is dealt with until it waits on you anew, and what's
-    /// next is offered, or gone on to.
-    private func done(_ result: String, outcome: String, thenNext: Bool = false) {
+    /// next is offered, or gone on to, which it says.
+    private func done(_ result: String, outcome: String, thenNext: Bool = false) -> Bool {
         store.dealtWith(key)
-        if thenNext, let onward { return moveOn(to: onward, outcome: Outcome(.sent, outcome)) }
+        if thenNext, let onward {
+            moveOn(to: onward, outcome: Outcome(.sent, outcome))
+            return true
+        }
         stays(result)
+        return false
     }
 
     /// The same of what was settled as `asked`: only what waited then is dealt with, not what came while
     /// its Mac took its time. Going on says how it went in its Mac's words, as the Mac's queue does: an
     /// answer it couldn't be sure went, or a message it kept for later, isn't one that went. More than a few
     /// words are a tap away, since the line there is cut to fit.
-    private func done(_ result: String, asked: Asked, thenNext: Bool = false) {
+    @discardableResult
+    private func done(_ result: String, asked: Asked, thenNext: Bool = false) -> Bool {
         store.dealtWith(key, since: asked.since)
-        if thenNext, let onward { return moveOn(to: onward, outcome: Outcome(.sent, "“\(title)”: \(result)", full: result.count > 30 ? result : nil)) }
-        guard !waitsNewer(asked) else {
-            said = result
-            return
+        if thenNext, let onward {
+            moveOn(to: onward, outcome: Outcome(.sent, "“\(title)”: \(result)", full: result.count > 30 ? result : nil))
+            return true
         }
-        stays(result)
+        if waitsNewer(asked) { said = result } else { stays(result) }
+        return false
     }
 
     private func stays(_ result: String) {
@@ -3224,10 +3228,7 @@ struct SessionView: View {
             said = result
             // Where its Mac doesn't say, it isn't taken as dealt with: the feed says once it is.
             guard await asksMore() == false else { return true }
-            if goesOnBySelf(how, asked: asked) {
-                done(result, asked: asked, thenNext: true)
-                return false
-            }
+            if goesOnBySelf(how, asked: asked), done(result, asked: asked, thenNext: true) { return false }
         }
         done(result, asked: asked)
         readNext()

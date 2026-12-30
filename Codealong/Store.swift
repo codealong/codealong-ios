@@ -950,22 +950,20 @@ final class Store {
     /// You replied to or answered `key`, a session; or reviewed it, a PR (its key after
     /// `PrView.prefix`), which GitHub takes as the review asked of you.
     func dealtWith(_ key: String) {
-        if let since = waiting(key)?.since { handled[key] = shortOfAsk(key, since) }
+        if let since = waiting(key)?.since { handled[key] = dealtSince(since: since, was: nil, botAsks: botAsks(key)) }
     }
 
     /// `key` was dealt with as it waited `since` (`waiting(key)?.since` when asked): what waits on
     /// you anew meanwhile, while its Mac took its time, still waits.
     func dealtWith(_ key: String, since: Int64?) {
-        guard let since = since.map({ shortOfAsk(key, $0) }) else { return }
-        handled[key] = max(handled[key] ?? since, since)
+        guard let since else { return }
+        handled[key] = dealtSince(since: since, was: handled[key], botAsks: botAsks(key))
     }
 
-    /// `since`, or just before the oldest ask of its bot's that's still open, where `key` is the session
-    /// its bot keeps going: whatever else you did there, that waits on you still, and can have for longer.
-    private func shortOfAsk(_ key: String, _ since: Int64) -> Int64 {
-        guard let bot = sessions.first(where: { $0.key == key })?.bot, bot.current,
-              let oldest = sessionBotAsk(key, bot: bot.id)?.asks.map(\.at).min() else { return since }
-        return min(since, oldest - 1)
+    /// An ask is still open of the bot whose session `key` is, the one it keeps going.
+    private func botAsks(_ key: String) -> Bool {
+        guard let bot = sessions.first(where: { $0.key == key })?.bot, bot.current else { return false }
+        return sessionBotAsk(key, bot: bot.id) != nil
     }
 
     /// `key`, dealt with here, waits on you again with nothing on its row to say so (another
