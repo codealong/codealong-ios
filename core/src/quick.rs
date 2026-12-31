@@ -1593,17 +1593,16 @@ fn session_row(row: &SessionRow, open: bool, p: f64) -> Suggestion {
 }
 
 /// Whether what's typed can be sent to a session: not where it would answer a prompt the session
-/// waits on you for, nor one another app runs, nor one whose Mac takes nothing from here (`sends`).
+/// waits on you for, nor one another app runs, nor one that goes on as its copy, nor one whose Mac
+/// takes nothing from here (`sends`).
 fn takes_words(row: &SessionRow, sends: &dyn Fn(&SessionRow) -> bool) -> bool {
-    row.host_app.is_none() && sends(row) && !row.at_a_prompt
+    row.host_app.is_none() && row.goes_on_as.is_none() && sends(row) && !row.at_a_prompt
 }
-
-/// The most sessions offered to send to: past these, a search finds the one you mean.
-const SEND_TO: usize = 40;
 
 /// Every bot and session what's typed can go to, for picking one yourself where a Mac suggests
 /// another or none, as the Mac's Send to lists them: the bots, then the sessions, `project`'s
-/// before the rest and the latest active first, with `query` those it finds. One that waits on you
+/// before the rest and the ones you wrote to last first, which an agent at work doesn't move from
+/// under your finger; with `query`, those it finds. One that waits on you
 /// at a prompt, or can't be sent to, is opened (`takes_words`). Helpers at work for another session
 /// are found by a search alone, as in every list. `rows` is every session's, for the bots' own, and
 /// `p` is 0: nobody weighed them.
@@ -1615,12 +1614,15 @@ fn send_to(rows: &[SessionRow], bots: &[BotRow], project: &str, query: &str, sen
     let mut bots: Vec<&BotRow> = bots.iter().filter(|b| seen.insert(b.id.as_str())).collect();
     // A bot's session is the bot's, found or not: what's sent there goes to the bot.
     let theirs: std::collections::HashSet<&str> = bots.iter().filter_map(|b| b.session.as_deref()).collect();
-    bots.retain(|b| has_words(&[b.name.as_str(), &b.slug, b.takes.as_deref().unwrap_or(""), &b.project, &b.device_name].join("\n").to_lowercase(), &words));
+    let row_of = |b: &BotRow| rows.iter().find(|r| b.session.as_ref() == Some(&r.key));
+    bots.retain(|b| {
+        let said = [b.name.as_str(), &format!("bot:{}", b.slug), b.takes.as_deref().unwrap_or(""), b.status.as_deref().unwrap_or(""), &b.project, &b.device_name].join("\n").to_lowercase();
+        has_words(&(said + "\n" + &row_of(b).map(about).unwrap_or_default()), &words)
+    });
     bots.sort_by_key(|b| elsewhere(&b.project));
     let mut sessions: Vec<&SessionRow> = rows.iter().filter(|r| !r.archived && !theirs.contains(r.key.as_str()) && (!words.is_empty() || !r.unattended) && has_words(&about(r), &words)).collect();
-    sessions.sort_by(|a, b| elsewhere(&a.project).cmp(&elsewhere(&b.project)).then(b.last_activity.cmp(&a.last_activity)).then_with(|| a.key.cmp(&b.key)));
-    let row_of = |b: &BotRow| rows.iter().find(|r| b.session.as_ref() == Some(&r.key));
-    bots.into_iter().map(|b| bot_row(b, row_of(b), 0.0)).chain(sessions.into_iter().take(SEND_TO).map(|r| session_row(r, !takes_words(r, sends), 0.0))).collect()
+    sessions.sort_by(|a, b| elsewhere(&a.project).cmp(&elsewhere(&b.project)).then(b.last_prompt_at.cmp(&a.last_prompt_at)).then_with(|| a.key.cmp(&b.key)));
+    bots.into_iter().map(|b| bot_row(b, row_of(b), 0.0)).chain(sessions.into_iter().map(|r| session_row(r, !takes_words(r, sends), 0.0))).collect()
 }
 
 /// Whether `mac` (its key) is here and takes what's sent from this phone.
@@ -3351,28 +3353,31 @@ pub(crate) mod tests {
             SessionRow { at_a_prompt: true, ..at("asks", "Pick a font", "Atlas", 50) },
             SessionRow { archived: true, ..at("gone", "Archived one", "Atlas", 0) },
             SessionRow { unattended: true, ..at("helper", "Check the tiles", "Atlas", 5) },
-            at("keeps", "Triage", "Atlas", 3),
+            at("keeps", "Sort what came in", "Atlas", 3),
+            // At work since, which doesn't move it: you wrote to it before the rest.
+            SessionRow { last_activity: NOW, ..at("busy", "Bake the maps", "Atlas", 95) },
+            SessionRow { goes_on_as: Some(crate::MovedTo { key: "@abcdef0123:new".into(), account: "work".into(), words: String::new(), says: String::new() }), ..at("moved", "Tidy the tiles, before", "Atlas", 99) },
         ];
-        let bots = [a_bot("other", "Northwind", None), a_bot("triage", "Atlas", Some("keeps"))];
+        let bots = [a_bot("other", "Northwind", None), BotRow { status: Some("2 reports wait".into()), ..a_bot("triage", "Atlas", Some("keeps")) }];
         let shown = |project: &str, query: &str| send_to(&rows, &bots, project, query, &|r| r.key != "@abcdef0123:old").into_iter().map(|s| (s.kind, s.key.rsplit(':').next().unwrap().to_string())).collect::<Vec<_>>();
         let of = |kind: SuggestKind, key: &str| (kind, key.to_string());
         use SuggestKind::{Bot, Open, Send};
-        // The project's first, the latest active leading; a bot's session is the bot's, and a helper
-        // or an archived one isn't listed. One that asks you something, or whose Mac takes nothing
-        // from here, is opened.
-        assert_eq!(shown("Atlas", ""), [of(Bot, "triage"), of(Bot, "other"), of(Send, "new"), of(Open, "asks"), of(Open, "old"), of(Send, "far")]);
+        // The project's first, the one you wrote to last leading; a bot's session is the bot's, and a
+        // helper or an archived one isn't listed. One that asks you something, that moved on, or whose
+        // Mac takes nothing from here, is opened.
+        assert_eq!(shown("Atlas", ""), [of(Bot, "triage"), of(Bot, "other"), of(Send, "new"), of(Open, "asks"), of(Open, "old"), of(Send, "busy"), of(Open, "moved"), of(Send, "far")]);
         assert_eq!(shown("", "")[2], of(Send, "far"));
         // A search finds a helper too, by whatever a search of the list goes by.
-        assert_eq!(shown("Atlas", "tiles"), [of(Send, "helper"), of(Send, "new")]);
+        assert_eq!(shown("Atlas", "tiles"), [of(Send, "helper"), of(Send, "new"), of(Open, "moved")]);
         assert_eq!(shown("Atlas", "northwind"), [of(Bot, "other"), of(Send, "far")]);
-        assert_eq!(shown("Atlas", "triage"), [of(Bot, "triage")]);
+        // A bot by its address, by where it stands, and by what the session it keeps going is called.
+        for query in ["triage", "bot:triage", "reports wait", "what came in"] {
+            assert_eq!(shown("Atlas", query), [of(Bot, "triage")], "{query}");
+        }
         assert!(shown("", "archived").is_empty());
         // One bot on two Macs, on its way from one to the other, is one.
         let twice = [a_bot("triage", "Atlas", None), BotRow { key: "@fedcba9876:triage".into(), ..a_bot("triage", "Atlas", None) }];
         assert_eq!(send_to(&[], &twice, "", "", &|_| true).len(), 1);
-        // The list stops somewhere, and a search finds the rest.
-        let many: Vec<_> = (0..SEND_TO as i64 + 5).map(|n| at(&format!("n{n}"), "One of many", "Atlas", n)).collect();
-        assert_eq!(send_to(&many, &[], "", "", &|_| true).len(), SEND_TO);
     }
 
     #[test]

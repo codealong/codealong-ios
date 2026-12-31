@@ -43,6 +43,10 @@ struct StartBox<Above: View, Field: View>: View {
     let attached: Bool
     /// The prompt is being spoken into the box.
     let dictating: Bool
+    /// What's up over it, which goes with it when Queue is asked for from outside the app: the
+    /// camera, or a sheet of its own.
+    @Binding var camera: Bool
+    @Binding var sheet: StartSheet?
     /// Picks photos to go with it, and takes one the camera took.
     let attach: () -> Void
     let took: (Data) -> Void
@@ -61,12 +65,10 @@ struct StartBox<Above: View, Field: View>: View {
     let dictate: () -> Void
     /// The pictures going with it, over what's written.
     @ViewBuilder let above: Above
-    /// Where it's written.
-    @ViewBuilder let field: Field
+    /// Where it's written, given what the arrow does, for ⌘⏎ on a keyboard.
+    @ViewBuilder let field: (_ go: @escaping () -> Void) -> Field
 
     @Environment(Store.self) private var store
-    @State private var pickingRepo = false
-    @State private var sendingTo = false
     /// The box had the keyboard as a sheet took it, to have it back after.
     @State private var wasWriting = false
     /// How tall the suggestions are, all of them, the line over the box, and the box.
@@ -106,7 +108,7 @@ struct StartBox<Above: View, Field: View>: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noteHeight = $0 }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            ReplyBox(open: open, size: size, attach: attach, took: took, attachDisabled: acting, tinted: true, beside: true) {
+            ReplyBox(open: open, size: size, attach: attach, took: took, attachDisabled: acting, tinted: true, beside: true, camera: $camera) {
                 above
             } field: {
                 written
@@ -125,24 +127,25 @@ struct StartBox<Above: View, Field: View>: View {
         .animation(.snappy, value: empty)
         .animation(.smooth, value: suggestions.map(\.key))
         .animation(.smooth, value: mention)
-        // Another project's, or another Mac's, is its own.
-        .onChange(of: "\(open)\u{1}\(project)\u{1}\(composer.device ?? "")") { composer.hold(open, store: store, project: project) }
-        .sheet(isPresented: $pickingRepo, onDismiss: writeAgain) {
+        // Another project's, or another Mac's, is its own; and one opened before its Mac listed any
+        // repo holds the first it does.
+        .onChange(of: "\(open)\u{1}\(project)\u{1}\(composer.device ?? "")\u{1}\(worktree == nil)") { composer.hold(open, store: store, project: project) }
+        .sheet(item: $sheet, onDismiss: writeAgain) { up in
             NavigationStack {
-                RepoPicker(
-                    repos: composer.device.map { store.startRepos($0, project: "", isolatesIn: composer.isolatesIn) } ?? [],
-                    worktrees: composer.device.map { store.worktrees($0) } ?? [],
-                    chosen: worktree,
-                    first: project.isEmpty ? nil : project,
-                    newWorktree: composer.takesNewWorktree && composer.newWorktree,
-                    pickRepo: { composer.pick($0) },
-                    pickWorktree: { composer.pick($0) }
-                )
-            }
-        }
-        .sheet(isPresented: $sendingTo) {
-            NavigationStack {
-                SendToPicker(project: project, prompt: prompt, composer: composer, pick: suggest)
+                switch up {
+                case .repo:
+                    RepoPicker(
+                        repos: composer.device.map { store.startRepos($0, project: "", isolatesIn: composer.isolatesIn) } ?? [],
+                        worktrees: composer.device.map { store.worktrees($0) } ?? [],
+                        chosen: worktree,
+                        first: project.isEmpty ? nil : project,
+                        newWorktree: composer.takesNewWorktree && composer.newWorktree,
+                        pickRepo: { composer.pick($0) },
+                        pickWorktree: { composer.pick($0) }
+                    )
+                case .sendTo:
+                    SendToPicker(project: project, prompt: prompt, composer: composer, pick: suggest)
+                }
             }
         }
     }
@@ -161,7 +164,7 @@ struct StartBox<Above: View, Field: View>: View {
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
-                    field
+                    field(go)
                 }
                 if !text.isEmpty {
                     Button(action: clear) {
@@ -225,21 +228,38 @@ struct StartBox<Above: View, Field: View>: View {
     @ViewBuilder
     private var arrow: some View {
         if case let .hands(bot, words, _) = mention {
-            let ready = !acting && (!words.isEmpty || attached)
-            sendMark(ready: ready) { hand(bot, words) }
-                .disabled(!ready)
+            sendMark(ready: goes)
+                .disabled(!goes)
                 .accessibilityLabel("Hand it to \(bot.name)")
+                .accessibilityValue(words.isEmpty && !attached ? "Write what it’s to do" : "")
         } else {
             // A search can be started too, but the arrow leaves the eye to what it found.
-            sendMark(ready: starts && asPrompt, does: start)
-                .disabled(empty || !starts)
+            sendMark(ready: goes && asPrompt)
+                .disabled(!goes)
                 .accessibilityLabel("Start a session with this prompt")
                 .accessibilityValue(happens)
         }
     }
 
-    private func sendMark(ready: Bool, does: @escaping () -> Void) -> some View {
-        Button(action: does) {
+    /// The arrow can be pressed.
+    private var goes: Bool {
+        switch mention {
+        case let .hands(_, words, _): !acting && (!words.isEmpty || attached)
+        case .blocked: false
+        // Not while it's still a bot's name being typed.
+        case let .picking(_, picks): picks.isEmpty && !empty && ready
+        case nil: !empty && ready
+        }
+    }
+
+    /// Does what the arrow does, when it can.
+    private func go() {
+        guard goes else { return }
+        if case let .hands(bot, words, _) = mention { hand(bot, words) } else { start() }
+    }
+
+    private func sendMark(ready: Bool) -> some View {
+        Button(action: go) {
             SendMark(ready: ready || acting, sending: acting, size: size)
                 .contentShape(.circle.inset(by: -replyInset))
         }
@@ -269,17 +289,12 @@ struct StartBox<Above: View, Field: View>: View {
         }
     }
 
-    /// What's written can start: not while it's still a bot's name being typed.
-    private var starts: Bool {
-        if case let .picking(_, picks) = mention, !picks.isEmpty { return false }
-        if case .blocked = mention { return false }
-        return ready
-    }
-
-    /// Opens a sheet of the box's, which takes the keyboard with it.
-    private func opens(_ sheet: Binding<Bool>) {
+    /// Opens a sheet of the box's, which takes the keyboard with it. Nothing goes on being written
+    /// into the box behind it, to be sent unread.
+    private func opens(_ up: StartSheet) {
+        if dictating { dictate() }
         wasWriting = open && prompt.isEmpty
-        sheet.wrappedValue = true
+        sheet = up
     }
 
     /// With the keyboard gone and nothing written, the box folded under the sheet: you were about to write.
@@ -351,7 +366,7 @@ struct StartBox<Above: View, Field: View>: View {
 
     /// The way to any bot or session, not only the ones suggested.
     private var anyone: some View {
-        Button { opens($sendingTo) } label: {
+        Button { opens(.sendTo) } label: {
             HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).frame(width: 28, height: 28)
                 Text("Another bot or session")
@@ -497,7 +512,7 @@ struct StartBox<Above: View, Field: View>: View {
     }
 
     private func repoChip(symbol: Bool) -> some View {
-        Button { opens($pickingRepo) } label: {
+        Button { opens(.repo) } label: {
             chip(repoName, symbol: !symbol ? nil : worktree?.chat == true ? "bubble.left" : "folder")
         }
         .buttonStyle(.plain)
@@ -675,7 +690,7 @@ struct StartBox<Above: View, Field: View>: View {
         case .picking, .hands: return nil
         case nil: break
         }
-        if let whyNot { return (whyNot.full, "exclamationmark.triangle.fill", .orange) }
+        if whyNot != nil || worktree == nil || composer.choicesProblem != nil { return (happens, "exclamationmark.triangle.fill", .orange) }
         if let duplicate { return ("“\(duplicate.title)” (\(duplicate.account) · \(duplicate.worktree)) may already be doing this.", "square.on.square", .secondary) }
         return nil
     }
@@ -688,6 +703,13 @@ struct StartBox<Above: View, Field: View>: View {
         composer.model = nil
         composer.effort = nil
     }
+}
+
+/// A sheet the start box opens over it.
+enum StartSheet: Identifiable {
+    case repo, sendTo
+
+    var id: Self { self }
 }
 
 /// The repo's worktrees, as the Mac's worktree menu lists them (the core's `repo_worktrees`):

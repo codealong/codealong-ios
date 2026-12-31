@@ -16,6 +16,9 @@ struct QuickView: View {
     @State private var takenUp: Begun?
     /// The prompt in the box, which a photo still loading belongs to.
     @State private var writing = UUID()
+    /// What the start box has up over it: the camera, for a photo to go with what's written, or a sheet.
+    @State private var taking = false
+    @State private var startSheet: StartSheet?
     /// The Mac whose accounts the Macs sheet opens to (`OPEN=macs:<short>`), for a check of them.
     @State private var macsOpening: String?
     /// Pick a time… in a row's Snooze menu, asking for the time.
@@ -421,7 +424,7 @@ struct QuickView: View {
     private var startBox: some View {
         // Open while there's anything in it, or anything for it: folded, it says where it would start.
         let open = typing || !text.isEmpty || !photos.isEmpty || store.improving != nil || dictation.on
-        return StartBox(composer: $composer, project: startProject, text: text, open: open, typing: typing, placeholder: placeholder, suggestions: suggestions(route), stale: routedFor != query, working: routing, routeProblem: routeProblem, mention: mention, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, photos: !photos.isEmpty, attached: attached, dictating: dictation.on) {
+        return StartBox(composer: $composer, project: startProject, text: text, open: open, typing: typing, placeholder: placeholder, suggestions: suggestions(route), stale: routedFor != query, working: routing, routeProblem: routeProblem, mention: mention, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, photos: !photos.isEmpty, attached: attached, dictating: dictation.on, camera: $taking, sheet: $startSheet) {
             picking = true
         } took: {
             hold($0)
@@ -458,7 +461,7 @@ struct QuickView: View {
                 }
                 .disabled(acting)
             }
-        } field: {
+        } field: { go in
             // A copied image pasted here goes with the session, as a photo picked with + does.
             let box = writing
             WritingField(text: $text, focused: $typing, label: placeholder, lines: textSize.isAccessibilitySize ? 3 : 6, pasted: acting ? nil : { data in
@@ -468,9 +471,7 @@ struct QuickView: View {
                 guard words.contains("@") else { return }
                 cursor = (at, words)
                 if words == text { readMention() }
-            }, cursorTo: $cursorTo) {
-                commandReturned()
-            }
+            }, cursorTo: $cursorTo, commandReturn: go)
         }
         .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: 6, matching: .images)
         .onChange(of: picked) { _, items in
@@ -486,22 +487,6 @@ struct QuickView: View {
                     if let data { hold(data, for: prompt) } else { problem = "That photo couldn't be read from your library." }
                 }
             }
-        }
-    }
-
-    /// ⌘⏎ on a keyboard does what the box's arrow does, as on the Mac.
-    private func commandReturned() {
-        switch mention {
-        case .blocked: return
-        case let .picking(_, picks) where !picks.isEmpty: return
-        case let .hands(bot, words, _):
-            guard !words.isEmpty || attached else { return }
-            dictation.leave()
-            Task { await hand(words, to: bot) }
-        case .picking, nil:
-            guard !query.isEmpty || !photos.isEmpty else { return }
-            dictation.leave()
-            Task { await start() }
         }
     }
 
@@ -1727,7 +1712,9 @@ struct QuickView: View {
             guard let prompt else { return }
             // Another app can have taken it since it was suggested: its Mac would send it nothing, and
             // its page has no box for the words to come back to. They stay here.
-            guard store.rows([row.key]).first?.hostApp == nil else {
+            // So can it have moved on as its copy.
+            let now = store.rows([row.key]).first
+            guard now?.hostApp == nil, now?.goesOnAs == nil else {
                 path.append(row.key)
                 return
             }
@@ -1937,7 +1924,7 @@ struct QuickView: View {
     private func showQueue() {
         store.queueAsked = false
         (path, showingMacs, typing, page) = ([], false, false, .queue)
-        picking = false
+        (picking, taking, startSheet) = (false, false, nil)
         if !query.isEmpty || !photos.isEmpty || loadingPhotos > 0 {
             setAside.append(Begun(id: writing, text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id))
             (text, photos, writing) = ("", [], UUID())

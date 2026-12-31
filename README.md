@@ -146,7 +146,7 @@ box of the session it keeps going, answered, dismissed or folded there as on its
 opens the bot. An orchestrator's page says under its title when it last looked, or that it's off, and folds
 each look that found nothing into a line (*Looked 3 times: nothing new*); it isn't marked done,
 archived, pinned or snoozed, since its next look would only start another, and it's turned off on
-its Mac. The pills under the box narrow the list to one project; a
+its Mac. The pills over the list narrow it to one project; a
 project that lives on two Macs is one project here. Each session has the emblem its Mac gave it
 beside its title, an emoji or a small drawn picture for what it works on, so you know it at a
 glance as you do there. Under its title a row says what it's doing and where it is, as the Mac's

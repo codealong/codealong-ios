@@ -6440,6 +6440,8 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
     let tinted: Bool
     /// The + stays beside the field as it opens, where its tools take the row under it.
     let beside: Bool
+    /// The camera is up: the box's own to say, but where something else puts it away too.
+    let camera: Binding<Bool>?
     let above: Above
     let field: Field
     /// Beside the action while it's open.
@@ -6450,7 +6452,7 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
     private let textInset: CGFloat = 10
     @State private var taking = false
 
-    init(open: Bool, size: CGFloat, attach: (() -> Void)?, took: @escaping (Data) -> Void = { _ in }, attachDisabled: Bool = false, tinted: Bool = false, beside: Bool = false, @ViewBuilder above: () -> Above, @ViewBuilder field: () -> Field, @ViewBuilder tools: () -> Tools, @ViewBuilder action: () -> Action) {
+    init(open: Bool, size: CGFloat, attach: (() -> Void)?, took: @escaping (Data) -> Void = { _ in }, attachDisabled: Bool = false, tinted: Bool = false, beside: Bool = false, camera: Binding<Bool>? = nil, @ViewBuilder above: () -> Above, @ViewBuilder field: () -> Field, @ViewBuilder tools: () -> Tools, @ViewBuilder action: () -> Action) {
         self.open = open
         self.size = size
         self.attach = attach
@@ -6458,6 +6460,7 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
         self.attachDisabled = attachDisabled
         self.tinted = tinted
         self.beside = beside
+        self.camera = camera
         self.above = above()
         self.field = field()
         self.tools = tools()
@@ -6491,14 +6494,14 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
         .padding(replyInset)
         .modifier(BoxGlass(tinted: tinted, radius: size / 2 + replyInset))
         .animation(.snappy(duration: 0.25), value: open)
-        .camera($taking, took: took)
+        .camera(camera ?? $taking, took: took)
     }
 
     @ViewBuilder
     private var photos: some View {
         // Photos go with the reply, kept on its Mac as they're picked.
         if let attach {
-            AttachMenu(library: attach, camera: { taking = true }) {
+            AttachMenu(library: attach, camera: { (camera ?? $taking).wrappedValue = true }) {
                 Image(systemName: "plus")
                     .font(.system(size: size / 2, weight: .medium))
                     .foregroundStyle(.secondary)
