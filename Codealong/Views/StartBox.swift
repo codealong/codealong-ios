@@ -230,7 +230,7 @@ struct StartBox<Above: View, Field: View>: View {
             sendMark(ready: goes)
                 .disabled(!goes)
                 .accessibilityLabel("Hand it to \(bot.name)")
-                .accessibilityValue(words.isEmpty && !attached ? "Write what it’s to do" : "")
+                .accessibilityValue(words.isEmpty && !attached ? "Write what it’s to do" : notApart ?? "")
         } else {
             // A search can be started too, but the arrow leaves the eye to what it found.
             sendMark(ready: goes && asPrompt)
@@ -725,7 +725,8 @@ struct StartBox<Above: View, Field: View>: View {
     /// With Incognito on, that the bot named takes the prompt in its own session, whatever the box is.
     private var notApart: String? {
         guard composer.incognito, case let .hands(bot, _, _) = mention else { return nil }
-        return "Sent to \(bot.name), this isn’t incognito."
+        // That first: a bot's name can be as long as it likes.
+        return "This isn’t incognito: it goes to \(bot.name)."
     }
 
     private func pickAccount(_ name: String?) {

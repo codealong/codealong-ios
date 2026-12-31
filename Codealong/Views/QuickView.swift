@@ -1909,6 +1909,9 @@ struct QuickView: View {
     /// with nothing over it. A prompt you'd begun is set aside, for the line above the list to go
     /// on with (`takeUp`).
     private func showQueue() {
+        // What's said next isn't of the prompt set aside, which can be one to keep apart: it would go on
+        // into the box as an ordinary one.
+        dictation.leave()
         store.queueAsked = false
         (path, showingMacs, typing, page) = ([], false, false, .queue)
         (picking, taking, startSheet) = (false, false, nil)
@@ -1932,6 +1935,8 @@ struct QuickView: View {
 
     /// `begun` in the empty box again, with its photos, its project and where it was to start.
     private func takeUp(_ begun: Begun) {
+        // Nor is what was being said of the prompt taken up.
+        dictation.leave()
         setAside.removeAll { $0.id == begun.id }
         (text, photos, writing, composer.incognito) = (begun.text, begun.photos, begun.id, begun.incognito)
         if project == begun.project {

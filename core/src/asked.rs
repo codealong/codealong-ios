@@ -115,6 +115,12 @@ fn names(about: &str, keys: &[String]) -> bool {
     keys.iter().any(|k| *k == link)
 }
 
+/// Whether a Mac's name for who asks is a teammate's agent's (`TeamAsk::asker`), and not the agent's that
+/// reviewed the PR ("Codex", "Claude Code, opus").
+fn a_teammates(name: &str) -> bool {
+    name.ends_with("\u{2019}s agent") || name.ends_with("\u{2019}s bot")
+}
+
 /// What a Mac lists of a PR, for what it says the PR asks.
 pub(crate) struct Listed<'a> {
     pub mac: &'a Device,
@@ -132,6 +138,11 @@ impl Listed<'_> {
     /// behind its PRs.
     fn asked(&self, keys: &[String]) -> Option<&pr::PrAsked> {
         let a = self.card.asked.as_ref()?;
+        // Kept by a phone from before it read whose card it is, a teammate's agent's looks like the
+        // reviewer's, whose answer that agent would never hear of: it waits for its Mac to send it whole.
+        if a.from.is_none() && a.agent.as_deref().is_some_and(a_teammates) {
+            return None;
+        }
         match a.bot.as_ref().filter(|b| !b.preparing) {
             Some(b) => self.bot_asks(&b.id, keys).then_some(a),
             None => (!a.questions.is_empty()).then_some(a),
@@ -468,6 +479,14 @@ mod tests {
         assert_eq!((both.on, both.rides), (vec![on("m1"), on("m2")], true));
         let waits = row(&[mac("m1", true, card(Some(("b-1", true))), None)]).asked.unwrap();
         assert_eq!((waits.words.as_str(), waits.preparing.as_deref()), ("Answers coming", Some("Sam\u{2019}s agent asks you 2 questions. Ops is getting answers ready.")));
+        // Kept by a phone from before it read whose it is, it isn't taken for the reviewer's, here or
+        // away: the reviewer's own on another Mac is.
+        let unsaid = |name: &str| Some(pr::PrAsked { from: None, agent: Some(name.into()), ..card(None).unwrap() });
+        for name in ["Sam\u{2019}s agent", "Ops, Sam\u{2019}s bot"] {
+            assert_eq!(row(&[mac("m1", false, unsaid(name), None)]).asked, None);
+            let a = row(&[mac("m1", true, unsaid(name), None), mac("m2", true, Some(asks(vec![retries()], None)), None)]).asked.unwrap();
+            assert_eq!((a.words.as_str(), a.on), ("Answers ready", vec![on("m2")]));
+        }
         // A bot of yours that asks you about it goes first.
         let bots = row(&[mac("m1", true, card(None), None), mac("m2", true, Some(asks(vec![], Some(("b-1", false)))), Some(URL))]).asked.unwrap();
         assert_eq!((bots.words.as_str(), bots.from), ("Ops asks you", None));

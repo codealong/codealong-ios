@@ -414,8 +414,12 @@ struct BotView: View {
     /// have gone on in another session while a time was picked. Its Mac ends it when it next asks you
     /// something.
     private func snooze(_ session: String, until: Date?, wake: SnoozeWake? = nil) async {
+        guard let asked = bot?.snoozedAs, !asked.isEmpty else {
+            (said, saidFailed) = ("It has no session to snooze now. Try again once its next one is there.", true)
+            return
+        }
         do {
-            try await store.snooze(session, as: bot?.snoozedAs, until: until, wake: wake)
+            try await store.snooze(session, as: asked, until: until, wake: wake)
             (said, saidFailed) = (until.map { "Snoozed until \(Snooze.ends($0, wake: wake))." } ?? "Awake: it waits on you again as it would.", false)
         } catch {
             (said, saidFailed) = (words(error), true)
