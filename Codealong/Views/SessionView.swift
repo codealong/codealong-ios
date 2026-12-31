@@ -583,7 +583,7 @@ struct SessionView: View {
                     }
                     // The call the card below shows has no line here: the card stands in its place
                     // at the conversation's end.
-                    ConversationRows(shown: worksLine ? laidOut.filter { $0.row.kind != .running } : laidOut, open: $turnsOpen, opened: runningOpened) { item in
+                    ConversationRows(shown: worksLine ? laidOut.filter { $0.row.kind != .running } : laidOut, open: $turnsOpen, opened: $runningOpened) { item in
                         if item.kind == .you {
                             ItemView(item: item, putBack: canAct && !boxless ? { putBack($0) } : nil, editFrom: canAct && item.editable && row?.edits == true ? { editing = item } : nil, forkFrom: canAct ? { forking(item, $0) } : nil)
                                 .onGeometryChange(for: PromptPlace.self) { [viewTop] geo in
@@ -1615,7 +1615,7 @@ struct SessionView: View {
     /// (`Conversation::live`). A message that left it just now is read for at once, and stays where
     /// it was until the page shows the conversation with it.
     private func liveNow(_ conv: Conversation) -> Live? {
-        let now = conv.live(yoursOnTheWay: outgoingShown.contains(where: \.starts), shown: items.last?.id)
+        let now = conv.live(lease: lease, yoursOnTheWay: outgoingShown.contains(where: \.starts), shown: items.last?.id)
         if now?.read == true { Task { await refresh() } }
         return now
     }
@@ -4965,8 +4965,8 @@ private final class RowsMemo {
 private struct ConversationRows<Said: View>: View {
     let shown: [Shown]
     @Binding var open: Set<String>
-    /// The call opened as it ran (`WorkingLine`), which is open here once it's over.
-    var opened: String?
+    /// The call opened as it ran (`WorkingLine`), which is open here once it's over, until it's shut.
+    var opened: Binding<String?> = .constant(nil)
     @ViewBuilder let said: (Item) -> Said
 
     var body: some View {
@@ -4989,8 +4989,8 @@ private struct ConversationRows<Said: View>: View {
     private func flat(_ s: Shown) -> some View {
         switch s.row.kind {
         case .said: if let item = s.items.first { said(item) }
-        case .tool, .running: if let item = s.items.first { ToolLine(item: item, open: item.id == opened) }
-        case .tools: ToolRun(row: s.row, calls: s.items)
+        case .tool, .running: if let item = s.items.first { ToolLine(item: item, opened: opened) }
+        case .tools: ToolRun(row: s.row, calls: s.items, opened: opened)
         case .turn: EmptyView()
         }
     }
@@ -5661,6 +5661,8 @@ private struct ToolRun: View {
     let row: ThreadRow
     /// Its calls, in order.
     let calls: [Item]
+    /// The call opened as it ran, which is open under it where it's gone in with these.
+    @Binding var opened: String?
     @State private var open = false
     @Environment(\.pressedOutput) private var pressed
 
@@ -5688,7 +5690,7 @@ private struct ToolRun: View {
             .accessibilityValue(open ? "Open" : "Folded")
             if open {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(row.lastShown ? Array(calls.dropLast()) : calls, id: \.id) { ToolLine(item: $0) }
+                    ForEach(row.lastShown ? Array(calls.dropLast()) : calls, id: \.id) { ToolLine(item: $0, opened: $opened) }
                 }
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) {
@@ -5732,14 +5734,17 @@ private struct ToolRun: View {
 /// its place where they're all there is to it.
 private struct ToolLine: View {
     let item: Item
-    /// Told as it's opened and shut.
-    let toggled: ((Bool) -> Void)?
+    /// The call opened as it ran, on the line at the conversation's end (`running`): it goes on to
+    /// another place in the conversation once it's over, and is open there until it's shut.
+    @Binding var opened: String?
+    var running = false
     @State private var open: Bool
     @Environment(\.pressedOutput) private var pressed
 
-    init(item: Item, open: Bool = false, toggled: ((Bool) -> Void)? = nil) {
-        (self.item, self.toggled) = (item, toggled)
-        _open = State(initialValue: open)
+    init(item: Item, opened: Binding<String?> = .constant(nil), running: Bool = false) {
+        (self.item, self.running) = (item, running)
+        _opened = opened
+        _open = State(initialValue: item.id == opened.wrappedValue)
     }
 
     var body: some View {
@@ -5755,7 +5760,7 @@ private struct ToolLine: View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(.snappy) { open.toggle() }
-                toggled?(open)
+                if running, open { opened = item.id } else if !open, opened == item.id { opened = nil }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if item.failed {
@@ -5950,7 +5955,7 @@ private struct WorkingLine: View {
                 .accessibilityHidden(true)
             if let call {
                 // Another call's starts shut.
-                ToolLine(item: call, open: call.id == opened) { opened = $0 ? call.id : nil }.id(call.id)
+                ToolLine(item: call, opened: $opened, running: true).id(call.id)
             } else {
                 Text(tool.map { Clock.text($0, now: .now) } ?? AttributedString(writes ? "Writing…" : "Working…"))
                     .font(.caption)

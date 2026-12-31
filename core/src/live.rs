@@ -144,11 +144,12 @@ impl LiveReply {
 /// What's read as far as the page shows it, `last` being the last item there: none of it for a page
 /// that shows none, and all of it for one that ends on an item not read any more. So too for one
 /// that ends as it would with all of it (`newest`): an orchestrator's runs that found nothing fold
-/// into a line that goes by the first of what it holds.
+/// into a line that goes by the first of what it holds. That takes reading the page anew, so it's
+/// asked only where there's more than what came of its last calls.
 pub(crate) fn as_shown<'a>(items: &'a [api::Item], last: Option<&str>, newest: impl FnOnce() -> Option<String>) -> &'a [api::Item] {
     let Some(last) = last else { return &[] };
     match items.iter().rposition(|i| crate::item_id(i) == last) {
-        Some(at) if at + 1 < items.len() && newest().as_deref() != Some(last) => &items[..=at],
+        Some(at) if items[at + 1..].iter().any(|i| i.kind != "result") && newest().as_deref() != Some(last) => &items[..=at],
         _ => items,
     }
 }
@@ -276,6 +277,9 @@ mod tests {
         // One whose last item isn't read any more goes by all of it, and so does one that ends on
         // the line the last runs folded into.
         assert_eq!((page("9:0").len(), as_shown(&items, Some("1:0"), || Some("1:0".into())).len()), (3, 3));
+        // What came of its last call isn't more to show, and nothing is read anew for it.
+        let ended = [&items[..], &[item("result", 4, "")]].concat();
+        assert_eq!(as_shown(&ended, Some("3:0"), || panic!("read anew")).len(), 4);
         // A page with nothing yet has none of it: a new session's first reply stays till it does.
         let mut r = LiveReply::default();
         assert_eq!(shown(r.live(writes("Looking at it."), as_shown(&items[..2], None, || None), false)), just(&[], "Looking at it.", true, false));

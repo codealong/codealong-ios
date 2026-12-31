@@ -5288,8 +5288,9 @@ pub struct Conversation {
     sides_read: Mutex<Vec<String>>,
     /// The wholes of cut outputs read, the core's (`Wholes`).
     wholes: Arc<Wholes>,
-    /// The reply it's writing as last shown, and what left it (`live`).
-    writing: Mutex<live::LiveReply>,
+    /// The reply it's writing as each page that follows it showed it last, by its lease, and what
+    /// left it (`live`).
+    writing: Mutex<std::collections::HashMap<u64, live::LiveReply>>,
     /// The files its replies name, and which of them are there (`find_named`).
     looks: Mutex<named::Looks>,
 }
@@ -5981,9 +5982,7 @@ impl Conversation {
         let keys = leased(watched.entry(self.device.clone()).or_default(), &self.key, lease, false);
         self.client.watch(&self.device, &keys);
         // What it writes until it's followed again isn't seen, so nothing shown now is gone on from.
-        if !keys.contains(&self.key) {
-            self.writing.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        }
+        self.writing.lock().unwrap_or_else(|e| e.into_inner()).remove(&lease);
     }
 
     /// The reply it's writing now, if it's taking a turn and the Mac sends it, with the messages
@@ -5994,8 +5993,9 @@ impl Conversation {
     /// on its way into it and not yet in what's read, so a reply like the last one may be anew.
     /// `shown`: the last item the page shows, which it goes by rather than what's read: a page is
     /// handed what was read a moment later, and a message let go of in between was gone for that
-    /// long, the conversation dropping and rising again as it came back.
-    pub fn live(&self, yours_on_the_way: bool, shown: Option<String>) -> Option<live::Live> {
+    /// long, the conversation dropping and rising again as it came back. `lease`: the page's own
+    /// (`watch`), as one in another window can show less of it.
+    pub fn live(&self, lease: u64, yours_on_the_way: bool, shown: Option<String>) -> Option<live::Live> {
         let busy = self.client.with_feeds(|feeds| {
             feeds.iter().filter(|(d, _)| d.key == self.device || d.short == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).find(|x| x.key == self.key).map(turn_running)
         });
@@ -6005,14 +6005,15 @@ impl Conversation {
             writing.clear();
             return None;
         }
+        let page = writing.entry(lease).or_default();
         let stream = self.client.stream(&self.device, &self.key);
         if stream.is_none() && live::away(&self.client.devices(), &self.device) {
-            writing.broke_off();
+            page.broke_off();
         }
         let folds = self.orchestrating();
         let st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let newest = || if folds { self.shown(&st, true).pop().map(|i| i.id) } else { None };
-        writing.live(stream, live::as_shown(&st.items, shown.as_deref(), newest), yours_on_the_way)
+        page.live(stream, live::as_shown(&st.items, shown.as_deref(), newest), yours_on_the_way)
     }
 
     /// What its Mac gave back of the messages Codealong held for it, `listed` (its row's
