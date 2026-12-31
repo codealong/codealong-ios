@@ -842,6 +842,18 @@ pub fn worth_routing(text: String) -> bool {
     t.chars().count() >= MIN_ROUTE_CHARS && t.split_whitespace().count() >= 2
 }
 
+/// The most words a search is: nothing this short started a session in two months of what the Mac's
+/// panel was typed and did with it (its quick.ts `SEARCH_WORDS`, 2026-12-30).
+const SEARCH_WORDS: usize = 3;
+
+/// Whether what's typed reads as a prompt, to start, rather than a search: more words than a search
+/// has, or pictures with it (`attached`). As the Mac's panel has it (`readsAsPrompt`), it goes by
+/// what you wrote alone, never by what a Mac suggests.
+#[uniffi::export]
+pub fn reads_as_prompt(text: String, attached: bool) -> bool {
+    attached || text.split_whitespace().count() > SEARCH_WORDS
+}
+
 /// Whether what's typed is long enough to look for in what sessions said.
 #[uniffi::export]
 pub fn worth_searching_said(query: String) -> bool {
@@ -991,18 +1003,9 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
         .iter()
         .filter_map(|r| {
             let title = r.title.to_lowercase();
-            let labels = r.labels.iter().map(|l| l.name.as_str());
-            // An orchestrator by the project it keeps watch over, and a bot's session by the bot's
-            // name, as the Mac's search finds them (quick.ts `watches`).
-            let watches = match (&r.orchestrator, &r.bot) {
-                (Some(o), _) => format!("{} orchestrator", o.project.as_deref().unwrap_or(crate::ALL_PROJECTS)),
-                (None, Some(b)) => format!("{} {}", b.name, b.handle),
-                (None, None) => String::new(),
-            };
-            let hay = [r.title.as_str(), &r.account, &r.worktree, &r.repo, r.branch.as_deref().unwrap_or(""), &r.project, r.pr.as_deref().unwrap_or(""), &r.device_name, &watches].into_iter().chain(labels).collect::<Vec<_>>().join("\n").to_lowercase();
             if has_all(&title) {
                 Some((0, 0, session(r), *r))
-            } else if has_all(&hay) {
+            } else if has_all(&about(r)) {
                 Some((1, 0, session(r), *r))
             } else if let Some(h) = said.get(r.key.as_str()) {
                 Some((2, h.score, QuickRow::Session { row: (*r).clone(), said: Some((*h).clone()) }, *r))
@@ -1046,6 +1049,19 @@ pub(crate) fn quick_list_served(rows: &[SessionRow], prs: &[PrRow], project: &st
         sections.push(QuickSection { group: QuickGroup::Prs, count: prs.len() as u32, rows: prs.into_iter().take(FOUND_PRS).map(|(_, p)| QuickRow::Pr { pr: p.clone() }).collect() });
     }
     QuickList { sections, nothing_waits: false, working: 0, archived_found }
+}
+
+/// What a search reads of a session's row, lowercased: its title and what else describes it.
+fn about(r: &SessionRow) -> String {
+    // An orchestrator by the project it keeps watch over, and a bot's session by the bot's
+    // name, as the Mac's search finds them (quick.ts `watches`).
+    let watches = match (&r.orchestrator, &r.bot) {
+        (Some(o), _) => format!("{} orchestrator", o.project.as_deref().unwrap_or(crate::ALL_PROJECTS)),
+        (None, Some(b)) => format!("{} {}", b.name, b.handle),
+        (None, None) => String::new(),
+    };
+    let labels = r.labels.iter().map(|l| l.name.as_str());
+    [r.title.as_str(), &r.account, &r.worktree, &r.repo, r.branch.as_deref().unwrap_or(""), &r.project, r.pr.as_deref().unwrap_or(""), &r.device_name, &watches].into_iter().chain(labels).collect::<Vec<_>>().join("\n").to_lowercase()
 }
 
 /// A PR's key, `owner/name#number`, as GitHub names it now (its URL), so a PR is one PR however
@@ -1565,6 +1581,53 @@ pub(crate) struct Around<'a> {
     pub sends: &'a dyn Fn(&SessionRow) -> bool,
 }
 
+/// Handing it to `bot`, whose session's row is `session`.
+fn bot_row(bot: &BotRow, session: Option<&SessionRow>, p: f64) -> Suggestion {
+    Suggestion { kind: SuggestKind::Bot, key: format!("bot:{}", bot.id), p, sureness: sureness(p), session: None, worktree: None, new_worktree: false, bot: Some(bot.clone()), bot_why: bot_why(bot, session) }
+}
+
+/// Sending it to `row`'s session, or opening that (`open`).
+fn session_row(row: &SessionRow, open: bool, p: f64) -> Suggestion {
+    let kind = if open { SuggestKind::Open } else { SuggestKind::Send };
+    Suggestion { kind, key: format!("{}:{}", if open { "open" } else { "send" }, row.key), p, sureness: sureness(p), session: Some(row.clone()), worktree: None, new_worktree: false, bot: None, bot_why: String::new() }
+}
+
+/// Whether what's typed can be sent to a session: not where it would answer a prompt the session
+/// waits on you for, nor one another app runs, nor one whose Mac takes nothing from here (`sends`).
+fn takes_words(row: &SessionRow, sends: &dyn Fn(&SessionRow) -> bool) -> bool {
+    row.host_app.is_none() && sends(row) && !row.at_a_prompt
+}
+
+/// The most sessions offered to send to: past these, a search finds the one you mean.
+const SEND_TO: usize = 40;
+
+/// Every bot and session what's typed can go to, for picking one yourself where a Mac suggests
+/// another or none, as the Mac's Send to lists them: the bots, then the sessions, `project`'s
+/// before the rest and the latest active first, with `query` those it finds. One that waits on you
+/// at a prompt, or can't be sent to, is opened (`takes_words`). Helpers at work for another session
+/// are found by a search alone, as in every list. `rows` is every session's, for the bots' own, and
+/// `p` is 0: nobody weighed them.
+fn send_to(rows: &[SessionRow], bots: &[BotRow], project: &str, query: &str, sends: &dyn Fn(&SessionRow) -> bool) -> Vec<Suggestion> {
+    let words = words_of(query);
+    let elsewhere = |of: &str| !project.is_empty() && of != project;
+    let mut seen = std::collections::HashSet::new();
+    // One on its way from a Mac to another is on both, and one bot.
+    let mut bots: Vec<&BotRow> = bots.iter().filter(|b| seen.insert(b.id.as_str())).collect();
+    // A bot's session is the bot's, found or not: what's sent there goes to the bot.
+    let theirs: std::collections::HashSet<&str> = bots.iter().filter_map(|b| b.session.as_deref()).collect();
+    bots.retain(|b| has_words(&[b.name.as_str(), &b.slug, b.takes.as_deref().unwrap_or(""), &b.project, &b.device_name].join("\n").to_lowercase(), &words));
+    bots.sort_by_key(|b| elsewhere(&b.project));
+    let mut sessions: Vec<&SessionRow> = rows.iter().filter(|r| !r.archived && !theirs.contains(r.key.as_str()) && (!words.is_empty() || !r.unattended) && has_words(&about(r), &words)).collect();
+    sessions.sort_by(|a, b| elsewhere(&a.project).cmp(&elsewhere(&b.project)).then(b.last_activity.cmp(&a.last_activity)).then_with(|| a.key.cmp(&b.key)));
+    let row_of = |b: &BotRow| rows.iter().find(|r| b.session.as_ref() == Some(&r.key));
+    bots.into_iter().map(|b| bot_row(b, row_of(b), 0.0)).chain(sessions.into_iter().take(SEND_TO).map(|r| session_row(r, !takes_words(r, sends), 0.0))).collect()
+}
+
+/// Whether `mac` (its key) is here and takes what's sent from this phone.
+fn acts_on(feeds: &crate::Feeds, mac: &str) -> bool {
+    feeds.iter().any(|(d, _)| d.key == mac && d.online && d.linked_back && d.remote_control)
+}
+
 /// The rows for a Mac's answer, as the Mac's panel makes them (route.ts `suggestions`). The
 /// likeliest action on its likeliest target leads; runners-up follow, so a wrong guess is one
 /// row away from the right one. A session that waits on you for a prompt is opened, never sent
@@ -1616,7 +1679,7 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, around: &Around) -> V
     let top = repos.first().filter(|_| any_project).and_then(|r| r.id.split_once('/')).map(|(project, _)| project);
     let WeighedBots { bots: weighed, standalone, covered } = weigh_bots(route, short, &bots, bot_projects, top);
     let row_of = |b: &BotRow| b.session.as_ref().and_then(|k| rows.get(k));
-    let to_bot = |b: &BotRow, p: f64| Suggestion { kind: SuggestKind::Bot, key: format!("bot:{}", b.id), p, sureness: sureness(p), session: None, worktree: None, new_worktree: false, bot: Some(b.clone()), bot_why: bot_why(b, row_of(b)) };
+    let to_bot = |b: &BotRow, p: f64| bot_row(b, row_of(b), p);
     let bot = |i: usize, least: f64| weighed.get(i).filter(|(_, p)| *p >= least).map(|(b, p)| to_bot(b, *p));
     let to_session = |pick: Option<&api::Pick>, p: f64, find: bool| -> Option<Suggestion> {
         let row = rows.get(&here(short, &pick?.id))?;
@@ -1625,9 +1688,7 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, around: &Around) -> V
         if let Some(b) = bots.iter().find(|b| !find && row.at_a_prompt && b.session.as_ref() == Some(&row.key)) {
             return Some(to_bot(b, p));
         }
-        let open = find || row.host_app.is_some() || !sends(row) || row.at_a_prompt;
-        let kind = if open { SuggestKind::Open } else { SuggestKind::Send };
-        Some(Suggestion { kind, key: format!("{}:{}", if open { "open" } else { "send" }, row.key), p, sureness: sureness(p), session: Some(row.clone()), worktree: None, new_worktree: false, bot: None, bot_why: String::new() })
+        Some(session_row(row, find || !takes_words(row, sends), p))
     };
     let (r1, r2, l1) = (repos.first(), repos.get(1), route.lanes.first());
     // Work of its own is asked of the likeliest repo alone.
@@ -1828,6 +1889,18 @@ impl Core {
         out
     }
 
+    /// The bots and sessions what's typed can be sent to, `project`'s first (empty for all), with
+    /// `query` those it finds.
+    pub fn send_targets(&self, project: String, query: String) -> Vec<Suggestion> {
+        self.client.with_feeds(|feeds| {
+            // A bot's session can be in a worktree the list leaves out, or archived since it moved.
+            let rows = crate::session_rows(feeds, true);
+            let mut bots = crate::bots::bot_rows(feeds, &rows);
+            bots.retain(|b| acts_on(feeds, &b.device));
+            send_to(&rows, &bots, &project, &query, &|r| acts_on(feeds, &r.device))
+        })
+    }
+
     /// Asks `device` where `text` goes (Jev, through that Mac), in `project` (empty for all).
     /// `isolates_in` has the worktrees a session at the place picked moves out of, as `start_worktree`
     /// takes them.
@@ -1840,7 +1913,7 @@ impl Core {
             let mut rows: HashMap<String, SessionRow> = all_rows(feeds).into_iter().map(|r| (r.key.clone(), r)).collect();
             let shorts: HashMap<&str, &str> = feeds.iter().map(|(d, _)| (d.key.as_str(), d.short.as_str())).collect();
             let worktrees: HashMap<String, Worktree> = all_worktrees(feeds).into_iter().filter_map(|w| Some((remote_key(shorts.get(w.device.as_str())?, &w.id), w))).collect();
-            let acts = |mac: &str| feeds.iter().any(|(d, _)| d.key == mac && d.online && d.linked_back && d.remote_control);
+            let acts = |mac: &str| acts_on(feeds, mac);
             let mut bots = Vec::new();
             if feeds.iter().any(|(_, r)| !r.bots.is_empty()) {
                 // A bot's session can be in a worktree the list leaves out, or archived since it moved.
@@ -3269,9 +3342,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn whats_typed_can_be_sent_to_any_bot_or_session() {
+        let at = |id: &str, title: &str, project: &str, ago: i64| SessionRow { project: project.into(), ..row(&format!("@abcdef0123:{id}"), title, Status::Idle, NOW - ago) };
+        let rows = [
+            at("old", "Rotate the keys", "Atlas", 90),
+            at("new", "Tidy the tiles", "Atlas", 10),
+            at("far", "Export invoices", "Northwind", 1),
+            SessionRow { at_a_prompt: true, ..at("asks", "Pick a font", "Atlas", 50) },
+            SessionRow { archived: true, ..at("gone", "Archived one", "Atlas", 0) },
+            SessionRow { unattended: true, ..at("helper", "Check the tiles", "Atlas", 5) },
+            at("keeps", "Triage", "Atlas", 3),
+        ];
+        let bots = [a_bot("other", "Northwind", None), a_bot("triage", "Atlas", Some("keeps"))];
+        let shown = |project: &str, query: &str| send_to(&rows, &bots, project, query, &|r| r.key != "@abcdef0123:old").into_iter().map(|s| (s.kind, s.key.rsplit(':').next().unwrap().to_string())).collect::<Vec<_>>();
+        let of = |kind: SuggestKind, key: &str| (kind, key.to_string());
+        use SuggestKind::{Bot, Open, Send};
+        // The project's first, the latest active leading; a bot's session is the bot's, and a helper
+        // or an archived one isn't listed. One that asks you something, or whose Mac takes nothing
+        // from here, is opened.
+        assert_eq!(shown("Atlas", ""), [of(Bot, "triage"), of(Bot, "other"), of(Send, "new"), of(Open, "asks"), of(Open, "old"), of(Send, "far")]);
+        assert_eq!(shown("", "")[2], of(Send, "far"));
+        // A search finds a helper too, by whatever a search of the list goes by.
+        assert_eq!(shown("Atlas", "tiles"), [of(Send, "helper"), of(Send, "new")]);
+        assert_eq!(shown("Atlas", "northwind"), [of(Bot, "other"), of(Send, "far")]);
+        assert_eq!(shown("Atlas", "triage"), [of(Bot, "triage")]);
+        assert!(shown("", "archived").is_empty());
+        // One bot on two Macs, on its way from one to the other, is one.
+        let twice = [a_bot("triage", "Atlas", None), BotRow { key: "@fedcba9876:triage".into(), ..a_bot("triage", "Atlas", None) }];
+        assert_eq!(send_to(&[], &twice, "", "", &|_| true).len(), 1);
+        // The list stops somewhere, and a search finds the rest.
+        let many: Vec<_> = (0..SEND_TO as i64 + 5).map(|n| at(&format!("n{n}"), "One of many", "Atlas", n)).collect();
+        assert_eq!(send_to(&many, &[], "", "", &|_| true).len(), SEND_TO);
+    }
+
+    #[test]
     fn routing_waits_for_a_few_words() {
         assert!(!worth_routing("login".into()));
         assert!(worth_routing("fix the login".into()));
+        for search in ["", "  ", "login", "build failure", " fix\nthe login "] {
+            assert!(!reads_as_prompt(search.into(), false), "{search:?}");
+        }
+        assert!(reads_as_prompt("fix the login page".into(), false));
+        assert!(reads_as_prompt("".into(), true));
         assert_eq!(still_said(vec![SaidHit { key: "k".into(), snippet: "Quick search".into(), you: false, at: 0, score: 0 }], "quick sea".into()).len(), 1);
         assert!(still_said(vec![SaidHit { key: "k".into(), snippet: "Quick".into(), you: false, at: 0, score: 0 }], "quick sea".into()).is_empty());
     }

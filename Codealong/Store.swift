@@ -1592,6 +1592,12 @@ final class Store {
         core?.botMention(text: text, cursor: cursor.map { UInt32($0) }, project: project)
     }
 
+    /// The bots and sessions a prompt can be sent to, `project`'s first, with `query` those it finds.
+    func sendTargets(project: String, query: String) -> [Suggestion] {
+        _ = tick
+        return core?.sendTargets(project: project, query: query) ?? []
+    }
+
     /// Hands a bot what's written, from outside its page.
     func hand(_ text: String, to bot: String) async throws -> String {
         guard let talk = botTalk(bot) else { throw CoreError.Failed(message: "That bot isn't on a linked Mac any more.") }

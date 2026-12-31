@@ -613,13 +613,15 @@ extension Color {
     static let prPassed = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .systemGreen : UIColor(red: 0.12, green: 0.55, blue: 0.23, alpha: 1) })
 }
 
-/// A Mac's suggestion for what's typed: what it would do, where, why, and how likely, as the start
-/// bar lists it over its capsule, short so that three fit over the keyboard: where leads the line
+/// A Mac's suggestion for what's typed: what it would do, where, why, and how likely, as it's
+/// listed over the start box, short so that three fit over the keyboard: where leads the line
 /// under the title, so two sessions of a title are told apart before a tap sends to one.
 struct SuggestionRow: View {
     let suggestion: Suggestion
     let composer: Composer
     let showDevice: Bool
+    /// It's under Or send it to, so a session or bot it goes to is just named, as the Mac's is.
+    var named = false
 
     var body: some View {
         let said = describe
@@ -639,15 +641,18 @@ struct SuggestionRow: View {
                         .font(.body.weight(.medium))
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    Text("\(Int((suggestion.p * 100).rounded()))%")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(sureColor)
+                    // Nobody weighed one you look for yourself (`Core.sendTargets`).
+                    if suggestion.p > 0 {
+                        Text("\(Int((suggestion.p * 100).rounded()))%")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(sureColor)
+                    }
                 }
                 Group {
                     if said.place.isEmpty {
                         Text(said.why)
                     } else {
-                        Text("\(Text(said.place).monospaced().foregroundStyle(.tertiary))  \(said.why)")
+                        Text("\(Text(said.place).monospaced().foregroundStyle(Color(.tertiaryLabel)))  \(said.why)")
                     }
                 }
                 .font(.footnote)
@@ -677,11 +682,11 @@ struct SuggestionRow: View {
                     ? ("arrow.up.forward", "Answer “\(x.title)”", "\(age)It’s waiting on you, so it opens and you answer there.", place)
                     : ("arrow.up.forward", "Open “\(x.title)”", age + (x.detail.map { String(Clock.text($0, now: .now).characters) } ?? ""), place)
             }
-            return ("paperplane", "Send to “\(x.title)”", age + x.sendWhy, place)
+            return ("paperplane", named ? x.title : "Send to “\(x.title)”", age + x.sendWhy, place)
         }
         if let bot = suggestion.bot {
             let place = [showDevice ? Names.short(bot.deviceName) : nil, "bot:\(bot.slug)"].compactMap { $0 }.joined(separator: " · ")
-            return ("cpu", "Hand to \(bot.name)", suggestion.botWhy, place)
+            return ("cpu", named ? bot.name : "Hand to \(bot.name)", suggestion.botWhy, place)
         }
         guard let w = suggestion.worktree else { return ("plus", "Start a new session", "", "") }
         if w.chat {

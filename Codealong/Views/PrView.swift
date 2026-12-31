@@ -175,7 +175,7 @@ struct PrView: View {
             .refreshable { await load() }
             .scrollDismissesKeyboard(.interactively)
             .gesture(QueueSwipe(back: before != nil, moved: { swipe.moved($0) }, ended: swiped))
-            // A bar, as the list's start bar is, with a hard edge: the page goes under it
+            // A bar, as the list's start box is, with a hard edge: the page goes under it
             // rather than reading through the box's glass.
             .scrollEdgeEffectStyle(.hard, for: .bottom)
             .onScrollPhaseChange { _, phase in

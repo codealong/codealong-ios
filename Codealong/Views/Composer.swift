@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Where a new session starts, as the start capsule's menu sets it: the Mac, the repo and the
+/// Where a new session starts, as the start box's menus set it: the Mac, the repo and the
 /// worktree in it or a new one its harness or Codealong makes, the account, model and effort, and where it
 /// runs. The list keeps it, reading the Mac's choices on the navigation stack, so they're there
 /// when you're back from a session.
@@ -11,6 +11,10 @@ struct Composer {
     /// A repo picked in the repo menu, while no worktree is: where new work goes in it, which
     /// follows the place picked before or after it (`worktree(store:project:)`).
     var repo: (project: String, repo: String)?
+    /// The repo new work went in by default as the box was opened to write in it, which it keeps
+    /// while it's open: by default is where a worktree was last active, and with several agents at
+    /// work that moved from repo to repo under what you were writing.
+    private var openedIn: (project: String, repo: String)?
     var newWorktree = false
     var choices: StartChoices?
     var choicesProblem: String?
@@ -43,6 +47,9 @@ struct Composer {
     }
 
     var takesNewWorktree: Bool { newWorktreeBy != nil }
+
+    /// A new worktree is what starts, at `w`: a chat has no repo to make one of.
+    func inNewWorktree(_ w: Worktree) -> Bool { takesNewWorktree && newWorktree && !w.chat }
 
     /// The place chosen takes a model and effort, as its Mac's do (the core's
     /// `place_takes_model`): the command line, Codealong and a start in the Codex app; the other
@@ -87,7 +94,15 @@ struct Composer {
         if let id = worktreeID, let w = store.worktrees(device).first(where: { $0.id == id }) { return w }
         if let repo, let w = store.startWorktreeIn(device, project: repo.project, repo: repo.repo, newWorktree: false, isolatesIn: isolatesIn) { return w }
         if store.improving != nil { return nil }
+        if let openedIn, let w = store.startWorktreeIn(device, project: openedIn.project, repo: openedIn.repo, newWorktree: false, isolatesIn: isolatesIn) { return w }
         return store.startWorktree(device, project: project, isolatesIn: isolatesIn)
+    }
+
+    /// The box opened to write in it, on the list's `project`, or folded (`open` false).
+    @MainActor mutating func hold(_ open: Bool, store: Store, project: String) {
+        openedIn = nil
+        guard open, let device, let w = store.startWorktree(device, project: project, isolatesIn: isolatesIn), !w.chat else { return }
+        openedIn = (w.project, w.repo)
     }
 
     /// A repo picked: where new work starts in it, as the place picked has it now or later (the
@@ -127,17 +142,17 @@ struct Composer {
         repo = nil
     }
 
-    /// Where the capsule's start goes: a new worktree is made from its repo's checkout for it,
+    /// Where the box's start goes: a new worktree is made from its repo's checkout for it,
     /// whichever of the repo's worktrees is picked, which is where it starts once New worktree is
     /// off or the account makes none (as the Mac's panel starts, its `startLane`).
     @MainActor func startWorktree(store: Store, project: String) -> Worktree? {
         guard let w = worktree(store: store, project: project) else { return nil }
-        guard takesNewWorktree, newWorktree, !w.chat, let device else { return w }
+        guard inNewWorktree(w), let device else { return w }
         return store.newWorktreeFrom(device, worktree: w.id) ?? w
     }
 
-    /// Starting from the capsule does what `s` does: it starts in the same worktree, in a new one
-    /// of its own or not as the capsule would, with the same account. The capsule is that start,
+    /// Starting from the box does what `s` does: it starts in the same worktree, in a new one
+    /// of its own or not as the box would, with the same account. The box is that start,
     /// so it isn't listed over it too.
     @MainActor func startsAs(_ s: Suggestion, store: Store, project: String) -> Bool {
         guard s.kind == .start, let w = s.worktree, let here = startWorktree(store: store, project: project), w.id == here.id, w.device == here.device else { return false }

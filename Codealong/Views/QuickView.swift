@@ -2,9 +2,10 @@ import PhotosUI
 import SwiftUI
 
 /// The app opens on the page it was last on, at first Queue: the same sessions and PRs a swipe
-/// goes through. The menu above the input also lists all sessions, PRs, bots or todos. The pills
-/// narrow the list to one project. Typed words find sessions by title or conversation, and PRs. A
-/// Mac suggests where the prompt goes, above the bar that starts a new session with it.
+/// goes through. The menu at the top also lists all sessions, PRs, bots or todos. The pills
+/// narrow the list to one project. What's written in the box at the bottom (StartBox.swift) finds
+/// sessions by title or conversation, and PRs, and starts a new session; a Mac suggests who else
+/// could take it.
 struct QuickView: View {
     @Environment(Store.self) private var store
     @Environment(\.openURL) private var openURL
@@ -15,8 +16,6 @@ struct QuickView: View {
     @State private var takenUp: Begun?
     /// The prompt in the box, which a photo still loading belongs to.
     @State private var writing = UUID()
-    /// The camera, for a photo to go with what's written.
-    @State private var taking = false
     /// The Mac whose accounts the Macs sheet opens to (`OPEN=macs:<short>`), for a check of them.
     @State private var macsOpening: String?
     /// Pick a time… in a row's Snooze menu, asking for the time.
@@ -24,6 +23,7 @@ struct QuickView: View {
     /// The prompt being spoken into the box.
     @State private var dictation = Dictation()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var textSize
     /// The todo that's due open over Queue.
     @State private var openDue: DueRow?
     @State private var path: [String] = []
@@ -53,7 +53,7 @@ struct QuickView: View {
     @State private var snoozedPrPinsShown = false
     /// By the parent session's key, so the choice follows it as it moves between sections.
     @State private var expandedHelpers = Set<String>()
-    /// How tall the list is, which the start bar over it mustn't outgrow.
+    /// How tall the list is, which the start box and what's over it mustn't outgrow.
     @State private var listHeight: CGFloat = 0
 
     @State private var text = ""
@@ -186,6 +186,8 @@ struct QuickView: View {
     }
 
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// What's in the box is a prompt to start, not a search.
+    private var asPrompt: Bool { readsAsPrompt(text: query, attached: !photos.isEmpty) }
     /// What the list looks for: nothing while what's typed names a bot, which it goes to.
     private var searched: String { mention == nil ? query : "" }
 
@@ -201,46 +203,21 @@ struct QuickView: View {
         let content = path.isEmpty ? listed(waiting) : coveredSessions ?? listed(waiting)
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                // The input takes the lines it needs before the list gets any: with the keyboard
-                // up, an even split leaves it too short, and it scrolls its first lines away.
-                header.layoutPriority(1)
-                Divider()
+                header
                 list(content)
                     .safeAreaBar(edge: .bottom) {
                         if !store.devices.isEmpty {
-                            // The suggestions for what's typed go over the capsule, above the
+                            // Who else could take what's typed goes over the box, above the
                             // keyboard with it, rather than in the list it covers. While the next
                             // answer is worked out, the last one's stay (its suggestions dimmed),
-                            // so the bar doesn't jump with each key.
+                            // so the box's card doesn't jump with each key.
                             VStack(spacing: 8) {
                                 ListeningPill { path.append($0) }
                                 CallPill { path.append($0) }
                                 if let note = dictation.note {
                                     Note(text: note, symbol: "waveform").padding(.horizontal, 24)
                                 }
-                                StartBar(composer: $composer, project: startProject, prompt: query, suggestions: suggestions(route), stale: routedFor != query, mention: mention, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, attached: !photos.isEmpty || store.improving?.shot != nil, dictating: dictation.on) {
-                                    // Nothing typed yet: the box is where the prompt goes.
-                                    if query.isEmpty {
-                                        typing = true
-                                    } else {
-                                        dictation.leave()
-                                        Task { await start() }
-                                    }
-                                } suggest: { s in
-                                    dictation.leave()
-                                    Task { await act(s) }
-                                } pick: { p in
-                                    dictation.leave()
-                                    // Read at once: a name that was whole already changes no words.
-                                    (text, cursorTo, cursor) = (p.text, Int(p.cursor), (Int(p.cursor), p.text))
-                                    typing = true
-                                    readMention()
-                                } hand: { bot, words in
-                                    dictation.leave()
-                                    Task { await hand(words, to: bot) }
-                                } dictate: {
-                                    dictate()
-                                }
+                                startBox
                                 // Nothing goes on being written into a box you don't see.
                                 .onDisappear { dictation.leave() }
                             }
@@ -340,7 +317,6 @@ struct QuickView: View {
         // Talking with the queue, over everything until it's put away, when the pill goes on with it.
         .fullScreenCover(isPresented: Binding { store.calling.showing } set: { store.calling.showing = $0 }) { TalkView() }
         .asksToCall(Calling.queueKey)
-        .background { Color.clear.camera($taking) { hold($0) } }
         // What the app tells you and asks you, over whatever page or sheet is showing.
         .background { StoreAlerts() }
         // The Mac to start on and what it can start, read on the stack rather than the list,
@@ -403,7 +379,7 @@ struct QuickView: View {
         }
     }
 
-    // MARK: The input
+    // MARK: The top
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -433,52 +409,48 @@ struct QuickView: View {
                 .tint(macsNeedAttention ? .orange : nil)
                 .accessibilityLabel("Macs")
             }
-            // Its top is the field's: a field of several lines reports its baseline below its words.
-            HStack(alignment: .top, spacing: 8) {
-                // Photos go with what starts from here, as the reply box's + adds them to a reply.
-                if !store.devices.isEmpty {
-                    AttachMenu(library: { picking = true }, camera: { taking = true }) {
-                        // A line of the field's font, so it sits on the field's first line.
-                        Text(Image(systemName: "plus"))
-                            .font(.title3.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .contentShape(.rect.inset(by: -8))
-                    }
-                    .disabled(acting)
-                    .accessibilityLabel("Attach photos")
-                    .accessibilityHint("They go with the session you start")
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    let placeholder = store.improving == nil ? "Search or prompt…" : "Describe how to improve Codealong…"
-                    ZStack(alignment: .topLeading) {
-                        if text.isEmpty {
-                            Text(placeholder)
-                                .font(.title3)
-                                .foregroundStyle(.tertiary)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
-                        // A copied image pasted here goes with the session, as a photo picked with + does.
-                        let box = writing
-                        WritingField(text: $text, focused: $typing, label: placeholder, style: .title3, pasted: store.devices.isEmpty || acting ? nil : { data in
-                            if let data { hold(data, for: box) } else { problem = "The image you copied couldn't be read." }
-                        }, reading: $loadingPhotos, cursor: { at, words in
-                            // Only a name being typed goes by it.
-                            guard words.contains("@") else { return }
-                            cursor = (at, words)
-                            if words == text { readMention() }
-                        }, cursorTo: $cursorTo)
-                    }
-                    if !text.isEmpty {
-                        Button {
-                            text = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear")
-                    }
-                }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: The box
+
+    /// What's written, what goes with it and what it starts.
+    private var startBox: some View {
+        // Open while there's anything in it, or anything for it: folded, it says where it would start.
+        let open = typing || !text.isEmpty || !photos.isEmpty || store.improving != nil || dictation.on
+        return StartBox(composer: $composer, project: startProject, text: text, open: open, typing: typing, placeholder: placeholder, suggestions: suggestions(route), stale: routedFor != query, working: routing, routeProblem: routeProblem, mention: mention, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, photos: !photos.isEmpty, attached: attached, dictating: dictation.on) {
+            picking = true
+        } took: {
+            hold($0)
+        } write: {
+            typing = true
+        } clear: {
+            text = ""
+        } start: {
+            dictation.leave()
+            Task { await start() }
+        } suggest: { s in
+            dictation.leave()
+            Task { await act(s) }
+        } pick: { p in
+            dictation.leave()
+            // Read at once: a name that was whole already changes no words.
+            (text, cursorTo, cursor) = (p.text, Int(p.cursor), (Int(p.cursor), p.text))
+            typing = true
+            readMention()
+        } hand: { bot, words in
+            dictation.leave()
+            Task { await hand(words, to: bot) }
+        } dictate: {
+            dictate()
+        } above: {
+            if let improving = store.improving {
+                ImproveStrip(improving: improving)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
             }
             if !photos.isEmpty {
                 AttachedRow(images: photos) { id in
@@ -486,14 +458,20 @@ struct QuickView: View {
                 }
                 .disabled(acting)
             }
-            if let improving = store.improving {
-                ImproveStrip(improving: improving)
-                    .padding(.top, 2)
+        } field: {
+            // A copied image pasted here goes with the session, as a photo picked with + does.
+            let box = writing
+            WritingField(text: $text, focused: $typing, label: placeholder, lines: textSize.isAccessibilitySize ? 3 : 6, pasted: acting ? nil : { data in
+                if let data { hold(data, for: box) } else { problem = "The image you copied couldn't be read." }
+            }, reading: $loadingPhotos, cursor: { at, words in
+                // Only a name being typed goes by it.
+                guard words.contains("@") else { return }
+                cursor = (at, words)
+                if words == text { readMention() }
+            }, cursorTo: $cursorTo) {
+                commandReturned()
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
         .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: 6, matching: .images)
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
@@ -510,6 +488,27 @@ struct QuickView: View {
             }
         }
     }
+
+    /// ⌘⏎ on a keyboard does what the box's arrow does, as on the Mac.
+    private func commandReturned() {
+        switch mention {
+        case .blocked: return
+        case let .picking(_, picks) where !picks.isEmpty: return
+        case let .hands(bot, words, _):
+            guard !words.isEmpty || attached else { return }
+            dictation.leave()
+            Task { await hand(words, to: bot) }
+        case .picking, nil:
+            guard !query.isEmpty || !photos.isEmpty else { return }
+            dictation.leave()
+            Task { await start() }
+        }
+    }
+
+    /// Pictures go with what's written: photos, or Improve Codealong's of the screen.
+    private var attached: Bool { !photos.isEmpty || store.improving?.shot != nil }
+
+    private var placeholder: String { store.improving == nil ? "Start something, or search" : "Describe how to improve Codealong" }
 
     /// The prompt `box` with the words `asked` went to its Mac, with its photos: it leaves the box,
     /// or what was set aside meanwhile. Words written since didn't go, so they stay.
@@ -579,6 +578,8 @@ struct QuickView: View {
                 Text(page.title)
                     .font(.subheadline.weight(.semibold))
                     .contentTransition(.interpolate)
+                    // In large text the buttons beside it leave it a letter's width: it's cut, not wrapped.
+                    .lineLimit(1)
                 // Reviews waiting on you, while the PRs that list them are out of sight.
                 if page != .prs && reviews > 0 {
                     Text(verbatim: "\(reviews)")
@@ -608,8 +609,7 @@ struct QuickView: View {
         Binding(get: { binding.wrappedValue }, set: { v in withAnimation(.smooth) { binding.wrappedValue = v } })
     }
 
-    /// A worktree's ✎ in the list by project: the start bar goes to it, and the input asks for
-    /// the work.
+    /// A worktree's ✎ in the list by project: the start box goes to it, and asks for the work.
     private func startIn(_ worktree: Worktree) {
         composer.device = worktree.device
         composer.pick(worktree: worktree.id)
@@ -711,7 +711,7 @@ struct QuickView: View {
         .listStyle(.plain)
         .contentMargins(.top, 4, for: .scrollContent)
         // Dragging the list puts the keyboard away, so what it covers can be reached. (Interactively,
-        // it went only once the drag reached the keyboard, past the start bar, which a drag on the
+        // it went only once the drag reached the keyboard, past the start box, which a drag on the
         // little of the list left over it rarely did.)
         .scrollDismissesKeyboard(.immediately)
         .overlay { emptyState(content) }
@@ -854,10 +854,8 @@ struct QuickView: View {
             if page == .queue, searched.isEmpty, case let .quick(quick) = content, quick.nothingWaits {
                 Note(text: "Nothing needs you\(quick.working > 0 ? " · \(quick.working) working" : "").")
             }
-            if routing {
-                Note(text: "Working out where this goes…", symbol: "sparkles")
-            }
-            if let routeProblem, !searched.isEmpty {
+            // A prompt's is said over the box, where who could take it goes.
+            if let routeProblem, !searched.isEmpty, !asPrompt {
                 Note(text: "Couldn’t suggest where this goes: \(routeProblem)")
             }
             // Archived sessions match where no other session does: a tap lists them.
@@ -871,8 +869,8 @@ struct QuickView: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-            } else if !searched.isEmpty && content.isEmpty && suggested.isEmpty && !routing && !saidBuilding {
-                Note(text: "No sessions or PRs match. Start a session with this prompt below.")
+            } else if !searched.isEmpty && !asPrompt && content.isEmpty && suggested.isEmpty && !routing && !saidBuilding {
+                Note(text: "No sessions or PRs match. The arrow starts a session with it.")
             }
             if !searched.isEmpty && saidBuilding {
                 Note(text: "Still reading what recent sessions said, so more may match in a moment.")
@@ -1062,7 +1060,7 @@ struct QuickView: View {
     }
 
     /// A worktree's row: a tap folds its sessions away or brings them back; its PR's badge opens
-    /// that, and its ✎ points the start bar at it.
+    /// that, and its ✎ points the start box at it.
     private func worktreeRow(_ w: WorktreeGroup, folded: Bool) -> some View {
         HStack(spacing: 6) {
             Button { toggleFold(w.id) } label: {
@@ -1696,7 +1694,7 @@ struct QuickView: View {
     }
     private static var tookForTest = false
 
-    /// A Mac's suggestions for what's typed, but the start the capsule under them makes already:
+    /// A Mac's suggestions for what's typed, but the start the box under them makes already:
     /// listed over it, the same start was there twice.
     private func suggestions(_ route: RouteAnswer?) -> [Suggestion] {
         (route?.suggestions ?? []).filter { !composer.startsAs($0, store: store, project: startProject) }
@@ -1917,8 +1915,8 @@ struct QuickView: View {
     }
 
     /// Improve Codealong pressed, on any screen (`Store.improveCodealong`, with the picture of
-    /// that screen already taken): the list comes back to the front, the start bar onto
-    /// Codealong's own source on the Mac the core picked, and its input asks what to change.
+    /// that screen already taken): the list comes back to the front, the start box onto
+    /// Codealong's own source on the Mac the core picked, which asks what to change.
     private func takeUpImprove(_ target: ImproveTarget) {
         path = []
         showingMacs = false
@@ -1939,7 +1937,7 @@ struct QuickView: View {
     private func showQueue() {
         store.queueAsked = false
         (path, showingMacs, typing, page) = ([], false, false, .queue)
-        (picking, taking) = (false, false)
+        picking = false
         if !query.isEmpty || !photos.isEmpty || loadingPhotos > 0 {
             setAside.append(Begun(id: writing, text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id))
             (text, photos, writing) = ("", [], UUID())

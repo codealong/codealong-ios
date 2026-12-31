@@ -3,8 +3,8 @@ import SwiftUI
 /// Where a new session starts on a Mac, picked as its quick panel picks it: a repo (the core's
 /// `start_repos`), which starts where new work goes in it, the list's project first and
 /// Codealong's chats last. Words that name no repo list the worktrees they name, by name or
-/// branch, a tap on one starting there. The worktree in the repo is the start capsule's menu's
-/// (StartBar.swift), as most worktrees are kept for the one piece of work they were made for.
+/// branch, a tap on one starting there. The worktree in the repo is the start box's menu's
+/// (StartBox.swift), as most worktrees are kept for the one piece of work they were made for.
 struct RepoPicker: View {
     let repos: [StartRepo]
     let worktrees: [Worktree]

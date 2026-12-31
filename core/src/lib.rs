@@ -8763,7 +8763,7 @@ pub(crate) fn new_work_in<'a>(picked: &'a Worktree, all: &'a [Worktree]) -> Opti
     free.or_else(|| repo.iter().find(|w| w.main)).or_else(|| repo.iter().max_by_key(|w| w.last_activity)).copied()
 }
 
-/// A repo a new session can start in on a Mac, for the start bar's repo list (the Mac's quick.ts
+/// A repo a new session can start in on a Mac, for the start box's repo list (the Mac's quick.ts
 /// `repoChoices`): a new session is new work in a repo far more often than it joins a worktree's,
 /// and most worktrees are kept for the one piece of work they were made for, so the repo is
 /// picked first and the worktree in it follows: `starts_in`, unless you pick another.
@@ -8774,7 +8774,7 @@ pub struct StartRepo {
     pub starts_in: Worktree,
 }
 
-/// A repo's worktrees as the start bar's worktree menu lists them (the Mac's quick.ts
+/// A repo's worktrees as the start box's worktree menu lists them (the Mac's quick.ts
 /// `repoWorktrees`): first the main checkout, the one you know the repo by (the Mac's since
 /// 2026-11-13), then where else a session starts on new work, a new worktree made from `from` and
 /// the reusable ones ready for it (free before landed); then the ones a new session would join

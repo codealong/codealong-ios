@@ -6421,7 +6421,8 @@ struct SessionGlance: View {
 let replyInset: CGFloat = 6
 
 /// The reply box, a control in glass as Codex's phone app draws its own, at the foot of the
-/// conversation, which goes under it at a hard edge rather than reading through it. While you
+/// conversation, which goes under it at a hard edge rather than reading through it, and the quick
+/// search's, which starts a session (StartBox.swift). While you
 /// aren't writing it's folded to a line: photos, who a message goes to, and send, or stop while a
 /// turn runs. Open, its field has the box's width to itself, over a row of its buttons: photos on
 /// the left; the model, send now and send or stop on the right. The session's screen and a glance
@@ -6435,6 +6436,10 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
     /// Takes one the camera took.
     let took: (Data) -> Void
     let attachDisabled: Bool
+    /// Tinted with the page, where rows scroll under it that would read through its words.
+    let tinted: Bool
+    /// The + stays beside the field as it opens, where its tools take the row under it.
+    let beside: Bool
     let above: Above
     let field: Field
     /// Beside the action while it's open.
@@ -6445,12 +6450,14 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
     private let textInset: CGFloat = 10
     @State private var taking = false
 
-    init(open: Bool, size: CGFloat, attach: (() -> Void)?, took: @escaping (Data) -> Void = { _ in }, attachDisabled: Bool = false, @ViewBuilder above: () -> Above, @ViewBuilder field: () -> Field, @ViewBuilder tools: () -> Tools, @ViewBuilder action: () -> Action) {
+    init(open: Bool, size: CGFloat, attach: (() -> Void)?, took: @escaping (Data) -> Void = { _ in }, attachDisabled: Bool = false, tinted: Bool = false, beside: Bool = false, @ViewBuilder above: () -> Above, @ViewBuilder field: () -> Field, @ViewBuilder tools: () -> Tools, @ViewBuilder action: () -> Action) {
         self.open = open
         self.size = size
         self.attach = attach
         self.took = took
         self.attachDisabled = attachDisabled
+        self.tinted = tinted
+        self.beside = beside
         self.above = above()
         self.field = field()
         self.tools = tools()
@@ -6462,25 +6469,27 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
             above
             // The field keeps its place whichever way the box is, so it keeps the keyboard as the
             // box opens around it.
-            HStack(alignment: .bottom, spacing: 8) {
-                if !open { photos }
+            HStack(alignment: open ? .top : .center, spacing: 8) {
+                if !open || beside { photos }
                 field
                     .frame(maxWidth: .infinity, minHeight: size, alignment: .leading)
-                    .padding(.leading, open || attach == nil ? textInset : 0)
+                    .padding(.leading, (open && !beside) || attach == nil ? textInset : 0)
                     .padding(.trailing, open ? textInset : 0)
                 if !open { action }
             }
             if open {
                 HStack(alignment: .bottom, spacing: 8) {
-                    photos
-                    Spacer(minLength: 0)
+                    if !beside {
+                        photos
+                        Spacer(minLength: 0)
+                    }
                     tools
                     action
                 }
             }
         }
         .padding(replyInset)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: size / 2 + replyInset))
+        .modifier(BoxGlass(tinted: tinted, radius: size / 2 + replyInset))
         .animation(.snappy(duration: 0.25), value: open)
         .camera($taking, took: took)
     }
@@ -6499,6 +6508,24 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
             .disabled(attachDisabled)
             .accessibilityLabel("Attach photos")
         }
+    }
+}
+
+/// The glass a box is in. Over a list (`tinted`) it's tinted with the page, so the rows scrolling
+/// under it don't read through its words, with a hairline round it: the tint takes its edge.
+struct BoxGlass: ViewModifier {
+    let tinted: Bool
+    var interactive = true
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .glassEffect((tinted ? Glass.regular.tint(Color(.systemBackground).opacity(0.7)) : .regular).interactive(interactive), in: .rect(cornerRadius: radius))
+            .overlay {
+                if tinted {
+                    RoundedRectangle(cornerRadius: radius).strokeBorder(Color.primary.opacity(0.08)).allowsHitTesting(false)
+                }
+            }
     }
 }
 

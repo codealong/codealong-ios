@@ -1,5 +1,5 @@
 /// The account and the place a new session starts on where there's no picking them (the share sheet,
-/// the Watch), as the start bar has them: the last you used, where it can still be used there.
+/// the Watch), as the start box has them: the last you used, where it can still be used there.
 extension StartChoices {
     func account(last: ShareKit.Last) -> StartAccount? {
         let usable = accounts.filter { $0.unavailable == nil }

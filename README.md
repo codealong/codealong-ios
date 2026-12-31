@@ -518,14 +518,17 @@ as on the Mac: the way to merge and the commit's words, auto-merge, the merge qu
 branch, ready for review and the branch's deletion. Your Mac's `gh` does it as you, so reviewing and merging need remote control on
 that Mac; reading and snoozing a review don't.
 
-**Start new work.** Type a prompt in the same box and start it with the capsule at the bottom,
-which says where it starts: its menu picks the Mac (each saying how busy it is, *Calm*, *Busy* or
+**Start new work.** The box at the bottom is the session it would start, as the Mac's quick panel's
+is: its line says where that is, and as you write in it the parts of that line are menus beside the
+arrow that starts it. A few words are a search first, so the arrow is quiet for them, though it
+starts them too. The parts are the repo (a sheet of the Mac's repos under
+their projects, each saying where a session would start in it, or *General chat*, in a folder of its own and
+no repo), the worktree in it (the main
+checkout first, then *New worktree* and the ones ready for new work), the Mac where there's more than one (each saying how busy it is, *Calm*, *Busy* or
 *Strained*, as its machine menu and the Macs sheet say it; the Macs sheet says too when its disk
 is getting full or almost full, from a Mac of 0.54 or later), which keeps the repo where that Mac
-has it, found by its GitHub repo whatever that Mac calls it, the repo (a sheet of the Mac's repos under
-their projects, each saying where a session would start in it) and the worktree in it (the main
-checkout first, then *New worktree* and the ones ready for new work), or *General chat*, in a folder of its own and
-no repo, and the account, model, effort (its *Default* saying what it comes to, from a Mac of 0.44
+has it, found by its GitHub repo whatever that Mac calls it,
+and the agent: the account, model, effort (its *Default* saying what it comes to, from a Mac of 0.44
 or later, and only the levels the model picked takes, from a Mac of 0.50 or later) and place, each place saying what it is as the Mac's Runs
 in row does (a start in the Codex app goes on the model picked, as its Mac makes the thread on it). A new worktree is made by the harness on its
 command line where it can (Claude Code's and Cursor's `--worktree`), and by Codealong otherwise, in the repo's
@@ -533,15 +536,16 @@ command line where it can (Claude Code's and Cursor's `--worktree`), and by Code
 terminal or the background, and for any session Codealong runs itself (from Macs since 0.28). A repo picked starts where new work goes in it,
 which follows the place picked: where the account's place moves a session out of the main checkout
 into a worktree of its own before it changes anything (a Claude Code background job, from Macs
-since 0.24), it starts in the main checkout whatever work is under way there. The + beside the box attaches
-photos, from your library or the camera, and an image pasted into it attaches too; they go with the prompt as they go with a reply. As you type, it finds sessions by what was said in them, and the Mac you pick suggests
-where the prompt belongs when it has Jev's suggestions on, over the capsule so the keyboard never
-covers them (send it to a session, hand it to a bot, open one, or start it in another worktree), and
-says when a session may already be doing it. A bot is suggested by what it's on and what its settings
+since 0.24), it starts in the main checkout whatever work is under way there. The + in the box attaches
+photos, from your library or the camera, and an image pasted into it attaches too; they go with the prompt as they go with a reply. As you type, it finds sessions by what was said in them. Over the box,
+where the keyboard never covers it, is who else could take a prompt: whom the Mac you pick suggests,
+when it has Jev's suggestions on, a tap from having it (a session, or a bot), and *Another bot or
+session*, which lists them all to pick from or search; under those, another worktree to start it in,
+and a line says when a session may already be doing it. What's suggested never changes what the arrow does. A bot is suggested by what it's on and what its settings
 on a Mac of 0.64 or later say it takes, and its page opens once it has your words. Or name the bot
 yourself: `@` at the start lists your bots as you type (`@ops`, or `@mac-mini/ops` where two Macs
-have an Ops), and what you write after its name goes to it from the capsule, whatever the Mac would
-suggest, or the capsule says why it can't.
+have an Ops), and the arrow hands it what you write after its name, whatever the Mac would
+suggest, or a line over the box says why it can't.
 
 **Improve Codealong.** The lightbulb on every screen (the list, a conversation, a PR, the Macs
 sheet) takes a picture of that screen, brings the list back onto this app's own source on one of

@@ -253,7 +253,7 @@ private struct Words: UIViewRepresentable {
 
         /// Swiping back to a page whose field had the keyboard, UIKit gives it back as the swipe
         /// begins, but SwiftUI makes no room for a keyboard that comes while the page is still
-        /// sliding in, nor once it's in: the quick search's start bar stayed under it. So the
+        /// sliding in, nor once it's in: the quick search's start box stayed under it. So the
         /// field takes it once the page is in, where SwiftUI does: only on the page it ends on,
         /// so a swipe let go, or a sheet dragged down and let go, gives the keyboard to nothing
         /// under it (a sheet's page is still in the window).
