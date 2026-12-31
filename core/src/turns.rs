@@ -10,7 +10,7 @@
 //! The phone has no setting for it: a Mac's `[appearance] tools` is that Mac's own, and the phone
 //! reads as the Mac does by default.
 
-use crate::{steps, Item, ItemKind, Status};
+use crate::{blocked, steps, Item, ItemKind, Status};
 
 /// What a row of the conversation is.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +32,10 @@ pub enum RowKind {
     /// Working.tsx `RunningTool`). With no such line (it looks stuck, or it says what it waits on),
     /// it's drawn as a `Tool`.
     Running,
+    /// Replies its provider's safety filter blocked, one after another, in one line that says how it
+    /// went (`label`, the Mac's BlockedNote.tsx); `items` are the notes, in which its harness says what
+    /// its agent was told.
+    Blocked,
 }
 
 /// What a run of calls mostly did, for its line's icon (turnFolds.ts `summaryIcon`): the one of
@@ -63,6 +67,8 @@ pub struct ThreadRow {
     /// Where a run's words are its calls' own, how many there are, at its line's end, after how many
     /// failed: "1 failed · 28".
     pub count: Option<String>,
+    /// On replies blocked (`RowKind::Blocked`): they ended the turn.
+    pub ended: bool,
     /// And what its line says in their place while it's open, since the calls under it say what they
     /// did: "28 steps".
     pub opened: Option<String>,
@@ -98,6 +104,14 @@ pub fn thread_rows(items: Vec<Item>, status: Status, in_card: Option<String>, on
     let running = pending.filter(|c| status == Status::Working && !on_the_way && !pinned(c) && in_card.as_deref() != Some(c.id.as_str()));
     let before = if running.is_some() { &items[..items.len() - 1] } else { &items[..] };
     let mut rows = fold_turns(rows_of(before, pending.map(|c| c.id.as_str()), in_card.as_deref(), listened), active && !on_the_way);
+    // How blocked replies went is by what came after them, all of it.
+    for r in rows.iter_mut().filter(|r| r.kind == RowKind::Blocked) {
+        let notes: Vec<usize> = r.items.iter().map(|&n| n as usize).collect();
+        let end = blocked::end_of(&items, notes[0], status == Status::Working);
+        // The one that says which model it went on with says it for them all.
+        let of = notes.iter().rev().filter_map(|&n| items[n].blocked.as_ref()).find(|b| b.switched_to.is_some()).or(items[notes[0]].blocked.as_ref()).cloned().unwrap_or_default();
+        (r.label, r.ended) = (blocked::line(&of, notes.len(), end), end == blocked::End::Ended);
+    }
     if let Some(call) = running {
         let last = At { n: before.len() as u32, item: call };
         rows.push(ThreadRow { kind: RowKind::Running, ..row(Base::Tool(last), None) });
@@ -156,6 +170,8 @@ impl std::ops::Deref for At<'_> {
 #[derive(Clone, Debug)]
 enum Base<'a> {
     Said(At<'a>),
+    /// Notes in a row of a reply blocked.
+    Blocked(Vec<At<'a>>),
     Tool(At<'a>),
     Tools { calls: Vec<At<'a>>, last_shown: bool },
 }
@@ -187,6 +203,13 @@ fn rows_of<'a>(items: &'a [Item], pending: Option<&str>, in_card: Option<&str>, 
         }
         if it.kind != ItemKind::Tool {
             flush(&mut run, &mut rows);
+            if it.kind == ItemKind::Note && it.blocked.is_some() {
+                match rows.last_mut() {
+                    Some(Base::Blocked(notes)) => notes.push(it),
+                    _ => rows.push(Base::Blocked(vec![it])),
+                }
+                continue;
+            }
             rows.push(Base::Said(it));
         } else if stays_out(&it) {
             flush(&mut run, &mut rows);
@@ -242,6 +265,7 @@ pub(crate) fn begins_turn(kind: ItemKind) -> bool {
 fn starts_turn(r: &Base) -> Option<i64> {
     match r {
         Base::Said(i) if begins_turn(i.kind) => Some(i.at),
+        Base::Blocked(notes) => notes.first().map(|i| i.at),
         _ => None,
     }
 }
@@ -251,7 +275,7 @@ fn calls_in<'a>(rows: &[Base<'a>]) -> Vec<At<'a>> {
         .flat_map(|r| match r {
             Base::Tool(c) => vec![*c],
             Base::Tools { calls, .. } => calls.clone(),
-            Base::Said(_) => vec![],
+            Base::Said(_) | Base::Blocked(_) => vec![],
         })
         .collect()
 }
@@ -335,7 +359,7 @@ fn fold(chunk: Vec<Base>, from: i64, to: i64, out: &mut Vec<ThreadRow>) -> bool 
         summarize(&calls)
     };
     let head = took.map_or_else(|| "Worked".to_string(), |t| format!("Worked for {t}"));
-    out.push(ThreadRow { id: id.clone(), kind: RowKind::Turn, items: vec![], label: format!("{head} · {summary}"), count: None, opened: None, icon: RunIcon::Other, last_shown: false, turn: None });
+    out.push(ThreadRow { id: id.clone(), kind: RowKind::Turn, items: vec![], label: format!("{head} · {summary}"), count: None, ended: false, opened: None, icon: RunIcon::Other, last_shown: false, turn: None });
     out.extend(chunk.into_iter().map(|r| row(r, Some(id.clone()))));
     true
 }
@@ -344,13 +368,14 @@ fn fold(chunk: Vec<Base>, from: i64, to: i64, out: &mut Vec<ThreadRow>) -> bool 
 fn ids<'a>(r: &Base<'a>) -> Vec<At<'a>> {
     match r {
         Base::Said(i) | Base::Tool(i) => vec![*i],
-        Base::Tools { calls, .. } => calls.clone(),
+        Base::Tools { calls, .. } | Base::Blocked(calls) => calls.clone(),
     }
 }
 
 fn row_id(r: &Base) -> String {
     match r {
         Base::Said(i) | Base::Tool(i) => i.id.clone(),
+        Base::Blocked(notes) => notes.first().map_or_else(String::new, |i| i.id.clone()),
         Base::Tools { calls, .. } => format!("run:{}", calls.first().map_or("", |c| c.id.as_str())),
     }
 }
@@ -359,8 +384,10 @@ fn row_id(r: &Base) -> String {
 fn row(r: Base, turn: Option<String>) -> ThreadRow {
     let id = row_id(&r);
     match r {
-        Base::Said(i) => ThreadRow { id, kind: RowKind::Said, items: vec![i.n], label: String::new(), count: None, opened: None, icon: RunIcon::Other, last_shown: false, turn },
-        Base::Tool(c) => ThreadRow { id, kind: RowKind::Tool, items: vec![c.n], label: String::new(), count: None, opened: None, icon: RunIcon::Other, last_shown: false, turn },
+        // Its words come once what came after it is known (`thread_rows`).
+        Base::Blocked(notes) => ThreadRow { id, kind: RowKind::Blocked, items: notes.iter().map(|i| i.n).collect(), label: String::new(), count: None, ended: false, opened: None, icon: RunIcon::Other, last_shown: false, turn },
+        Base::Said(i) => ThreadRow { id, kind: RowKind::Said, items: vec![i.n], label: String::new(), count: None, ended: false, opened: None, icon: RunIcon::Other, last_shown: false, turn },
+        Base::Tool(c) => ThreadRow { id, kind: RowKind::Tool, items: vec![c.n], label: String::new(), count: None, ended: false, opened: None, icon: RunIcon::Other, last_shown: false, turn },
         Base::Tools { calls, last_shown } => {
             let said: Vec<&Item> = calls[..if last_shown { calls.len() - 1 } else { calls.len() }].iter().map(|c| c.item).collect();
             let phrases = steps::phrases_of(&said);
@@ -372,6 +399,7 @@ fn row(r: Base, turn: Option<String>) -> ThreadRow {
                 label: if own { phrases.join(" \u{b7} ") } else { summarize(&said) },
                 count: own.then(|| if failed > 0 { format!("{failed} failed \u{b7} {}", said.len()) } else { said.len().to_string() }),
                 opened: own.then(|| format!("{} {}", said.len(), if said.len() == 1 { "step" } else { "steps" })),
+                ended: false,
                 icon: icon_of(&said),
                 items: calls.iter().map(|c| c.n).collect(),
                 last_shown,
@@ -545,7 +573,7 @@ mod tests {
     use crate::{Question, WebLink};
 
     fn item(kind: ItemKind, id: &str, at: i64, text: &str) -> Item {
-        Item { id: id.into(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, done: true, result_at: 0, ran_note: None, clipped: None, line: None, gone_on: true }
+        Item { id: id.into(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, done: true, result_at: 0, ran_note: None, blocked: None, clipped: None, line: None, gone_on: true }
     }
     fn you(id: &str, at: i64) -> Item {
         item(ItemKind::You, id, at, "Do it")
@@ -586,6 +614,36 @@ mod tests {
         assert_eq!(icon_of(&[&c("Read · a"), &c("Bash · ls")]), RunIcon::Command);
         assert_eq!(icon_of(&[&c("Skill · pdf")]), RunIcon::Other);
         assert_eq!((worked(999), worked(12_400), worked(125_000), worked(3_900_000), worked(7_200_000)), (None, Some("12s".into()), Some("2m".into()), Some("1h 5m".into()), Some("2h".into())));
+    }
+
+    /// Replies a safety filter blocked, one after another, are one line, which says how it went by what
+    /// came after it, with the model its harness switched it to.
+    #[test]
+    fn blocked_replies_in_a_row_are_one_line_that_says_how_it_went() {
+        let blocked = |switched_to: Option<&str>| Some(blocked::BlockedReply { by: Some("Anthropic".into()), switched_to: switched_to.map(String::from) });
+        let note = |id: &str, at: i64, to: Option<&str>| Item { blocked: blocked(to), ..item(ItemKind::Note, id, at, "Answer without it.") };
+        let line = |r: &ThreadRow| (r.id.clone(), r.label.clone(), r.ended, r.items.clone());
+        let blocks = |items: Vec<Item>, status: Status| -> Vec<_> { thread_rows(items, status, None, false).iter().filter(|r| r.kind == RowKind::Blocked).map(line).collect() };
+        let went = vec![you("p", 1_000), note("n1", 2_000, None), note("n2", 3_000, Some("claude-opus-4-8")), agent("a", 4_000, "Here."), note("n3", 5_000, None)];
+        assert_eq!(
+            blocks(went.clone(), Status::Working),
+            [
+                ("n1".into(), "Anthropic\u{2019}s safety filter blocked 2 replies \u{b7} it switched to Opus 4.8 and went on".into(), false, vec![1, 2]),
+                ("n3".into(), "Anthropic\u{2019}s safety filter blocked a reply \u{b7} trying again".into(), false, vec![4]),
+            ]
+        );
+        // Its turn over with nothing after it, it ended there; so it did where you wrote next.
+        assert!(blocks(went.clone(), Status::Error)[1].2);
+        let on = [went, vec![you("p2", 6_000), agent("a2", 7_000, "Done.")]].concat();
+        assert!(blocks(on, Status::Working)[1].2);
+        // What's left of a reply that was blocked too isn't its agent going on, nor is the error its
+        // turn ended on.
+        let left = Item { blocked: blocked(None), ..agent("half", 3_000, "I have enough to start.") };
+        let error = Item { blocked: blocked(None), failed: true, ..agent("e", 4_000, "API Error: it can't help with this.") };
+        assert!(blocks(vec![you("p", 1_000), note("n", 2_000, None), left.clone(), error], Status::Error)[0].2);
+        assert!(!blocks(vec![you("p", 1_000), note("n", 2_000, None), left, agent("a", 5_000, "Here.")], Status::Unread)[0].2);
+        // Any other note is drawn as it was.
+        assert_eq!(laid(&thread_rows(vec![item(ItemKind::Note, "n", 1_000, "Compacted")], Status::Idle, None, false)), ["Said n"]);
     }
 
     #[test]

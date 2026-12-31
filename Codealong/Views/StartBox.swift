@@ -92,7 +92,7 @@ struct StartBox<Above: View, Field: View>: View {
             if case let .picking(_, picks) = mention, !picks.isEmpty {
                 picking(picks)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if mention == nil && !empty && (asPrompt || !suggestions.isEmpty) {
+            } else if mention == nil && !empty && !composer.incognito && (asPrompt || !suggestions.isEmpty) {
                 others
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -235,7 +235,7 @@ struct StartBox<Above: View, Field: View>: View {
             // A search can be started too, but the arrow leaves the eye to what it found.
             sendMark(ready: goes && asPrompt)
                 .disabled(!goes)
-                .accessibilityLabel("Start a session with this prompt")
+                .accessibilityLabel(composer.incognito ? "Start an incognito session with this prompt" : "Start a session with this prompt")
                 .accessibilityValue(happens)
         }
     }
@@ -498,6 +498,19 @@ struct StartBox<Above: View, Field: View>: View {
             }
             .accessibilityLabel("Agent")
             .accessibilityValue(agentWords(account: true))
+            // Turned on in the agent's menu, it has a place of its own while it's on, to be seen and
+            // turned off.
+            if composer.incognito {
+                Menu {
+                    Section(Incognito.does) {
+                        Button("Turn off Incognito", systemImage: "xmark") { composer.incognito = false }
+                    }
+                } label: {
+                    chip(symbol: Incognito.symbol, wrong: mac?.notApart != nil)
+                }
+                .accessibilityLabel("Incognito")
+                .accessibilityValue("On")
+            }
         }
         // The box's words, not a link's accent.
         .tint(.primary)
@@ -545,6 +558,13 @@ struct StartBox<Above: View, Field: View>: View {
     @ViewBuilder
     private var agent: some View {
         Section(happens) {
+            // Where its Mac keeps one apart, and to turn off wherever it's on.
+            if mac?.notApart == nil || composer.incognito {
+                Toggle(isOn: $composer.incognito) {
+                    Label("Incognito", systemImage: Incognito.symbol)
+                    Text("Kept apart from your other sessions")
+                }
+            }
             if let choices = composer.choices {
                 Picker(selection: Binding(get: { composer.account }, set: { pickAccount($0) })) {
                     ForEach(choices.accounts.filter { $0.unavailable == nil }, id: \.name) { a in
@@ -635,6 +655,7 @@ struct StartBox<Above: View, Field: View>: View {
         let name = Names.short(mac.name)
         if !mac.online { return ("\(name) isn't connected", "\(name) isn't connected.") }
         if !mac.remoteControl { return ("Remote control is off on \(name)", "Remote control is off on \(name): turn it on there in Settings › Devices to start sessions from here.") }
+        if composer.incognito, let why = mac.notApart { return ("\(name) can’t start one incognito yet", why) }
         if store.improving != nil, worktree == nil { return ("Codealong’s source isn’t on \(name)", "Codealong’s source isn’t on \(name): pick another Mac, or a repo to start in.") }
         return nil
     }
@@ -650,10 +671,20 @@ struct StartBox<Above: View, Field: View>: View {
         if let whyNot { return whyNot.full }
         guard let w = worktree else { return project.isEmpty ? "No worktrees on this Mac." : "No worktrees in \(project) on this Mac." }
         if let why = composer.choicesProblem { return "\(Names.short(mac?.name ?? "The Mac")) didn’t say where its accounts can start: \(why)" }
+        if let none = noAccount { return none }
         if composer.account == nil || composer.place == nil { return "Asking \(Names.short(mac?.name ?? "the Mac")) where it can start…" }
         var out = composer.happens(in: w, newWorktree: composer.inNewWorktree(w))
         if store.devices.count > 1, let mac { out = "On \(Names.short(mac.name)): " + out }
+        if composer.incognito { out += " It’s kept apart from your other sessions." }
         return out
+    }
+
+    /// None of the Mac's accounts can start a session there, and why, as it says of the first: known
+    /// once its choices are.
+    private var noAccount: String? {
+        guard composer.account == nil, let accounts = composer.choices?.accounts, accounts.allSatisfy({ $0.unavailable != nil }) else { return nil }
+        guard let first = accounts.first, let why = first.unavailable else { return "No account on \(Names.short(mac?.name ?? "the Mac")) can start a session." }
+        return "\(first.name) can’t start a session on \(Names.short(mac?.name ?? "the Mac")): \(why)"
     }
 
     /// Where it starts, on one line of the box at rest: the repo and the worktree, the Mac where
@@ -663,10 +694,12 @@ struct StartBox<Above: View, Field: View>: View {
         if let whyNot { return whyNot.short }
         guard let w = worktree else { return project.isEmpty ? "No worktrees on this Mac" : "No worktrees in \(project) on this Mac" }
         if composer.choicesProblem != nil { return "\(Names.short(mac?.name ?? "The Mac")) didn’t say where it can start" }
+        if noAccount != nil { return "No account on \(Names.short(mac?.name ?? "the Mac")) can start a session" }
         guard composer.account != nil else { return "Asking \(Names.short(mac?.name ?? "the Mac")) where it can start…" }
         var parts = w.chat ? ["General chat"] : composer.inNewWorktree(w) ? ["a new worktree of \(w.repo)"] : [w.repo, w.nameInRepo]
         if store.devices.count > 1, let mac { parts.append(Names.short(mac.name)) }
         parts.append(agentWords(account: false))
+        if composer.incognito { parts.insert("Incognito", at: 0) }
         if let a = composer.chosenAccount, composer.place != a.place, let place = a.places.first(where: { $0.id == composer.place })?.label { parts.append(place) }
         return parts.joined(separator: " · ")
     }
@@ -679,10 +712,13 @@ struct StartBox<Above: View, Field: View>: View {
         switch mention {
         case let .picking(typed, picks) where picks.isEmpty: return ("No bot matches “@\(typed)”.", "cpu", .secondary)
         case let .blocked(_, why): return (why, "exclamationmark.triangle.fill", .orange)
-        case .picking, .hands: return nil
+        // The bot takes it in its own session, whatever the box is.
+        case let .hands(bot, _, _): return composer.incognito ? ("Sent to \(bot.name), this isn’t incognito.", Incognito.symbol, .orange) : nil
+        case .picking: return nil
         case nil: break
         }
-        if whyNot != nil || worktree == nil || composer.choicesProblem != nil { return (happens, "exclamationmark.triangle.fill", .orange) }
+        if whyNot != nil || worktree == nil || composer.choicesProblem != nil || noAccount != nil { return (happens, "exclamationmark.triangle.fill", .orange) }
+        if composer.incognito { return (Incognito.does, Incognito.symbol, .secondary) }
         if let duplicate { return ("“\(duplicate.title)” (\(duplicate.account) · \(duplicate.worktree)) may already be doing this.", "square.on.square", .secondary) }
         return nil
     }
@@ -695,6 +731,13 @@ struct StartBox<Above: View, Field: View>: View {
         composer.model = nil
         composer.effort = nil
     }
+}
+
+/// What starting incognito comes to, and the mark of a session that is (the Mac's IncognitoBits.tsx,
+/// whose hat and glasses Apple has no symbol of).
+enum Incognito {
+    static let symbol = "sunglasses.fill"
+    static let does = "Incognito: its agent isn’t shown your other sessions, nor theirs this one."
 }
 
 /// A sheet the start box opens over it.

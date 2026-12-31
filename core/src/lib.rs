@@ -27,6 +27,7 @@ const _CHECKOUT: Option<&str> = option_env!("CODEALONG_IOS_CHECKOUT");
 mod github;
 mod archive;
 mod asked;
+mod blocked;
 mod bots;
 mod briefs;
 mod calls;
@@ -170,6 +171,9 @@ pub struct DeviceRow {
     pub takes_asks: bool,
     /// It merges the PR a bot's ask offers from here (`BotTalk::merge`), the same.
     pub takes_merges: bool,
+    /// Why a session started there can't be kept apart from your others (`Core::start_session`'s
+    /// `incognito`): its Codealong is from before it could. None where it can.
+    pub not_apart: Option<String>,
     /// Why it tells this phone nothing of what asks you something there, once it was asked to
     /// (`notices`): none when it does, and while it isn't known.
     pub notices_missing: Option<String>,
@@ -425,9 +429,19 @@ pub struct SessionRow {
     /// When the latest message its harness holds came, where its harness says only that
     /// (Antigravity's terminal UI); none when it holds none.
     pub queued_at: Option<i64>,
-    /// Its provider refused a message in it, or flagged it under its content policy: its Mac
-    /// sends it nothing by itself by default (Settings › Automation there).
-    pub flagged: bool,
+    /// What its being Flagged comes to (`Session::flagged`): its provider's safety filter ended a turn
+    /// of it, so its Mac sends it nothing by itself by default. None for one that isn't, and while
+    /// `blocked` says it.
+    pub flagged: Option<String>,
+    /// Its provider's safety filter ended its last turn, and nothing has been said since
+    /// (`Session::blocked`, Macs from 0.68).
+    pub blocked: Option<blocked::BlockedTurn>,
+    /// The filter blocked replies since your last prompt that its agent went on from by itself
+    /// (`Session::blocked_replies`, Macs from 0.68).
+    pub blocked_replies: Option<blocked::BlockedReplies>,
+    /// It's kept apart from your other sessions, but for its helpers (`Session::incognito`): their
+    /// agents aren't told of it, nor it of them. False from Macs before 0.68.
+    pub incognito: bool,
     /// Its last turn was cut off partway (its terminal closed, Codealong or the machine restarted)
     /// and nothing has been said since: what that comes to, as the Mac says it.
     pub cut_off: Option<String>,
@@ -664,6 +678,10 @@ pub struct SessionRow {
     /// lists of what it keeps watch over rather than going among them (lists.rs
     /// `orchestrator_sessions`). None for every other session, and from Macs before 2026-11-16.
     pub orchestrator: Option<OrchestratorOf>,
+    /// It can be snoozed (menus.ts `snooze`): not one archived, nor one an orchestrator keeps going
+    /// itself, and a bot's that keeps watch over a project only on a Mac that keeps its snooze from one
+    /// session of it to the next (`BOT_SNOOZE_SINCE`).
+    pub snoozes: bool,
     /// An orchestrator keeps it going itself (orchestrators.ts `keptByOrchestrator`): one from
     /// before orchestrators woke a bot, on a Mac before 2026-12-04, which isn't archived, as its
     /// next look would only start another. An orchestrator's bot's session is archived as any
@@ -1033,9 +1051,9 @@ pub(crate) const ROOM_LONGEST_MS: i64 = 31 * 24 * 60 * 60 * 1000;
 /// `waits_until`. A Mac before 0.34 snoozes "until room" until the latest, a month for a limit
 /// that says no time, so it's offered only the lift, as before.
 fn suggested_snooze(s: &Session, working: bool, snoozed: bool, now: i64, room: bool) -> Option<SuggestedSnooze> {
-    // An orchestrator's session isn't snoozed: it's quiet unless it asks you something, and its
-    // Mac's menu offers no Snooze for it.
-    if snoozed || s.archived || s.orchestrator.is_some() {
+    // An orchestrator's session from before bots isn't snoozed. A bot's that keeps watch over a project
+    // is, but on an older Mac, which its caller leaves out (`snoozes`).
+    if snoozed || s.archived || (s.orchestrator.is_some() && s.bot.is_none()) {
         return None;
     }
     if let Some(limit) = s.limit.as_ref().filter(|_| !working) {
@@ -2318,8 +2336,8 @@ impl Core {
     }
 
     /// What Auto snooze picks for a session now (`snooze::for_session`), first in its Snooze menu
-    /// as on the Mac, by the phone's clock (`clock`). None for one archived or an orchestrator's,
-    /// which aren't snoozed, and on a Mac before 0.38, which doesn't know what wakes it sooner.
+    /// as on the Mac, by the phone's clock (`clock`). None for one that isn't snoozed
+    /// (`snoozes`), and on a Mac before 0.38, which doesn't know what wakes it sooner.
     pub fn auto_snooze(&self, key: String, clock: SnoozeClock) -> Option<AutoSnooze> {
         let (device, own) = split_remote(&key)?;
         self.client.with_feeds(|feeds| {
@@ -2330,7 +2348,7 @@ impl Core {
             // Its own lane's, else where it's listed as a visitor, as the Mac finds its home.
             let listed = |visiting: bool| replica.lanes.iter().find_map(|l| l.sessions.iter().find(|s| s.key == own && s.visitor.is_some() == visiting).map(|s| (l, s)));
             let (lane, s) = listed(false).or_else(|| listed(true))?;
-            (!s.archived && s.orchestrator.is_none()).then(|| snooze::for_session(s, lane.pr.as_ref(), &clock))
+            snoozes(s, &d.app).then(|| snooze::for_session(s, lane.pr.as_ref(), &clock))
         })
     }
 
@@ -2465,6 +2483,7 @@ impl Core {
                     takes_loud: takes_loud.contains(&d.key),
                     takes_asks: takes_asks.contains(&d.key),
                     takes_merges: takes_merges.contains(&d.key),
+                    not_apart: not_apart(d),
                     notices_missing: notices.iter().find(|(key, _)| *key == d.key).and_then(|(_, why)| why.clone()),
                     last_seen: d.last_seen,
                     linked_back: d.linked_back,
@@ -3042,7 +3061,10 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 unqueues: s.steerable || s.hosted,
                 returned: s.returned_queued.iter().map(|m| HeldMessage { id: m.id.clone(), at: m.at, text: m.text.clone(), words: held_words(&m.text), not_yours: None }).collect(),
                 queued_at: s.queued_at,
-                flagged: s.flagged,
+                flagged: blocked::flagged(s, status, &d.app),
+                blocked: blocked::turn(s, status),
+                blocked_replies: blocked::replies(s),
+                incognito: s.incognito.is_some(),
                 cut_off: s.cut_off.filter(|_| status != Status::Working).map(|_| CUT_OFF.to_string()),
                 carries_on: s.hosted && s.cut_off.is_some() && status != Status::Working && !s.live && s.moved_to.is_none() && builds_since(&d.app, CARRIES_ON_SINCE),
                 mid_turn: status == Status::Working || (s.stalled_since.is_some() && !s.left_running()),
@@ -3110,12 +3132,13 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 at_a_prompt: s.waits_at_a_prompt(),
                 mark: mark_of(s, status, snoozed_until.is_some(), aside, reading, done),
                 // Snoozed, working or not, as its Mac has it.
-                suggested_snooze: suggested_snooze(s, status == Status::Working, s.snoozed_until.is_some_and(|t| t > now), now, builds_since(&d.app, ROOM_SNOOZE_SINCE)),
+                suggested_snooze: suggested_snooze(s, status == Status::Working, s.snoozed_until.is_some_and(|t| t > now), now, builds_since(&d.app, ROOM_SNOOZE_SINCE)).filter(|_| snoozes(s, &d.app)),
                 background: background_commands(s),
                 input_asked: input_note(s),
                 helper_waits: start_note(s),
                 waits_elsewhere: waits_elsewhere(s),
                 orchestrator: s.orchestrator.as_ref().map(|o| orchestrator_of(o, |p| projects.orchestrated(&replica.lanes, p))),
+                snoozes: snoozes(s, &d.app),
                 kept_by_orchestrator: s.orchestrator.is_some() && s.bot.is_none(),
                 bot: s.bot.as_ref().map(BotOf::from),
                 started_by: bots::started_by(s, &by_key, &replica.bots, &d.short),
@@ -3669,6 +3692,10 @@ pub struct Item {
     /// (ThreadRows.tsx `RanCommand`, the result's text). A Mac of 0.47 or later says it of a
     /// command run in its terminal too, which it shows as one you ran (transcript.rs `ran_items`).
     pub ran_note: Option<String>,
+    /// Its provider's safety filter blocked a reply here (`api::Item::blocked`, Macs from 0.68): a note
+    /// says so where its agent was told to go on, and what's left of a reply it blocked, or the error
+    /// that ended the turn, is marked with it. Notes in a row are one line (`RowKind::Blocked`).
+    pub blocked: Option<blocked::BlockedReply>,
     /// `output` is the start and end of a longer one its Mac cut for the page
     /// (`api::Item::output_clipped`): where it has the whole, which `Conversation::full_output`
     /// reads. Macs before 2026-12-10 cut it without saying so.
@@ -4575,16 +4602,18 @@ pub struct WakeAsk {
 }
 
 /// A read or a message that would cross a boundary group, held for you (`Pending::crossing`), as
-/// the Mac's approval box says it (SessionApproval.tsx `approvalCopy`).
+/// the Mac's approval box says it (SessionApproval.tsx `approvalCopy`, `leavesCopy`).
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct CrossingAsk {
-    /// It's a message to let out of the group (`Pending::input`), not a read.
+    /// It's a message to let out of the group (`Pending::input`), or a question to a teammate, not a
+    /// read.
     pub sends: bool,
     /// The boundary group between them.
     pub group: String,
     /// What answering it comes to, in a sentence, for under the buttons.
     pub says: String,
-    /// Allow's label: "Allow" for a read, "Send" for a message.
+    /// Allow's label: "Allow" for a read, "Send" for a message, "Resume & send" for one to a session
+    /// that isn't running, "Ask" for a question to a teammate.
     pub button: String,
     /// Allow's label while the answer goes.
     pub busy: String,
@@ -4592,33 +4621,52 @@ pub struct CrossingAsk {
     pub does: String,
     /// What Deny does, for its hint.
     pub denies: String,
+    /// The session a message would resume skips permission prompts where this one doesn't: `says` is a
+    /// warning.
+    pub escalates: bool,
 }
 
 /// What an agent's ask to read across a boundary group (`sends` false), or to send a message out of
-/// its own (`sends`), comes to (the Mac's SessionApproval.tsx `approvalCopy`).
+/// its own (`sends`), comes to (the Mac's SessionApproval.tsx `approvalCopy`, `leavesCopy`). One out of
+/// it resumes the session it's for where that has stopped (`Crossing::wake`, Macs from 0.68), or is a
+/// question to a teammate, which names no session (letout.rs `Question`, the same).
 fn crossing_ask(c: &api::Crossing, sends: bool) -> CrossingAsk {
     let group = c.group.clone();
-    if sends {
-        CrossingAsk {
-            sends,
-            says: format!("It\u{2019}s outside the boundary {group} this session is in. Send lets this message out to it, in Codealong\u{2019}s name."),
-            button: "Send".into(),
-            busy: "Sending\u{2026}".into(),
-            does: "Sends this message out of the boundary to that session".into(),
-            denies: "Keeps it in the boundary: its agent is told it wasn\u{2019}t sent, or write below what to do instead".into(),
-            group,
-        }
-    } else {
-        CrossingAsk {
-            sends,
-            says: format!("It\u{2019}s in the boundary {group}, which this session isn\u{2019}t in. Allow lets this session read it from now on."),
-            button: "Allow".into(),
-            busy: "Allowing\u{2026}".into(),
-            does: "Lets this session read that session\u{2019}s conversation, from now on".into(),
-            denies: "Keeps it in the boundary: its agent is told no, or write below what to do instead".into(),
-            group,
-        }
+    let ask = |says: String, button: &str, busy: &str, does: String, denies: &str| CrossingAsk { sends, group: c.group.clone(), says, button: button.into(), busy: busy.into(), does, denies: denies.into(), escalates: false };
+    let kept = "Keeps it in the boundary: its agent is told it wasn\u{2019}t sent, or write below what to do instead";
+    if !sends {
+        return ask(
+            format!("It\u{2019}s in the boundary {group}, which this session isn\u{2019}t in. Allow lets this session read it from now on."),
+            "Allow",
+            "Allowing\u{2026}",
+            "Lets this session read that session\u{2019}s conversation, from now on".into(),
+            "Keeps it in the boundary: its agent is told no, or write below what to do instead",
+        );
     }
+    if c.key.is_empty() {
+        return ask(
+            format!("Your teammate is outside the boundary {group} this session is in. Ask sends them this question, as your agent\u{2019}s."),
+            "Ask",
+            "Asking\u{2026}",
+            "Asks your teammate this".into(),
+            "Keeps it in the boundary: its agent is told it wasn\u{2019}t asked, or write below what to do instead",
+        );
+    }
+    if let Some(w) = &c.wake {
+        let place = w.place.trim();
+        let place = if place.is_empty() { String::new() } else { format!(" {place}") };
+        let why = if w.escalates { "It skips permission prompts (this session doesn\u{2019}t)." } else { "It isn\u{2019}t running." };
+        let says = format!("{why} Resumes{place} with this message, in Codealong\u{2019}s name.");
+        let does = format!("Resumes that session{place} and sends it this message, out of the boundary");
+        return CrossingAsk { escalates: w.escalates, ..ask(says, "Resume & send", "Resuming\u{2026}", does, kept) };
+    }
+    ask(
+        format!("It\u{2019}s outside the boundary {group} this session is in. Send lets this message out to it, in Codealong\u{2019}s name."),
+        "Send",
+        "Sending\u{2026}",
+        "Sends this message out of the boundary to that session".into(),
+        kept,
+    )
 }
 
 /// What a held wake comes to (`WakeAsk`), for a session that's `live` (running again since it was
@@ -5423,6 +5471,7 @@ impl Thread {
                     fork: None,
                     card: Card::of(i, last_at, named),
                     ran_note: result.filter(|_| kind == ItemKind::You && i.input.is_some()).map(|r| r.text.trim()).filter(|t| !t.is_empty()).map(String::from),
+                    blocked: i.blocked.as_ref().map(blocked::BlockedReply::from),
                     clipped: (printed.output.is_some() && printed.output_clipped).then_some(Clipped { cursor: printed.cursor, n: printed.n, record: None }),
                 })
             })
@@ -5520,6 +5569,7 @@ impl Item {
             fork: None,
             card: None,
             ran_note: None,
+            blocked: None,
             clipped: None,
         }
     }
@@ -5636,6 +5686,7 @@ fn prompt_in(page: &api::Page, opened: &briefs::Opened) -> Option<Item> {
         fork: None,
         card: None,
         ran_note: None,
+        blocked: None,
         clipped: None,
     })
 }
@@ -5717,6 +5768,7 @@ fn fold_quiet_runs(items: Vec<Item>, from_start: bool) -> Vec<Item> {
                     fork: None,
                     card: None,
                     ran_note: None,
+                    blocked: None,
                     clipped: None,
                 });
             }
@@ -6689,7 +6741,7 @@ mod tests {
     }
 
     fn item(kind: &str, cursor: u64, id: Option<&str>, output: Option<&str>) -> api::Item {
-        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, about: None, output: output.map(String::from), output_clipped: false, failed: false, fork_after_turn: false, withdrawn: false, stop: false, questions: vec![], answers: Default::default(), link: None, sent: None, earlier: false, cursor, n: 0 }
+        api::Item { at: cursor as i64, kind: kind.into(), text: format!("{kind} {cursor}"), from: None, from_key: None, from_side: None, fyi: false, glance: None, id: id.map(String::from), input: None, about: None, output: output.map(String::from), output_clipped: false, failed: false, fork_after_turn: false, withdrawn: false, stop: false, blocked: None, questions: vec![], answers: Default::default(), link: None, sent: None, earlier: false, cursor, n: 0 }
     }
 
     /// A PR's card says `#<number>` in its first happening, each happening short, as the Mac's
@@ -6961,7 +7013,7 @@ mod tests {
     /// neither is answered with a held message.
     #[test]
     fn a_crossing_says_what_it_lets_out_and_links_the_session_across() {
-        let across = api::Crossing { key: "claude:work:k7".into(), title: "Astra review".into(), group: "authorized".into() };
+        let across = api::Crossing { key: "claude:work:k7".into(), title: "Astra review".into(), group: "authorized".into(), wake: None };
         let read = api::Pending { id: "x-1".into(), label: "Read “Astra review” · kept in authorized".into(), read: Some(across.clone()), ..Default::default() };
         let leaves = api::Pending { id: "x-2".into(), label: "Send to “Astra review” · leaves authorized".into(), input: Some("The fix is on *main*.".into()), leaves: Some(across), ..Default::default() };
         let listed = |key: &str| (key == "claude:work:k7").then(|| "Astra review".to_string());
@@ -6988,6 +7040,29 @@ mod tests {
         assert_eq!(pending_of(marked, false, false, none).label, "Read “Review \\*draft\\*” · kept in authorized");
         // A held message never answers it (it asks no questions), and one that's neither has none.
         assert!(!l.held_answers && l.questions.is_empty());
+        // To a session that isn't running it resumes it, and says where; first, where that one skips
+        // the prompts this one asks, that.
+        let resumes = |escalates: bool| {
+            let to = leaves.leaves.clone().map(|c| api::Crossing { wake: Some(api::WakeAsk { place: "in the background".into(), escalates }), ..c });
+            pending_of(api::Pending { label: "Resume & send to “Astra review” · leaves authorized · skips permission prompts".into(), leaves: to, ..leaves.clone() }, false, false, &listed)
+        };
+        let p = resumes(false);
+        assert_eq!(p.label, "Resume & send to [“Astra review”](codealong://session/claude:work:k7) · leaves authorized · skips permission prompts");
+        // It's the other session that's resumed, not this one.
+        assert!(p.wake.is_none());
+        let c = p.crossing.unwrap();
+        assert_eq!((c.button.as_str(), c.busy.as_str(), c.escalates), ("Resume & send", "Resuming…", false));
+        assert_eq!(c.says, "It isn’t running. Resumes in the background with this message, in Codealong’s name.");
+        assert_eq!(c.does, "Resumes that session in the background and sends it this message, out of the boundary");
+        let c = resumes(true).crossing.unwrap();
+        assert!(c.escalates && c.says.starts_with("It skips permission prompts (this session doesn’t). Resumes in the background"));
+        // A question to a teammate names no session.
+        let asks = api::Pending { id: "x-3".into(), label: "Ask Sam Smith about northwind/web#12 · leaves authorized".into(), input: Some("Ship it?".into()), leaves: Some(api::Crossing { group: "authorized".into(), ..Default::default() }), ..Default::default() };
+        let p = pending_of(asks, false, false, &listed);
+        assert_eq!(p.label, "Ask Sam Smith about northwind/web#12 · leaves authorized");
+        let c = p.crossing.unwrap();
+        assert_eq!((c.sends, c.button.as_str(), c.busy.as_str()), (true, "Ask", "Asking…"));
+        assert_eq!(c.says, "Your teammate is outside the boundary authorized this session is in. Ask sends them this question, as your agent’s.");
         assert!(pending_of(api::Pending { read: None, ..read }, false, false, none).crossing.is_none());
     }
 
@@ -7946,7 +8021,7 @@ mod tests {
 
     #[test]
     fn an_orchestrators_runs_that_found_nothing_fold_into_a_line() {
-        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, line: None, gone_on: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, clipped: None };
+        let said = |kind: ItemKind, at: i64, text: &str| Item { id: at.to_string(), call: None, at, kind, text: text.into(), from: None, input: None, output: None, failed: false, line: None, gone_on: false, done: true, result_at: 0, withdrawn: false, questions: vec![], answers: vec![], link: None, files: vec![], caption: None, presents: false, editable: false, fork: None, card: None, ran_note: None, blocked: None, clipped: None };
         let first = "Look over the sessions.\n\nThis comes from the schedule \u{201c}Orchestrator\u{201d}: its 8:00 run.";
         let items = vec![
             // The run that started it, from the start of the conversation: nothing found.
@@ -8932,11 +9007,16 @@ impl Core {
     }
 
     /// Starts a session on `device` in `worktree` (its id there), on `account`, at `place`; with
-    /// `new_worktree`, its harness makes a worktree of its own for it from that one's repo.
-    pub fn start_session(&self, device: String, worktree: String, account: String, place: String, prompt: String, model: Option<String>, effort: Option<String>, new_worktree: bool) -> Result<StartedSession, CoreError> {
+    /// `new_worktree`, its harness makes a worktree of its own for it from that one's repo; with
+    /// `incognito`, it's kept apart from your other sessions, or isn't started where it can't be.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_session(&self, device: String, worktree: String, account: String, place: String, prompt: String, model: Option<String>, effort: Option<String>, new_worktree: bool, incognito: bool) -> Result<StartedSession, CoreError> {
+        if let Some(why) = self.client.devices().iter().find(|d| incognito && (d.key == device || d.short == device)).and_then(not_apart) {
+            return Err(CoreError::Failed(why));
+        }
         let place = api::Place::from_word(&place).ok_or_else(|| CoreError::Failed(format!("{place} isn't a place a session can start.")))?;
         let takes = place_takes_model(place, false);
-        let spec = api::StartSpec { lane_id: worktree, account, place, prompt, model: model.filter(|_| takes), effort: effort.filter(|_| takes), worktree: new_worktree, todos: Vec::new(), from: None, helper: false, report: false };
+        let spec = api::StartSpec { lane_id: worktree, account, place, prompt, model: model.filter(|_| takes), effort: effort.filter(|_| takes), worktree: new_worktree, todos: Vec::new(), from: None, helper: false, report: false, incognito };
         let started = self.client.start_session(&device, &spec)?;
         let short = device.get(..10).unwrap_or(&device);
         Ok(StartedSession { key: started.key.map(|k| remote_key(short, &k)), message: started.message })
@@ -9145,6 +9225,25 @@ const ROOM_SNOOZE_SINCE: (u32, u32, u32) = (0, 34, 0);
 /// which its own Snooze menus offer first as Auto snooze. One before reads such a snooze as until
 /// its time, so Auto snooze is offered only from this one.
 const AUTO_SNOOZE_SINCE: (u32, u32, u32) = (0, 38, 0);
+
+/// The first release whose Mac keeps a bot's snooze on the bot, from one session of it to the next
+/// (engine/seen.rs `on_snooze`, a8b429da9): one before keeps it on the session, which a bot that keeps
+/// watch over a project may leave for another before the snooze is over, so its own menu offers none.
+const BOT_SNOOZE_SINCE: (u32, u32, u32) = (0, 68, 0);
+
+/// Whether `s`, on a Mac of build `app`, can be snoozed (`SessionRow::snoozes`).
+fn snoozes(s: &Session, app: &str) -> bool {
+    !s.archived && (s.orchestrator.is_none() || (s.bot.is_some() && builds_since(app, BOT_SNOOZE_SINCE)))
+}
+
+/// The first release whose Mac keeps a session it's asked to start incognito apart from the others
+/// (`StartSpec::incognito`, aac587f05): one before takes no notice of that and starts it as any other.
+const INCOGNITO_SINCE: (u32, u32, u32) = (0, 68, 0);
+
+/// Why a session started on `d` can't be kept apart from your others (`DeviceRow::not_apart`).
+fn not_apart(d: &codealong_peer::client::Device) -> Option<String> {
+    (!builds_since(&d.app, INCOGNITO_SINCE)).then(|| format!("Codealong on {} can\u{2019}t keep a session apart yet: update it there, or turn Incognito off.", d.name))
+}
 
 /// The first build whose Mac moves or hands off a session of any harness to another account,
 /// another provider's included, so a usage limit's stop says who has room whatever its harness
@@ -9638,7 +9737,10 @@ mod order_tests {
             unqueues: false,
             returned: vec![],
             queued_at: None,
-            flagged: false,
+            flagged: None,
+            blocked: None,
+            blocked_replies: None,
+            incognito: false,
             cut_off: None,
             carries_on: false,
             mid_turn: false,
@@ -9697,6 +9799,7 @@ mod order_tests {
             helper_waits: None,
             waits_elsewhere: false,
             orchestrator: None,
+            snoozes: true,
             kept_by_orchestrator: false,
             bot: None,
             started_by: None,
@@ -11604,6 +11707,32 @@ mod project_tests {
 #[cfg(test)]
 mod start_tests {
     use super::*;
+
+    /// Kept apart only by a Mac that keeps it: one before would start it as any other, so it isn't
+    /// asked to.
+    #[test]
+    fn a_session_is_started_incognito_only_on_a_mac_that_keeps_it_apart() {
+        use codealong_peer::client::Device;
+        let mac = |app: &str| Device { key: "k".into(), short: "k".into(), name: "Studio".into(), online: true, since: None, last_seen: None, remote_control: true, app: app.into(), loading: false, linked_back: true };
+        assert_eq!((not_apart(&mac("0.68.0")), not_apart(&mac("0.70.1"))), (None, None));
+        for old in ["0.67.0", ""] {
+            assert_eq!(not_apart(&mac(old)).as_deref(), Some("Codealong on Studio can\u{2019}t keep a session apart yet: update it there, or turn Incognito off."));
+        }
+    }
+
+    /// A bot that keeps watch over a project is snoozed as any session is, on a Mac that keeps its
+    /// snooze when it goes on in another; an orchestrator's session from before bots never is.
+    #[test]
+    fn a_bots_session_is_snoozed_where_its_mac_keeps_that_on_the_bot() {
+        use codealong_peer::model::{Orchestrator, SessionBot};
+        let s = Session::new(Harness::Claude, "claude", "s");
+        let watching = Session { orchestrator: Some(Orchestrator::default()), ..s.clone() };
+        let bots = Session { bot: Some(SessionBot { current: true, ..Default::default() }), ..watching.clone() };
+        let can = |s: &Session| (snoozes(s, "0.67.0"), snoozes(s, "0.68.0"));
+        assert_eq!((can(&s), can(&watching), can(&bots)), ((true, true), (false, false), (false, true)));
+        assert_eq!(can(&Session { orchestrator: None, ..bots.clone() }), (true, true), "one that keeps watch over nothing");
+        assert_eq!(can(&Session { archived: true, ..bots }), (false, false));
+    }
 
     fn account(places: &[api::Place], chosen: Option<api::Place>) -> api::StartAccount {
         api::StartAccount {

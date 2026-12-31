@@ -197,6 +197,10 @@ fn facts(row: &SessionRow, found: Option<(&Lane, &Session)>, models: &[StartMode
     add("Account", [Some(row.account.clone()), model, row.effort.clone()].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} "), false);
     let mode = row.mode.as_ref().filter(|_| row.live).map(|m| m.label.clone());
     add("Mode", [mode, row.accepts_all.then(|| "Accepting all".to_string())].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} "), false);
+    // What its Mac's chip says under the pointer (IncognitoBits.tsx `INCOGNITO_WORDS`).
+    if row.incognito {
+        add("Incognito", "Kept apart from your other sessions: their agents aren\u{2019}t shown it, it isn\u{2019}t shown them, and each is asked not to look for the other. Its helpers are in it too. Best effort: its conversation is kept on its Mac as any other\u{2019}s is.".into(), false);
+    }
     if let Some((lane, _)) = found {
         add("Folder", home_as_tilde(&lane.path), true);
     }

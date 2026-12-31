@@ -84,6 +84,13 @@ struct QuickSessionRow: View {
                         .font((helper != nil ? Font.callout : .body).weight(wantsYou ? .semibold : .regular))
                         .foregroundStyle(helper?.folded == true ? .secondary : .primary)
                         .lineLimit(1)
+                    // Its helpers are in it with it, listed under one that says so.
+                    if row.incognito && helper == nil {
+                        Image(systemName: Incognito.symbol)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Incognito")
+                    }
                     Spacer(minLength: 0)
                     // A compact row has no line for its chips: its PR is beside its time, and its
                     // title gives way to it.
@@ -168,7 +175,7 @@ struct QuickSessionRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Its marks (Moved to, Started by, what it's ahead for, On the side, Finished, Seen by agent, back and forth
+    /// Its marks (Moved to, Started by, what it's ahead for, Flagged, On the side, Finished, Seen by agent, back and forth
     /// with another), its labels with `labels`, and where it is.
     private func whereLine(labels: Bool) -> some View {
         HStack(spacing: 6) {
@@ -190,6 +197,14 @@ struct QuickSessionRow: View {
             ForEach(row.ahead, id: \.kind) { ahead in
                 Chip(words: ahead.label, symbol: ahead.symbol, tint: ahead.tint, ringed: ahead.kind == .paged)
                     .accessibilityLabel(ahead.says)
+            }
+            // Its provider's safety filter ended a turn of it, or blocked replies it went on from, as
+            // the Mac's chips say it; its page says whose and what that comes to.
+            if row.blocked != nil || row.flagged != nil {
+                Chip(words: "Flagged", symbol: "flag.fill", tint: .red)
+            } else if let blocked = row.blockedReplies {
+                Chip(words: blocked.label, symbol: "shield", tint: .secondary)
+                    .accessibilityLabel(blocked.says)
             }
             if row.aside {
                 Chip(words: "On the side", symbol: "bubble.left.and.bubble.right", tint: .blue)

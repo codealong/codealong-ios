@@ -145,8 +145,10 @@ box of the session it keeps going, answered, dismissed or folded there as on its
 (not a helper) says *Started by* and the bot's face on its row, as the Mac's row does, and its ⋯ menu
 opens the bot. An orchestrator's page says under its title when it last looked, or that it's off, and folds
 each look that found nothing into a line (*Looked 3 times: nothing new*); it isn't marked done,
-archived, pinned or snoozed, since its next look would only start another, and it's turned off on
-its Mac. The pills over the list narrow it to one project; a
+archived or pinned, since its next look would only start another, and it's turned off on
+its Mac. A bot is snoozed as any session is, from its page or its session's, and stays so as it goes on in
+another session until it asks you something new (on a Mac of 0.68 or later, where it keeps watch over a
+project). The pills over the list narrow it to one project; a
 project that lives on two Macs is one project here. Each session has the emblem its Mac gave it
 beside its title, an emoji or a small drawn picture for what it works on, so you know it at a
 glance as you do there. Under its title a row says what it's doing and where it is, as the Mac's
@@ -264,6 +266,13 @@ sends it nothing, nor goes on with it anywhere else.
 
 A session whose helper waits in its terminal before it starts (Codex's review of a repo's hooks)
 shows what the helper is asking. Answer from the helper's line on the Mac.
+A reply its provider's safety filter blocked is one line in the conversation, saying whose filter it was, how
+many in a row and what the agent did then (*Google’s safety filter blocked 2 replies · it tried again and
+went on*), with what it was told a tap away; over the box and on its row it's said quietly until your next
+prompt, since the answer may leave something out. Where that ended the turn, the box has whose filter, all it
+said and what to do instead over it, with no *Try again*, which would likely be blocked too, and the session is
+*Flagged* from then on: by default its Mac sends it nothing by itself (from a Mac of 0.68 or later; an older one
+flags a session its provider flagged at all).
 One whose last turn ended on an API error says so under its
 conversation, in its harness's words, with *Try again* beside it; one stopped at its account's
 usage limit says which, when it lifts and whether another account has room (another provider's
@@ -367,7 +376,9 @@ long.
   handed off, and warns where that account skips the permission prompts this one asks; once its
   Mac lists the copy, the page goes on as it), let its agent read a session a boundary keeps
   from it, or *Send* its message out of the boundary it's in to a session outside (a Mac of 0.50 or
-  later: the card names that session, as a link, and the boundary, and *Deny* keeps it in), read what a
+  later: the card names that session, as a link, and the boundary, and *Deny* keeps it in; where that session
+  has stopped, from a Mac of 0.68 or later, it's *Resume & send*, saying where it resumes, and *Ask* where it's
+  a question to a teammate), read what a
   tool that runs code is asking to do in a session Codealong runs (what it's for, then the code as
   written, with *Show JSON* for the whole request), open a link an MCP server asks a Codex session
   to open (a Mac of 0.55 or later: Codex's ChatGPT apps asking you to sign in to one, or reconnect
@@ -512,8 +523,10 @@ the agent that reviewed it for you, one question at a time: pick one or write yo
 make one reply, shown as it will be posted. *Post reply* posts it as your comment, *Edit* puts it in the
 box to change first, *Approve with reply* and the other verdicts take it with them, and *Dismiss* puts the
 questions away without a word. A bot of yours that asks you about the PR has its own card there instead,
-or a line says it's getting answers ready, with the reviewer's a tap away. The PR's row says so too
-(*Answers ready*, *Ops asks you*). *Merge…*, beside its state, is its merge box
+or a line says it's getting answers ready, with the reviewer's a tap away. A teammate's agent that sends you
+questions about the PR, from a Mac of 0.68 or later, has its card there ahead of the reviewer's, with who asks,
+what it says of them and the day it needs the answers by; it's told once you've answered. The PR's row says so
+too (*Answers ready*, *2 questions*, *Ops asks you*). *Merge…*, beside its state, is its merge box
 as on the Mac: the way to merge and the commit's words, auto-merge, the merge queue, updating the
 branch, ready for review and the branch's deletion. Your Mac's `gh` does it as you, so reviewing and merging need remote control on
 that Mac; reading and snoozing a review don't.
@@ -530,7 +543,11 @@ is getting full or almost full, from a Mac of 0.54 or later), which keeps the re
 has it, found by its GitHub repo whatever that Mac calls it,
 and the agent: the account, model, effort (its *Default* saying what it comes to, from a Mac of 0.44
 or later, and only the levels the model picked takes, from a Mac of 0.50 or later) and place, each place saying what it is as the Mac's Runs
-in row does (a start in the Codex app goes on the model picked, as its Mac makes the thread on it). A new worktree is made by the harness on its
+in row does (a start in the Codex app goes on the model picked, as its Mac makes the thread on it).
+*Incognito*, in the agent's menu, keeps the next session apart from your others, on a Mac of 0.68 or later: its
+agent isn't shown them nor theirs it, but for the helpers it starts, and what you write is suggested to nobody
+else. The sunglasses in the box say it's on, for that one start, and mark such a session on its row and under its
+title; you see it as any other. A new worktree is made by the harness on its
 command line where it can (Claude Code's and Cursor's `--worktree`), and by Codealong otherwise, in the repo's
 `.codealong/worktrees` from its default branch: for Codex, OpenCode and Antigravity from a
 terminal or the background, and for any session Codealong runs itself (from Macs since 0.28). A repo picked starts where new work goes in it,

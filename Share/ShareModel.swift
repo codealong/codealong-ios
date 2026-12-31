@@ -206,7 +206,7 @@ final class ShareModel {
         guard let worktree = shown ?? worktree else { throw CoreError.Failed(message: "That Mac has nowhere to start this. Pick another project.") }
         let prompt = try await prompt(core, on: device)
         stage = .sending("Starting a session…")
-        let started = try await Task.detached { try core.startSession(device: device, worktree: worktree.id, account: account.name, place: place.id, prompt: prompt, model: nil, effort: nil, newWorktree: false) }.value
+        let started = try await Task.detached { try core.startSession(device: device, worktree: worktree.id, account: account.name, place: place.id, prompt: prompt, model: nil, effort: nil, newWorktree: false, incognito: false) }.value
         stage = .sent(started.message ?? "Started on \(macName(device)).")
     }
 

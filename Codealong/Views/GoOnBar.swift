@@ -60,9 +60,10 @@ enum SwipeOn: GoOnPick {
         // An archived one, opened from a search, is in no list to wait in: it isn't offered
         // archiving or snoozing, as its menu doesn't offer them, nor Mark as done, which would make
         // one cleaned up already Done again for days.
-        // An orchestrator's session is neither marked done, archived nor snoozed, as its menu has
-        // it: its next look would only start another, and it's quiet unless it asks you something.
-        let picks: [SwipeOn] = row?.orchestrator != nil ? [.keep, .seen] : row?.archived == true ? [.keep, .seen] : [.keep, .seen, .done, .archive] + Snooze.For.offered.map(SwipeOn.snooze)
+        // An orchestrator's session is neither marked done nor archived, as its menu has it: its next
+        // look would only start another. A bot's is snoozed as any is.
+        let ends: [SwipeOn] = row?.orchestrator != nil || row?.archived == true ? [] : [.done, .archive]
+        let picks = [.keep, .seen] + ends + (row?.snoozes == false ? [] : Snooze.For.offered.map(SwipeOn.snooze))
         return Going.offered(picks, besides: swipe(row: row)) {
             Going.of($0, row: row, pending: pending, acted: acted)
         }

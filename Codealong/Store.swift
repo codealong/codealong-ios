@@ -1410,7 +1410,7 @@ final class Store {
         }
         let state = prAsks[pr.key] ?? PrAskState()
         guard var card = asked.card else { return nil }
-        let left = zip(card.questions, asked.answers).filter { !state.settled.contains($0.0.question) }
+        let left = zip(card.questions, asked.answers).filter { !state.settled.contains(asked.settling($0.0.question)) }
         if left.isEmpty { return nil }
         (card.questions, asked.answers) = (left.map(\.0), left.map(\.1))
         asked.card = card
@@ -1425,12 +1425,13 @@ final class Store {
         if (prAsks[pr.key]?.folded ?? false) != folded { prAsks[pr.key, default: PrAskState()].folded = folded }
     }
 
-    /// Shows the reviewer's questions while a bot has them to put to you.
+    /// Shows the questions as they came while a bot has them to put to you.
     func seeAsked(_ pr: PrRow) { prAsks[pr.key, default: PrAskState()].seen = true }
 
     /// Has `questions` that `pr` asks gone from here now, or back where answering them failed.
     func settleAsked(_ pr: PrRow, _ questions: [String], back: Bool = false) {
-        if back { prAsks[pr.key]?.settled.subtract(questions) } else { prAsks[pr.key, default: PrAskState()].settled.formUnion(questions) }
+        let words = questions.map { pr.asked?.settling($0) ?? $0 }
+        if back { prAsks[pr.key]?.settled.subtract(words) } else { prAsks[pr.key, default: PrAskState()].settled.formUnion(words) }
     }
 
     /// Why what `pr` asks you can't be answered, or put away, from here now, where it can't.
@@ -1465,7 +1466,7 @@ final class Store {
         let core = try running()
         try await Task.detached { try core.putPrQuestionsAway(pr: pr, questions: questions) }.value
         closeAsked(pr, questions)
-        return "Put away what #\(pr.number) asks. Nobody was told."
+        return "Put away what \(pr.asked?.from?.name ?? "#\(pr.number)") asks. Nobody was told."
     }
 
     /// The same, once a verdict's text has answered them: nothing's said where it can't, since what you
@@ -1734,10 +1735,10 @@ final class Store {
         core?.startWorktreeIn(device: device, project: project, repo: repo, newWorktree: newWorktree, isolatesIn: isolatesIn)
     }
 
-    func startSession(device: String, worktree: String, account: String, place: String, prompt: String, model: String?, effort: String?, newWorktree: Bool) async throws -> StartedSession {
+    func startSession(device: String, worktree: String, account: String, place: String, prompt: String, model: String?, effort: String?, newWorktree: Bool, incognito: Bool = false) async throws -> StartedSession {
         let core = try running()
         return try await Task.detached {
-            try core.startSession(device: device, worktree: worktree, account: account, place: place, prompt: prompt, model: model, effort: effort, newWorktree: newWorktree)
+            try core.startSession(device: device, worktree: worktree, account: account, place: place, prompt: prompt, model: model, effort: effort, newWorktree: newWorktree, incognito: incognito)
         }.value
     }
 

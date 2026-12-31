@@ -915,10 +915,9 @@ struct SessionView: View {
             }
         }
         .disabled(!online)
-        // An orchestrator's session is neither marked done nor archived, pinned or snoozed, as its
-        // Mac's menu has it: marked done or archived, its next look would only start another; it
-        // leads the list on its own, and is quiet unless it asks you something. Turning it off is
-        // its Mac's.
+        // An orchestrator's session is neither marked done nor archived nor pinned, as its Mac's menu
+        // has it: marked done or archived, its next look would only start another, and it leads the
+        // list on its own. Turning it off is its Mac's.
         let orchestrating = row?.orchestrator != nil
         // An archived one has nothing left to end, as the Mac's menu has it: marked done, it would
         // only be Done again for days with nothing kept.
@@ -944,37 +943,11 @@ struct SessionView: View {
                 Button("Show \(by.name)’s comment", systemImage: "text.bubble") { hideComment(raised, false) }
             }
         }
-        if row?.archived != true, !orchestrating {
-            Menu("Snooze", systemImage: "moon.zzz") {
-                // Auto snooze first, as on the Mac (0.38 and later): a time, and what ends it
-                // sooner, picked from where it stands. From a Mac before, the time its limit lifts
-                // (or until its account has room), or its last reply says the work goes on.
-                if let auto = store.autoSnooze(key) {
-                    Section {
-                        Button {
-                            // Picked again as it's pressed, from now, rather than when the menu was drawn;
-                            // none where Auto no longer applies.
-                            guard let now = store.autoSnooze(key) else { return }
-                            Task { await snooze(until: Date(ms: now.until), wake: now.wake) }
-                        } label: {
-                            Text(Snooze.auto(auto))
-                            Text(auto.why)
-                        }
-                    }
-                } else if let suggested = row?.suggestedSnooze, Date.now.ms < suggested.offeredTill {
-                    Section {
-                        Button(Snooze.suggested(suggested)) { Task { await snooze(until: Date(ms: suggested.until), wake: suggested.why == .room ? .room : nil) } }
-                    }
-                }
-                ForEach(Snooze.choices()) { c in
-                    Button(c.label) { Task { await snooze(until: c.until) } }
-                }
-                Button("Pick a time…", systemImage: "calendar") {
-                    snoozing = SnoozePick(id: key, title: "Snooze") { until in Task { await snooze(until: until) } }
-                }
-                if row?.snoozed == true {
-                    Button("Wake now", systemImage: "sun.max") { Task { await snooze(until: nil) } }
-                }
+        if let row, row.snoozes {
+            SnoozeMenu(row: row, auto: { store.autoSnooze(key) }) { until, wake in
+                Task { await snooze(until: until, wake: wake) }
+            } pick: {
+                snoozing = SnoozePick(id: key, title: "Snooze") { until in Task { await snooze(until: until) } }
             }
             .disabled(!online)
         }
@@ -1127,9 +1100,7 @@ struct SessionView: View {
             if let cut = row?.cutOff {
                 CutOffLine(words: cut, carryOn: row?.carriesOn == true && canAct && pending == nil && !boxless ? { Task { await carryOnCut() } } : nil, sending: sending)
             }
-            if row?.flagged == true {
-                SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)
-            }
+            FilterNotes(row: row)
             ForEach(AheadNote.notes(row), id: \.kind) { raised in
                 if let by = raised.by {
                     if !store.commentHidden(key, raised) {
@@ -3477,7 +3448,8 @@ private struct HeldMessages: View {
 /// session's message held because this one isn't running (`Pending.wake`) is a held message whose
 /// Allow is Resume & send (Deliver once it's running again). Its agent's ask to read a session a
 /// boundary group keeps from it, or to send a message out of the group it's in
-/// (`Pending.crossing`), names that session as a link and Allows or Sends it, or keeps it in. A
+/// (`Pending.crossing`), names that session as a link and Allows or Sends it (resuming it, where it
+/// has stopped), or keeps it in; so is a question it would ask a teammate. A
 /// held message that can be delivered from now on too has Always deliver. A call its agent offers no way to
 /// allow just this once has no Allow, only Always where it can be allowed from now on. As on the
 /// Mac, its head is only what it wants (a plan's, Plan), and what each answer does is in that
@@ -3633,9 +3605,10 @@ private struct ApprovalCard: View {
                         .font(.footnote)
                         .foregroundStyle(wake.escalates ? Color.red : Color.secondary)
                 } else if let crossing = pending.crossing {
+                    // Red where the session it resumes skips the prompts this one asks, the same.
                     Text(crossing.says)
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(crossing.escalates ? Color.red : Color.secondary)
                 } else if pending.noOnce {
                     Text(pending.always ? "Its agent allows calls like this only from now on" : "Its agent offers no way to allow this")
                         .font(.footnote)
@@ -3666,7 +3639,7 @@ private struct ApprovalCard: View {
     private var symbol: String {
         if pending.link != nil { return "link" }
         if let move = pending.moveTo { return move.escalates ? "exclamationmark.triangle.fill" : "arrow.up.right" }
-        if pending.crossing != nil { return "lock.fill" }
+        if let crossing = pending.crossing { return crossing.escalates ? "exclamationmark.triangle.fill" : "lock.fill" }
         if !pending.questions.isEmpty { return "questionmark.bubble.fill" }
         if pending.wake?.escalates == true { return "exclamationmark.triangle.fill" }
         return pending.message ? "bubble.left.fill" : pending.plan ? "list.bullet.clipboard" : "hand.raised.fill"
@@ -4102,9 +4075,6 @@ struct SessionNote: View {
     /// for words an agent wrote, whose `*` and `_` would be read as emphasis.
     var code = false
 
-    /// A session its provider flagged, as the Mac's Flagged chip says it.
-    static let flagged = "Its provider flagged a message in this conversation, so by default its Mac sends it nothing by itself (Settings › Automation there). You can still reply yourself."
-
     /// A session set aside for its side conversation, as the Mac's header says it.
     static let aside = "You set it aside until its side conversation answers. It needs you again then."
 
@@ -4113,6 +4083,58 @@ struct SessionNote: View {
             Text(code ? Clock.text(words, now: .now) : AttributedString(words))
         } icon: {
             Image(systemName: symbol).foregroundStyle(tint)
+        }
+        .font(.footnote)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// What its provider's safety filter did, over the box (the main repo's blockedReplies.ts): that it
+/// ended the last turn, as the Mac's card there says it (SessionBlocker.tsx), that it blocked replies
+/// its agent went on from, or that it ended a turn before, by which it's Flagged.
+private struct FilterNotes: View {
+    let row: SessionRow?
+
+    var body: some View {
+        if let turn = row?.blocked {
+            BlockedTurnNote(turn: turn)
+        } else if let replies = row?.blockedReplies {
+            SessionNote(words: replies.says, symbol: "shield", tint: .secondary)
+        }
+        if let flagged = row?.flagged {
+            SessionNote(words: flagged, symbol: "flag.fill", tint: .red)
+        }
+    }
+}
+
+/// A turn its provider's safety filter ended: whose, what it said, and what to do instead. There's no
+/// Try again, since the same request would be blocked again. What it said can be long: a tap has it whole.
+private struct BlockedTurnNote: View {
+    let turn: BlockedTurn
+    @State private var whole = false
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 4) {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Text(Clock.text(turn.title, now: context.date)).fontWeight(.medium)
+                }
+                if let said = turn.said {
+                    Button { withAnimation(.snappy) { whole.toggle() } } label: {
+                        Text(verbatim: said)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(whole ? nil : 2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(whole ? "Shortens it" : "Shows all of it")
+                }
+                Text(turn.note)
+            }
+        } icon: {
+            Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.red)
         }
         .font(.footnote)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -4991,8 +5013,48 @@ private struct ConversationRows<Said: View>: View {
         case .said: if let item = s.items.first { said(item) }
         case .tool, .running: if let item = s.items.first { ToolLine(item: item, opened: opened) }
         case .tools: ToolRun(row: s.row, calls: s.items, opened: opened)
+        case .blocked: BlockedLine(row: s.row, notes: s.items)
         case .turn: EmptyView()
         }
+    }
+}
+
+/// Where its provider's safety filter blocked its replies, one line however many in a row, saying how
+/// it went (BlockedNote.tsx): red where they ended the turn. A tap has what its harness told it then,
+/// which the Mac has under the pointer.
+private struct BlockedLine: View {
+    let row: ThreadRow
+    let notes: [Item]
+    @State private var open = false
+
+    var body: some View {
+        // Its harness says the same each time, which is said once.
+        let told = notes.reduce(into: [String]()) { all, note in
+            let words = note.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !words.isEmpty, !all.contains(words) { all.append(words) }
+        }
+        VStack(spacing: 6) {
+            Button { withAnimation(.snappy) { open.toggle() } } label: {
+                Text("\(Image(systemName: row.ended ? "exclamationmark.shield.fill" : "shield")) \(Text(verbatim: row.label))")
+                    .foregroundStyle(row.ended ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(told.isEmpty)
+            .accessibilityLabel(row.label)
+            .accessibilityHint(told.isEmpty ? "" : open ? "Hides what it was told" : "Shows what it was told")
+            if open {
+                ForEach(Array(told.enumerated()), id: \.offset) { _, words in
+                    Text(verbatim: words)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .font(.caption)
     }
 }
 
@@ -6367,9 +6429,7 @@ struct SessionGlance: View {
             if let cut = row?.cutOff {
                 CutOffLine(words: cut, carryOn: row?.carriesOn == true && canAct && pending == nil && !boxless ? {} : nil)
             }
-            if row?.flagged == true {
-                SessionNote(words: SessionNote.flagged, symbol: "flag.fill", tint: .red)
-            }
+            FilterNotes(row: row)
             ForEach(AheadNote.notes(row), id: \.kind) { raised in
                 if let by = raised.by {
                     if !store.commentHidden(key, raised) {

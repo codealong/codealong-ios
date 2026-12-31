@@ -49,3 +49,45 @@ struct SnoozePicker: View {
         }
     }
 }
+
+/// A session's Snooze menu, on its page, its row and its bot's page, for one that can be snoozed
+/// (`SessionRow.snoozes`). Auto snooze comes first and apart, as on the Mac (0.38 and later): a time,
+/// and what ends it sooner, picked from where it stands. From a Mac before, the time its limit lifts
+/// (or until its account has room), or its last reply says the work goes on.
+struct SnoozeMenu: View {
+    let row: SessionRow
+    /// What Auto picks for it now (`Store.autoSnooze`); none where Auto doesn't apply.
+    let auto: () -> AutoSnooze?
+    /// Snoozes it until then, or with none wakes it.
+    let snooze: (Date?, SnoozeWake?) -> Void
+    /// Asks for a time.
+    let pick: () -> Void
+
+    var body: some View {
+        Menu("Snooze", systemImage: "moon.zzz") {
+            if let offered = auto() {
+                Section {
+                    Button {
+                        // Picked again as it's pressed, from now, rather than when the menu was drawn.
+                        guard let now = auto() else { return }
+                        snooze(Date(ms: now.until), now.wake)
+                    } label: {
+                        Text(Snooze.auto(offered))
+                        Text(offered.why)
+                    }
+                }
+            } else if let suggested = row.suggestedSnooze, Date.now.ms < suggested.offeredTill {
+                Section {
+                    Button(Snooze.suggested(suggested)) { snooze(Date(ms: suggested.until), suggested.why == .room ? .room : nil) }
+                }
+            }
+            ForEach(Snooze.choices()) { c in
+                Button(c.label) { snooze(c.until, nil) }
+            }
+            Button("Pick a time…", systemImage: "calendar", action: pick)
+            if row.snoozed {
+                Button("Wake now", systemImage: "sun.max") { snooze(nil, nil) }
+            }
+        }
+    }
+}

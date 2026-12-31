@@ -123,6 +123,8 @@ struct QuickView: View {
         let repo: (project: String, repo: String)?
         /// The improving of Codealong it was for.
         let improving: UUID?
+        /// It was to be kept apart from your other sessions.
+        let incognito: Bool
 
         var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
@@ -283,7 +285,7 @@ struct QuickView: View {
             .onChange(of: "\(startProject)\u{1}\(text)", initial: true) { _, _ in readMention() }
             .onChange(of: store.tick) { _, _ in readMention() }
             .task(id: searched) { await searchSaid() }
-            .task(id: "\(searched)\u{1}\(startProject)\u{1}\(routeDevice ?? "")\u{1}\(composer.isolatesIn)") { await suggest() }
+            .task(id: "\(searched)\u{1}\(startProject)\u{1}\(routeDevice ?? "")\u{1}\(composer.isolatesIn)\u{1}\(composer.incognito)") { await suggest() }
             .onAppear {
                 // Text typed for a test at launch (`QUERY=<text> scripts/run.sh`), the cursor in
                 // the box as it would be, so the keyboard is up as it is while you write.
@@ -293,6 +295,8 @@ struct QuickView: View {
                 }
                 // New worktree turned on for a test at launch (`NEW_WORKTREE=1 scripts/run.sh`).
                 if ProcessInfo.processInfo.environment["CODEALONG_NEW_WORKTREE"] == "1" { composer.newWorktree = true }
+                // Incognito, the same (`INCOGNITO=1`).
+                if ProcessInfo.processInfo.environment["CODEALONG_INCOGNITO"] == "1" { composer.incognito = true }
             }
             // A worktree picked in one project isn't where the next project's work goes. Improving
             // Codealong, it starts in Codealong's whichever the list shows.
@@ -503,7 +507,8 @@ struct QuickView: View {
         setAside.removeAll { $0.id == box && $0.words == asked }
         if let at = setAside.firstIndex(where: { $0.id == box }) { setAside[at].photos = [] }
         guard writing == box else { return }
-        if query == asked { text = "" }
+        // Words written since are of the same prompt: they stay as apart as it was.
+        if query == asked { (text, composer.incognito) = ("", false) }
         photos = []
     }
 
@@ -1333,9 +1338,9 @@ struct QuickView: View {
             }
             // Pinned on its Mac, which lists it first there and here. An archived one is in no list
             // to lead or wait in: unarchived, it can be. An orchestrator's session is neither
-            // pinned, snoozed, marked done nor archived, as its Mac's menu has it: it leads the
-            // list on its own and is quiet unless it asks you something, and marked done or
-            // archived its next look would only start another. Turning it off is its Mac's.
+            // pinned, marked done nor archived, as its Mac's menu has it: it leads the list on its
+            // own, and marked done or archived its next look would only start another. Turning it
+            // off is its Mac's.
             let orchestrating = r.orchestrator != nil
             if !r.archived, !orchestrating {
                 Button(r.pinned == nil ? "Pin" : "Unpin", systemImage: r.pinned == nil ? "pin" : "pin.slash") {
@@ -1353,37 +1358,11 @@ struct QuickView: View {
                         .disabled(!online)
                 }
             }
-            if !r.archived, !orchestrating {
-                Menu("Snooze", systemImage: "moon.zzz") {
-                    // Auto snooze first and apart, as on the Mac (0.38 and later); from a Mac
-                    // before, the time its limit lifts (or until its account has room), or its
-                    // last reply says the work goes on.
-                    if let auto = store.autoSnooze(r.key) {
-                        Section {
-                            Button {
-                                // Picked again as it's pressed, from now, rather than when the menu was
-                                // drawn; none where Auto no longer applies.
-                                guard let now = store.autoSnooze(r.key) else { return }
-                                act { try await store.snooze(r.key, until: Date(ms: now.until), wake: now.wake) }
-                            } label: {
-                                Text(Snooze.auto(auto))
-                                Text(auto.why)
-                            }
-                        }
-                    } else if let suggested = r.suggestedSnooze, Date.now.ms < suggested.offeredTill {
-                        Section {
-                            Button(Snooze.suggested(suggested)) { act { try await store.snooze(r.key, until: Date(ms: suggested.until), wake: suggested.why == .room ? .room : nil) } }
-                        }
-                    }
-                    ForEach(Snooze.choices()) { c in
-                        Button(c.label) { act { try await store.snooze(r.key, until: c.until) } }
-                    }
-                    Button("Pick a time…", systemImage: "calendar") {
-                        snoozing = SnoozePick(id: r.key, title: "Snooze") { until in act { try await store.snooze(r.key, until: until) } }
-                    }
-                    if r.snoozed {
-                        Button("Wake now", systemImage: "sun.max") { act { try await store.snooze(r.key, until: nil) } }
-                    }
+            if r.snoozes {
+                SnoozeMenu(row: r, auto: { store.autoSnooze(r.key) }) { until, wake in
+                    act { try await store.snooze(r.key, until: until, wake: wake) }
+                } pick: {
+                    snoozing = SnoozePick(id: r.key, title: "Snooze") { until in act { try await store.snooze(r.key, until: until) } }
                 }
             }
             Toggle(isOn: Binding(get: { store.isQuiet(r) }, set: { on in act { try await store.quiet(r.key, on) } })) {
@@ -1643,7 +1622,8 @@ struct QuickView: View {
     /// Improving Codealong, it suggests among Codealong's own project's worktrees.
     private func suggest() async {
         routeProblem = nil
-        guard worthRouting(text: searched), let device = routeDevice else {
+        // Nor is it asked who else could take an incognito prompt: nobody can.
+        guard !composer.incognito, worthRouting(text: searched), let device = routeDevice else {
             routing = false
             route = nil
             return
@@ -1781,6 +1761,7 @@ struct QuickView: View {
         let asked = query
         let (model, effort) = composer.takesModel ? (composer.model, composer.effort) : (nil, nil)
         let improving = store.improving
+        let incognito = composer.incognito
         let box = writing
         acting = true
         problem = nil
@@ -1790,7 +1771,7 @@ struct QuickView: View {
         }
         do {
             let sentAt = Date.now
-            let begun = try await store.startSession(device: worktree.device, worktree: worktree.id, account: account, place: place, prompt: prompt, model: model, effort: effort, newWorktree: newTree)
+            let begun = try await store.startSession(device: worktree.device, worktree: worktree.id, account: account, place: place, prompt: prompt, model: model, effort: effort, newWorktree: newTree, incognito: incognito)
             acting = false
             started += 1
             went(asked, from: box)
@@ -1931,8 +1912,8 @@ struct QuickView: View {
         (path, showingMacs, typing, page) = ([], false, false, .queue)
         (picking, taking, startSheet) = (false, false, nil)
         if !query.isEmpty || !photos.isEmpty || loadingPhotos > 0 {
-            setAside.append(Begun(id: writing, text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id))
-            (text, photos, writing) = ("", [], UUID())
+            setAside.append(Begun(id: writing, text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id, incognito: composer.incognito))
+            (text, photos, writing, composer.incognito) = ("", [], UUID(), false)
         }
         project = ""
         if store.talkAsked {
@@ -1951,7 +1932,7 @@ struct QuickView: View {
     /// `begun` in the empty box again, with its photos, its project and where it was to start.
     private func takeUp(_ begun: Begun) {
         setAside.removeAll { $0.id == begun.id }
-        (text, photos, writing) = (begun.text, begun.photos, begun.id)
+        (text, photos, writing, composer.incognito) = (begun.text, begun.photos, begun.id, begun.incognito)
         if project == begun.project {
             pickAgain(begun)
         } else {

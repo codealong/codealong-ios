@@ -1,7 +1,8 @@
 //! What a PR asks you (the main repo's board/asked.rs, prAsked.ts and PrAsked.tsx, since 0.66): the
 //! questions its description or its discussion has for you, with the answers the agent that reviewed
 //! it suggests, over the PR's box. A bot of yours that asks you about the PR goes first, in its own
-//! card. Your picks make one reply, shown as it will be posted: posted as a comment, or going with a
+//! card; then a teammate's agent that sent you a card about it (`codealong team ask --file`, since
+//! 0.68). Your picks make one reply, shown as it will be posted: posted as a comment, or going with a
 //! verdict as its text. Each Mac says what asks you as its own windows have it
 //! (`PrCard::asked`), less what you put away there.
 
@@ -21,31 +22,48 @@ const ASKED_SINCE: (u32, u32, u32) = (0, 67, 0);
 /// What a PR asks you, and by whom.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct PrAsked {
-    /// Its rows' words for it, in place of where the PR stands: "Answers ready", "Ops asks you", or
-    /// "Answers coming" while a bot has the questions to put to you.
+    /// Its rows' words for it, in place of where the PR stands: "Answers ready", "Ops asks you",
+    /// "2 questions" from a teammate's agent, or "Answers coming" while a bot has the questions to put
+    /// to you.
     pub words: String,
-    /// "#12 asks you 2 questions".
+    /// "#12 asks you 2 questions", "Sam’s agent asks you 2 questions".
     pub title: String,
+    /// The teammate's agent that asks, where the questions are its card's and not the reviewer's.
+    pub from: Option<PrAskedBy>,
     /// It's yours to answer now: not while a bot has a while to ask you first.
     pub yours: bool,
-    /// The reviewer's questions as a bot's ask has them, so one card's draft and choices serve both;
-    /// none where a bot asks.
+    /// The reviewer's questions, or a teammate's agent's, as a bot's ask has them, so one card's draft
+    /// and choices serve all; none where a bot asks.
     pub card: Option<BotAskView>,
     /// What each of `card`'s questions comes to, in their order.
     pub answers: Vec<PrAskedAnswers>,
-    /// Who suggests them: "Codex".
+    /// Who suggests them: "Codex". None where a teammate's agent asks, whose own they are.
     pub agent: Option<String>,
     /// The bot of yours that asks you about it, by its key here, in place of `card`
     /// (`Core::pr_bot_ask`).
     pub bot: Option<String>,
-    /// That a bot of yours has them to put to you, in a sentence, with the reviewer's a tap away.
+    /// That a bot of yours has them to put to you, in a sentence, with them as they came a tap away.
     pub preparing: Option<String>,
-    /// The Macs of your account whose reviewer's questions these are, each of which is told once
-    /// they're answered or put away.
+    /// The Macs of your account that ask these, the reviewer's or that agent's card, each of which is
+    /// told once they're answered or put away.
     pub on: Vec<PrAskedOn>,
     /// A verdict given in the box answers them too: the Mac it goes from isn't signed in to GitHub as
-    /// another account, whose words wouldn't be yours.
+    /// another account, whose words wouldn't be yours, and has the teammate's agent's card where one
+    /// asks, since that agent hears of it from there.
     pub rides: bool,
+}
+
+/// A teammate's agent that asks you about a PR (`pr::PrAsked::from`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct PrAskedBy {
+    /// Its message: asked anew in the same words, it's another.
+    pub id: String,
+    /// "Sam’s agent".
+    pub name: String,
+    /// What it says over its questions, in Markdown.
+    pub text: Option<String>,
+    /// The day it needs the answers by, `YYYY-MM-DD`.
+    pub by: Option<String>,
 }
 
 /// A Mac that says a PR asks you something.
@@ -126,24 +144,30 @@ impl Listed<'_> {
 }
 
 /// What a PR asks you, of the Macs of your account that list it (`on`, the one it's asked of first): a
-/// bot's card on any of them, else its reviewer's questions as the first says them. One that's away
+/// bot's card on any of them, else a teammate's agent's, else its reviewer's questions as the first
+/// says them (board/asked.rs). One that's away
 /// has it as it was, so it's asked only where none that's here says. `from`: the Mac its verdicts go
 /// from (`PrRow::device`).
 pub(crate) fn asked_of(number: u64, keys: &[String], from: &str, on: &[Listed]) -> Option<PrAsked> {
-    let rides = on.iter().any(|l| l.mac.key == from);
+    let lists = on.iter().any(|l| l.mac.key == from);
     let here: Vec<&Listed> = on.iter().filter(|l| l.says()).collect();
     let on: Vec<&Listed> = if here.is_empty() { on.iter().collect() } else { here };
     let asks: Vec<(&Listed, &pr::PrAsked)> = on.iter().filter_map(|l| Some((*l, l.asked(keys)?))).collect();
     let by_bot = asks.iter().find(|(_, a)| a.bot.as_ref().is_some_and(|b| !b.preparing));
-    let (says, a) = by_bot.or(asks.first())?;
-    let on = asks.iter().filter(|(_, a)| !a.questions.is_empty()).map(|(l, _)| PrAskedOn { mac: l.mac.key.clone(), pr: l.card.key.clone() }).collect();
-    let title = format!("#{number} asks you {}", questions(a.count));
+    let (says, a) = by_bot.or(asks.iter().find(|(_, a)| a.from.is_some())).or(asks.first())?;
+    // Only the Macs that ask the same: one that has another card, or the reviewer's questions, would
+    // take these for its own, and post an answer that agent never hears of.
+    let same = |b: &pr::PrAsked| b.from.as_ref().map(|f| &f.id) == a.from.as_ref().map(|f| &f.id);
+    let on: Vec<PrAskedOn> = asks.iter().filter(|(_, b)| !b.questions.is_empty() && same(b)).map(|(l, _)| PrAskedOn { mac: l.mac.key.clone(), pr: l.card.key.clone() }).collect();
+    let by = a.from.as_ref().map(|f| PrAskedBy { id: f.id.clone(), name: f.name.clone(), text: f.text.clone().filter(|t| !t.trim().is_empty()), by: f.by.clone() });
+    let rides = lists && (by.is_none() || on.iter().any(|o| o.mac == from));
+    let title = format!("{} asks you {}", by.as_ref().map_or_else(|| format!("#{number}"), |b| b.name.clone()), questions(a.count));
     if let Some(b) = a.bot.as_ref().filter(|b| !b.preparing) {
-        return Some(PrAsked { words: format!("{} asks you", b.name), title, yours: true, card: None, answers: Vec::new(), agent: None, bot: Some(remote_key(&says.mac.short, &b.id)), preparing: None, on, rides });
+        return Some(PrAsked { words: format!("{} asks you", b.name), title, from: None, yours: true, card: None, answers: Vec::new(), agent: None, bot: Some(remote_key(&says.mac.short, &b.id)), preparing: None, on, rides });
     }
     let has = a.bot.as_ref().map(|b| b.name.clone());
     Some(PrAsked {
-        words: if has.is_some() { "Answers coming" } else { "Answers ready" }.into(),
+        words: if has.is_some() { "Answers coming".into() } else if by.is_some() { questions(a.count) } else { "Answers ready".into() },
         yours: has.is_none(),
         card: Some(card(&title, a)),
         answers: a
@@ -155,7 +179,9 @@ pub(crate) fn asked_of(number: u64, keys: &[String], from: &str, on: &[Listed]) 
                 unchecked: q.unchecked.clone().filter(|u| !u.trim().is_empty()),
             })
             .collect(),
-        agent: a.agent.clone(),
+        // A Mac puts that agent's name here too, for a phone from before it said who asks.
+        agent: a.agent.clone().filter(|_| by.is_none()),
+        from: by,
         bot: None,
         preparing: has.map(|bot| format!("{title}. {bot} is getting answers ready.")),
         title,
@@ -348,7 +374,7 @@ mod tests {
     }
 
     fn asks(questions: Vec<PrQuestion>, bot: Option<(&str, bool)>) -> pr::PrAsked {
-        pr::PrAsked { count: questions.len().max(1), at: 5, questions, agent: Some("Codex".into()), session: None, bot: bot.map(|(id, preparing)| AskingBot { id: id.into(), name: "Ops".into(), preparing }) }
+        pr::PrAsked { count: questions.len().max(1), at: 5, questions, agent: Some("Codex".into()), session: None, from: None, bot: bot.map(|(id, preparing)| AskingBot { id: id.into(), name: "Ops".into(), preparing }) }
     }
 
     fn retries() -> PrQuestion {
@@ -421,6 +447,30 @@ mod tests {
         assert_eq!((a.words.as_str(), a.yours, a.preparing.as_deref(), a.card.is_some()), ("Answers coming", false, Some("#12 asks you 1 question. Ops is getting answers ready."), true));
         waits[0].1.prs[0].checks.failed = 0;
         assert_eq!(row(&waits).standing.kind, crate::quick::PrStandingKind::Asked { yours: false });
+    }
+
+    /// A teammate's agent's card says who asks and by when, before what the reviewer found and after a
+    /// bot's own, and only the Macs that have it answer it: that agent hears of it from there.
+    #[test]
+    fn a_teammates_agents_card_goes_before_the_reviewers_and_is_answered_where_it_came() {
+        let card = |bot: Option<(&str, bool)>| {
+            let from = pr::AskedBy { id: "m-1".into(), name: "Sam\u{2019}s agent".into(), project: "Northwind".into(), text: Some("Before the *release*.".into()), by: Some("2026-12-31".into()) };
+            Some(pr::PrAsked { agent: Some("Sam\u{2019}s agent".into()), from: Some(from), ..asks(vec![retries(), question("Ship today?", None, &[("Yes", "Ship it.")])], bot) })
+        };
+        let a = row(&[mac("m1", true, Some(asks(vec![retries()], None)), None), mac("m2", true, card(None), None)]).asked.unwrap();
+        assert_eq!((a.words.as_str(), a.title.as_str(), a.yours, a.agent.as_deref()), ("2 questions", "Sam\u{2019}s agent asks you 2 questions", true, None));
+        assert_eq!(a.from.map(|f| (f.id, f.text.unwrap(), f.by.unwrap())), Some(("m-1".into(), "Before the *release*.".into(), "2026-12-31".into())));
+        // The other Mac's reviewer asks one in the same words, which isn't the agent's to hear of; nor
+        // does a verdict that goes from that Mac tell it.
+        assert_eq!((a.on, a.rides), (vec![on("m2")], false));
+        // On both, both are told, and a verdict answers it.
+        let both = row(&[mac("m1", true, card(None), None), mac("m2", true, card(None), None)]).asked.unwrap();
+        assert_eq!((both.on, both.rides), (vec![on("m1"), on("m2")], true));
+        let waits = row(&[mac("m1", true, card(Some(("b-1", true))), None)]).asked.unwrap();
+        assert_eq!((waits.words.as_str(), waits.preparing.as_deref()), ("Answers coming", Some("Sam\u{2019}s agent asks you 2 questions. Ops is getting answers ready.")));
+        // A bot of yours that asks you about it goes first.
+        let bots = row(&[mac("m1", true, card(None), None), mac("m2", true, Some(asks(vec![], Some(("b-1", false)))), Some(URL))]).asked.unwrap();
+        assert_eq!((bots.words.as_str(), bots.from), ("Ops asks you", None));
     }
 
     #[test]

@@ -26,6 +26,9 @@ struct Composer {
         didSet { if let effort, !efforts.contains(where: { $0.id == effort }) { self.effort = nil } }
     }
     var effort: String?
+    /// The next start is kept apart from your other sessions, both ways (the Mac's hat and glasses): on
+    /// for that one, and off again once it, or what was written, has gone.
+    var incognito = false
 
     var chosenAccount: StartAccount? { choices?.accounts.first { $0.name == account } }
 

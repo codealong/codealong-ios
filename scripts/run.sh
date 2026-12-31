@@ -64,7 +64,8 @@
 # question:<n> (the nth question of the one over the box), pick:<label> (that choice of the question showing),
 # earlier (the page before read), opens:<path> (the file it named so, as a tap on it does), rename (its Rename… opened), call (as PRESS=call), quiet or loud (on or off), fresh, pause or resume (as its menu's Start
 # afresh or Wake now, and Pause or Resume its schedules), past (its closed asks' lines opened), updates (its lines of updates along a turn opened), or wait:<seconds>. NEW_WORKTREE=1 turns the start box's
-# New worktree on, where the account and place picked (`start.account`, `start.place`) take one.
+# New worktree on, where the account and place picked (`start.account`, `start.place`) take one, and
+# INCOGNITO=1 its Incognito.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 config=Debug
@@ -73,4 +74,4 @@ APP=DerivedData/Build/Products/$config-iphonesimulator/Codealong.app
 # The ID the build has (project.yml's), not one written here again.
 ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
 xcrun simctl install booted "$APP"
-SIMCTL_CHILD_CODEALONG_LINK_CODE="${LINK_CODE:-}" SIMCTL_CHILD_CODEALONG_QUERY="${QUERY:-}" SIMCTL_CHILD_CODEALONG_SUGGEST="${SUGGEST:-}" SIMCTL_CHILD_CODEALONG_OPEN="${OPEN:-}" SIMCTL_CHILD_CODEALONG_LOOK_ONLY="${LOOK_ONLY:-}" SIMCTL_CHILD_CODEALONG_QUEUE="${QUEUE:-}" SIMCTL_CHILD_CODEALONG_IMPROVE="${IMPROVE:-}" SIMCTL_CHILD_CODEALONG_SIDE="${SIDE:-}" SIMCTL_CHILD_CODEALONG_PRESS="${PRESS:-}" SIMCTL_CHILD_CODEALONG_NEW_WORKTREE="${NEW_WORKTREE:-}" SIMCTL_CHILD_CODEALONG_HEARD="${HEARD:-}" SIMCTL_CHILD_CODEALONG_CALL_SAYS="${CALL_SAYS:-}" xcrun simctl launch --terminate-running-process booted "$ID"
+SIMCTL_CHILD_CODEALONG_LINK_CODE="${LINK_CODE:-}" SIMCTL_CHILD_CODEALONG_QUERY="${QUERY:-}" SIMCTL_CHILD_CODEALONG_SUGGEST="${SUGGEST:-}" SIMCTL_CHILD_CODEALONG_OPEN="${OPEN:-}" SIMCTL_CHILD_CODEALONG_LOOK_ONLY="${LOOK_ONLY:-}" SIMCTL_CHILD_CODEALONG_QUEUE="${QUEUE:-}" SIMCTL_CHILD_CODEALONG_IMPROVE="${IMPROVE:-}" SIMCTL_CHILD_CODEALONG_SIDE="${SIDE:-}" SIMCTL_CHILD_CODEALONG_PRESS="${PRESS:-}" SIMCTL_CHILD_CODEALONG_NEW_WORKTREE="${NEW_WORKTREE:-}" SIMCTL_CHILD_CODEALONG_INCOGNITO="${INCOGNITO:-}" SIMCTL_CHILD_CODEALONG_HEARD="${HEARD:-}" SIMCTL_CHILD_CODEALONG_CALL_SAYS="${CALL_SAYS:-}" xcrun simctl launch --terminate-running-process booted "$ID"

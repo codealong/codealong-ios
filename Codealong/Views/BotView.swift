@@ -44,6 +44,7 @@ struct BotView: View {
     @State private var typing = false
     /// Rename… in its menu, asking for the name.
     @State private var renaming: Renaming?
+    @State private var snoozing: SnoozePick?
     @State private var atBottom = true
     /// It has opened at the end of what was read.
     @State private var landed = false
@@ -192,6 +193,7 @@ struct BotView: View {
             }
         }
         .asksName($renaming) { name, ask in Task { await rename(name, ask) } }
+        .sheet(item: $snoozing) { SnoozePicker(pick: $0) }
         .asksToCall(address)
         // Read again as it's added to (`said`), and once its Mac connects.
         .task(id: "\(key) \(bot?.said ?? 0) \(macOnline)") { await read() }
@@ -360,6 +362,14 @@ struct BotView: View {
                 }
             }
             .disabled(whyNot != nil || busy)
+            if let session = sessionRow, session.snoozes {
+                SnoozeMenu(row: session, auto: { store.autoSnooze(session.key) }) { until, wake in
+                    Task { await snooze(session.key, until: until, wake: wake) }
+                } pick: {
+                    snoozing = SnoozePick(id: session.key, title: "Snooze") { until in Task { await snooze(session.key, until: until) } }
+                }
+                .disabled(!macOnline)
+            }
             if let heard {
                 Section {
                     Toggle("Quiet", systemImage: "speaker.slash", isOn: Binding(get: { store.isQuiet(heard) }, set: { on in Task { await setQuiet(on) } }))
@@ -398,8 +408,17 @@ struct BotView: View {
 
     /// Its session, which says how much you hear of it, as that one's menu has it too, where it can be
     /// said from here. Between sessions its Mac doesn't say, so it's changed there.
-    private var heard: SessionRow? {
-        bot?.session.flatMap { store.rows([$0]).first }.flatMap { store.canBeLoud($0) ? $0 : nil }
+    private var heard: SessionRow? { sessionRow.flatMap { store.canBeLoud($0) ? $0 : nil } }
+
+    /// Snoozes the bot, or with no time wakes it: its session is what's asked, whose Mac keeps the
+    /// snooze on the bot as it goes on in another, and ends it when it next asks you something.
+    private func snooze(_ session: String, until: Date?, wake: SnoozeWake? = nil) async {
+        do {
+            try await store.snooze(session, until: until, wake: wake)
+            (said, saidFailed) = (until.map { "Snoozed until \(Snooze.ends($0, wake: wake))." } ?? "Awake: it waits on you again as it would.", false)
+        } catch {
+            (said, saidFailed) = (words(error), true)
+        }
     }
 
     /// Quiets it, or makes it heard again.

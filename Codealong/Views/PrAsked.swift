@@ -5,11 +5,17 @@ import SwiftUI
 struct PrAskState: Equatable {
     /// Folded to a line, to read the page or write in the box.
     var folded = false
-    /// You chose to see the reviewer's questions while a bot of yours has them to put to you.
+    /// You chose to see the questions as they came while a bot of yours has them to put to you.
     var seen = false
-    /// The questions answered or put away here, by their words: gone at once, before the feed brings the
+    /// The questions answered or put away here (`PrAsked.settling`): gone at once, before the feed brings the
     /// PR without them, and back should that fail.
     var settled: Set<String> = []
+}
+
+extension PrAsked {
+    /// What one of its questions is kept by once it's settled here: its words, and whose card it's on,
+    /// so that one a teammate's agent asks anew in the same words is asked.
+    func settling(_ question: String) -> String { from.map { "\($0.id)\n\(question)" } ?? question }
 }
 
 /// What a PR asks you as its page has it now (`Store.asking`): one card at a time, as over the Mac's box
@@ -18,7 +24,7 @@ struct PrAsking {
     let asked: PrAsked
     /// The cards about it of the bot of yours that asks you.
     let bot: BotAskOver?
-    /// The reviewer's questions that show.
+    /// The questions that show, the reviewer's or a teammate's agent's.
     let card: BotAskView?
     /// That a bot has them to put to you, while they don't.
     let preparing: String?
@@ -36,8 +42,8 @@ struct PrAsking {
 }
 
 /// What a PR asks you, over the box you review it in: a bot's tray, with only its cards about this PR,
-/// answered here as there; else the questions its reviewer found, with the answers it suggests
-/// (`PrAskedCard`); or a line saying which bot has them, with the reviewer's a tap away.
+/// answered here as there; else those a teammate's agent sent you about it, or its reviewer found, with
+/// the answers they suggest (`PrAskedCard`); or a line saying which bot has them, with them a tap away.
 struct PrAskedOver: View {
     let pr: PrRow
     let asking: PrAsking
@@ -65,10 +71,11 @@ struct PrAskedOver: View {
                 Image(systemName: "ellipsis.bubble")
                 Text(preparing)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("See the reviewer’s") { withAnimation(.snappy) { store.seeAsked(pr) } }
+                let from = asking.asked.from
+                Button(from == nil ? "See the reviewer’s" : "See them now") { withAnimation(.snappy) { store.seeAsked(pr) } }
                     .fixedSize()
                     .foregroundStyle(.tint)
-                    .accessibilityHint("Shows the answers the agent that reviewed it suggests")
+                    .accessibilityHint(from == nil ? "Shows the answers the agent that reviewed it suggests" : "Shows the questions as they came, with the answers they offer")
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -84,8 +91,8 @@ struct PrAskedOver: View {
     }
 }
 
-/// The questions a PR's reviewer found in its description and its discussion, with the answers it
-/// suggests to pick from (PrAsked.tsx `Suggested`), one at a time where there are several. Your picks make
+/// The questions a PR's reviewer found in its description and its discussion, or a teammate's agent sent
+/// you about it (`PrAsked.from`), which is told of your answer, with the answers it suggests to pick from (PrAsked.tsx `Suggested`), one at a time where there are several. Your picks make
 /// one reply, shown as it will be posted: Post reply posts it as your comment, Edit puts it in the box to
 /// change first, and Dismiss puts the questions away without a word. A verdict given in the box takes it
 /// too. Nothing is posted by picking.
@@ -172,8 +179,13 @@ private struct PrAskedCard: View {
             Label(asked.title, systemImage: "questionmark.bubble.fill")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.orange)
-                .lineLimit(1)
+                // Whose agent asks can take the line, with the day beside it.
+                .lineLimit(asked.from == nil ? 1 : 2)
             Spacer(minLength: 4)
+            // The day a teammate's agent needs the answers by.
+            if let by = asked.from?.by {
+                Text(QuickDueRow.due(by)).font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
             Button { withAnimation(.snappy) { store.foldAsked(pr) } } label: {
                 Image(systemName: "chevron.down")
                     .font(.footnote.weight(.semibold))
@@ -190,6 +202,10 @@ private struct PrAskedCard: View {
         }
         scrolling(most: tall == .compact ? 120 : 270) {
             VStack(alignment: .leading, spacing: 8) {
+                // What they have in common, before the first: the rest have the room to themselves.
+                if at == 0, let text = asked.from?.text {
+                    MarkdownText(text: text).font(.subheadline).foregroundStyle(.secondary)
+                }
                 MarkdownText(text: q.question)
                 if let unchecked = asked.answers[at].unchecked {
                     MarkdownText(text: "Not checked: \(unchecked)").font(.caption).foregroundStyle(.secondary)
@@ -281,7 +297,7 @@ private struct PrAskedCard: View {
     private func post(_ cannot: PrAskedCannot) -> some View {
         Button("Post reply") { Task { await post() } }
             .disabled(busy || cannot.post != nil || reply == nil)
-            .accessibilityHint(reply == nil ? "Answer every question first" : "Posts it on the PR as your comment")
+            .accessibilityHint(reply == nil ? "Answer every question first" : "Posts it on the PR as your comment\(asked.from.map { ", and tells \($0.name)" } ?? "")")
     }
 
     /// As tall as what's in it, up to `most`, past which it scrolls.
