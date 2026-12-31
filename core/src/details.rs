@@ -147,7 +147,7 @@ fn came(feeds: &Feeds, kept: &archive::Archive, row: &SessionRow) -> Vec<HelperL
         from.extend(all.filter(|s| !s.headless && s.origin.as_ref().is_some_and(|o| here_key(&d.short, &o.key) == row.key)).map(|s| remote_key(&d.short, &s.key)));
     }
     let its = |r: &SessionRow| r.key != row.key && (r.helper_of.as_deref() == Some(row.key.as_str()) || from.contains(&r.key));
-    let mut lines: Vec<HelperLine> = session_rows_with(feeds, true, kept).into_iter().filter(its).map(|r| HelperLine { folded: !in_sight(&r), depth: 1, row: r }).collect();
+    let mut lines: Vec<HelperLine> = session_rows_with(feeds, true, kept).into_iter().filter(its).map(|r| HelperLine { with_it: r.incognito && row.incognito, folded: !in_sight(&r), depth: 1, row: r }).collect();
     let waits = |l: &HelperLine| l.row.section == InboxSection::NeedsYou;
     // One at work by when its turn began, so the rows hold still as they work (lineage.ts
     // `cameSessionAt`).

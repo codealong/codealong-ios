@@ -628,9 +628,10 @@ struct QuickView: View {
         }
         if query.isEmpty, photos.isEmpty, let begun {
             HStack(spacing: 6) {
-                Label(begun.words.isEmpty ? "Your photos" : begun.words, systemImage: "square.and.pencil")
+                Label(begun.words.isEmpty ? "Your photos" : begun.words, systemImage: begun.incognito ? Incognito.symbol : "square.and.pencil")
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
+                    .accessibilityLabel("\(begun.incognito ? "Incognito: " : "")\(begun.words.isEmpty ? "Your photos" : begun.words)")
                 Spacer(minLength: 0)
                 Button("Go on") { withAnimation(.snappy) { takeUp(begun) } }
                     .buttonStyle(.borderless)

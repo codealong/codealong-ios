@@ -3082,7 +3082,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 moved_to: goes_on_as.clone().filter(|_| !(said && s.headless)).or_else(|| moved.get(s.key.as_str()).map(|to| MovedTo::of(&d.short, to))),
                 goes_on_as,
                 // One that goes on as its copy takes no new turn here.
-                account_limit: account_limits.note(s, status, snoozed_until.is_some()).filter(|_| s.moved_to.is_none()),
+                account_limit: account_limits.note(s, status, snoozed_until.is_some()).filter(|_| s.moved_to.is_none()).map(|n| limits::AccountLimitNote { snooze: n.snooze.filter(|_| snoozes(s, &d.app)), ..n }),
                 peers: talk.0,
                 chatter: talk.1,
                 queues_switches: s.hosted && builds_since(&d.app, QUEUES_SWITCHES_SINCE),
@@ -11718,6 +11718,34 @@ mod start_tests {
         for old in ["0.67.0", ""] {
             assert_eq!(not_apart(&mac(old)).as_deref(), Some("Codealong on Studio can\u{2019}t keep a session apart yet: update it there, or turn Incognito off."));
         }
+    }
+
+    /// Its row offers a watching bot no snooze on an older Mac, whichever way it's offered: from its
+    /// menu, or until a limit another session of its account hit lifts. Its page asks one of the bot too
+    /// where its Mac keeps it there, which holds when the bot has gone on in another session since.
+    #[test]
+    fn a_watching_bots_row_offers_a_snooze_only_where_it_holds() {
+        use codealong_peer::api::BotCard;
+        use codealong_peer::client::Device;
+        use codealong_peer::feed::Replica;
+        use codealong_peer::model::{Orchestrator, SessionBot};
+        let now = now_ms();
+        let watching = Session { orchestrator: Some(Orchestrator::default()), bot: Some(SessionBot { id: "b-1".into(), current: true, ..Default::default() }), ..Session::new(Harness::Claude, "work", "claude:work:s") };
+        let limit = SessionLimit { meter: Some("session".into()), at: now - 60_000, resets_at: Some(now + 3 * 3_600_000), ..Default::default() };
+        let refused = Session { limit: Some(limit), ..Session::new(Harness::Claude, "work", "claude:work:other") };
+        let key = watching.key.clone();
+        let lane = Lane { sessions: vec![watching, refused], ..Lane::new("/me/atlas", "Atlas", "atlas") };
+        let replica = Replica { lanes: vec![lane], bots: vec![BotCard { id: "b-1".into(), session: Some(key.clone()), ..Default::default() }], ..Default::default() };
+        let on = |app: &str| {
+            let mac = Device { key: "m".into(), short: "m".into(), name: "Mac".into(), online: true, since: None, last_seen: None, remote_control: true, app: app.into(), loading: false, linked_back: true };
+            let feeds = [(mac, &replica)];
+            let rows = session_rows(&feeds, true);
+            let row = rows.iter().find(|r| r.key == remote_key("m", &key)).unwrap();
+            let note = row.account_limit.as_ref().expect("its account is at a limit");
+            (row.snoozes, note.snooze.is_some(), bots::bot_rows(&feeds, &rows).remove(0).snoozed_as)
+        };
+        assert_eq!(on("0.67.0"), (false, false, vec![remote_key("m", &key)]));
+        assert_eq!(on("0.68.0"), (true, true, vec![remote_key("m", "bot:b-1"), remote_key("m", &key)]));
     }
 
     /// A bot that keeps watch over a project is snoozed as any session is, on a Mac that keeps its

@@ -1415,7 +1415,7 @@ final class Store {
         (card.questions, asked.answers) = (left.map(\.0), left.map(\.1))
         asked.card = card
         if let preparing = asked.preparing, !state.seen { return PrAsking(asked: asked, bot: nil, card: nil, preparing: preparing, reply: nil) }
-        let draft = askDrafts[PrAsking.draftKey(pr.key)] ?? AskDraft()
+        let draft = askDrafts[PrAsking.draftKey(pr)] ?? AskDraft()
         let given = card.questions.map { PrGiven(question: $0.question, pick: draft.picks[$0.question]?.first, words: draft.own[$0.question] ?? "") }
         return PrAsking(asked: asked, bot: nil, card: card, preparing: nil, reply: prAskedReply(asked: asked, given: given))
     }
@@ -1443,11 +1443,11 @@ final class Store {
 
     /// Something you said is on its way to `pr` with your answers in it: by Post reply or a verdict, never
     /// both.
-    func answeringAsked(_ pr: PrRow) -> Bool { askSending.contains(PrAsking.draftKey(pr.key)) }
+    func answeringAsked(_ pr: PrRow) -> Bool { askSending.contains(PrAsking.sendingKey(pr)) }
 
     /// Holds a PR's answers as sent while `send` has them on their way, so they go once.
     func whileAnswering<T>(_ pr: PrRow, _ send: () async throws -> T) async rethrows -> T {
-        let key = PrAsking.draftKey(pr.key)
+        let key = PrAsking.sendingKey(pr)
         askSending.insert(key)
         defer { askSending.remove(key) }
         return try await send()
@@ -1486,7 +1486,7 @@ final class Store {
     /// Lets go of a pick that `card` no longer offers, a later review having asked the same with other
     /// choices: offered again, it's not yours until you pick it.
     func dropUnoffered(_ pr: PrRow, _ card: BotAskView) {
-        let key = PrAsking.draftKey(pr.key)
+        let key = PrAsking.draftKey(pr)
         guard var kept = askDrafts[key] else { return }
         for q in card.questions {
             if let pick = kept.picks[q.question]?.first, !q.options.contains(where: { $0.label == pick }) { kept.picks[q.question] = nil }
@@ -1496,7 +1496,7 @@ final class Store {
 
     /// Lets go of what was picked for `questions` alone: another that came meanwhile keeps its answer.
     func spendAsked(_ pr: PrRow, _ questions: [String]) {
-        let key = PrAsking.draftKey(pr.key)
+        let key = PrAsking.draftKey(pr)
         guard var kept = askDrafts[key] else { return }
         for q in questions { (kept.picks[q], kept.own[q]) = (nil, nil) }
         askDrafts[key] = kept.isEmpty ? nil : kept
@@ -1523,10 +1523,11 @@ final class Store {
     /// with, so it's back in what waits when the snooze ends though the time of its status hasn't
     /// moved (a turn that ended on its usage limit, woken once its account has room), as the
     /// Mac's queue has it.
-    func snooze(_ key: String, until: Date?, wake: SnoozeWake? = nil) async throws {
+    /// `asked`: what its Mac is asked of, where that's more than the session (a bot's, `BotRow.snoozedAs`).
+    func snooze(_ key: String, as asked: [String]? = nil, until: Date?, wake: SnoozeWake? = nil) async throws {
         let core = try running()
         let ms = until.map { Int64($0.timeIntervalSince1970 * 1000) }
-        try await Task.detached { try core.snooze(keys: [key], until: ms, wake: wake) }.value
+        try await Task.detached { try core.snooze(keys: asked ?? [key], until: ms, wake: wake) }.value
         if until != nil { handled[key] = nil }
     }
 

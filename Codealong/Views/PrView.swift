@@ -239,9 +239,9 @@ struct PrView: View {
             } else if act == "fold" {
                 store.foldAsked(pr)
             } else if act.hasPrefix("pick:"), let card = asking.card {
-                var kept = store.askDrafts[PrAsking.draftKey(pr.key)] ?? AskDraft()
+                var kept = store.askDrafts[PrAsking.draftKey(pr)] ?? AskDraft()
                 kept.pick(String(act.dropFirst("pick:".count)), for: card.questions[kept.shown(of: card)], in: card)
-                store.askDrafts[PrAsking.draftKey(pr.key)] = kept
+                store.askDrafts[PrAsking.draftKey(pr)] = kept
             }
         }
     }

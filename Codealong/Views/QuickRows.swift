@@ -84,8 +84,8 @@ struct QuickSessionRow: View {
                         .font((helper != nil ? Font.callout : .body).weight(wantsYou ? .semibold : .regular))
                         .foregroundStyle(helper?.folded == true ? .secondary : .primary)
                         .lineLimit(1)
-                    // Its helpers are in it with it, listed under one that says so.
-                    if row.incognito && helper == nil {
+                    // One listed under another that says so is in it with that one.
+                    if row.incognito && helper?.withIt != true {
                         Image(systemName: Incognito.symbol)
                             .font(.caption)
                             .foregroundStyle(.secondary)

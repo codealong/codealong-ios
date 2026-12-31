@@ -15,6 +15,9 @@ pub struct HelperLine {
     pub depth: u32,
     /// Out of sight until Show finished helpers. An idle session with a working helper stays.
     pub folded: bool,
+    /// It's kept apart from your other sessions with the one it's listed under (`SessionRow::incognito`),
+    /// whose row says so for both: one an ordinary session started incognito says it itself.
+    pub with_it: bool,
 }
 
 pub(crate) fn active(row: &SessionRow) -> bool {
@@ -134,7 +137,7 @@ pub(crate) fn families<'a>(rows: &[&'a SessionRow], recent: impl Fn(&SessionRow)
                 }
             }
             ancestors.push(family.helpers.len());
-            family.helpers.push(HelperLine { row: row.clone(), depth: depth as u32, folded });
+            family.helpers.push(HelperLine { with_it: row.incognito && family.incognito, row: row.clone(), depth: depth as u32, folded });
             if let Some(next) = under.get(row.key.as_str()) {
                 stack.extend(next.iter().rev().map(|&r| (r, depth + 1)));
             }
@@ -194,6 +197,18 @@ mod tests {
         let working = quick(&rows[..3]);
         assert!(working.nothing_waits);
         assert_eq!((working.sections[0].group, working.working), (QuickGroup::Working, 1));
+    }
+
+    /// An incognito session's helpers are in it with it, which its own row says; one an ordinary session
+    /// started incognito is on its own, and says so itself.
+    #[test]
+    fn a_helper_kept_apart_without_its_parent_says_so_itself() {
+        let apart = |r: SessionRow, incognito: bool| SessionRow { incognito, ..r };
+        let with = |parent: bool, child: bool| {
+            let rows = [apart(row("a", "Map", Status::Working, 0), parent), apart(helper("b", "a", Status::Working), child)];
+            first(&quick(&rows)).helpers[0].with_it
+        };
+        assert_eq!((with(true, true), with(false, true), with(false, false)), (true, false, false));
     }
 
     #[test]

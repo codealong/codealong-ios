@@ -160,6 +160,10 @@ pub struct BotRow {
     pub paused: bool,
     /// It's paused and `stands` says something else, so its page says that apart.
     pub paused_apart: bool,
+    /// What its Mac is asked to snooze it by (`Core::snooze`): itself, on one that keeps a bot's snooze
+    /// on the bot (`BOT_SNOOZE_SINCE`), and the session it keeps going, which an older one knows alone and
+    /// a newer one can have a snooze on from before.
+    pub snoozed_as: Vec<String>,
     /// A session starting for it hasn't shown yet.
     pub starting: bool,
     /// Messages waiting for its session's turn to end, or to go.
@@ -677,6 +681,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 badge: badge(standing, row),
                 standing,
                 paused: b.paused,
+                snoozed_as: crate::builds_since(&d.app, crate::BOT_SNOOZE_SINCE).then(|| remote_key(&d.short, &format!("bot:{}", b.id))).into_iter().chain(session.clone()).collect(),
                 starting: b.starting,
                 waiting: b.waiting,
                 queued: row.filter(|_| crate::builds_since(&d.app, crate::BOT_QUEUE_SINCE)).map(|r| crate::yours_queued(r.queued.clone())).unwrap_or_default(),

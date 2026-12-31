@@ -37,8 +37,14 @@ struct PrAsking {
     /// A card waits, and comes before a verdict.
     var first: Bool { bot != nil || card != nil }
 
-    /// Where the picks for `pr`'s questions are kept (`Store.askDrafts`).
-    static func draftKey(_ pr: String) -> String { AskDraft.key(bot: "pr", ask: pr.lowercased()) }
+    /// Where the picks for `pr`'s questions are kept (`Store.askDrafts`): each teammate's agent's card
+    /// has its own, so what you picked on one isn't on another that asks in the same words, whose
+    /// answers can say something else.
+    static func draftKey(_ pr: PrRow) -> String { AskDraft.key(bot: "pr", ask: [pr.key.lowercased(), pr.asked?.from?.id].compactMap { $0 }.joined(separator: " ")) }
+
+    /// What holds `pr`'s answers while they're on their way (`Store.askSending`): one at a time,
+    /// whoever's they answer.
+    static func sendingKey(_ pr: PrRow) -> String { AskDraft.key(bot: "pr", ask: pr.key.lowercased()) }
 }
 
 /// What a PR asks you, over the box you review it in: a bot's tray, with only its cards about this PR,
@@ -115,7 +121,7 @@ private struct PrAskedCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var tall
 
-    private var draftKey: String { PrAsking.draftKey(pr.key) }
+    private var draftKey: String { PrAsking.draftKey(pr) }
     private var draft: AskDraft { store.askDrafts[draftKey] ?? AskDraft() }
     private var folded: Bool { store.prAsks[pr.key]?.folded == true }
     /// Something of yours is on its way to the PR with these answers, from here or as a verdict's text.

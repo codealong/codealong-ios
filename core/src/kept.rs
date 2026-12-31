@@ -54,8 +54,9 @@ pub(crate) struct Saved {
 /// 1, the line a Codealong message's card shows and the key of the session another session's
 /// message came from (`api::Item::glance`, `from_key`); 2, which messages were said in the
 /// session a copy was copied from (`api::Item::earlier`), not to be edited from here; 3, which
-/// outputs its Mac cut for the page (`api::Item::output_clipped`), whose whole is read from here.
-const READS: u32 = 3;
+/// outputs its Mac cut for the page (`api::Item::output_clipped`), whose whole is read from here; 4,
+/// which replies a safety filter blocked (`api::Item::blocked`).
+const READS: u32 = 4;
 
 impl Saved {
     /// What's saved of a conversation: its newest items, from where a record's line starts, so
@@ -223,6 +224,10 @@ mod tests {
         // from: those it kept read as the copy's own, to edit from.
         let mut before_earlier = serde_json::to_value(Saved::of("@abc:claude:claude:1", Some("r1"), "0.26.0", &[item(1, 0)], None, 2)).unwrap();
         before_earlier["reads"] = 1.into();
+        std::fs::write(&path, serde_json::to_vec(&before_earlier).unwrap()).unwrap();
+        assert!(load(&path, "@abc:claude:claude:1", Some("r1"), "0.26.0").is_none());
+        // Nor one from before it read which replies were blocked, whose notes would stay as they were.
+        before_earlier["reads"] = (READS - 1).into();
         std::fs::write(&path, serde_json::to_vec(&before_earlier).unwrap()).unwrap();
         assert!(load(&path, "@abc:claude:claude:1", Some("r1"), "0.26.0").is_none());
         // And one read from its Mac on another build, which may write its items otherwise; a Mac

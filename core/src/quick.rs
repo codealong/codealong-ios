@@ -3160,6 +3160,7 @@ pub(crate) mod tests {
             stands: String::new(),
             paused: false,
             paused_apart: false,
+            snoozed_as: Vec::new(),
             starting: false,
             waiting: 0,
             queued: vec![],

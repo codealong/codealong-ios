@@ -85,7 +85,8 @@ impl<'a> Board<'a> {
     }
 }
 
-/// What `limit` comes to for `s`, now.
+/// What `limit` comes to for `s`, now. Whether its Mac snoozes it at all is its caller's to say
+/// (`snoozes`).
 fn note_of(s: &Session, limit: AccountLimit, snoozed: bool, now: i64) -> Option<AccountLimitNote> {
     let name = crate::limit_name(limit.meter.as_deref());
     let lifts = limit.resets_at.filter(|&t| t > now);
@@ -93,7 +94,7 @@ fn note_of(s: &Session, limit: AccountLimit, snoozed: bool, now: i64) -> Option<
     let when = lifts.map(|t| format!(" It lifts {{in:{t}}}.")).unwrap_or_default();
     // The Mac adds "unless you move to another account" where it can move it: a phone can't.
     let says = format!("{} is at its {name}{spent}.{when} Starting a new turn will hit it.", s.account);
-    let snooze = lifts.filter(|&t| t - now >= SNOOZE_WORTH_MS && !snoozed && !s.archived && s.orchestrator.is_none()).map(|until| {
+    let snooze = lifts.filter(|&t| t - now >= SNOOZE_WORTH_MS && !snoozed && !s.archived).map(|until| {
         let because = "when its limit lifts".to_string();
         let at = format!("{{at:{until}}}");
         SuggestedSnooze {

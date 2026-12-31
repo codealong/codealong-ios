@@ -410,11 +410,12 @@ struct BotView: View {
     /// said from here. Between sessions its Mac doesn't say, so it's changed there.
     private var heard: SessionRow? { sessionRow.flatMap { store.canBeLoud($0) ? $0 : nil } }
 
-    /// Snoozes the bot, or with no time wakes it: its session is what's asked, whose Mac keeps the
-    /// snooze on the bot as it goes on in another, and ends it when it next asks you something.
+    /// Snoozes the bot, or with no time wakes it, as its Mac knows it now (`BotRow.snoozedAs`): it can
+    /// have gone on in another session while a time was picked. Its Mac ends it when it next asks you
+    /// something.
     private func snooze(_ session: String, until: Date?, wake: SnoozeWake? = nil) async {
         do {
-            try await store.snooze(session, until: until, wake: wake)
+            try await store.snooze(session, as: bot?.snoozedAs, until: until, wake: wake)
             (said, saidFailed) = (until.map { "Snoozed until \(Snooze.ends($0, wake: wake))." } ?? "Awake: it waits on you again as it would.", false)
         } catch {
             (said, saidFailed) = (words(error), true)

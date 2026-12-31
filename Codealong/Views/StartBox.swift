@@ -100,7 +100,7 @@ struct StartBox<Above: View, Field: View>: View {
                 Label(note.text, systemImage: note.symbol)
                     .font(.footnote)
                     .foregroundStyle(note.color)
-                    .lineLimit(3)
+                    .lineLimit(problem != nil && notApart != nil ? 5 : 3)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .glassEffect(.regular, in: .rect(cornerRadius: 16))
@@ -707,20 +707,25 @@ struct StartBox<Above: View, Field: View>: View {
     /// A line over the box: a start that didn't go, why one can't, or a session that may
     /// already be doing what's typed.
     private var note: (text: String, symbol: String, color: Color)? {
-        if let problem { return (problem, "exclamationmark.triangle.fill", .red) }
+        // Whatever went wrong before, a prompt meant to be kept apart isn't sent on without saying so.
+        if let problem { return ([notApart, problem].compactMap { $0 }.joined(separator: " "), "exclamationmark.triangle.fill", .red) }
         guard !empty else { return nil }
         switch mention {
         case let .picking(typed, picks) where picks.isEmpty: return ("No bot matches “@\(typed)”.", "cpu", .secondary)
         case let .blocked(_, why): return (why, "exclamationmark.triangle.fill", .orange)
-        // The bot takes it in its own session, whatever the box is.
-        case let .hands(bot, _, _): return composer.incognito ? ("Sent to \(bot.name), this isn’t incognito.", Incognito.symbol, .orange) : nil
-        case .picking: return nil
+        case .picking, .hands: return notApart.map { ($0, Incognito.symbol, .orange) }
         case nil: break
         }
         if whyNot != nil || worktree == nil || composer.choicesProblem != nil || noAccount != nil { return (happens, "exclamationmark.triangle.fill", .orange) }
         if composer.incognito { return (Incognito.does, Incognito.symbol, .secondary) }
         if let duplicate { return ("“\(duplicate.title)” (\(duplicate.account) · \(duplicate.worktree)) may already be doing this.", "square.on.square", .secondary) }
         return nil
+    }
+
+    /// With Incognito on, that the bot named takes the prompt in its own session, whatever the box is.
+    private var notApart: String? {
+        guard composer.incognito, case let .hands(bot, _, _) = mention else { return nil }
+        return "Sent to \(bot.name), this isn’t incognito."
     }
 
     private func pickAccount(_ name: String?) {
