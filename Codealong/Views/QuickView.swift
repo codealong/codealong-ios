@@ -449,6 +449,8 @@ struct QuickView: View {
             Task { await hand(words, to: bot) }
         } dictate: {
             dictate()
+        } hush: {
+            dictation.leave()
         } above: {
             if let improving = store.improving {
                 ImproveStrip(improving: improving)
@@ -1710,12 +1712,15 @@ struct QuickView: View {
             let prompt = await makePrompt(asked, improving: improving, on: row.device)
             acting = false
             guard let prompt else { return }
-            // Another app can have taken it since it was suggested: its Mac would send it nothing, and
-            // its page has no box for the words to come back to. They stay here.
-            // So can it have moved on as its copy.
-            let now = store.rows([row.key]).first
-            guard now?.hostApp == nil, now?.goesOnAs == nil else {
+            // It can have changed since it was offered, while the photos went: its Mac would send it
+            // nothing, or answer what it asks you with this. The words stay here.
+            switch store.sendsTo(row.key) {
+            case true?: break
+            case false?:
                 path.append(row.key)
+                return
+            case nil:
+                problem = "“\(row.title)” isn’t on its Mac any more."
                 return
             }
             store.post(row.key, title: row.title, text: prompt, how: .send(now: false))

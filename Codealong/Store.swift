@@ -1598,6 +1598,9 @@ final class Store {
         return core?.sendTargets(project: project, query: query) ?? []
     }
 
+    /// Whether the session `key` takes a prompt now; none once it's gone from its Mac.
+    func sendsTo(_ key: String) -> Bool? { core?.sendsTo(key: key) }
+
     /// Hands a bot what's written, from outside its page.
     func hand(_ text: String, to bot: String) async throws -> String {
         guard let talk = botTalk(bot) else { throw CoreError.Failed(message: "That bot isn't on a linked Mac any more.") }

@@ -61,16 +61,15 @@ struct StartBox<Above: View, Field: View>: View {
     let pick: (MentionPick) -> Void
     /// Hands a bot what's written after its name.
     let hand: (BotRow, String) -> Void
-    /// Speaks the prompt into the box, or stops.
+    /// Speaks the prompt into the box, or stops, and stops with nothing more of it to come.
     let dictate: () -> Void
+    let hush: () -> Void
     /// The pictures going with it, over what's written.
     @ViewBuilder let above: Above
     /// Where it's written, given what the arrow does, for ⌘⏎ on a keyboard.
     @ViewBuilder let field: (_ go: @escaping () -> Void) -> Field
 
     @Environment(Store.self) private var store
-    /// The box had the keyboard as a sheet took it, to have it back after.
-    @State private var wasWriting = false
     /// How tall the suggestions are, all of them, the line over the box, and the box.
     @State private var suggestionsHeight: CGFloat = 0
     @State private var noteHeight: CGFloat = 0
@@ -127,10 +126,10 @@ struct StartBox<Above: View, Field: View>: View {
         .animation(.snappy, value: empty)
         .animation(.smooth, value: suggestions.map(\.key))
         .animation(.smooth, value: mention)
-        // Another project's, or another Mac's, is its own; and one opened before its Mac listed any
-        // repo holds the first it does.
-        .onChange(of: "\(open)\u{1}\(project)\u{1}\(composer.device ?? "")\u{1}\(worktree == nil)") { composer.hold(open, store: store, project: project) }
-        .sheet(item: $sheet, onDismiss: writeAgain) { up in
+        // Another project's, or another Mac's, is its own; and once the one held is gone, or opened
+        // before its Mac listed any, the one the box says in its place.
+        .onChange(of: [open ? "open" : "", project, composer.device ?? "", worktree?.project ?? "", worktree?.repo ?? ""]) { composer.hold(open, store: store, project: project) }
+        .sheet(item: $sheet) { up in
             NavigationStack {
                 switch up {
                 case .repo:
@@ -289,18 +288,11 @@ struct StartBox<Above: View, Field: View>: View {
         }
     }
 
-    /// Opens a sheet of the box's, which takes the keyboard with it. Nothing goes on being written
-    /// into the box behind it, to be sent unread.
+    /// Opens a sheet of the box's, which has the keyboard while it's up; iOS gives it back to the box
+    /// after. Nothing goes on being written into the box behind it, to be sent unread.
     private func opens(_ up: StartSheet) {
-        if dictating { dictate() }
-        wasWriting = open && prompt.isEmpty
+        hush()
         sheet = up
-    }
-
-    /// With the keyboard gone and nothing written, the box folded under the sheet: you were about to write.
-    private func writeAgain() {
-        if wasWriting { write() }
-        wasWriting = false
     }
 
     // MARK: Who else could take it

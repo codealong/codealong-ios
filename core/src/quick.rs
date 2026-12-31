@@ -1891,6 +1891,13 @@ impl Core {
         out
     }
 
+    /// Whether the session `key` takes what's typed now, as it did when it was offered: it can have come
+    /// to ask you something since, moved on or been taken by another app. None once it's gone.
+    pub fn sends_to(&self, key: String) -> Option<bool> {
+        let row = self.sessions(vec![key]).pop()?;
+        Some(self.client.with_feeds(|feeds| takes_words(&row, &|r| acts_on(feeds, &r.device))))
+    }
+
     /// The bots and sessions what's typed can be sent to, `project`'s first (empty for all), with
     /// `query` those it finds.
     pub fn send_targets(&self, project: String, query: String) -> Vec<Suggestion> {
@@ -3378,6 +3385,9 @@ pub(crate) mod tests {
         // One bot on two Macs, on its way from one to the other, is one.
         let twice = [a_bot("triage", "Atlas", None), BotRow { key: "@fedcba9876:triage".into(), ..a_bot("triage", "Atlas", None) }];
         assert_eq!(send_to(&[], &twice, "", "", &|_| true).len(), 1);
+        // However many there are, by one name too, each can be got to.
+        let many: Vec<_> = (0..200).map(|n| at(&format!("n{n}"), "One of many", "Atlas", n)).collect();
+        assert_eq!([send_to(&many, &[], "", "", &|_| true).len(), send_to(&many, &[], "", "one of many", &|_| true).len()], [200, 200]);
     }
 
     #[test]
