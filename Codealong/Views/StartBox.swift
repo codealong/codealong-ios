@@ -424,7 +424,7 @@ struct StartBox<Above: View, Field: View>: View {
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.never)
         .frame(maxHeight: min(suggestionsHeight, most))
-        .modifier(BoxGlass(tinted: true, interactive: false, radius: 22))
+        .modifier(BoxGlass(tinted: true, radius: 22))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
     }

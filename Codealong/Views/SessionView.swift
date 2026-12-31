@@ -6615,15 +6615,16 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
 }
 
 /// The glass a box is in. Over a list (`tinted`) it's tinted with the page, so the rows scrolling
-/// under it don't read through its words, with a hairline round it: the tint takes its edge.
+/// under it don't read through its words, with a hairline round it: the tint takes its edge. That one
+/// doesn't answer to touch: in the list's bar, interactive glass took the taps on what its own menus
+/// drew over it, so their lowest items did nothing (the main checkout, the first account).
 struct BoxGlass: ViewModifier {
     let tinted: Bool
-    var interactive = true
     let radius: CGFloat
 
     func body(content: Content) -> some View {
         content
-            .glassEffect((tinted ? Glass.regular.tint(Color(.systemBackground).opacity(0.7)) : .regular).interactive(interactive), in: .rect(cornerRadius: radius))
+            .glassEffect(tinted ? .regular.tint(Color(.systemBackground).opacity(0.7)) : .regular.interactive(), in: .rect(cornerRadius: radius))
             .overlay {
                 if tinted {
                     RoundedRectangle(cornerRadius: radius).strokeBorder(Color.primary.opacity(0.08)).allowsHitTesting(false)
