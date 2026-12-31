@@ -612,6 +612,10 @@ pub struct SessionRow {
     /// What it waits on while it works only in that it waits on a command, said at the end of its
     /// conversation where a turn's progress would be (`waits_on`).
     pub waits_on: Option<WaitsOn>,
+    /// Its turn goes on, which a line at the end of its conversation says for as long, with what
+    /// it's running (Working.tsx `SessionActivity`). Not while it waits on you, looks stuck, or
+    /// says what it waits on instead (`waits_on`); nor while its Mac is away, which can't say.
+    pub works_on: bool,
     /// Set aside until its side conversation answers (`Session::aside`, lanes.ts `setAside`): it
     /// still needs you, but is listed with what's working, out of what waits on you, until the
     /// side conversation is done. False from Macs before 2026-11-10, which show it as needing you.
@@ -1287,6 +1291,12 @@ fn waits_on(s: &Session) -> Option<WaitsOn> {
     let command = one_line(background);
     let lead = if command.is_some() { "Waiting on" } else { "Waiting on a command in the background" };
     Some(WaitsOn { lead: lead.into(), command, written: written(background), agents: Vec::new(), then: None, waiting, since: None })
+}
+
+/// Whether a session's conversation ends on the line that says its turn goes on
+/// (`SessionRow::works_on`), its Mac being connected (`online`) or not.
+fn works_on(s: &Session, online: bool) -> bool {
+    online && s.status == PeerStatus::Working && s.stalled_since.is_none() && waits_on(s).is_none()
 }
 
 /// What has a session ahead of the rest of what waits on you, one kind of mark for each.
@@ -3091,6 +3101,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 agent_seen: s.agent_seen.as_ref().map(agent_seen_words),
                 side_answer: s.side_answer.as_ref().map(|a| SideAnswer { id: a.id.clone(), open: a.open, at: a.at }),
                 waits_on: waits_on(s),
+                works_on: works_on(s, d.online),
                 aside,
                 reading,
                 finished: finished_words(s, status),
@@ -5998,10 +6009,10 @@ impl Conversation {
         if stream.is_none() && live::away(&self.client.devices(), &self.device) {
             writing.broke_off();
         }
-        // An orchestrator's page can end before what's read does: its runs that found nothing fold.
-        let shown = shown.filter(|_| !self.orchestrating());
+        let folds = self.orchestrating();
         let st = self.st.lock().unwrap_or_else(|e| e.into_inner());
-        writing.live(stream, live::as_shown(&st.items, shown.as_deref()), yours_on_the_way)
+        let newest = || if folds { self.shown(&st, true).pop().map(|i| i.id) } else { None };
+        writing.live(stream, live::as_shown(&st.items, shown.as_deref(), newest), yours_on_the_way)
     }
 
     /// What its Mac gave back of the messages Codealong held for it, `listed` (its row's
@@ -9679,6 +9690,7 @@ mod order_tests {
             agent_seen: None,
             side_answer: None,
             waits_on: None,
+            works_on: false,
             background: None,
             input_asked: None,
             helper_waits: None,
@@ -10209,7 +10221,11 @@ mod order_tests {
         // A turn that runs, one stalled, and one no longer working wait on nothing.
         assert_eq!(waits_on(&working("turn")), None);
         assert_eq!(waits_on(&Session { stalled_since: Some(5), ..both.clone() }), None);
-        assert_eq!(waits_on(&Session { status: PeerStatus::Needs, ..both }), None);
+        assert_eq!(waits_on(&Session { status: PeerStatus::Needs, ..both.clone() }), None);
+        // The one whose turn runs says so in its place, while its Mac is there to.
+        assert_eq!((works_on(&working("turn"), true), works_on(&working("turn"), false), works_on(&both, true)), (true, false, false));
+        assert!(!works_on(&Session { stalled_since: Some(5), ..working("stuck") }, true));
+        assert!(!works_on(&Session { status: PeerStatus::Needs, ..working("asks") }, true));
     }
 
     #[test]

@@ -2061,6 +2061,7 @@ pub(crate) mod tests {
             agent_seen: None,
             side_answer: None,
             waits_on: None,
+            works_on: false,
             aside: false,
             reading: false,
             finished: None,

@@ -141,10 +141,16 @@ impl LiveReply {
     }
 }
 
-/// What's read as far as the page shows it, `last` being the last item there: all of it for a page
-/// that shows none, or one not read any more.
-pub(crate) fn as_shown<'a>(items: &'a [api::Item], last: Option<&str>) -> &'a [api::Item] {
-    last.and_then(|id| items.iter().rposition(|i| crate::item_id(i) == id)).map_or(items, |at| &items[..=at])
+/// What's read as far as the page shows it, `last` being the last item there: none of it for a page
+/// that shows none, and all of it for one that ends on an item not read any more. So too for one
+/// that ends as it would with all of it (`newest`): an orchestrator's runs that found nothing fold
+/// into a line that goes by the first of what it holds.
+pub(crate) fn as_shown<'a>(items: &'a [api::Item], last: Option<&str>, newest: impl FnOnce() -> Option<String>) -> &'a [api::Item] {
+    let Some(last) = last else { return &[] };
+    match items.iter().rposition(|i| crate::item_id(i) == last) {
+        Some(at) if at + 1 < items.len() && newest().as_deref() != Some(last) => &items[..=at],
+        _ => items,
+    }
 }
 
 /// Whether the Mac `device` names, by its short ID or its key, isn't connected.
@@ -263,11 +269,17 @@ mod tests {
         let mut r = LiveReply::default();
         let items = [item("you", 1, "Fix it"), item("agent", 2, "Looking at it."), item("tool", 3, "Bash")];
         let calling = || stream("Looking at it.", Some("Bash"));
-        assert_eq!(shown(r.live(calling(), as_shown(&items, Some("1:0")), false)), just(&[], "Looking at it.", true, false));
-        assert_eq!(shown(r.live(stream("", Some("Bash")), as_shown(&items, Some("1:0")), false)), just(&["Looking at it."], "", true, true));
-        assert_eq!(shown(r.live(stream("", Some("Bash")), as_shown(&items, Some("3:0")), false)), just(&[], "", true, false));
-        // A page with nothing yet, or whose last item isn't read any more, goes by all of it.
-        assert_eq!((as_shown(&items, None).len(), as_shown(&items, Some("9:0")).len()), (3, 3));
+        let page = |last: &str| as_shown(&items, Some(last), || None);
+        assert_eq!(shown(r.live(calling(), page("1:0"), false)), just(&[], "Looking at it.", true, false));
+        assert_eq!(shown(r.live(stream("", Some("Bash")), page("1:0"), false)), just(&["Looking at it."], "", true, true));
+        assert_eq!(shown(r.live(stream("", Some("Bash")), page("3:0"), false)), just(&[], "", true, false));
+        // One whose last item isn't read any more goes by all of it, and so does one that ends on
+        // the line the last runs folded into.
+        assert_eq!((page("9:0").len(), as_shown(&items, Some("1:0"), || Some("1:0".into())).len()), (3, 3));
+        // A page with nothing yet has none of it: a new session's first reply stays till it does.
+        let mut r = LiveReply::default();
+        assert_eq!(shown(r.live(writes("Looking at it."), as_shown(&items[..2], None, || None), false)), just(&[], "Looking at it.", true, false));
+        assert_eq!(r.live(writes("Looking at it."), &items[..2], false), None);
     }
 
     #[test]

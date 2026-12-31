@@ -90,7 +90,8 @@ const FOLD_AT: usize = 2;
 pub fn thread_rows(items: Vec<Item>, status: Status, in_card: Option<String>, on_the_way: bool) -> Vec<ThreadRow> {
     let active = matches!(status, Status::Working | Status::Needs);
     // The last call with no answer yet is what's running, or what the session waits on you for.
-    let pending = items.last().filter(|i| i.kind == ItemKind::Tool && !i.done).filter(|_| active);
+    // One that failed is over, though its record can say so with nothing it printed.
+    let pending = items.last().filter(|i| active && i.kind == ItemKind::Tool && !i.done && !i.failed);
     let listened = items.iter().any(|i| i.kind == ItemKind::Codealong && told(&i.text));
     // One with files or questions stays where it'll be; one from before a prompt on its way isn't
     // what's running.
@@ -631,10 +632,12 @@ mod tests {
             items.last_mut().unwrap().done = true;
         }
         assert_eq!(laid(&above(&items).0), ["Said p", "Said a1", "Tools run:c1 “Ran 3 commands”"]);
-        // Not one with files, which stays where they show, nor one a prompt on its way comes after,
+        // Not one that failed with nothing to show for it, nor one with files, which stays where they show, nor one a prompt on its way comes after,
         // nor one left by a turn that's over.
         let page = Item { link: Some(WebLink { url: "https://claude.ai/x".into(), title: "Plan".into(), note: None }), ..running("c4", 7_000) };
         assert_eq!(laid(&thread_rows([&items[..2], &[page]].concat(), Status::Working, None, false)), ["Said p", "Said a1", "Tool c4"]);
+        let failed = Item { failed: true, gone_on: false, ..running("c4", 7_000) };
+        assert_eq!(laid(&thread_rows([&items[..2], &[failed]].concat(), Status::Working, None, false)), ["Said p", "Said a1", "Tool c4"]);
         let cut = [&items[..2], &[running("c4", 7_000)]].concat();
         assert_eq!(laid(&thread_rows(cut.clone(), Status::Working, None, true)), ["Said p", "Said a1", "Tool c4"]);
         assert_eq!(laid(&thread_rows(cut, Status::Idle, None, false)), ["Said p", "Said a1", "Tool c4"]);

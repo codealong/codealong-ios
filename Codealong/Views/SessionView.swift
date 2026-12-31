@@ -161,6 +161,8 @@ struct SessionView: View {
     @State private var heldNext = false
     /// The reply it's writing, while it takes a turn Codealong runs on its Mac.
     @State private var live: Live?
+    /// The call opened on the line at the conversation's end as it ran (`WorkingLine`).
+    @State private var runningOpened: String?
     @State private var watching = false
     /// What its Mac gave back while what's in the box was on its way (`takeReturned`).
     @State private var returnedWaiting: [HeldMessage] = []
@@ -581,7 +583,7 @@ struct SessionView: View {
                     }
                     // The call the card below shows has no line here: the card stands in its place
                     // at the conversation's end.
-                    ConversationRows(shown: worksLine ? laidOut.filter { $0.row.kind != .running } : laidOut, open: $turnsOpen) { item in
+                    ConversationRows(shown: worksLine ? laidOut.filter { $0.row.kind != .running } : laidOut, open: $turnsOpen, opened: runningOpened) { item in
                         if item.kind == .you {
                             ItemView(item: item, putBack: canAct && !boxless ? { putBack($0) } : nil, editFrom: canAct && item.editable && row?.edits == true ? { editing = item } : nil, forkFrom: canAct ? { forking(item, $0) } : nil)
                                 .onGeometryChange(for: PromptPlace.self) { [viewTop] geo in
@@ -609,7 +611,7 @@ struct SessionView: View {
                     if let waits = row?.waitsOn, !(loading && items.isEmpty) {
                         WaitsOnLine(waits: waits)
                     } else if worksLine {
-                        WorkingLine(call: laidOut.last { $0.row.kind == .running }?.items.first, tool: live?.tool, writes: live?.text.isEmpty == false)
+                        WorkingLine(call: laidOut.last { $0.row.kind == .running }?.items.first, tool: live?.tool, writes: live?.text.isEmpty == false, opened: $runningOpened)
                     }
                     // After the turn that's running, which these go into or wait on.
                     ForEach(outgoingShown.filter { !$0.beginsTurn }) { outgoingView($0) }
@@ -1643,12 +1645,8 @@ struct SessionView: View {
     }
 
     /// The line at the conversation's end while its turn goes on (`WorkingLine`), which has the call
-    /// it's running: none for one that looks stuck, unless its Mac still sends what it runs, nor
-    /// where it says what it waits on instead.
-    private var worksLine: Bool {
-        guard let row, row.waitsOn == nil, !(loading && items.isEmpty) else { return false }
-        return (row.status == .working && !row.stalled) || live?.writing == true
-    }
+    /// it's running.
+    private var worksLine: Bool { row?.worksOn == true && !(loading && items.isEmpty) }
 
     private func outgoingView(_ o: Outgoing) -> OutgoingView {
         OutgoingView(outgoing: o, held: o.held(in: row), working: row?.status == .working) { store.dismissOutgoing(key, id: o.id) }
@@ -4967,6 +4965,8 @@ private final class RowsMemo {
 private struct ConversationRows<Said: View>: View {
     let shown: [Shown]
     @Binding var open: Set<String>
+    /// The call opened as it ran (`WorkingLine`), which is open here once it's over.
+    var opened: String?
     @ViewBuilder let said: (Item) -> Said
 
     var body: some View {
@@ -4989,7 +4989,7 @@ private struct ConversationRows<Said: View>: View {
     private func flat(_ s: Shown) -> some View {
         switch s.row.kind {
         case .said: if let item = s.items.first { said(item) }
-        case .tool, .running: if let item = s.items.first { ToolLine(item: item) }
+        case .tool, .running: if let item = s.items.first { ToolLine(item: item, open: item.id == opened) }
         case .tools: ToolRun(row: s.row, calls: s.items)
         case .turn: EmptyView()
         }
@@ -5732,8 +5732,15 @@ private struct ToolRun: View {
 /// its place where they're all there is to it.
 private struct ToolLine: View {
     let item: Item
-    @State private var open = false
+    /// Told as it's opened and shut.
+    let toggled: ((Bool) -> Void)?
+    @State private var open: Bool
     @Environment(\.pressedOutput) private var pressed
+
+    init(item: Item, open: Bool = false, toggled: ((Bool) -> Void)? = nil) {
+        (self.item, self.toggled) = (item, toggled)
+        _open = State(initialValue: open)
+    }
 
     var body: some View {
         // The files say it all: its line would only name the command that showed them.
@@ -5748,6 +5755,7 @@ private struct ToolLine: View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(.snappy) { open.toggle() }
+                toggled?(open)
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if item.failed {
@@ -5927,6 +5935,8 @@ private struct WorkingLine: View {
     let tool: String?
     /// Its reply is being written over it.
     let writes: Bool
+    /// The call that's open here, so it's still open in the conversation once it's over.
+    @Binding var opened: String?
     /// How wide the spinner is, which grows with the words.
     @ScaledMetric(relativeTo: .caption) private var spinner = 16.0
 
@@ -5940,7 +5950,7 @@ private struct WorkingLine: View {
                 .accessibilityHidden(true)
             if let call {
                 // Another call's starts shut.
-                ToolLine(item: call).id(call.id)
+                ToolLine(item: call, open: call.id == opened) { opened = $0 ? call.id : nil }.id(call.id)
             } else {
                 Text(tool.map { Clock.text($0, now: .now) } ?? AttributedString(writes ? "Writing…" : "Working…"))
                     .font(.caption)
