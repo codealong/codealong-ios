@@ -27,6 +27,11 @@ pub enum RowKind {
     /// A finished turn's work, folded into one line (`label`) above the reply that ended it: the
     /// rows that follow with this one's id as their `turn` are what it holds.
     Turn,
+    /// The call the session is running now, the last row there is: the line at the conversation's
+    /// end while it works has it, so a call starting and ending moves nothing above (the Mac's
+    /// Working.tsx `RunningTool`). With no such line (it looks stuck, or it says what it waits on),
+    /// it's drawn as a `Tool`.
+    Running,
 }
 
 /// What a run of calls mostly did, for its line's icon (turnFolds.ts `summaryIcon`): the one of
@@ -62,8 +67,8 @@ pub struct ThreadRow {
     /// did: "28 steps".
     pub opened: Option<String>,
     pub icon: RunIcon,
-    /// A run's last call shows on its own line under the run's: one the session is running, or
-    /// waits on you for. The run's words are of the calls before it then.
+    /// A run's last call shows on its own line under the run's: one the session waits on you for.
+    /// The run's words are of the calls before it then.
     pub last_shown: bool,
     /// The turn this row is folded into (its `Turn` row's id): it shows only while that's open.
     pub turn: Option<String>,
@@ -79,14 +84,24 @@ const FOLD_AT: usize = 2;
 /// shows below what's read (`Outgoing::starts`), so what's going on is that one's, and the turn
 /// before it stays folded: unfolded until the prompt is read back, all its steps were laid out, and
 /// what was at the end of the page was pushed out of view (SessionThread.tsx `activeInRecord`).
+/// The call it's running is a row of its own at the end (`RowKind::Running`), and goes in with the
+/// calls before it once it's over.
 #[uniffi::export]
 pub fn thread_rows(items: Vec<Item>, status: Status, in_card: Option<String>, on_the_way: bool) -> Vec<ThreadRow> {
     let active = matches!(status, Status::Working | Status::Needs);
     // The last call with no answer yet is what's running, or what the session waits on you for.
-    let pending = items.last().filter(|i| i.kind == ItemKind::Tool && !i.done).map(|i| i.id.as_str()).filter(|_| active);
+    let pending = items.last().filter(|i| i.kind == ItemKind::Tool && !i.done).filter(|_| active);
     let listened = items.iter().any(|i| i.kind == ItemKind::Codealong && told(&i.text));
-    let rows = rows_of(&items, pending, in_card.as_deref(), listened);
-    fold_turns(rows, active && !on_the_way)
+    // One with files or questions stays where it'll be; one from before a prompt on its way isn't
+    // what's running.
+    let running = pending.filter(|c| status == Status::Working && !on_the_way && !pinned(c) && in_card.as_deref() != Some(c.id.as_str()));
+    let before = if running.is_some() { &items[..items.len() - 1] } else { &items[..] };
+    let mut rows = fold_turns(rows_of(before, pending.map(|c| c.id.as_str()), in_card.as_deref(), listened), active && !on_the_way);
+    if let Some(call) = running {
+        let last = At { n: before.len() as u32, item: call };
+        rows.push(ThreadRow { kind: RowKind::Running, ..row(Base::Tool(last), None) });
+    }
+    rows
 }
 
 /// What Codealong tells a session it has asked to listen in on a meeting, as listening.ts
@@ -586,13 +601,43 @@ mod tests {
                 "Said a2",
             ]
         );
-        // Still going, it isn't folded; a call it's running shows under its run.
+        // Still going, it isn't folded; a call it's running is a row of its own at the end.
         let going = [&items[..5], &[Item { done: false, ..call("c4", 6_000, "Bash · `ls`") }]].concat();
-        assert_eq!(laid(&thread_rows(going.clone(), Status::Working, None, false)), ["Said p", "Said a1", "Tools run:c1 “Read a.rs · Edit a.rs” +last"]);
+        assert_eq!(laid(&thread_rows(going.clone(), Status::Working, None, false)), ["Said p", "Said a1", "Tools run:c1 “Read a.rs · Edit a.rs”", "Running c4"]);
+        // One waiting on you that the card doesn't show is under its run.
+        assert_eq!(laid(&thread_rows(going.clone(), Status::Needs, None, false)), ["Said p", "Said a1", "Tools run:c1 “Read a.rs · Edit a.rs” +last"]);
         // One waiting on you shows in the card, not here.
         assert_eq!(laid(&thread_rows(going, Status::Needs, Some("c4".into()), false)), ["Said p", "Said a1", "Tools run:c1 “Read a.rs · Edit a.rs”"]);
         // Done while it was working, a run is one line.
         assert_eq!(laid(&thread_rows(items[..5].to_vec(), Status::Working, None, false)), ["Said p", "Said a1", "Tools run:c1 “Read a.rs · Edit a.rs”"]);
+    }
+
+    /// Whatever is above the call it's running stays as it is while that call starts and runs, so
+    /// nothing there moves until it's over and goes in with the calls before it.
+    #[test]
+    fn a_call_that_runs_changes_nothing_above_it() {
+        let running = |id: &str, at: i64| Item { done: false, ..call(id, at, "Bash · `make`") };
+        let above = |items: &[Item]| {
+            let mut rows = thread_rows(items.to_vec(), Status::Working, None, false);
+            let last = rows.pop_if(|r| r.kind == RowKind::Running);
+            (rows, last.map(|r| (r.id, r.items)))
+        };
+        let mut items = vec![you("p", 1_000), agent("a1", 2_000, "Looking.")];
+        for (n, id) in ["c1", "c2", "c3"].into_iter().enumerate() {
+            let (was, none) = above(&items);
+            assert_eq!(none, None);
+            items.push(running(id, 3_000 + n as i64));
+            assert_eq!(above(&items), (was, Some((id.to_string(), vec![n as u32 + 2]))));
+            items.last_mut().unwrap().done = true;
+        }
+        assert_eq!(laid(&above(&items).0), ["Said p", "Said a1", "Tools run:c1 “Ran 3 commands”"]);
+        // Not one with files, which stays where they show, nor one a prompt on its way comes after,
+        // nor one left by a turn that's over.
+        let page = Item { link: Some(WebLink { url: "https://claude.ai/x".into(), title: "Plan".into(), note: None }), ..running("c4", 7_000) };
+        assert_eq!(laid(&thread_rows([&items[..2], &[page]].concat(), Status::Working, None, false)), ["Said p", "Said a1", "Tool c4"]);
+        let cut = [&items[..2], &[running("c4", 7_000)]].concat();
+        assert_eq!(laid(&thread_rows(cut.clone(), Status::Working, None, true)), ["Said p", "Said a1", "Tool c4"]);
+        assert_eq!(laid(&thread_rows(cut, Status::Idle, None, false)), ["Said p", "Said a1", "Tool c4"]);
     }
 
     /// In a conversation that listened to a meeting, a reply of a dash alone is drawn nowhere and

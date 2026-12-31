@@ -5981,7 +5981,10 @@ impl Conversation {
     /// its turn only on the devices following it then, so one followed again after its turn
     /// ended would show it still being written. `yours_on_the_way`: a message sent from here is
     /// on its way into it and not yet in what's read, so a reply like the last one may be anew.
-    pub fn live(&self, yours_on_the_way: bool) -> Option<live::Live> {
+    /// `shown`: the last item the page shows, which it goes by rather than what's read: a page is
+    /// handed what was read a moment later, and a message let go of in between was gone for that
+    /// long, the conversation dropping and rising again as it came back.
+    pub fn live(&self, yours_on_the_way: bool, shown: Option<String>) -> Option<live::Live> {
         let busy = self.client.with_feeds(|feeds| {
             feeds.iter().filter(|(d, _)| d.key == self.device || d.short == self.device).flat_map(|(_, r)| r.lanes.iter().flat_map(|l| l.sessions.iter())).find(|x| x.key == self.key).map(turn_running)
         });
@@ -5995,7 +5998,10 @@ impl Conversation {
         if stream.is_none() && live::away(&self.client.devices(), &self.device) {
             writing.broke_off();
         }
-        writing.live(stream, &self.st.lock().unwrap_or_else(|e| e.into_inner()).items, yours_on_the_way)
+        // An orchestrator's page can end before what's read does: its runs that found nothing fold.
+        let shown = shown.filter(|_| !self.orchestrating());
+        let st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        writing.live(stream, live::as_shown(&st.items, shown.as_deref()), yours_on_the_way)
     }
 
     /// What its Mac gave back of the messages Codealong held for it, `listed` (its row's

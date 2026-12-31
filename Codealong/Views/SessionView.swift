@@ -581,7 +581,7 @@ struct SessionView: View {
                     }
                     // The call the card below shows has no line here: the card stands in its place
                     // at the conversation's end.
-                    ConversationRows(shown: laidOut, open: $turnsOpen) { item in
+                    ConversationRows(shown: worksLine ? laidOut.filter { $0.row.kind != .running } : laidOut, open: $turnsOpen) { item in
                         if item.kind == .you {
                             ItemView(item: item, putBack: canAct && !boxless ? { putBack($0) } : nil, editFrom: canAct && item.editable && row?.edits == true ? { editing = item } : nil, forkFrom: canAct ? { forking(item, $0) } : nil)
                                 .onGeometryChange(for: PromptPlace.self) { [viewTop] geo in
@@ -595,17 +595,24 @@ struct SessionView: View {
                             ItemView(item: item, putBack: canAct && item.withdrawn && !boxless ? { putBack($0) } : nil, forkFrom: canAct ? { forking(item, $0) } : nil)
                         }
                     }
-                    // A reply being written, or what it works on while it only waits on a command,
-                    // where the Mac's thread has its working line.
+                    // A prompt on its way that starts a turn, over what comes of it, as it is once
+                    // the conversation has it.
+                    ForEach(outgoingShown.filter(\.beginsTurn)) { outgoingView($0) }
+                    // A reply being written, each part a row of this stack, so it stays where it is
+                    // as the conversation comes to have it.
                     if let live {
-                        LiveReply(live: live, waits: row?.waitsOn)
-                    } else if let waits = row?.waitsOn, !(loading && items.isEmpty) {
+                        ForEach(live.left, id: \.id) { MarkdownText(text: $0.text) }
+                        if !live.text.isEmpty { MarkdownText(text: live.text) }
+                    }
+                    // What it waits on, or what it's doing, for as long as its turn goes on, where
+                    // the Mac's thread has its working line.
+                    if let waits = row?.waitsOn, !(loading && items.isEmpty) {
                         WaitsOnLine(waits: waits)
+                    } else if worksLine {
+                        WorkingLine(call: laidOut.last { $0.row.kind == .running }?.items.first, tool: live?.tool, writes: live?.text.isEmpty == false)
                     }
-                    ForEach(outgoingShown) { o in
-                        OutgoingView(outgoing: o, held: o.held(in: row), working: row?.status == .working) { store.dismissOutgoing(key, id: o.id) }
-                    }
-                    // After the turn that's running, which they wait on.
+                    // After the turn that's running, which these go into or wait on.
+                    ForEach(outgoingShown.filter { !$0.beginsTurn }) { outgoingView($0) }
                     ForEach(heldShown, id: \.id) { m in
                         heldView(m)
                     }
@@ -1602,10 +1609,11 @@ struct SessionView: View {
     }
 
     /// The reply being written now, as the core has it, given whether a message from here that
-    /// starts a turn is on its way into it (`Conversation::live`). A message that left it just now
-    /// is read for at once, and stays where it was until the conversation has it.
+    /// starts a turn is on its way into it, and how far the page shows the conversation
+    /// (`Conversation::live`). A message that left it just now is read for at once, and stays where
+    /// it was until the page shows the conversation with it.
     private func liveNow(_ conv: Conversation) -> Live? {
-        let now = conv.live(yoursOnTheWay: outgoingShown.contains(where: \.starts))
+        let now = conv.live(yoursOnTheWay: outgoingShown.contains(where: \.starts), shown: items.last?.id)
         if now?.read == true { Task { await refresh() } }
         return now
     }
@@ -1632,6 +1640,18 @@ struct SessionView: View {
     /// The conversation as rows, the turn before a prompt on its way from here folded.
     private var laidOut: [Shown] {
         laid.rows(items, status: row?.status ?? .idle, inCard: cardLine, onTheWay: outgoingShown.contains(where: \.beginsTurn))
+    }
+
+    /// The line at the conversation's end while its turn goes on (`WorkingLine`), which has the call
+    /// it's running: none for one that looks stuck, unless its Mac still sends what it runs, nor
+    /// where it says what it waits on instead.
+    private var worksLine: Bool {
+        guard let row, row.waitsOn == nil, !(loading && items.isEmpty) else { return false }
+        return (row.status == .working && !row.stalled) || live?.writing == true
+    }
+
+    private func outgoingView(_ o: Outgoing) -> OutgoingView {
+        OutgoingView(outgoing: o, held: o.held(in: row), working: row?.status == .working) { store.dismissOutgoing(key, id: o.id) }
     }
 
     /// Messages on their way from here, but those its harness lists among what it holds, which
@@ -4969,7 +4989,7 @@ private struct ConversationRows<Said: View>: View {
     private func flat(_ s: Shown) -> some View {
         switch s.row.kind {
         case .said: if let item = s.items.first { said(item) }
-        case .tool: if let item = s.items.first { ToolLine(item: item) }
+        case .tool, .running: if let item = s.items.first { ToolLine(item: item) }
         case .tools: ToolRun(row: s.row, calls: s.items)
         case .turn: EmptyView()
         }
@@ -5636,7 +5656,7 @@ struct PromptText: View {
 /// `CompactRunHead`): in the agent's own words for them where it has them ("Find the callers · Read
 /// a.rs and b.rs · Run the tests"), with how many failed and how many there are at its end, else in
 /// plain ones ("Edited 2 files and ran 3 commands"). The words are the core's. The call the session
-/// is running, or waits on you for, shows under it on its own.
+/// waits on you for shows under it on its own, where no card does.
 private struct ToolRun: View {
     let row: ThreadRow
     /// Its calls, in order.
@@ -5897,30 +5917,35 @@ private func inline(_ s: String) -> AttributedString {
     return (try? AttributedString(markdown: settled, options: options)) ?? AttributedString(s)
 }
 
-/// The reply a session is writing, as it comes, under the messages before it that the conversation
-/// doesn't have yet, and the tool it's running.
-private struct LiveReply: View {
-    let live: Live
-    /// What it waits on, said in place of the tool it runs: a command in your terminal says more
-    /// than the call that waits on it.
-    var waits: WaitsOn?
+/// The line at the end of a conversation while its agent works, there for the whole turn, as the
+/// Mac's working line is (Working.tsx): the call it's running, by its own line where the
+/// conversation has it, which opens to what went in, else as its Mac names it as it starts. A call
+/// is on this line alone until it's over: in rows of its own that came and went, each moved the
+/// whole conversation up and down again.
+private struct WorkingLine: View {
+    let call: Item?
+    let tool: String?
+    /// Its reply is being written over it.
+    let writes: Bool
+    /// How wide the spinner is, which grows with the words.
+    @ScaledMetric(relativeTo: .caption) private var spinner = 16.0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(live.left, id: \.id) { MarkdownText(text: $0.text) }
-            if !live.text.isEmpty {
-                MarkdownText(text: live.text)
-            }
-            if let waits {
-                WaitsOnLine(waits: waits)
-            } else if live.writing {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini)
-                    Text(live.tool.map { Clock.text($0, now: .now) } ?? AttributedString("Writing…"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+        HStack(alignment: .top, spacing: 6) {
+            // As tall as the words beside it, which it sits level with, whatever size they are.
+            Text(verbatim: " ")
+                .font(.caption)
+                .frame(width: spinner)
+                .overlay { ProgressView().controlSize(.mini) }
+                .accessibilityHidden(true)
+            if let call {
+                // Another call's starts shut.
+                ToolLine(item: call).id(call.id)
+            } else {
+                Text(tool.map { Clock.text($0, now: .now) } ?? AttributedString(writes ? "Writing…" : "Working…"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

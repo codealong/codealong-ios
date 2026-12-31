@@ -141,6 +141,12 @@ impl LiveReply {
     }
 }
 
+/// What's read as far as the page shows it, `last` being the last item there: all of it for a page
+/// that shows none, or one not read any more.
+pub(crate) fn as_shown<'a>(items: &'a [api::Item], last: Option<&str>) -> &'a [api::Item] {
+    last.and_then(|id| items.iter().rposition(|i| crate::item_id(i) == id)).map_or(items, |at| &items[..=at])
+}
+
 /// Whether the Mac `device` names, by its short ID or its key, isn't connected.
 pub(crate) fn away(devices: &[Device], device: &str) -> bool {
     !devices.iter().any(|d| (d.short == device || d.key == device) && d.online)
@@ -249,6 +255,19 @@ mod tests {
         assert_eq!(shown(r.live(None, &items, false)), just(&["Found it."], "", false, false));
         items.push(item("agent", 4, "Found it."));
         assert_eq!(r.live(None, &items, false), None);
+    }
+
+    /// Read, with the call after it, but not yet on the page: it stays there until it is.
+    #[test]
+    fn a_message_stays_until_the_page_shows_the_conversation_with_it() {
+        let mut r = LiveReply::default();
+        let items = [item("you", 1, "Fix it"), item("agent", 2, "Looking at it."), item("tool", 3, "Bash")];
+        let calling = || stream("Looking at it.", Some("Bash"));
+        assert_eq!(shown(r.live(calling(), as_shown(&items, Some("1:0")), false)), just(&[], "Looking at it.", true, false));
+        assert_eq!(shown(r.live(stream("", Some("Bash")), as_shown(&items, Some("1:0")), false)), just(&["Looking at it."], "", true, true));
+        assert_eq!(shown(r.live(stream("", Some("Bash")), as_shown(&items, Some("3:0")), false)), just(&[], "", true, false));
+        // A page with nothing yet, or whose last item isn't read any more, goes by all of it.
+        assert_eq!((as_shown(&items, None).len(), as_shown(&items, Some("9:0")).len()), (3, 3));
     }
 
     #[test]
