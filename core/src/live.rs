@@ -121,12 +121,6 @@ impl LiveReply {
         self.broke = self.broke || !self.was.trim().is_empty();
     }
 
-    /// Lets go of all of it: the turn is over, or no page follows it.
-    pub(crate) fn clear(&mut self) {
-        self.was.clear();
-        self.left.clear();
-    }
-
     /// Keeps what was shown, which nothing goes on from, unless what's read has it: whether it did.
     fn leaves(&mut self, read: &Read) -> bool {
         if self.was.trim().is_empty() || read.has(&self.was, self.began) || self.left.iter().any(|k| k.reply.text == self.was) {
@@ -306,10 +300,6 @@ mod tests {
         r.live(writes("Looking"), &items, false);
         assert_eq!(shown(r.live(None, &items, false)), just(&["Looking"], "", false, true));
         items.push(item("you", 5, "Never mind"));
-        assert_eq!(r.live(None, &items, false), None);
-        // And as the turn is over or its page is left, with nothing to keep of what was shown.
-        r.live(writes("Right"), &items, false);
-        r.clear();
         assert_eq!(r.live(None, &items, false), None);
     }
 
