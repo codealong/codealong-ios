@@ -5,9 +5,11 @@ import SwiftUI
 /// and where it stands, its status line, then your conversation with it (what you wrote, its
 /// replies and what it said by itself, the turns something else woke it for folded into a line,
 /// and where another of its sessions took over), what it asks you, to answer over the box however
-/// long ago it asked (`BotAskTray`), and a box at the foot that writes to it, as yours. Its session is a step away, in the ⋯ menu and on
-/// each turn. Its Mac reads and writes all of it (the core's `BotTalk`), so writing needs remote
-/// control on there, as a reply does.
+/// long ago it asked (`BotAskTray`), and a box at the foot that writes to it, as yours: to its
+/// session itself while that takes it (the core's `BotRow::writes_to`), so what you write shows on its
+/// way, then queued with Send now while its turn goes on, and Stop ends that turn, as on the session's
+/// page. Its session is a step away, in the ⋯ menu and on each turn. Its Mac reads and writes all of
+/// it (the core's `BotTalk`), so writing needs remote control on there, as a reply does.
 struct BotView: View {
     /// What a bot's place in the list's path starts with, before its key.
     nonisolated static let prefix = "bot:"
@@ -60,6 +62,10 @@ struct BotView: View {
     @State private var commands: UInt32 = 0
     /// The files what it said links to, as a tap opens them.
     @State private var files = FileLinks()
+    /// What its session left running in the background is listed, each with its Stop.
+    @State private var background: BackgroundShown?
+    /// Its session's turn is being stopped.
+    @State private var stopping = false
     /// Photos picked to go with what you write, and how many are still being read.
     @State private var picking = false
     @State private var picked: [PhotosPickerItem] = []
@@ -149,9 +155,9 @@ struct BotView: View {
             .onChange(of: lines?.working) { _, _ in
                 if atBottom { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             }
-            // Something you wrote that its session now holds comes into view wherever you are, as
-            // the Mac's panel follows what you send.
-            .onChange(of: queued.count) { was, now in
+            // Something you wrote, on its way or held by its session, comes into view wherever you
+            // are, as the Mac's panel follows what you send.
+            .onChange(of: queued.count + outgoing.count) { was, now in
                 if now > was { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             }
             // It opens at the end of what's read: what's read first comes after the page has laid
@@ -188,12 +194,18 @@ struct BotView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                ImproveButton()
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu { menu } label: { Image(systemName: "ellipsis") }
                     .accessibilityLabel("More")
             }
         }
         .asksName($renaming) { name, ask in Task { await rename(name, ask) } }
         .sheet(item: $snoozing) { SnoozePicker(pick: $0) }
+        .sheet(item: $background) { shown in
+            if let session = bot?.session { BackgroundSheet(key: session, showFirst: shown.showFirst) }
+        }
         .asksToCall(address)
         // Read again as it's added to (`said`), and once its Mac connects.
         .task(id: "\(key) \(bot?.said ?? 0) \(macOnline)") { await read() }
@@ -206,6 +218,16 @@ struct BotView: View {
             if let bot { (mac, called) = (bot.device, bot.name) }
             lines = talk?.lines() ?? lines
             readAsks()
+            settleSent()
+        }
+        // What its session held and gave back as its turn was stopped, or ended on an error.
+        .onChange(of: sessionRow?.returned, initial: true) { _, _ in takeReturned() }
+        .onChange(of: bot?.writesTo) { _, _ in takeReturned() }
+        // Why a message to its session didn't go: it's back in the box.
+        .onChange(of: store.sendNotes[page], initial: true) { _, note in
+            guard let note else { return }
+            store.sendNotes[page] = nil
+            (said, saidFailed) = (note.here, true)
         }
         // One answered or dismissed on its session's page, or in another window, goes from here too.
         .onChange(of: store.asksClosed) { _, _ in readAsks() }
@@ -218,7 +240,8 @@ struct BotView: View {
 
     /// What a test asks to press here once the conversation is read (`PRESS=bot:<acts>
     /// scripts/run.sh`, with `OPEN=bot:<slug>`): acts split by `;`, `send:<words>` writes those to
-    /// it as the box does, `answer:<words>` answers the ask over the box with them as a choice's
+    /// it as the box does, `now:<words>` as Send now does, `stop` stops its turn, `tasks` lists what it
+    /// left running, `answer:<words>` answers the ask over the box with them as a choice's
     /// button does, `dismiss` dismisses it as its Dismiss does, `ask:<n>` brings up the nth of its
     /// open asks and `fold` folds them, as taps on them do, `question:<n>` shows the nth question of the
     /// one over the box and `pick:<label>` picks that choice of the one showing, `earlier` reads the page before,
@@ -234,6 +257,13 @@ struct BotView: View {
             } else if act.hasPrefix("send:") {
                 text = String(act.dropFirst("send:".count))
                 await send()
+            } else if act.hasPrefix("now:") {
+                text = String(act.dropFirst("now:".count))
+                await send(now: true)
+            } else if act == "stop" {
+                await stop()
+            } else if act == "tasks" {
+                background = BackgroundShown(showFirst: true)
             } else if act == "fold" {
                 withAnimation(.snappy) { store.foldAsks(of: key) }
             } else if act.hasPrefix("ask:"), let n = Int(act.dropFirst("ask:".count)), let asks, asks.asks.indices.contains(n - 1) {
@@ -306,7 +336,7 @@ struct BotView: View {
                 .foregroundStyle(.red)
         }
         if let lines {
-            if lines.loaded && lines.lines.isEmpty && queued.isEmpty {
+            if lines.loaded && lines.lines.isEmpty && queued.isEmpty && outgoing.isEmpty {
                 Text("Nothing said yet. What you write below goes to \(bot?.name ?? "it"), and its replies show here; what else wakes it shows only when it has something to tell you.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -315,13 +345,29 @@ struct BotView: View {
             ForEach(lines.lines, id: \.id) { line in
                 BotLineView(line: line, open: open, pastOpen: pastOpen, updatesOpen: updatesOpen, bringUp: bringUp, show: follow)
             }
-            if let working = lines.working {
+            // What you wrote to its session that its conversation hasn't got yet, as the Mac's shows it
+            // among its rows (`placeBotSends`).
+            ForEach(outgoing) { o in
+                OutgoingView(outgoing: o, held: o.held(in: sessionRow), working: sessionRow?.status == .working) {
+                    if let key = bot?.session { store.dismissOutgoing(key, id: o.id) }
+                }
+            }
+            if let waits = sessionRow?.waitsOn, let key = bot?.session {
+                // Its turn is over, or held: what it waits on, as its session's page says it.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    WaitsOnLine(waits: waits)
+                    Button { follow(key) } label: { Image(systemName: "doc.text") }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Watch it in the session")
+                }
+            } else if let working = lines.working {
                 WorkingLine(working: working, show: follow)
             }
+            if let waits = bot?.waits { BotWaitsLine(words: waits) }
             // What you wrote that waits for its turn to end, as the Mac's panel shows it under the
-            // conversation (QueuedMessages.tsx, since 3ed049a0): Send now and Remove, but no Edit,
-            // which the Mac offers only where the box below writes to the session itself, and this
-            // one writes to the bot.
+            // conversation (QueuedMessages.tsx, since 3ed049a0): Send now, Edit and Remove.
             ForEach(queued, id: \.id) { m in heldView(m) }
         } else if problem == nil {
             ProgressView().frame(maxWidth: .infinity)
@@ -488,6 +534,11 @@ struct BotView: View {
                 BotAskTray(over: asks, crowded: typing, writingOwn: $writingAsk, opened: { typing = false }, settle: settle)
                     .padding(.vertical, 4)
             }
+            if let commands = sessionRow?.background {
+                BackgroundLine(background: commands) { background = BackgroundShown() }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+            }
             if let session = bot?.session, store.listening.on?.key == session {
                 ListeningStrip()
             }
@@ -516,10 +567,31 @@ struct BotView: View {
                     })
                 }
             } tools: {
-                EmptyView()
+                if bot?.writesTo != nil, sessionRow?.steerable == true {
+                    // Into the turn its session is taking, at once, as on that one's page.
+                    Button {
+                        Task { await send(now: true) }
+                    } label: {
+                        SendNowMark(size: sendSize)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send now")
+                    .accessibilityHint("Into the turn it's taking, rather than once the step it's on ends")
+                }
             } action: {
+                if stopsHere {
+                    Button {
+                        Task { await stop() }
+                    } label: {
+                        StopMark(stopping: stopping, size: sendSize)
+                            .contentShape(.circle.inset(by: -replyInset))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(stopping)
+                    .accessibilityLabel(stopping ? "Stopping" : "Stop this turn")
                 // Its session is who listens: before its first, there's none to.
-                if let session = bot?.session, text.isEmpty, attached.isEmpty, !busy, whyNot == nil, store.listening.on?.key != session, store.calling.on == nil, store.canListen(session) {
+                } else if let session = bot?.session, text.isEmpty, attached.isEmpty, !busy, whyNot == nil, store.listening.on?.key != session, store.calling.on == nil, store.canListen(session) {
                     ListenButton(key: session, calls: address, size: sendSize)
                 } else {
                     Button {
@@ -655,6 +727,7 @@ struct BotView: View {
             problem = words(error)
         }
         lines = talk.lines()
+        settleSent()
         readAsks()
         await learnCommands()
         await findNamed()
@@ -694,6 +767,42 @@ struct BotView: View {
         bot?.session.flatMap { store.rows([$0]).first }
     }
 
+    /// Stop is in send's place while its session's turn runs and there's nothing to send, as on that
+    /// one's page.
+    private var stopsHere: Bool {
+        whyNot == nil && !busy && sessionRow?.stoppable == true && text.allSatisfy(\.isWhitespace) && attached.isEmpty
+    }
+
+    private func stop() async {
+        guard let key = bot?.session, let conv = store.conversation(key) else { return }
+        stopping = true
+        defer { stopping = false }
+        do {
+            (said, saidFailed) = (try await Task.detached { try conv.stop() }.value, false)
+        } catch {
+            (said, saidFailed) = (words(error), true)
+        }
+    }
+
+    /// What you wrote to its session that's on its way there, but what that holds (`queued`), which
+    /// shows there once, as its session's page leaves it out.
+    private var outgoing: [Outgoing] {
+        guard let bot, let key = bot.session else { return [] }
+        let held = Set(bot.queued.map(\.id))
+        let removing = store.removals[key]?.contains(where: \.going) == true
+        return (store.outgoing[key] ?? []).filter { o in
+            // One that isn't yours, sent into the turn from its session's page, stays there.
+            if o.read || o.card != nil { return false }
+            guard let id = o.heldAs else { return true }
+            return !held.contains(id) && !removing
+        }
+    }
+
+    /// What its conversation has now of what you wrote to its session: no longer on its way.
+    private func settleSent() {
+        if let talk, let key = bot?.session { store.shown(key, talk: talk) }
+    }
+
     /// What you wrote that its session holds until its turn ends (the core's `BotRow::queued`,
     /// from Macs of 0.50 or later): less those sent into the turn or taken out from here, as a
     /// session's page leaves them out.
@@ -707,8 +816,8 @@ struct BotView: View {
     }
 
     /// A message its session holds, with what can be done to it from here, as a session's page has
-    /// it: Send now while the turn would take it sooner, and Remove then too, or wherever Codealong
-    /// holds it (`unqueues`).
+    /// it: Send now while the turn would take it sooner, and Edit and Remove then too, or wherever
+    /// Codealong holds it (`unqueues`).
     private func heldView(_ m: HeldMessage) -> HeldView {
         guard let key = bot?.session, let row = sessionRow else { return HeldView(message: m, busy: true, why: nil) }
         var view = HeldView(message: m, busy: store.removals[key]?.contains(where: \.going) == true, why: nil)
@@ -718,6 +827,9 @@ struct BotView: View {
         }
         if row.unqueues {
             view.remove = { Task { await removeHeld(m, in: key) } }
+            if bot?.writesTo != nil, let words = store.heldWords(key, m) {
+                view.edit = { Task { await editHeld(m, words: words, in: key) } }
+            }
         }
         return view
     }
@@ -736,6 +848,25 @@ struct BotView: View {
             said = why
             saidFailed = true
         }
+    }
+
+    /// Takes a queued message out and puts its words in the box, as on its session's page: once it's
+    /// out, so one its turn took first isn't there to send twice.
+    private func editHeld(_ m: HeldMessage, words: String, in key: String) async {
+        if let why = await store.unqueue(key, message: m) {
+            (said, saidFailed) = (why, true)
+        } else {
+            text = SessionView.adding(words, after: text)
+            typing = true
+        }
+    }
+
+    /// What Codealong held for its session and gave back goes in the box after what's written there,
+    /// once, here or on that one's page, whichever takes it first: where the box writes to that
+    /// session, as the Mac's does.
+    private func takeReturned() {
+        guard whyNot == nil, let key = bot?.writesTo, let listed = sessionRow?.returned, !listed.isEmpty, let conv = store.conversation(key) else { return }
+        if let words = conv.takeReturned(listed: listed) { text = SessionView.adding(words, after: text) }
     }
 
     /// Where the commands in what it said run, for Run beside a shell block: its session, on its
@@ -773,8 +904,9 @@ struct BotView: View {
     }
 
     /// Writes what's in the box to it: the box empties as it goes, and what you wrote comes back
-    /// before anything you wrote since if it didn't go.
-    private func send() async {
+    /// before anything you wrote since if it didn't go. While its session takes it, it goes there as a
+    /// message on its page does, shown on its way at once, `now` into the turn it's taking.
+    private func send(now: Bool = false) async {
         let wrote = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, let talk else { return }
         // Its images after its words, as the Mac's bot box writes them (the core's
@@ -784,6 +916,12 @@ struct BotView: View {
         let going = attached
         let message = messageWithImages(text: wrote, references: going.compactMap(\.reference))
         store.attached[page] = nil
+        if let session = bot?.writesTo {
+            text = ""
+            (said, saidFailed) = (nil, false)
+            store.post(session, title: called ?? "the bot", text: message, how: .send(now: now), box: page)
+            return
+        }
         sending = true
         text = ""
         defer { sending = false }
@@ -970,20 +1108,26 @@ private struct BotLineView: View {
         switch line.kind {
         case .you(_, _, _, let ran?):
             RanCommand(ran)
-        case .you(let text, _, let answers, nil):
-            HStack {
-                Spacer(minLength: 40)
-                Group {
-                    if answers.isEmpty {
-                        PromptText(text: text)
-                    } else {
-                        YourAnswers(answers: answers)
+        case .you(let text, let at, let answers, nil):
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack {
+                    Spacer(minLength: 40)
+                    Group {
+                        if answers.isEmpty {
+                            PromptText(text: text)
+                        } else {
+                            YourAnswers(answers: answers)
+                        }
                     }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 16))
+                        .textSelection(.enabled)
                 }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 16))
-                    .textSelection(.enabled)
+                // When it went, as under yours on the Mac.
+                Ago(at: at)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         case .said(let text, let about, let at, let worked, let cause, let failed, let session, let files):
             VStack(alignment: .leading, spacing: 6) {
@@ -1994,6 +2138,20 @@ private struct WorkingLine: View {
         }
         .font(.subheadline)
         .foregroundStyle(.secondary)
+    }
+}
+
+/// What was sent to a bot that its session hasn't got yet, and what it waits for (the core's
+/// `BotRow::waits`), on the bot's page and its session's: the bot's conversation shows what you wrote
+/// as soon as it's sent, whether or not it has gone in.
+struct BotWaitsLine: View {
+    let words: String
+
+    var body: some View {
+        Label(words, systemImage: "hourglass")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

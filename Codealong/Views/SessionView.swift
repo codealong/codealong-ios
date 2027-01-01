@@ -144,6 +144,8 @@ struct SessionView: View {
     /// Its bot's asks to you still open, where it's the session its bot keeps going, read as the
     /// core reports changes: they show over the box (`BotAskTray`).
     @State private var botAsk: BotAskOver?
+    /// What waits to go to the bot, where it's the session its bot keeps going.
+    @State private var botWaits: String?
     /// You're writing an answer of your own to one, so the keyboard is up for it.
     @State private var writingAsk = false
     /// How many commands its Mac has said its shell takes, for Run on the blocks with no language
@@ -1122,6 +1124,7 @@ struct SessionView: View {
             if let after = row?.doneAfter {
                 DoneAfterLine(note: after, cancel: canAct ? { Task { await setDoneAfter(false) } } : nil, asking: settingDoneAfter)
             }
+            if let botWaits { BotWaitsLine(words: botWaits) }
             if let commands = row?.background {
                 BackgroundLine(background: commands) { background = BackgroundShown() }
             }
@@ -1571,14 +1574,14 @@ struct SessionView: View {
         }
         returnedWaiting = []
         guard let words = conv.takeReturned(listed: listed) else { return }
-        // What's written keeps its indenting, as the Mac's `addToDraft` keeps it.
-        let written = draft
-        if written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            draft = words
-        } else {
-            let end = written.lastIndex { !$0.isWhitespace }.map(written.index(after:)) ?? written.endIndex
-            draft = String(written[..<end]) + "\n\n" + words
-        }
+        draft = Self.adding(words, after: draft)
+    }
+
+    /// `words` after what's written in a box, which keeps its indenting, as the Mac's `addToDraft`
+    /// keeps it. A bot's box takes what its session gave back the same way.
+    static func adding(_ words: String, after written: String) -> String {
+        guard let end = written.lastIndex(where: { !$0.isWhitespace }) else { return words }
+        return written[...end] + "\n\n" + words
     }
 
     /// The reply being written now, as the core has it, given whether a message from here that
@@ -1721,10 +1724,13 @@ struct SessionView: View {
         done(result, asked: asked, thenNext: goesOnBySelf(.botAsk, asked: asked))
     }
 
-    /// Its bot's asks still open, for over the box, where it's the session its bot keeps going.
+    /// Its bot's asks still open, for over the box, where it's the session its bot keeps going, and
+    /// what waits to go to that bot.
     private func readBotAsk() {
         let now = row?.bot.flatMap { $0.current ? store.sessionBotAsk(key, bot: $0.id) : nil }
         if now != botAsk { botAsk = now }
+        let waits = row?.bot.flatMap { $0.current ? store.sessionBotWaits(key, bot: $0.id) : nil }
+        if waits != botWaits { botWaits = waits }
     }
 
     private func refresh() async {
@@ -5452,8 +5458,8 @@ private extension CardIcon {
 /// A message on its way from here, at the end of the conversation until the session's record has
 /// it: sending, then sent with what its Mac said, as the Mac's thread shows one (SessionThread.tsx
 /// `Unsaid`). One the session shows no sign of a while after it went says it may not have reached
-/// it, and can be put away.
-private struct OutgoingView: View {
+/// it, and can be put away. A bot's page shows what you wrote to its session the same way.
+struct OutgoingView: View {
     let outgoing: Outgoing
     /// Its session's harness holds it until the turn it's taking ends: it says so for as long.
     var held = false
@@ -6036,7 +6042,7 @@ private struct WorkingLine: View {
 /// each is for under it (the Mac's hover), or "Waiting on" a command its turn left running in the
 /// background. The command on a line; held, it can be copied whole. Its turn over, "Waiting on 2
 /// helpers" and for how long, read again every half a minute.
-private struct WaitsOnLine: View {
+struct WaitsOnLine: View {
     let waits: WaitsOn
 
     var body: some View {

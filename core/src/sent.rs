@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use codealong_peer::api;
+use codealong_peer::api::{self, BotEntry, BotEntryKind};
 
 use crate::live::words_of;
 use crate::{from_codealong, AnswerLine, Question, QuestionAnswer};
@@ -93,6 +93,17 @@ impl Step<'_> {
         Some(Step { place: (i.cursor, i.n), at: i.at, kind, says })
     }
 
+    /// A step of a bot's conversation: what you wrote, but for your answers to its asks, and the
+    /// replies that end its turns, which what it says along one (`along`) doesn't.
+    fn of_bot(e: &BotEntry) -> Option<Step<'_>> {
+        let kind = match e.kind {
+            BotEntryKind::You if e.reply_to.is_none() => Kind::Prompt,
+            BotEntryKind::Reply if e.along.is_none() => Kind::Agent,
+            _ => return None,
+        };
+        Some(Step { place: (e.at.try_into().ok()?, 0), at: e.at, kind, says: vec![&e.text] })
+    }
+
     /// Whether it could be `s`; `ours`: its Mac records `s` as Codealong's (one of Codealong's own
     /// that its harness held, sent into the turn with Send now); `worded`: by what it says.
     fn could_be(&self, s: &SentAt, ours: bool, worded: bool) -> bool {
@@ -115,15 +126,26 @@ impl Step<'_> {
 /// agent went on past. Each is looked for from about when it was sent, in the order they were, by
 /// what it says first, then by when it was sent alone. `claimed`: the steps that are other
 /// messages' already. `header`: its Mac reads the line Codealong's messages start with now.
-pub(crate) fn read_back(mut sends: Vec<SentAt>, items: &[api::Item], claimed: &HashSet<Place>, header: bool) -> Vec<(String, Option<Place>)> {
+pub(crate) fn read_back(sends: Vec<SentAt>, items: &[api::Item], claimed: &HashSet<Place>, header: bool) -> Vec<(String, Option<Place>)> {
+    read_back_in(sends, || items.iter().filter_map(Step::of).collect(), claimed, header, &[true, false])
+}
+
+/// Which of `sends`, written to a bot's session, the bot's conversation has (the Mac's inRecord.ts
+/// `inBotConversation`): its Mac notes them there in the words they were sent in, so only by those.
+pub(crate) fn read_back_by_bot(sends: Vec<SentAt>, entries: &[BotEntry], claimed: &HashSet<Place>) -> Vec<(String, Option<Place>)> {
+    read_back_in(sends, || entries.iter().filter_map(Step::of_bot).collect(), claimed, true, &[true])
+}
+
+/// `read_back` among `steps`, by what each says (`worded`), and by when it was sent alone.
+fn read_back_in<'a>(mut sends: Vec<SentAt>, steps: impl FnOnce() -> Vec<Step<'a>>, claimed: &HashSet<Place>, header: bool, worded: &[bool]) -> Vec<(String, Option<Place>)> {
     if sends.is_empty() {
         return Vec::new();
     }
-    let steps: Vec<Step> = items.iter().filter_map(Step::of).collect();
+    let steps = steps();
     sends.sort_by_key(|s| s.at);
     let mut used: HashSet<Place> = HashSet::new();
     let mut found: Vec<Option<Option<Place>>> = vec![None; sends.len()];
-    for worded in [true, false] {
+    for &worded in worded {
         for (s, found) in sends.iter().zip(found.iter_mut()) {
             if found.is_some() || (!worded && s.maybe_held) {
                 continue;
@@ -239,6 +261,7 @@ pub fn given_answers(questions: Vec<Question>, answers: Vec<QuestionAnswer>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codealong_peer::bots::BotAlong;
 
     const NOW: i64 = 1_790_200_000_000;
 
@@ -301,6 +324,25 @@ mod tests {
         assert_eq!(found(vec![compact], &[said("agent", NOW + 4_000, "x"), said("tool", NOW + 9_000, "x")]), [("a".to_string(), None)]);
         // One its session isn't known to have taken waits, whatever the agent does meanwhile.
         assert!(found(vec![send("a", NOW, "Also the docs")], &[said("tool", NOW + 90_000, "x")]).is_empty());
+    }
+
+    /// What you wrote to a bot's session is in the bot's conversation once its Mac notes it there, in
+    /// the same words: not one that says something else, an answer to an ask, nor one that's another
+    /// message's. What the bot says along a turn doesn't say it went on past one; its reply does.
+    #[test]
+    fn what_was_written_to_a_bots_session_is_found_in_the_bots_conversation() {
+        let entry = |kind: BotEntryKind, at: i64, text: &str| BotEntry { kind, at, text: text.into(), ..BotEntry::default() };
+        let none = HashSet::new();
+        let sent = || vec![send("a", NOW, "Ring me once")];
+        let noted = entry(BotEntryKind::You, NOW + 300, "Ring me once");
+        assert_eq!(read_back_by_bot(sent(), std::slice::from_ref(&noted), &none), [at("a", NOW + 300)]);
+        assert!(read_back_by_bot(sent(), &[entry(BotEntryKind::You, NOW + 300, "Typed on its Mac")], &none).is_empty());
+        assert!(read_back_by_bot(sent(), &[BotEntry { reply_to: Some("ask-1".into()), ..noted.clone() }], &none).is_empty());
+        assert!(read_back_by_bot(sent(), std::slice::from_ref(&noted), &[((NOW + 300) as u64, 0)].into()).is_empty());
+        let taken = || vec![SentAt { taken_at: Some(NOW), ..send("a", NOW, "Ring me once") }];
+        let reply = entry(BotEntryKind::Reply, NOW + 60_000, "On it.");
+        assert!(read_back_by_bot(taken(), &[BotEntry { along: Some(BotAlong::Update), ..reply.clone() }], &none).is_empty());
+        assert_eq!(read_back_by_bot(taken(), &[reply], &none), [("a".to_string(), None)]);
     }
 
     #[test]

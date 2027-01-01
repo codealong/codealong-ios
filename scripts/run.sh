@@ -57,7 +57,8 @@
 # `;`, each ask:<words> (asked as Ask does), now:<words> (Send now), steer, edit or remove (Send now,
 # Edit or Remove beside the first queued question), stop, or wait:<seconds>. PRESS=bot:<acts> acts on the
 # bot's page OPEN=bot: opens, once its conversation is read: acts split by `;`, each send:<words>
-# (written to it as its box does), answer:<words>|<words> (the ask over its box answered, each
+# (written to it as its box does), now:<words> (as its Send now does), stop (its session's turn), tasks
+# (what its session left running listed, the first one's output shown), answer:<words>|<words> (the ask over its box answered, each
 # question with its words in turn, as its buttons do), dismiss (that ask dismissed, as its Dismiss does),
 # uncheck:<title> (that session of those it offers to archive kept open, or checked again), archive (those left checked archived),
 # ask:<n> (the nth of its open asks brought up over the box), fold (them folded to a line),

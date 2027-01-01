@@ -3163,6 +3163,8 @@ pub(crate) mod tests {
             snoozed_as: Vec::new(),
             starting: false,
             waiting: 0,
+            waits: None,
+            writes_to: None,
             queued: vec![],
             wakes_at: None,
             session: session.map(|s| format!("@abcdef0123:{s}")),

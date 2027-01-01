@@ -133,9 +133,15 @@ that's answered, dismissed or withdrawn folds to a line (*Asked you* or *Dismiss
 asked, with *Merged* or *Queued* where its merge answered it, or *Archived*) that opens to its questions with what
 you picked, and what you answered stays in the conversation as yours, a question's header beside
 each answer. A box at the foot writes to it, as yours (remote control on there, as for a reply),
-with photos or a pasted image, as a reply takes them; what you wrote to its
-session that waits for its turn to end shows under the conversation with *Send now* and *Remove*
-(a Mac of 0.50 or later); and *Run* beside a shell block in what it said runs it as its session's
+with photos or a pasted image, as a reply takes them. While its session runs and doesn't wait on you at a
+prompt (a Mac of 0.50 or later), what you write goes straight to that session, as from the Mac's panel: it
+shows at once as *Sending…*, then *Sent*, and with when you sent it once the conversation has it, or, while
+the session's turn goes on, as *Queued until this turn ends* with *Send now*, *Edit* and *Remove*; the
+bolt in the box sends into that turn at once, and Stop is in send's place while a turn runs and the box is
+empty. Else the bot takes it and its session gets it when it can, and a line there and on its session's page says
+how many messages wait, and for what (*3 messages wait for its turn to end*). What its session left running in
+the background is a line over the box that lists it, each with its Stop, as on the session's page;
+and *Run* beside a shell block in what it said runs it as its session's
 do, the command then showing in the conversation as one you ran, with what it printed (a Mac of 0.56
 or later). Its session and the PRs that's on are in
 the ⋯ menu, and the session a tap away from each of its turns, and a link to a bot opens its page. The ⋯ menu

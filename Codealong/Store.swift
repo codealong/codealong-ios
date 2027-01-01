@@ -448,7 +448,8 @@ final class Store {
 
     private func readOthers() {
         let listed = Set(sessions.map(\.key))
-        let shown = Set(followed + trail.filter { !$0.hasPrefix(PrView.prefix) })
+        // One a message is on its way to as well, written on its bot's page: its row says what it holds.
+        let shown = Set(followed + trail.filter { !$0.hasPrefix(PrView.prefix) } + outgoing.filter { !$0.value.isEmpty }.keys)
         let wanted = shown.subtracting(listed)
         // The listed ones' rows come with the list; the archived sessions they name are asked for.
         let listedShown = shown.intersection(listed)
@@ -2038,6 +2039,12 @@ final class Store {
         return over.asks.isEmpty ? nil : over
     }
 
+    /// What waits to go to `bot` (its id), whose session `key` is, in a sentence; nil for nothing.
+    func sessionBotWaits(_ key: String, bot: String) -> String? {
+        _ = tick
+        return core?.sessionBotWaits(page: key, bot: bot)
+    }
+
     /// Folds the asks of `bot` (its key) over a box to a line, or opens them again.
     func foldAsks(of bot: String, _ folded: Bool = true) {
         guard (askTrays[bot] ?? AskTray()).folded != folded else { return }
@@ -2084,16 +2091,19 @@ final class Store {
     /// Sends a session a message, or goes on with one that isn't running on it (`how`), without
     /// waiting: it shows in the conversation at once, going after any still on their way to that
     /// session. One that doesn't go is back in the session's box with why, with any after it.
-    func post(_ key: String, title: String, text: String, how: Outgoing.How, id: String = UUID().uuidString) {
+    /// `box` is the page whose box it was written in, where that isn't the session's own: a bot's,
+    /// whose session this is.
+    func post(_ key: String, title: String, text: String, how: Outgoing.How, id: String = UUID().uuidString, box: String? = nil) {
         // A message to a session that isn't taking a turn starts one, as the Mac's `sendAhead` says.
         // Going on with one that isn't running does too.
         let starts = switch how {
-        case .send: row(key).map { !$0.midTurn } ?? false
+        case .send: rows([key]).first.map { !$0.midTurn } ?? false
         case .resume: true
         case .steer, .answer: false
         }
-        outgoing[key, default: []].append(Outgoing(id: id, text: text, at: .now, how: how, state: .queued, starts: starts))
-        sendNotes[key] = nil
+        outgoing[key, default: []].append(Outgoing(id: id, text: text, at: .now, how: how, state: .queued, starts: starts, box: box))
+        sendNotes[box ?? key] = nil
+        if row(key) == nil { readOthers() }
         pump(key, title: title)
     }
 
@@ -2122,7 +2132,9 @@ final class Store {
                     // here, so it isn't waited for here, and where it went is said.
                     outgoing[key]?.removeAll { $0.id == next.id }
                     let away = Outcome(.note, sent.message, fades: false)
-                    if showing == key {
+                    if let box = next.box, showing == box {
+                        // The bot's own page, whose conversation has it: nothing to say.
+                    } else if showing == key {
                         sendNotes[key] = SendNote(here: sent.message, away: away)
                     } else if saysOutcomes {
                         lateOutcomes.append(away)
@@ -2161,16 +2173,33 @@ final class Store {
         for o in back where fates[o.id] != nil { fates[o.id] = o.id == id && mayBeDone(error: why) ? .unsure(why) : .not("Your message to \(title) didn't go: \(why) It's back in its box.") }
         // Send took it off Queue at once. If the message came back, its question still waits.
         if !back.isEmpty { comeRound(key) }
-        drafts[key] = putBack(sends: back.map { PutBack(text: $0.text, doneAfter: $0.doneAfter) }, draft: drafts[key] ?? "")
+        // Each in the box it was written in: the session's own, or its bot's.
+        var boxes: [String] = []
+        for o in back where !boxes.contains(o.box ?? key) { boxes.append(o.box ?? key) }
+        for box in boxes {
+            drafts[box] = putBack(sends: back.filter { ($0.box ?? key) == box }.map { PutBack(text: $0.text, doneAfter: $0.doneAfter) }, draft: drafts[box] ?? "")
+        }
         let away = "Your message to “\(title)” didn't go: \(why) It's back in its box."
-        sendNotes[key] = SendNote(here: "Your message didn't go: \(why) It's back in the box.", away: .problem(away))
-        if showing != key { notice = away }
+        for box in boxes.isEmpty ? [key] : boxes {
+            sendNotes[box] = SendNote(here: "Your message didn't go: \(why) It's back in the box.", away: .problem(away))
+        }
+        if !(boxes.isEmpty ? [key] : boxes).contains(showing ?? "") { notice = away }
     }
 
     /// The session's conversation, `conv`, has these now (`Conversation::sends_in_record`): they
     /// go. One its harness still holds can't be in the record yet, however long the turn it waits
     /// on goes on. Asked and settled at once, so what it found is for what's on its way now.
     func shown(_ key: String, conv: Conversation) {
+        shown(key) { conv.sendsInRecord(sends: $0) }
+    }
+
+    /// The same by the conversation of the bot whose session it is, `talk`: what you write to either
+    /// shows on both, and is in the bot's once its Mac notes it there (`BotTalk::sends_in_record`).
+    func shown(_ key: String, talk: BotTalk) {
+        shown(key) { talk.sendsInRecord(sends: $0) }
+    }
+
+    private func shown(_ key: String, inRecord: ([SentAt]) -> [String]) {
         guard let list = outgoing[key], !list.isEmpty else { return }
         let row = self.row(key)
         let ms = { (at: Date) in Int64(at.timeIntervalSince1970 * 1000) }
@@ -2178,7 +2207,7 @@ final class Store {
         // later one, so this is looked for all the same, by its words.
         let going = list.filter { $0.state != .queued && !$0.read && !($0.held(in: row) && $0.heldAs != nil) }
             .map { SentAt(id: $0.id, at: ms($0.at), text: $0.text, sentAs: $0.sentAs, takenAt: $0.taken.map(ms), maybeHeld: $0.held(in: row)) }
-        let found = going.isEmpty ? [] : Set(conv.sendsInRecord(sends: going))
+        let found = going.isEmpty ? [] : Set(inRecord(going))
         // A message goes after a while whatever the record says: its bubble has said what it knows.
         // That's from when its session took it, however long its harness held it. One its Mac hasn't
         // answered for is only kept out of sight: it goes back in the box if it didn't go after all.
@@ -2451,13 +2480,16 @@ struct Outgoing: Identifiable, Equatable {
     /// When its session took it, where that's known (the core's `SentAt::taken_at`): the agent going
     /// on well past that with no sign of it in the record is the last of it.
     var taken: Date?
+    /// The page whose box it was written in, where that isn't its session's own (`Store.post`): it goes
+    /// back there if it doesn't go.
+    var box: String?
     /// The record has it, though its Mac hasn't said yet that it went: out of sight till it does.
     var read = false
     /// Its harness was seen holding it.
     private var wasHeld = false
 
-    init(id: String, text: String, at: Date, how: How, state: State, starts: Bool = false, card: HeldCard? = nil, taken: Date? = nil) {
-        (self.id, self.text, self.at, self.how, self.state, self.starts, self.card, self.taken) = (id, text, at, how, state, starts, card, taken)
+    init(id: String, text: String, at: Date, how: How, state: State, starts: Bool = false, card: HeldCard? = nil, taken: Date? = nil, box: String? = nil) {
+        (self.id, self.text, self.at, self.how, self.state, self.starts, self.card, self.taken, self.box) = (id, text, at, how, state, starts, card, taken, box)
     }
 
     enum How: Equatable {

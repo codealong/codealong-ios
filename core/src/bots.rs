@@ -13,6 +13,7 @@ use codealong_peer::bots::{BotAlong, BotHanded};
 use codealong_peer::client::Client;
 use codealong_peer::feed::{remote_key, split_remote};
 
+use crate::sent::SentAt;
 use crate::session_prs::{OpenPrs, SessionPr, SessionPrs};
 use crate::{answer_lines, here_key, md, named, older_mac, AnswerLine, ChoicePreview, Core, CoreError, Emblem, Feeds, InboxSection, Mark, Question, SentFile, SessionRow, Status};
 
@@ -168,6 +169,16 @@ pub struct BotRow {
     pub starting: bool,
     /// Messages waiting for its session's turn to end, or to go.
     pub waiting: u32,
+    /// What `waiting` comes to, for its page and its session's, in a sentence (`waits_words`): what
+    /// waits there shows in the bot's conversation as if it had gone. None when nothing waits.
+    pub waits: Option<String>,
+    /// Its session, by its key here, where what you write goes straight to it, as the Mac's bot panel
+    /// sends it (the main repo's `bots::live_session`): into its turn, or held by its harness with
+    /// Send now beside it, rather than among what waits for its turn to end (`waiting`). None while
+    /// it isn't running, or waits on you at a prompt, which what you write would answer; the bot
+    /// takes it then. Only from a Mac that keeps what its harness holds out of the conversation
+    /// (`queued`).
+    pub writes_to: Option<String>,
     /// What you wrote that its session's harness holds until its turn ends (`yours_queued`), for
     /// its page to show under the conversation with Send now and Remove, as the Mac's bot panel
     /// does: only from a Mac that keeps those out of the conversation meanwhile (0.50), where they
@@ -684,6 +695,8 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 snoozed_as: crate::builds_since(&d.app, crate::BOT_SNOOZE_SINCE).then(|| remote_key(&d.short, &format!("bot:{}", b.id))).into_iter().chain(session.clone()).collect(),
                 starting: b.starting,
                 waiting: b.waiting,
+                waits: waits_words(b.waiting, row.filter(|_| !b.starting)),
+                writes_to: row.filter(|r| !b.starting && r.live && !r.at_a_prompt && crate::builds_since(&d.app, crate::BOT_QUEUE_SINCE)).map(|r| r.key.clone()),
                 queued: row.filter(|_| crate::builds_since(&d.app, crate::BOT_QUEUE_SINCE)).map(|r| crate::yours_queued(r.queued.clone())).unwrap_or_default(),
                 kept: here(&b.kept),
                 n: b.n,
@@ -715,6 +728,22 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
         b.named_twice = names.iter().any(|(n, d)| *n == name && *d != b.device);
     }
     out
+}
+
+/// What waits for a bot (`BotRow::waiting`), and what for: its session's turn, your answer there, or
+/// a session to take it. None for nothing.
+fn waits_words(waiting: u32, row: Option<&SessionRow>) -> Option<String> {
+    let what = match waiting {
+        0 => return None,
+        1 => "1 message waits".to_string(),
+        n => format!("{n} messages wait"),
+    };
+    Some(match row {
+        Some(r) if r.at_a_prompt => format!("{what} for your answer in its session"),
+        Some(r) if r.status == Status::Working => format!("{what} for its turn to end"),
+        Some(_) => format!("{what} to go in"),
+        None => format!("{what} for its next session"),
+    })
 }
 
 /// The bots listed under `project` (empty for all): those it's the project of, and those whose
@@ -1361,6 +1390,9 @@ struct Shown {
     /// shown after what's read until a read that set out after it answers, which has it if its Mac
     /// does.
     written: Vec<(BotEntry, u64)>,
+    /// The entries messages sent from here to its session were read back as, each that message's
+    /// for good (`BotTalk::sends_in_record`).
+    claimed: std::collections::HashSet<crate::sent::Place>,
 }
 
 /// Whether `a` and `b` are one entry: two dismissals in one millisecond, with no reason, are of
@@ -1496,12 +1528,29 @@ impl BotTalk {
         )
     }
 
-    /// Writes `text` to it, as yours: its session gets it once it can, or a session starts for it.
-    /// Says where it went, and shows it in the conversation at once.
+    /// Writes `text` to it, as yours: straight to its session where that takes it now
+    /// (`BotRow::writes_to`), else its session gets it once it can, or a session starts for it. Says
+    /// where it went, and shows it in the conversation at once, or once its Mac notes it there.
     pub fn send(&self, text: String) -> Result<String, CoreError> {
+        let to = self.client.with_feeds(|feeds| bot_rows(feeds, &crate::session_rows(feeds, true)).into_iter().find(|b| b.id == self.id && split_remote(&b.key).is_some_and(|(d, _)| d == self.device)));
+        if let Some((name, key)) = to.and_then(|b| Some((b.name, b.writes_to?))) {
+            let (_, own) = split_remote(&key).ok_or_else(|| CoreError::Failed("That isn't a session on one of your Macs.".into()))?;
+            let sent = self.client.send(&self.device, own, &text, false)?;
+            return Ok(if sent.message.is_empty() { format!("Sent to {name}.") } else { sent.message });
+        }
         let sent = self.client.bot_send(&self.device, &self.id, &text).map_err(|e| self.refused_to(e, "write to bots from here"))?;
         self.wrote(sent.entry);
         Ok(sent.message)
+    }
+
+    /// Which of the messages sent from here to its session what's read of its conversation has now, or
+    /// went on past without (`sent::read_back_by_bot`): they're no longer shown as on their way.
+    pub fn sends_in_record(&self, sends: Vec<SentAt>) -> Vec<String> {
+        let mut st = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(read) = &st.read else { return Vec::new() };
+        let found = crate::sent::read_back_by_bot(sends, &read.entries, &st.claimed);
+        st.claimed.extend(found.iter().filter_map(|(_, step)| *step));
+        found.into_iter().map(|(id, _)| id).collect()
     }
 
     /// Pauses its schedules, so each run is skipped (what you write still reaches it), or lets them
@@ -1734,6 +1783,18 @@ impl Core {
     pub fn bot(&self, key: String, on: Option<String>) -> Option<BotRow> {
         let all = self.client.with_feeds(|feeds| bot_rows(feeds, &crate::session_rows(feeds, true)));
         bot_named(&all, &key, on.as_deref()).cloned()
+    }
+
+    /// What waits for the bot whose id is `bot` (`BotRow::waits`), on the Mac of session `page`, the one
+    /// it keeps going: what's sent to the bot isn't in that session yet, which its page says.
+    pub fn session_bot_waits(&self, page: String, bot: String) -> Option<String> {
+        self.client.with_feeds(|feeds| {
+            let (short, _) = split_remote(&page)?;
+            let (_, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
+            let card = replica.bots.iter().find(|b| b.id == bot && b.waiting > 0)?;
+            let row = crate::session_rows(feeds, true).into_iter().find(|r| r.key == page);
+            waits_words(card.waiting, row.as_ref().filter(|_| !card.starting))
+        })
     }
 
     /// The asks to you still open of the bot whose id is `bot`, on the Mac of session `page` (its key
@@ -2461,6 +2522,25 @@ pub(crate) mod tests {
         // One on a Mac that shares no bots isn't the band's.
         idle.device = "key-m3".into();
         assert!(!band_has(&still, &idle));
+        // What you write goes straight to its session while that runs and sits at no prompt, from a Mac of
+        // 0.50 or later; else to the bot, which says what waits with it, and what for.
+        let takes = |app: &str, starting: bool, waiting: u32, row: Option<SessionRow>| {
+            let mut bots = one.clone();
+            let card = bots.bots.iter_mut().find(|b| b.id == "b-1").unwrap();
+            (card.starting, card.waiting) = (starting, waiting);
+            let at = [(codealong_peer::client::Device { app: app.into(), ..device("m1", "Studio") }, &bots)];
+            let b = bot_rows(&at, row.as_slice()).into_iter().find(|b| b.key == "@m1:b-1").unwrap();
+            (b.writes_to, b.waits)
+        };
+        let own = working.key.clone();
+        let runs = |status: Status, at_a_prompt: bool| Some(SessionRow { live: true, at_a_prompt, ..crate::quick::tests::row(&own, "Watch", status, 1) });
+        assert_eq!(takes("0.68.0", false, 7, runs(Status::Working, false)), (Some(own.clone()), Some("7 messages wait for its turn to end".into())));
+        assert_eq!(takes("0.68.0", false, 0, runs(Status::Needs, false)), (Some(own.clone()), None));
+        assert_eq!(takes("0.68.0", false, 1, runs(Status::Needs, true)), (None, Some("1 message waits for your answer in its session".into())));
+        assert_eq!(takes("0.68.0", true, 1, runs(Status::Idle, false)), (None, Some("1 message waits for its next session".into())));
+        assert_eq!(takes("0.68.0", false, 0, runs(Status::Idle, false).map(|r| SessionRow { live: false, ..r })).0, None);
+        assert_eq!(takes("0.68.0", false, 0, None).0, None);
+        assert_eq!(takes("0.49.0", false, 0, runs(Status::Working, false)).0, None);
         // What you wrote that its session holds shows on its page only from a Mac of 0.50 or
         // later, which keeps it out of the conversation till it goes (`yours_queued` leaves out
         // what isn't yours).
