@@ -547,6 +547,12 @@ struct SessionView: View {
         // A message that didn't go is back in the box, and one to a bot's old session is its bot's
         // in another: say so.
         .onChange(of: store.sendNotes[key]) { _, _ in saySent() }
+        // Why something attached can't go with the reply.
+        .onChange(of: store.unattached[key], initial: true) { _, why in
+            guard let why else { return }
+            store.unattached[key] = nil
+            said = why
+        }
         // How what a swipe did to the session gone on from went, once its Mac says.
         .onChange(of: store.lateOutcomes) { _, _ in takeLateOutcome() }
         .lettingGo(of: $outcomes, saying: said, writing: draft)
@@ -1265,7 +1271,7 @@ struct SessionView: View {
         .animation(.snappy(duration: 0.25), value: goesOnUnder == nil)
         .attachPickers($attachFrom) { items in
             guard let mac = row?.device else { return }
-            for item in items { store.attach(item, to: key, mac: mac) { said = $0 } }
+            for item in items { store.attach(item, to: key, mac: mac) }
         } failed: { said = $0 }
     }
 
@@ -1353,7 +1359,7 @@ struct SessionView: View {
 
     private func attach(_ picture: Data) {
         guard let mac = row?.device else { return }
-        store.attach(picture: picture, to: key, mac: mac) { why in said = why }
+        store.attach(picture: picture, to: key, mac: mac)
     }
 
     /// Only a Mac with remote control on takes a reply or an answer from here.

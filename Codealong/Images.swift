@@ -59,7 +59,8 @@ struct Attachment: Identifiable, Equatable {
     mutating func read(_ picked: Picked) -> Bool {
         switch picked {
         case .picture(let data):
-            guard let prepared = ImagePrep.jpeg(data) else { return false }
+            // Drawn whole, a big one is hundreds of megabytes: gone before the next of several is.
+            guard let prepared = autoreleasepool(invoking: { ImagePrep.jpeg(data) }) else { return false }
             (shows, state) = (.picture(ImagePrep.thumb(prepared.image)), .held(prepared.data))
         case .file(let name, let data):
             (shows, state) = (.file(name, bytes: data.count), .held(data))

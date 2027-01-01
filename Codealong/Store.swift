@@ -114,6 +114,9 @@ final class Store {
     private(set) var asksClosed: Set<String> = []
     /// What's attached to each session's reply and not sent, by key, kept as its draft is.
     var attached: [String: [Attachment]] = [:]
+    /// Why something attached to a box couldn't go with it, by the box's key, for its page to say once:
+    /// whichever page shows the box by then.
+    var unattached: [String: String] = [:]
     /// Your picks and words so far for the questions each session waits on you to answer, by key,
     /// for the call they're for: there again as you go to another session and back, until the call
     /// is answered, as the Mac keeps them (drafts.ts `AnswersDraft`). Kept while the app runs, as
@@ -2388,9 +2391,9 @@ final class Store {
     }
 
     /// Attaches what was picked to a session's reply: in it at once, so the reply waits for it wherever
-    /// you go meanwhile, then read, and kept on its Mac, so it's ready when you send. `failed` says why
-    /// it couldn't be, when it couldn't, and it's taken off.
-    func attach(_ item: PickedItem, to key: String, mac: String, failed: @escaping (String) -> Void) {
+    /// you go meanwhile, then read, and kept on its Mac, so it's ready when you send. One that couldn't
+    /// be is taken off, and its page says why (`unattached`).
+    func attach(_ item: PickedItem, to key: String, mac: String) {
         let picked = Attachment(reading: item)
         attached[key, default: []].append(picked)
         Task {
@@ -2400,19 +2403,21 @@ final class Store {
                 attachment.state = .keeping
                 // Taken off while it was read, it doesn't go.
                 guard settle(attachment) else { return }
-                attachment.state = .kept(reference: try await keep(bytes, attachment.shows, on: mac))
+                // Nor does one taken off while it waited for those before it.
+                guard let reference = try await keep(bytes, attachment.shows, on: mac, wanted: { self.attachedKey(of: picked.id) != nil }) else { return }
+                attachment.state = .kept(reference: reference)
                 settle(attachment)
             } catch {
                 guard let now = attachedKey(of: picked.id) else { return }
                 detach(picked.id, from: now)
-                failed(words(error))
+                unattached[now] = [unattached[now], words(error)].compactMap { $0 }.joined(separator: " ")
             }
         }
     }
 
     /// A picture read already (a photo just taken, an image pasted), attached the same way.
-    func attach(picture data: Data, to key: String, mac: String, failed: @escaping (String) -> Void) {
-        attach(PickedItem(name: nil) { .picture(data) }, to: key, mac: mac, failed: failed)
+    func attach(picture data: Data, to key: String, mac: String) {
+        attach(PickedItem(name: nil) { .picture(data) }, to: key, mac: mac)
     }
 
     /// An attachment as it stands now, in the box it's in, which can be another's by now (`carryDraft`);
@@ -2457,21 +2462,22 @@ final class Store {
         var references: [String] = []
         for attachment in held {
             guard case .held(let bytes) = attachment.state else { continue }
-            references.append(try await keep(bytes, attachment.shows, on: mac))
+            if let reference = try await keep(bytes, attachment.shows, on: mac) { references.append(reference) }
         }
         return references
     }
 
     /// The last attachment on its way to each Mac.
-    private var keeping: [String: Task<String, any Error>] = [:]
+    private var keeping: [String: Task<String?, any Error>] = [:]
 
     /// Keeps an attachment's bytes on `mac` for a prompt, answering how the prompt refers to it: after
-    /// any on their way there, since each can be tens of megabytes more in memory as it goes.
-    private func keep(_ bytes: Data, _ shows: Attachment.Shows, on mac: String) async throws -> String {
+    /// any on their way there, since each can be tens of megabytes more in memory as it goes. Nil for
+    /// one that isn't `wanted` any more once its turn comes.
+    private func keep(_ bytes: Data, _ shows: Attachment.Shows, on mac: String, wanted: @escaping () -> Bool = { true }) async throws -> String? {
         let before = keeping[mac]
         let mine = Task {
             _ = try? await before?.value
-            return try await keepNow(bytes, shows, on: mac)
+            return wanted() ? try await keepNow(bytes, shows, on: mac) : nil
         }
         keeping[mac] = mine
         defer { if keeping[mac] == mine { keeping[mac] = nil } }

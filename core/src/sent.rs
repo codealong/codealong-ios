@@ -208,14 +208,17 @@ fn says_same(sent: &str, step: &str) -> bool {
     start(&a).is_some_and(|first| Some(first) == start(&b))
 }
 
+/// How much of a question Codex repeats with its answer (the main repo's codex/aside.rs
+/// `QUESTION_BYTES`).
+const QUESTION_BYTES: usize = 512;
+
 /// Whether a prompt is the answers you picked (the Mac's inRecord.ts `saysPicked`): Codex has them as
 /// your next message where its agent asked without waiting on you, each question quoted with its
-/// answer under it. A prompt that only says the same as an answer isn't it, nor another answer to the
-/// same question, which a long question alone would pass for (`says_same` goes by how it starts).
+/// answer under it (codex/aside.rs `reply`, `shown`). Word for word, since the same question can have
+/// been answered otherwise, and can have the other answer in it.
 fn says_picked(picked: &[AnswerLine], step: &str) -> bool {
-    let quoted: Vec<String> = picked.iter().map(|a| format!("> {}\n\n{}", a.question, a.answer)).collect();
-    let (words, _) = plain(step);
-    step.starts_with("> ") && says_same(&quoted.join("\n\n"), step) && picked.iter().all(|a| words.contains(&plain(&a.answer).0))
+    let quoted: Vec<String> = picked.iter().map(|a| format!("> {}\n\n{}", &a.question[..a.question.floor_char_boundary(a.question.len().min(QUESTION_BYTES))], a.answer)).collect();
+    !quoted.is_empty() && words_of(&quoted.join("\n\n")) == words_of(step)
 }
 
 /// Words as both a box and a record would have them: without the pictures and files named in them
@@ -391,11 +394,17 @@ mod tests {
         let two = || picks(&[("Which color?", "Blue"), ("Anything else?\nSay so.", "Ship it today")]);
         let shown = said("you", NOW + 500, "> Which color?\n\nBlue\n\n> Anything else? Say so.\n\nShip it today");
         assert_eq!(found(two(), std::slice::from_ref(&shown)), [at("p", NOW + 500)]);
-        // Codex cuts a long question.
-        let long = "Which of these should go first? ".repeat(40);
-        let cut: String = long.chars().take(512).collect();
-        assert_eq!(ids(picks(&[(long.trim(), "Docs")]), &[said("you", NOW + 500, &format!("> {cut}\n\nDocs"))]), ["p"]);
-        assert!(ids(picks(&[(long.trim(), "Docs")]), &[said("you", NOW + 500, &format!("> {cut}\n\nTests"))]).is_empty());
+        // Codex cuts a long question, between letters.
+        for long in ["Which of these should go first? ".repeat(40), "Où déployer d’abord ? ".repeat(40)] {
+            let cut = &long[..long.floor_char_boundary(512)];
+            let shown = |answer: &str| said("you", NOW + 500, &format!("> {cut}\n\n{answer}"));
+            assert_eq!(ids(picks(&[(long.trim(), "Docs")]), &[shown("Docs")]), ["p"]);
+            assert!(ids(picks(&[(long.trim(), "Docs")]), &[shown("Tests")]).is_empty());
+        }
+        // Nor the other answer to a question that has both in it, nor answers the other way round.
+        let first = "Should we ship the Docs update or the Tests update first?";
+        assert!(ids(picks(&[(first, "Docs")]), &[said("you", NOW + 500, &format!("> {first}\n\nTests"))]).is_empty());
+        assert!(ids(picks(&[(first, "Docs"), ("And then?", "Tests")]), &[said("you", NOW + 500, &format!("> {first}\n\nTests\n\n> And then?\n\nDocs"))]).is_empty());
         // Not another answer, a prompt that only says the same, nor an answer from before.
         let blue = || picks(&[("Which color?", "Blue")]);
         assert!(ids(blue(), &[said("you", NOW + 500, "> Which color?\n\nRed"), said("you", NOW + 600, "Blue")]).is_empty());

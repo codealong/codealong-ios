@@ -72,17 +72,15 @@ enum Picked: Sendable {
         }
         // A picture goes as a photo does, however big. What holds several (an animation, a scan of
         // some pages) would keep only its first, so it goes as it is.
-        if about.contentType?.conforms(to: .image) == true, let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) == 1 {
-            self = .picture(try Data(contentsOf: url))
-            return
-        }
-        if let why = fileTooBig(name: name, bytes: UInt64(about.fileSize ?? 0)) { throw CoreError.Failed(message: why) }
+        let picture = about.contentType?.conforms(to: .image) == true && CGImageSourceCreateWithURL(url as CFURL, nil).map(CGImageSourceGetCount) == 1
+        if !picture, let why = fileTooBig(name: name, bytes: UInt64(about.fileSize ?? 0)) { throw CoreError.Failed(message: why) }
         // As a copy of the phone's own that's read as it goes, rather than held whole in memory: many
         // can be picked, and a start holds them till it goes. Its name can go at once, its bytes with it.
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.copyItem(at: url, to: copy)
         defer { try? FileManager.default.removeItem(at: copy) }
-        self = .file(name, try Data(contentsOf: copy, options: .alwaysMapped))
+        let bytes = try Data(contentsOf: copy, options: .alwaysMapped)
+        self = picture ? .picture(bytes) : .file(name, bytes)
     }
 }
 

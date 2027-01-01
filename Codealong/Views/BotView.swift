@@ -230,6 +230,12 @@ struct BotView: View {
             store.sendNotes[page] = nil
             (said, saidFailed) = (note.here, true)
         }
+        // Why something attached can't go with what you write.
+        .onChange(of: store.unattached[page], initial: true) { _, why in
+            guard let why else { return }
+            store.unattached[page] = nil
+            fail(why)
+        }
         // One answered or dismissed on its session's page, or in another window, goes from here too.
         .onChange(of: store.asksClosed) { _, _ in readAsks() }
         .task(id: lines?.loaded == true) { await pressForTest() }
@@ -628,7 +634,7 @@ struct BotView: View {
         .animation(.snappy, value: said)
         .attachPickers($attachFrom) { items in
             guard let device = bot?.device else { return }
-            for item in items { store.attach(item, to: page, mac: device) { fail($0) } }
+            for item in items { store.attach(item, to: page, mac: device) }
         } failed: { fail($0) }
     }
 
@@ -637,7 +643,7 @@ struct BotView: View {
 
     private func attach(_ picture: Data) {
         guard let device = bot?.device else { return }
-        store.attach(picture: picture, to: page, mac: device) { why in fail(why) }
+        store.attach(picture: picture, to: page, mac: device)
     }
 
     private func fail(_ why: String) {
