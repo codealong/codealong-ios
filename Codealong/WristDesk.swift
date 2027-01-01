@@ -247,8 +247,10 @@ final class WristDesk: NSObject {
     private func reply(_ key: String, _ text: String, _ mark: String?) async -> WristWent {
         if key.hasPrefix(Self.bot) {
             guard let bot = bot(key), let talk = store.botTalk(bot.key) else { return .not("Its Mac doesn't share that bot any more.") }
-            do { _ = try await Task.detached { try talk.send(text: text) }.value } catch { return Self.failed(error) }
-            return .sent(key: key, said: nil)
+            do {
+                let sent = try await Task.detached { try talk.send(text: text) }.value
+                return sent.uncertain ? .unsure(sent.message) : .sent(key: key, said: nil)
+            } catch { return Self.failed(error) }
         }
         guard let row = store.row(key) else { return .not("It isn't listed on a linked Mac any more.") }
         let before = row.lastPromptAt

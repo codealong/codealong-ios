@@ -1740,7 +1740,9 @@ struct QuickView: View {
         defer { acting = false }
         guard let prompt = await makePrompt(words, improving: improving, on: bot.device) else { return }
         do {
-            _ = try await store.hand(prompt, to: bot.key)
+            let sent = try await store.hand(prompt, to: bot.key)
+            // Gone without being sure: said, as sending it again could have the bot get it twice.
+            if sent.uncertain { store.notice = sent.message }
         } catch {
             problem = Codealong.words(error)
             return

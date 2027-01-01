@@ -5654,7 +5654,7 @@ struct HeldView: View {
 }
 
 /// What a queued message's Send now, Edit or Remove didn't do, and why.
-private struct Unheld {
+struct Unheld {
     let id: String
     let why: String
     var removing = false
@@ -5664,7 +5664,7 @@ private struct Unheld {
 
 /// Why one taken out didn't come out cleanly, where it's no longer held to say it under, as the
 /// Mac's thread says it: a turn took it first, say.
-private struct UnheldView: View {
+struct UnheldView: View {
     let unheld: Unheld
     /// Puts the words an Edit was taking back in the box.
     let putInBox: (() -> Void)?

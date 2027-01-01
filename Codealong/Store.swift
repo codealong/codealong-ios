@@ -446,10 +446,21 @@ final class Store {
         readOthers()
     }
 
+    /// The sessions shown on pages of their bots, by page: each has its row while that's open, as a
+    /// session's own page does, for what it holds, stops and left running.
+    private var onBots: [String: String] = [:]
+
+    /// The page of a bot, `page`, shows `session` of it now, or with nil has gone.
+    func follow(_ session: String?, on page: String) {
+        guard onBots[page] != session else { return }
+        onBots[page] = session
+        readOthers()
+    }
+
     private func readOthers() {
         let listed = Set(sessions.map(\.key))
         // One a message is on its way to as well, written on its bot's page: its row says what it holds.
-        let shown = Set(followed + trail.filter { !$0.hasPrefix(PrView.prefix) } + outgoing.filter { !$0.value.isEmpty }.keys)
+        let shown = Set(followed + trail.filter { !$0.hasPrefix(PrView.prefix) } + outgoing.filter { !$0.value.isEmpty }.keys + onBots.values)
         let wanted = shown.subtracting(listed)
         // The listed ones' rows come with the list; the archived sessions they name are asked for.
         let listedShown = shown.intersection(listed)
@@ -1604,8 +1615,9 @@ final class Store {
     /// Whether the session `key` takes a prompt now; none once it's gone from its Mac.
     func sendsTo(_ key: String) -> Bool? { core?.sendsTo(key: key) }
 
-    /// Hands a bot what's written, from outside its page.
-    func hand(_ text: String, to bot: String) async throws -> String {
+    /// Hands a bot what's written, from outside its page. Its Mac can take it without being sure it
+    /// got there (`uncertain`), which its message says.
+    func hand(_ text: String, to bot: String) async throws -> SendOutcome {
         guard let talk = botTalk(bot) else { throw CoreError.Failed(message: "That bot isn't on a linked Mac any more.") }
         return try await Task.detached { try talk.send(text: text) }.value
     }

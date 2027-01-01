@@ -64,6 +64,8 @@ struct BotView: View {
     @State private var files = FileLinks()
     /// What its session left running in the background is listed, each with its Stop.
     @State private var background: BackgroundShown?
+    /// A queued message Edit or Remove didn't take out cleanly, and why.
+    @State private var unheld: Unheld?
     /// Its session's turn is being stopped.
     @State private var stopping = false
     /// Photos picked to go with what you write, and how many are still being read.
@@ -157,7 +159,7 @@ struct BotView: View {
             }
             // Something you wrote, on its way or held by its session, comes into view wherever you
             // are, as the Mac's panel follows what you send.
-            .onChange(of: queued.count + outgoing.count) { was, now in
+            .onChange(of: queued.count + outgoing(sessionRow).count) { was, now in
                 if now > was { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             }
             // It opens at the end of what's read: what's read first comes after the page has laid
@@ -216,13 +218,13 @@ struct BotView: View {
         .onChange(of: store.tick, initial: true) { _, _ in
             bot = store.bot(key)
             if let bot { (mac, called) = (bot.device, bot.name) }
+            store.follow(bot?.session, on: page)
             lines = talk?.lines() ?? lines
             readAsks()
             settleSent()
         }
         // What its session held and gave back as its turn was stopped, or ended on an error.
-        .onChange(of: sessionRow?.returned, initial: true) { _, _ in takeReturned() }
-        .onChange(of: bot?.writesTo) { _, _ in takeReturned() }
+        .task(id: "\(sessionRow?.returned.map(\.id) ?? [])\(bot?.writesTo ?? "")\(whyNot == nil)\(sending)") { takeReturned() }
         // Why a message to its session didn't go: it's back in the box.
         .onChange(of: store.sendNotes[page], initial: true) { _, note in
             guard let note else { return }
@@ -232,8 +234,12 @@ struct BotView: View {
         // One answered or dismissed on its session's page, or in another window, goes from here too.
         .onChange(of: store.asksClosed) { _, _ in readAsks() }
         .task(id: lines?.loaded == true) { await pressForTest() }
-        .onAppear { store.showing = page }
+        .onAppear {
+            store.showing = page
+            store.follow(bot?.session, on: page)
+        }
         .onDisappear {
+            store.follow(nil, on: page)
             if store.showing == page { store.showing = nil }
         }
     }
@@ -336,7 +342,7 @@ struct BotView: View {
                 .foregroundStyle(.red)
         }
         if let lines {
-            if lines.loaded && lines.lines.isEmpty && queued.isEmpty && outgoing.isEmpty {
+            if lines.loaded && lines.lines.isEmpty && queued.isEmpty && outgoing(sessionRow).isEmpty {
                 Text("Nothing said yet. What you write below goes to \(bot?.name ?? "it"), and its replies show here; what else wakes it shows only when it has something to tell you.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -345,32 +351,44 @@ struct BotView: View {
             ForEach(lines.lines, id: \.id) { line in
                 BotLineView(line: line, open: open, pastOpen: pastOpen, updatesOpen: updatesOpen, bringUp: bringUp, show: follow)
             }
-            // What you wrote to its session that its conversation hasn't got yet, as the Mac's shows it
-            // among its rows (`placeBotSends`).
-            ForEach(outgoing) { o in
-                OutgoingView(outgoing: o, held: o.held(in: sessionRow), working: sessionRow?.status == .working) {
-                    if let key = bot?.session { store.dismissOutgoing(key, id: o.id) }
-                }
-            }
-            if let waits = sessionRow?.waitsOn, let key = bot?.session {
-                // Its turn is over, or held: what it waits on, as its session's page says it.
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    WaitsOnLine(waits: waits)
-                    Button { follow(key) } label: { Image(systemName: "doc.text") }
-                        .buttonStyle(.borderless)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("Watch it in the session")
-                }
-            } else if let working = lines.working {
-                WorkingLine(working: working, show: follow)
-            }
-            if let waits = bot?.waits { BotWaitsLine(words: waits) }
-            // What you wrote that waits for its turn to end, as the Mac's panel shows it under the
-            // conversation (QueuedMessages.tsx, since 3ed049a0): Send now, Edit and Remove.
-            ForEach(queued, id: \.id) { m in heldView(m) }
+            Apart { underLines(lines.working) }
         } else if problem == nil {
             ProgressView().frame(maxWidth: .infinity)
+        }
+    }
+
+    /// Under what's been said: what's on its way to its session, what that does now, and what waits.
+    @ViewBuilder
+    private func underLines(_ working: BotWorking?) -> some View {
+        let row = sessionRow
+        let held = queued
+        // What you wrote to its session that its conversation hasn't got yet.
+        ForEach(outgoing(row)) { o in
+            OutgoingView(outgoing: o, held: o.held(in: row), working: row?.status == .working) {
+                if let key = bot?.session { store.dismissOutgoing(key, id: o.id) }
+            }
+        }
+        if let row, let waits = row.waitsOn {
+            // Its turn is over, or held: what it waits on, as its session's page says it.
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                WaitsOnLine(waits: waits)
+                Button { follow(row.key) } label: { Image(systemName: "doc.text") }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Watch it in the session")
+            }
+        } else if let working {
+            WorkingLine(working: working, show: follow)
+        }
+        if let waits = bot?.waits { BotWaitsLine(words: waits) }
+        // What you wrote that waits for its turn to end, as the Mac's panel shows it under the
+        // conversation (QueuedMessages.tsx, since 3ed049a0): Send now, Edit and Remove.
+        ForEach(held, id: \.id) { m in heldView(m, row) }
+        // One taken out that's no longer held to say why under: its words are still yours to
+        // write again.
+        if let unheld, !held.contains(where: { $0.id == unheld.id }) {
+            UnheldView(unheld: unheld, putInBox: unheld.words.map { w in { putInBox(w) } }) { self.unheld = nil }
         }
     }
 
@@ -762,7 +780,8 @@ struct BotView: View {
         }
     }
 
-    /// Its session's row, listed or not: a bot's session can be in a worktree the list leaves out.
+    /// Its session's row, listed or not: a bot's session can be in a worktree the list leaves out, and is
+    /// kept while this page shows it (`Store.follow(_:on:)`).
     private var sessionRow: SessionRow? {
         bot?.session.flatMap { store.rows([$0]).first }
     }
@@ -784,15 +803,16 @@ struct BotView: View {
         }
     }
 
-    /// What you wrote to its session that's on its way there, but what that holds (`queued`), which
-    /// shows there once, as its session's page leaves it out.
-    private var outgoing: [Outgoing] {
-        guard let bot, let key = bot.session else { return [] }
-        let held = Set(bot.queued.map(\.id))
+    /// What you wrote to its session, whose row is `row`, that's on its way there, but what that holds,
+    /// which shows once: under the conversation (`queued`), or in it from a Mac before 0.50.
+    private func outgoing(_ row: SessionRow?) -> [Outgoing] {
+        guard let key = bot?.session else { return [] }
+        let held = Set((row?.queued ?? []).map(\.id))
         let removing = store.removals[key]?.contains(where: \.going) == true
         return (store.outgoing[key] ?? []).filter { o in
-            // One that isn't yours, sent into the turn from its session's page, stays there.
-            if o.read || o.card != nil { return false }
+            // One that isn't yours, sent into the turn from its session's page, stays there, as does
+            // your answer to what that waited on, which no entry of the bot's has.
+            if o.read || o.card != nil || o.sentAs != .prompt { return false }
             guard let id = o.heldAs else { return true }
             return !held.contains(id) && !removing
         }
@@ -818,9 +838,9 @@ struct BotView: View {
     /// A message its session holds, with what can be done to it from here, as a session's page has
     /// it: Send now while the turn would take it sooner, and Edit and Remove then too, or wherever
     /// Codealong holds it (`unqueues`).
-    private func heldView(_ m: HeldMessage) -> HeldView {
-        guard let key = bot?.session, let row = sessionRow else { return HeldView(message: m, busy: true, why: nil) }
-        var view = HeldView(message: m, busy: store.removals[key]?.contains(where: \.going) == true, why: nil)
+    private func heldView(_ m: HeldMessage, _ row: SessionRow?) -> HeldView {
+        guard let key = bot?.session, let row else { return HeldView(message: m, busy: true, why: nil) }
+        var view = HeldView(message: m, busy: store.removals[key]?.contains(where: \.going) == true, why: unheld?.id == m.id ? unheld?.why : nil)
         guard store.cannotReach(row) == nil else { return view }
         if row.steerable {
             view.sendNow = { Task { await steer(m, in: key) } }
@@ -834,8 +854,8 @@ struct BotView: View {
         return view
     }
 
-    /// Why Send now or Remove didn't, said over the box: the message can be gone from the queue
-    /// by then (a turn took it), with nowhere under it to say so.
+    /// Why Send now didn't, said over the box: the message can be gone from the queue by then (a turn
+    /// took it), with nowhere under it to say so.
     private func steer(_ m: HeldMessage, in key: String) async {
         if let why = await store.steer(key, message: m) {
             said = why
@@ -844,28 +864,35 @@ struct BotView: View {
     }
 
     private func removeHeld(_ m: HeldMessage, in key: String) async {
+        unheld = nil
         if let why = await store.unqueue(key, message: m) {
-            said = why
-            saidFailed = true
+            unheld = Unheld(id: m.id, why: why, removing: true)
         }
     }
 
     /// Takes a queued message out and puts its words in the box, as on its session's page: once it's
-    /// out, so one its turn took first isn't there to send twice.
+    /// out, so one its turn took first isn't there to send twice. Where its Mac couldn't say it came
+    /// out cleanly, they're offered under why (`UnheldView`).
     private func editHeld(_ m: HeldMessage, words: String, in key: String) async {
+        unheld = nil
         if let why = await store.unqueue(key, message: m) {
-            (said, saidFailed) = (why, true)
+            unheld = Unheld(id: m.id, why: why, removing: true, words: words)
         } else {
-            text = SessionView.adding(words, after: text)
-            typing = true
+            putInBox(words)
         }
+    }
+
+    private func putInBox(_ words: String) {
+        text = SessionView.adding(words, after: text)
+        unheld = nil
+        typing = true
     }
 
     /// What Codealong held for its session and gave back goes in the box after what's written there,
     /// once, here or on that one's page, whichever takes it first: where the box writes to that
     /// session, as the Mac's does.
     private func takeReturned() {
-        guard whyNot == nil, let key = bot?.writesTo, let listed = sessionRow?.returned, !listed.isEmpty, let conv = store.conversation(key) else { return }
+        guard whyNot == nil, !sending, let key = bot?.writesTo, let listed = sessionRow?.returned, !listed.isEmpty, let conv = store.conversation(key) else { return }
         if let words = conv.takeReturned(listed: listed) { text = SessionView.adding(words, after: text) }
     }
 
@@ -926,8 +953,8 @@ struct BotView: View {
         text = ""
         defer { sending = false }
         do {
-            said = try await Task.detached { try talk.send(text: message) }.value
-            saidFailed = false
+            let sent = try await Task.detached { try talk.send(text: message) }.value
+            (said, saidFailed) = (sent.message, sent.uncertain)
         } catch {
             store.attached[page] = going + (store.attached[page] ?? [])
             text = text.isEmpty ? wrote : wrote + "\n\n" + text

@@ -15,7 +15,7 @@ use codealong_peer::feed::{remote_key, split_remote};
 
 use crate::sent::SentAt;
 use crate::session_prs::{OpenPrs, SessionPr, SessionPrs};
-use crate::{answer_lines, here_key, md, named, older_mac, AnswerLine, ChoicePreview, Core, CoreError, Emblem, Feeds, InboxSection, Mark, Question, SentFile, SessionRow, Status};
+use crate::{answer_lines, here_key, md, named, older_mac, AnswerLine, ChoicePreview, Core, CoreError, Emblem, Feeds, InboxSection, Mark, Question, SendOutcome, SentFile, SessionRow, Status};
 
 /// The first build that finds the files in what its bots said by when they said it
 /// (`proto::BOT_SAID`): one from before looks for them in a session's record, which hasn't got them,
@@ -176,8 +176,10 @@ pub struct BotRow {
     /// sends it (the main repo's `bots::live_session`): into its turn, or held by its harness with
     /// Send now beside it, rather than among what waits for its turn to end (`waiting`). None while
     /// it isn't running, or waits on you at a prompt, which what you write would answer; the bot
-    /// takes it then. Only from a Mac that keeps what its harness holds out of the conversation
-    /// (`queued`).
+    /// takes it then. One grown past its context cap is written to all the same: its Mac hands it to
+    /// the bot between turns, and has it go into a turn going on, as what's typed there does (the main
+    /// repo's prompts.rs `to_outgrown_bot`), where waiting for the next session could take hours. Only
+    /// from a Mac that keeps what its harness holds out of the conversation (`queued`).
     pub writes_to: Option<String>,
     /// What you wrote that its session's harness holds until its turn ends (`yours_queued`), for
     /// its page to show under the conversation with Send now and Remove, as the Mac's bot panel
@@ -1530,17 +1532,18 @@ impl BotTalk {
 
     /// Writes `text` to it, as yours: straight to its session where that takes it now
     /// (`BotRow::writes_to`), else its session gets it once it can, or a session starts for it. Says
-    /// where it went, and shows it in the conversation at once, or once its Mac notes it there.
-    pub fn send(&self, text: String) -> Result<String, CoreError> {
+    /// where it went, or that it may not have got there (`SendOutcome::uncertain`), and shows it in the
+    /// conversation at once, or once its Mac notes it there.
+    pub fn send(&self, text: String) -> Result<SendOutcome, CoreError> {
         let to = self.client.with_feeds(|feeds| bot_rows(feeds, &crate::session_rows(feeds, true)).into_iter().find(|b| b.id == self.id && split_remote(&b.key).is_some_and(|(d, _)| d == self.device)));
         if let Some((name, key)) = to.and_then(|b| Some((b.name, b.writes_to?))) {
             let (_, own) = split_remote(&key).ok_or_else(|| CoreError::Failed("That isn't a session on one of your Macs.".into()))?;
-            let sent = self.client.send(&self.device, own, &text, false)?;
-            return Ok(if sent.message.is_empty() { format!("Sent to {name}.") } else { sent.message });
+            let sent = SendOutcome::from(self.client.send(&self.device, own, &text, false)?);
+            return Ok(if sent.message.is_empty() { SendOutcome { message: format!("Sent to {name}."), ..sent } } else { sent });
         }
         let sent = self.client.bot_send(&self.device, &self.id, &text).map_err(|e| self.refused_to(e, "write to bots from here"))?;
         self.wrote(sent.entry);
-        Ok(sent.message)
+        Ok(SendOutcome { message: sent.message, queued: None, uncertain: false, to_bot: false })
     }
 
     /// Which of the messages sent from here to its session what's read of its conversation has now, or
