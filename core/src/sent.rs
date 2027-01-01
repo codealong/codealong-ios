@@ -25,7 +25,8 @@ pub enum SentAs {
     /// The words of a No, or words written in place of picking an answer: a prompt there, or the
     /// answer a session Codealong runs keeps (acp/forms.rs `Form::saying`).
     Words,
-    /// What you picked for its questions, which its record has as your answers.
+    /// What you picked for its questions (`SentAt::picked`), which its record has as your answers, or,
+    /// where Codex's agent asked without waiting on you, as a prompt that says them (`says_picked`).
     Picks,
 }
 
@@ -37,6 +38,8 @@ pub struct SentAt {
     pub at: i64,
     pub text: String,
     pub sent_as: SentAs,
+    /// What you answered each question with, where it was those (`SentAs::Picks`).
+    pub picked: Vec<AnswerLine>,
     /// When its session took it, where that's known: as it went, for one that began a turn or
     /// answered what it waited on, or when it left what its harness holds. One the agent goes on
     /// past from then is let go (`read_back`).
@@ -109,9 +112,18 @@ impl Step<'_> {
     fn could_be(&self, s: &SentAt, ours: bool, worded: bool) -> bool {
         let prompt = self.kind == if ours { Kind::Codealong } else { Kind::Prompt };
         match s.sent_as {
-            SentAs::Picks => self.kind == Kind::Answers,
+            SentAs::Picks => self.kind == Kind::Answers || (worded && prompt),
             SentAs::Words => prompt || (worded && self.kind == Kind::Answers),
             SentAs::Prompt => prompt,
+        }
+    }
+
+    /// Whether it says what `s` did. Your answers in the record are the ones you picked, whatever
+    /// they say.
+    fn says(&self, s: &SentAt) -> bool {
+        match s.sent_as {
+            SentAs::Picks => self.kind == Kind::Answers || self.says.iter().any(|x| says_picked(&s.picked, x)),
+            SentAs::Words | SentAs::Prompt => self.says.iter().any(|x| says_same(&s.text, x)),
         }
     }
 
@@ -156,7 +168,7 @@ fn read_back_in<'a>(mut sends: Vec<SentAt>, steps: impl FnOnce() -> Vec<Step<'a>
                     && step.since(s, worded)
                     && !used.contains(&step.place)
                     && !claimed.contains(&step.place)
-                    && (!worded || s.sent_as == SentAs::Picks || step.says.iter().any(|x| says_same(&s.text, x)))
+                    && (!worded || step.says(s))
             });
             if let Some(step) = step {
                 used.insert(step.place);
@@ -194,6 +206,14 @@ fn says_same(sent: &str, step: &str) -> bool {
         (first.chars().count() == LONG).then_some(first)
     };
     start(&a).is_some_and(|first| Some(first) == start(&b))
+}
+
+/// Whether a prompt is the answers you picked (the Mac's inRecord.ts `saysPicked`): Codex has them as
+/// your next message where its agent asked without waiting on you, each question quoted with its
+/// answer under it. A prompt that only says the same as an answer isn't it.
+fn says_picked(picked: &[AnswerLine], step: &str) -> bool {
+    let quoted: Vec<String> = picked.iter().map(|a| format!("> {}\n\n{}", a.question, a.answer)).collect();
+    step.starts_with("> ") && says_same(&quoted.join("\n\n"), step)
 }
 
 /// Words as both a box and a record would have them: without the pictures and files named in them
@@ -266,7 +286,7 @@ mod tests {
     const NOW: i64 = 1_790_200_000_000;
 
     fn send(id: &str, at: i64, text: &str) -> SentAt {
-        SentAt { id: id.into(), at, text: text.into(), sent_as: SentAs::Prompt, taken_at: None, maybe_held: false }
+        SentAt { id: id.into(), at, text: text.into(), sent_as: SentAs::Prompt, picked: vec![], taken_at: None, maybe_held: false }
     }
 
     fn said(kind: &str, at: i64, text: &str) -> api::Item {
@@ -357,6 +377,26 @@ mod tests {
         assert!(ids(words(), &[answers(NOW + 500, "Phone only")]).is_empty());
         // A prompt that says what an answer says is another message.
         assert!(ids(vec![send("s", NOW, "Use staging")], &[answers(NOW + 500, "Use staging")]).is_empty());
+    }
+
+    #[test]
+    fn answers_to_what_codex_asked_without_waiting_are_found_as_the_prompt_that_quotes_them() {
+        let picks = |answers: &[(&str, &str)]| {
+            let picked = answers.iter().map(|(q, a)| AnswerLine { question: q.to_string(), header: None, answer: a.to_string() }).collect();
+            vec![SentAt { sent_as: SentAs::Picks, picked, ..send("p", NOW, "") }]
+        };
+        // As the main repo's codex/aside.rs `shown` words them, a question of two lines on one.
+        let two = || picks(&[("Which color?", "Blue"), ("Anything else?\nSay so.", "Ship it today")]);
+        let shown = said("you", NOW + 500, "> Which color?\n\nBlue\n\n> Anything else? Say so.\n\nShip it today");
+        assert_eq!(found(two(), std::slice::from_ref(&shown)), [at("p", NOW + 500)]);
+        // Codex cuts a long question.
+        let long = "Which of these should go first? ".repeat(40);
+        let cut: String = long.chars().take(512).collect();
+        assert_eq!(ids(picks(&[(long.trim(), "Docs")]), &[said("you", NOW + 500, &format!("> {cut}\n\nDocs"))]), ["p"]);
+        // Not another answer, a prompt that only says the same, nor an answer from before.
+        let blue = || picks(&[("Which color?", "Blue")]);
+        assert!(ids(blue(), &[said("you", NOW + 500, "> Which color?\n\nRed"), said("you", NOW + 600, "Blue")]).is_empty());
+        assert!(ids(blue(), &[said("you", NOW - 60_000, "> Which color?\n\nBlue")]).is_empty());
     }
 
     #[test]

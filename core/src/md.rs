@@ -1170,12 +1170,12 @@ fn bare_link(url: &str) -> String {
     format!("[{}]({url})", escaped(&pr_label(url).unwrap_or_else(|| url.to_string())))
 }
 
-/// A message with the images kept for it after its words, a blank line between and each on a line
+/// A message with the images and files kept for it after its words, a blank line between and each on a line
 /// of its own, as the Mac's bot box writes them (todos.ts `withAttachments`, `mergeAttachments`):
-/// each image once, by where its Mac keeps it, and none the words already refer to.
+/// each once, by where its Mac keeps it, and none the words already refer to.
 #[uniffi::export]
-pub fn message_with_images(text: String, references: Vec<String>) -> String {
-    let path = |r: &str| r.strip_prefix('!').and_then(|l| link_at(l, true)).map(|(_, target, _)| target.to_string());
+pub fn message_with_attached(text: String, references: Vec<String>) -> String {
+    let path = |r: &str| link_at(r.strip_prefix('!').unwrap_or(r), true).map(|(_, target, _)| target.to_string());
     let mut seen: Vec<String> = Vec::new();
     let mut refs: Vec<&str> = Vec::new();
     for r in references.iter().map(|r| r.trim()).filter(|r| !r.is_empty()) {
@@ -2241,10 +2241,13 @@ mod tests {
         // A bot's message has its images after its words, each once, and none its words name.
         let shot = "![image](images/0123456789abcdef.jpg)".to_string();
         let other = "![image](images/fedcba9876543210.jpg)".to_string();
-        assert_eq!(message_with_images(" Look at this \n".into(), vec![shot.clone(), other.clone(), "![copy](images/0123456789abcdef.jpg)".into()]), format!("Look at this\n\n{shot}\n{other}"));
-        assert_eq!(message_with_images(String::new(), vec![shot.clone()]), shot);
-        assert_eq!(message_with_images(format!("See {shot}"), vec![shot.clone(), other.clone()]), format!("See {shot}\n\n{other}"));
-        assert_eq!(message_with_images("Just words".into(), vec![]), "Just words");
+        assert_eq!(message_with_attached(" Look at this \n".into(), vec![shot.clone(), other.clone(), "![copy](images/0123456789abcdef.jpg)".into()]), format!("Look at this\n\n{shot}\n{other}"));
+        assert_eq!(message_with_attached(String::new(), vec![shot.clone()]), shot);
+        assert_eq!(message_with_attached(format!("See {shot}"), vec![shot.clone(), other.clone()]), format!("See {shot}\n\n{other}"));
+        assert_eq!(message_with_attached("Just words".into(), vec![]), "Just words");
+        // Any other file goes the same way, once, after the picture picked before it.
+        let log = "[Crash report.log](files/0123456789abcdef/Crash-report.log)".to_string();
+        assert_eq!(message_with_attached("Why?".into(), vec![shot.clone(), log.clone(), "[again](files/0123456789abcdef/Crash-report.log)".into()]), format!("Why?\n\n{shot}\n{log}"));
         // A web image's target is read as a link's is, its parentheses balanced.
         assert_eq!(inline("![chart](https://a.io/chart_(2).png) here"), "*[chart](<https://a.io/chart_(2).png>)* here");
         assert_eq!(inline("![chart](<https://a.io/a)b.png>)"), "*[chart](<https://a.io/a)b.png>)*");

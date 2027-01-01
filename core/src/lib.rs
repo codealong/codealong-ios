@@ -2429,6 +2429,20 @@ impl Core {
         self.client.keep_image(&device, &name, &bytes).map(|k| k.reference).map_err(|e| CoreError::Failed(older_mac(e, &self.client, &device, "send images from here")))
     }
 
+    /// Keeps any other file on `device` the same way (`api::FILE_KEEP`), under the name it has here:
+    /// `[name](files/<hash>/<name>)`. Macs before 0.69 take only images, and say so.
+    pub fn keep_file(&self, device: String, name: String, bytes: Vec<u8>) -> Result<String, CoreError> {
+        if let Some(why) = file_too_big(name.clone(), bytes.len() as u64) {
+            return Err(CoreError::Failed(why));
+        }
+        // One at a time, as the client sends images: they're tens of megabytes each on their way.
+        static SENDING: Mutex<()> = Mutex::new(());
+        let _one_at_a_time = SENDING.lock().unwrap_or_else(|e| e.into_inner());
+        let params = serde_json::to_value(params::Keep { name, data: data_encoding::BASE64.encode(&bytes) }).map_err(|e| CoreError::Failed(e.to_string()))?;
+        let kept = self.client.ask(&device, api::FILE_KEEP, params, FILE_WAIT).map_err(|e| CoreError::Failed(older_mac(e, &self.client, &device, "send files from here")))?;
+        serde_json::from_value::<api::Kept>(kept).map(|k| k.reference).map_err(|e| CoreError::Failed(e.to_string()))
+    }
+
     /// An image a prompt on `device` refers to (`images/<hash>.<ext>`, `PromptPart::url`): its
     /// bytes, to show.
     pub fn read_image(&self, device: String, path: String) -> Result<Vec<u8>, CoreError> {
@@ -4491,8 +4505,7 @@ pub struct Pending {
     /// Its session's record keeps your answers to these questions as yours, so its conversation
     /// shows them as you give them (the Mac's SessionApproval.tsx `recordedQuestions`): not a dialog
     /// of its harness's own, nor a form's to fill in, whose fields can take a secret and none your
-    /// words as a message (`no_message_answer`), nor what Codex
-    /// asked without waiting (`ASKED_ASIDE`), whose answer goes as a prompt that quotes the question.
+    /// words as a message (`no_message_answer`).
     pub keeps_answers: bool,
     /// What a form says it's for, in Markdown, to read above its questions, where it says more
     /// than they do (its `input`, the Mac's SessionReply.tsx `form.says`).
@@ -4624,15 +4637,89 @@ pub struct CrossingAsk {
     /// The session a message would resume skips permission prompts where this one doesn't: `says` is a
     /// warning.
     pub escalates: bool,
+    /// Deny's label: "Deny", or "Don\u{2019}t send" for a message to another Mac.
+    pub deny: String,
+    /// Its message is for a session on another of your Macs (Macs from 0.69), which only you send,
+    /// here or at its own: what's read before it goes is in this, in place of `Pending::input`.
+    pub there: Option<CrossingThere>,
+}
+
+/// A message leaving a boundary for a session on another of your Macs, as its card shows it (the
+/// Mac's LetOutThere.tsx): exactly what goes, and where.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct CrossingThere {
+    /// Whether a boundary keeps that session there: "Also in northwind there".
+    pub kept: String,
+    /// It's in no boundary of the same name there, or that isn't known: `kept` is a warning.
+    pub outside: bool,
+    /// The account that session is on there; none for a bot's.
+    pub account: Option<String>,
+    /// The message as it's written, not as Markdown, each character that wouldn't show spelled out
+    /// (`seen`).
+    pub text: String,
+    /// The pictures that go with it.
+    pub pictures: Vec<PictureGoing>,
+    /// It didn't go when you last sent it, and is held still: `CrossingAsk::says` says why, and until
+    /// when as `{at:<ms>}`.
+    pub failed: bool,
+    /// How long it's held for you.
+    pub until: i64,
+}
+
+/// A picture a held message takes with it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct PictureGoing {
+    pub name: String,
+    /// Where its Mac keeps it (`Core::read_image`).
+    pub path: String,
+    /// How big it is: "214 KB".
+    pub size: String,
+}
+
+impl CrossingThere {
+    fn of(there: &api::CrossingThere, text: &str) -> CrossingThere {
+        use api::KeptThere;
+        let kept = match &there.kept {
+            KeptThere::Same { name } => format!("Also in {name} there"),
+            KeptThere::Other { name } => format!("In another boundary there, {name}"),
+            KeptThere::None => "In no boundary there".into(),
+            KeptThere::Unsaid => "Its boundary isn\u{2019}t known".into(),
+        };
+        CrossingThere {
+            kept,
+            outside: !matches!(there.kept, KeptThere::Same { .. }),
+            account: Some(there.account.clone()).filter(|a| !a.trim().is_empty()),
+            text: seen(text),
+            pictures: there.files.iter().map(|f| PictureGoing { name: seen(&f.name), path: f.path.clone(), size: files::size_words(f.size) }).collect(),
+            failed: there.failed.is_some(),
+            until: there.until,
+        }
+    }
+}
+
+/// `text` with each character that shows as nothing, or turns the words around it about, spelled out
+/// (the Mac's LetOutThere.tsx `seen`): soft hyphens, zero-width spaces and marks (but the joiner emoji
+/// are made with), what sets a direction, and tags.
+fn seen(text: &str) -> String {
+    let unseen = |c: char| matches!(c, '\u{ad}' | '\u{200b}' | '\u{200c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+    text.chars().fold(String::with_capacity(text.len()), |mut out, c| {
+        if unseen(c) {
+            out.push_str(&format!("\u{27e8}U+{:04X}\u{27e9}", c as u32));
+        } else {
+            out.push(c);
+        }
+        out
+    })
 }
 
 /// What an agent's ask to read across a boundary group (`sends` false), or to send a message out of
 /// its own (`sends`), comes to (the Mac's SessionApproval.tsx `approvalCopy`, `leavesCopy`). One out of
-/// it resumes the session it's for where that has stopped (`Crossing::wake`, Macs from 0.68), or is a
-/// question to a teammate, which names no session (letout.rs `Question`, the same).
-fn crossing_ask(c: &api::Crossing, sends: bool) -> CrossingAsk {
+/// it resumes the session it's for where that has stopped (`Crossing::wake`, Macs from 0.68), goes to
+/// another of your Macs (`Crossing::there`, from 0.69; `text` is the message), or is a question to a
+/// teammate, which names no session (letout.rs `Question`, from 0.68).
+fn crossing_ask(c: &api::Crossing, sends: bool, text: &str) -> CrossingAsk {
     let group = c.group.clone();
-    let ask = |says: String, button: &str, busy: &str, does: String, denies: &str| CrossingAsk { sends, group: c.group.clone(), says, button: button.into(), busy: busy.into(), does, denies: denies.into(), escalates: false };
+    let ask = |says: String, button: &str, busy: &str, does: String, denies: &str| CrossingAsk { sends, group: c.group.clone(), says, button: button.into(), busy: busy.into(), does, denies: denies.into(), escalates: false, deny: "Deny".into(), there: None };
     let kept = "Keeps it in the boundary: its agent is told it wasn\u{2019}t sent, or write below what to do instead";
     if !sends {
         return ask(
@@ -4651,6 +4738,19 @@ fn crossing_ask(c: &api::Crossing, sends: bool) -> CrossingAsk {
             "Asks your teammate this".into(),
             "Keeps it in the boundary: its agent is told it wasn\u{2019}t asked, or write below what to do instead",
         );
+    }
+    if let Some(there) = &c.there {
+        let on = &there.machine;
+        let says = match &there.failed {
+            Some(why) => format!("{why} It wasn\u{2019}t sent, and is held here until {{at:{}}}.", there.until),
+            None => {
+                let stopped = if there.stopped { format!("It isn\u{2019}t running, so {on} may ask you to resume it. ") } else { String::new() };
+                format!("{stopped}Goes once, as this agent\u{2019}s message, not yours.")
+            }
+        };
+        let button = if there.failed.is_some() { "Send again" } else { "Send" };
+        let does = format!("Sends exactly this to that session on {on}, once");
+        return CrossingAsk { deny: "Don\u{2019}t send".into(), there: Some(CrossingThere::of(there, text)), ..ask(says, button, "Sending\u{2026}", does, kept) };
     }
     if let Some(w) = &c.wake {
         let place = w.place.trim();
@@ -4801,16 +4901,12 @@ fn accept_all_answers(p: &api::Pending) -> bool {
     p.cannot.is_none() && !p.no_once && !p.plan && p.link.is_none() && p.questions.is_empty() && !asks && p.terminal.is_none() && p.move_to.is_none() && p.read.is_none() && p.leaves.is_none() && p.wake.is_none() && !p.message
 }
 
-/// How the id of questions Codex asked without waiting on them starts (the main repo's
-/// codex/aside.rs `ASIDE_ID`).
-const ASKED_ASIDE: &str = "aside-";
-
 /// What a session waits on you for, as the card shows it; `hosted`: Codealong runs the session,
 /// whose agent's questions all come to Codealong (a form, or Codex's asked without waiting), and
 /// declining them tells it you didn't answer, and it goes on, as the Mac's SessionReply.tsx
 /// `form` goes by `Session::hosted`; `live`: it's running, which a held wake says (`WakeAsk`).
 fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pending {
-    let keeps_answers = !p.questions.is_empty() && !p.exiting && !p.dialog && !p.no_message_answer && !p.id.starts_with(ASKED_ASIDE) && p.questions.iter().all(|q| q.form.as_ref().is_none_or(|f| *f == api::FormField::default()));
+    let keeps_answers = !p.questions.is_empty() && !p.exiting && !p.dialog && !p.no_message_answer && p.questions.iter().all(|q| q.form.as_ref().is_none_or(|f| *f == api::FormField::default()));
     let form = !p.questions.is_empty() && (hosted || p.questions.iter().any(|q| q.form.is_some()));
     // As the Mac's engine takes it (actions/prompts.rs `is_answerable_question`), which refuses
     // any other: a form field with a hint at all, even a blank one, wants particular words.
@@ -4833,7 +4929,7 @@ fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pendin
         label: pending_label(&p, named),
         move_to: p.move_to.as_ref().map(move_ask),
         wake: p.wake.as_ref().map(|w| wake_ask(w, live)),
-        crossing: p.read.as_ref().map(|c| crossing_ask(c, false)).or_else(|| p.leaves.as_ref().map(|c| crossing_ask(c, true))),
+        crossing: p.read.as_ref().map(|c| crossing_ask(c, false, "")).or_else(|| p.leaves.as_ref().map(|c| crossing_ask(c, true, p.input.as_deref().unwrap_or_default()))),
         id: p.id,
         input: p.input,
         cannot: p.cannot,
@@ -7013,7 +7109,7 @@ mod tests {
     /// neither is answered with a held message.
     #[test]
     fn a_crossing_says_what_it_lets_out_and_links_the_session_across() {
-        let across = api::Crossing { key: "claude:work:k7".into(), title: "Astra review".into(), group: "authorized".into(), wake: None };
+        let across = api::Crossing { key: "claude:work:k7".into(), title: "Astra review".into(), group: "authorized".into(), wake: None, there: None };
         let read = api::Pending { id: "x-1".into(), label: "Read “Astra review” · kept in authorized".into(), read: Some(across.clone()), ..Default::default() };
         let leaves = api::Pending { id: "x-2".into(), label: "Send to “Astra review” · leaves authorized".into(), input: Some("The fix is on *main*.".into()), leaves: Some(across), ..Default::default() };
         let listed = |key: &str| (key == "claude:work:k7").then(|| "Astra review".to_string());
@@ -7064,6 +7160,50 @@ mod tests {
         assert_eq!((c.sends, c.button.as_str(), c.busy.as_str()), (true, "Ask", "Asking…"));
         assert_eq!(c.says, "Your teammate is outside the boundary authorized this session is in. Ask sends them this question, as your agent’s.");
         assert!(pending_of(api::Pending { read: None, ..read }, false, false, none).crossing.is_none());
+    }
+
+    /// A message for a session on another of your Macs shows exactly what goes, with whose boundary
+    /// keeps that session there, and one that didn't go why, as the Mac's LetOutThere.tsx does.
+    #[test]
+    fn a_message_for_another_mac_shows_exactly_what_goes_and_where() {
+        let none: Named = &|_| None;
+        let there = api::CrossingThere {
+            machine: "Mac mini".into(),
+            account: "claude-lab".into(),
+            kept: api::KeptThere::Other { name: "atlas".into() },
+            stopped: true,
+            files: vec![api::FileGoing { name: "error.png".into(), path: "images/0123456789abcdef.png".into(), size: 10_240 }],
+            failed: None,
+            until: 1_000,
+        };
+        let ask = |there: api::CrossingThere| {
+            let leaves = api::Crossing { key: "@9f8e7d6c5b:claude:claude-lab:hero".into(), title: "Redo the hero".into(), group: "northwind".into(), wake: None, there: Some(there) };
+            pending_of(api::Pending { id: "letout-7".into(), label: "Send to “Redo the hero” on Mac mini · leaves northwind".into(), input: Some("It **fails** \u{202e}here\u{200b} 👩\u{200d}💻".into()), leaves: Some(leaves), ..Default::default() }, false, false, none)
+        };
+        let p = ask(there.clone());
+        assert_eq!(p.label, "Send to “Redo the hero” on Mac mini · leaves northwind");
+        let c = p.crossing.unwrap();
+        assert_eq!((c.button.as_str(), c.deny.as_str(), c.busy.as_str(), c.escalates), ("Send", "Don’t send", "Sending…", false));
+        assert_eq!(c.says, "It isn’t running, so Mac mini may ask you to resume it. Goes once, as this agent’s message, not yours.");
+        assert_eq!(c.does, "Sends exactly this to that session on Mac mini, once");
+        let t = c.there.unwrap();
+        assert_eq!((t.kept.as_str(), t.outside, t.account.as_deref(), t.failed), ("In another boundary there, atlas", true, Some("claude-lab"), false));
+        assert_eq!(t.text, "It **fails** ⟨U+202E⟩here⟨U+200B⟩ 👩\u{200d}💻");
+        assert_eq!(t.pictures, [PictureGoing { name: "error.png".into(), path: "images/0123456789abcdef.png".into(), size: "10 KB".into() }]);
+        // One that didn't go says why, and how long it's held.
+        let c = ask(api::CrossingThere { failed: Some("Mac mini isn’t connected.".into()), kept: api::KeptThere::Unsaid, account: String::new(), ..there.clone() }).crossing.unwrap();
+        assert_eq!((c.button.as_str(), c.says.as_str()), ("Send again", "Mac mini isn’t connected. It wasn’t sent, and is held here until {at:1000}."));
+        let t = c.there.unwrap();
+        assert_eq!((t.kept.as_str(), t.outside, t.account, t.failed, t.until), ("Its boundary isn’t known", true, None, true, 1_000));
+        let kept = |kept| ask(api::CrossingThere { kept, ..there.clone() }).crossing.unwrap().there.map(|t| (t.kept, t.outside)).unwrap();
+        assert_eq!(kept(api::KeptThere::Same { name: "northwind".into() }), ("Also in northwind there".into(), false));
+        assert_eq!(kept(api::KeptThere::None), ("In no boundary there".into(), true));
+    }
+
+    #[test]
+    fn a_file_past_what_a_request_takes_says_so_by_name() {
+        assert_eq!(file_too_big("run.log".into(), 20 * 1024 * 1024), None);
+        assert_eq!(file_too_big("export.csv".into(), 20 * 1024 * 1024 + 1).as_deref(), Some("“export.csv” is over 20 MB, too big to send."));
     }
 
     /// A link an MCP server asks you to open is opened before its agent is told, as the Mac's box
@@ -7829,8 +7969,9 @@ mod tests {
         assert!(!keeps(serde_json::json!({ "questions": [question(serde_json::json!({ "secret": true }))] })));
         // An MCP server's form, one of whose fields can say nothing of itself.
         assert!(!keeps(serde_json::json!({ "noMessageAnswer": true })));
-        // What Codex asked without waiting is answered by a prompt that quotes it.
-        assert!(!keeps(serde_json::json!({ "id": "aside-7" })));
+        // What Codex asked without waiting is answered by a prompt that quotes it, which is found as
+        // those answers (sent.rs `says_picked`).
+        assert!(keeps(serde_json::json!({ "id": "aside-7" })));
         assert!(!keeps(serde_json::json!({ "exiting": true })) && !keeps(serde_json::json!({ "dialog": true })) && !keeps(serde_json::json!({ "questions": [] })));
     }
 
@@ -8137,7 +8278,7 @@ mod tests {
     }
 
     fn sent_at(id: &str, at: i64, text: &str) -> SentAt {
-        SentAt { id: id.into(), at, text: text.into(), sent_as: sent::SentAs::Prompt, taken_at: None, maybe_held: false }
+        SentAt { id: id.into(), at, text: text.into(), sent_as: sent::SentAs::Prompt, picked: vec![], taken_at: None, maybe_held: false }
     }
 
     /// A message of Codealong's own that its harness held, sent into the turn from here (Send now),
@@ -10617,7 +10758,7 @@ mod order_tests {
     fn a_turn_its_sign_in_ended_says_so_and_who_carries_it_on() {
         use codealong_peer::model::SignedOut;
         let base = Session::new(Harness::Claude, "claude2", "out");
-        let out = |continues: bool, said: &str| Session { signed_out: Some(SignedOut { at: 5, said: said.into(), continues }), ..base.clone() };
+        let out = |continues: bool, said: &str| Session { signed_out: Some(SignedOut { at: 5, said: said.into(), continues, read_out: None }), ..base.clone() };
         assert_eq!(
             signed_out_words(&out(true, "OAuth token revoked · Please run /login. "), Status::Unread, false).as_deref(),
             Some("Its last turn ended because claude2\u{2019}s sign-in was turned down: OAuth token revoked · Please run /login. Codealong tells it to carry on once the account is signed in again, which often comes right by itself in a minute or two.")
@@ -11213,7 +11354,7 @@ mod order_tests {
         use codealong_peer::model::{SignedOut, Usage};
         let usage = Usage { account: "claude".into(), harness: Harness::Claude, plan: None, meters: Vec::new(), as_of: None, error: None, needs_sign_in: true, loading: false, no_limits: false, preferred: false, rate_limited: false, extra_usable: None, signed_in_as: None };
         let mut lane = codealong_peer::model::Lane::new("/src/app", "App", "app");
-        lane.sessions = vec![Session { status: PeerStatus::Idle, signed_out: Some(SignedOut { at: 5, said: String::new(), continues: false }), ..Session::new(Harness::Claude, "claude", "out") }];
+        lane.sessions = vec![Session { status: PeerStatus::Idle, signed_out: Some(SignedOut { at: 5, said: String::new(), continues: false, read_out: None }), ..Session::new(Harness::Claude, "claude", "out") }];
         let replica = Replica { lanes: vec![lane], usage: vec![usage], ..Replica::default() };
         let mac = |app: &str, remote_control: bool| codealong_peer::client::Device { key: "m".into(), short: "m".into(), name: "Studio".into(), online: true, since: None, last_seen: None, remote_control, app: app.into(), loading: false, linked_back: true };
         let row = |app: &str, remote_control: bool| session_rows(&[(mac(app, remote_control), &replica)], true).pop().unwrap();
@@ -12099,6 +12240,17 @@ fn last_lines(output: &str, n: usize) -> Option<String> {
     }
     let lines: Vec<&str> = trimmed.split('\n').collect();
     Some(lines[lines.len().saturating_sub(n)..].join("\n"))
+}
+
+/// How long a file that isn't a picture is given to get to a Mac, as one Mac gives it on its way to
+/// another: a PDF or a log is often nearer the most one can be than a photo is.
+const FILE_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Why a file of `bytes` can't go with what you write, where it's too big to: said before it's read,
+/// since one past the length of a line would close the connection to its Mac.
+#[uniffi::export]
+pub fn file_too_big(name: String, bytes: u64) -> Option<String> {
+    (bytes > api::FILE_MAX_BYTES as u64).then(|| format!("\u{201c}{name}\u{201d} is over {} MB, too big to send.", api::FILE_MAX_BYTES / (1024 * 1024)))
 }
 
 /// What a Mac's refusal of a request it doesn't know (`doesn't know how to …`, as every Mac since

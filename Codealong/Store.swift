@@ -112,8 +112,8 @@ final class Store {
     /// the next taking their place, as the Mac's tray goes on to it, before the feed brings the bot
     /// without them.
     private(set) var asksClosed: Set<String> = []
-    /// The images attached to each session's reply and not sent, by key, kept as its draft is.
-    var attached: [String: [AttachedImage]] = [:]
+    /// What's attached to each session's reply and not sent, by key, kept as its draft is.
+    var attached: [String: [Attachment]] = [:]
     /// Your picks and words so far for the questions each session waits on you to answer, by key,
     /// for the call they're for: there again as you go to another session and back, until the call
     /// is answered, as the Mac keeps them (drafts.ts `AnswersDraft`). Kept while the app runs, as
@@ -1612,6 +1612,9 @@ final class Store {
         return core?.sendTargets(project: project, query: query) ?? []
     }
 
+    /// The bots a prompt is offered to at once: those of `project` you write to most.
+    func offeredBots(project: String) -> [Suggestion] { core?.offeredBots(project: project) ?? [] }
+
     /// Whether the session `key` takes a prompt now; none once it's gone from its Mac.
     func sendsTo(_ key: String) -> Bool? { core?.sendsTo(key: key) }
 
@@ -1790,13 +1793,13 @@ final class Store {
         if !edit.words.isEmpty { drafts[copy] = edit.words }
         guard !edit.images.isEmpty else { return }
         let placeholder = UIImage(systemName: "photo") ?? UIImage()
-        let images = edit.images.map { AttachedImage(thumb: placeholder, state: .kept(reference: $0.reference)) }
+        let images = edit.images.map { Attachment(shows: .picture(placeholder), state: .kept(reference: $0.reference)) }
         attached[copy] = images
         Task {
             for (image, held) in zip(edit.images, images) {
                 guard let shown = await self.image(mac: mac, path: image.path) else { continue }
                 // Where it's still attached: it may have been sent or taken out meanwhile.
-                if let i = attached[copy]?.firstIndex(where: { $0.id == held.id }) { attached[copy]?[i].thumb = ImagePrep.thumb(shown) }
+                if let i = attached[copy]?.firstIndex(where: { $0.id == held.id }) { attached[copy]?[i].shows = .picture(ImagePrep.thumb(shown)) }
             }
         }
     }
@@ -2218,7 +2221,7 @@ final class Store {
         // One its harness lists as held can't be there. One that only holds something may hold a
         // later one, so this is looked for all the same, by its words.
         let going = list.filter { $0.state != .queued && !$0.read && !($0.held(in: row) && $0.heldAs != nil) }
-            .map { SentAt(id: $0.id, at: ms($0.at), text: $0.text, sentAs: $0.sentAs, takenAt: $0.taken.map(ms), maybeHeld: $0.held(in: row)) }
+            .map { SentAt(id: $0.id, at: ms($0.at), text: $0.text, sentAs: $0.sentAs, picked: $0.answers, takenAt: $0.taken.map(ms), maybeHeld: $0.held(in: row)) }
         let found = going.isEmpty ? [] : Set(inRecord(going))
         // A message goes after a while whatever the record says: its bubble has said what it knows.
         // That's from when its session took it, however long its harness held it. One its Mac hasn't
@@ -2384,30 +2387,30 @@ final class Store {
         outgoing[key]?.removeAll { $0.id == id }
     }
 
-    /// Attaches an image to a session's reply: in it at once, so the reply waits for it, and kept
-    /// on its Mac, so it's ready when you send. `failed` says why it couldn't be, when it couldn't,
-    /// and it's taken off.
-    func attach(_ data: Data, to key: String, mac: String, failed: @escaping (String) -> Void) {
-        guard let prepared = ImagePrep.jpeg(data) else { return failed("That isn't an image.") }
-        let image = AttachedImage(thumb: ImagePrep.thumb(prepared.image), state: .keeping)
-        attached[key, default: []].append(image)
-        let bytes = prepared.data
+    /// Attaches what was picked to a session's reply: in it at once, so the reply waits for it, and
+    /// kept on its Mac, so it's ready when you send. `failed` says why it couldn't be, when it
+    /// couldn't, and it's taken off.
+    func attach(_ picked: Picked, to key: String, mac: String, failed: @escaping (String) -> Void) {
+        guard var attachment = Attachment.held(picked), case .held(let bytes) = attachment.state else { return failed("That isn't an image.") }
+        attachment.state = .keeping
+        attached[key, default: []].append(attachment)
+        let (id, shows) = (attachment.id, attachment.shows)
         Task {
             do {
-                let reference = try await keep(bytes, on: mac)
+                let reference = try await keep(bytes, shows, on: mac)
                 // Under the key it went to meanwhile, if it went (`carryDraft`).
-                let now = attachedKey(of: image.id) ?? key
-                if let at = attached[now]?.firstIndex(where: { $0.id == image.id }) {
+                let now = attachedKey(of: id) ?? key
+                if let at = attached[now]?.firstIndex(where: { $0.id == id }) {
                     attached[now]?[at].state = .kept(reference: reference)
                 }
             } catch {
-                detach(image.id, from: attachedKey(of: image.id) ?? key)
+                detach(id, from: attachedKey(of: id) ?? key)
                 failed(words(error))
             }
         }
     }
 
-    /// The session whose reply an attached image is with now.
+    /// The session whose reply an attachment is with now.
     private func attachedKey(of id: UUID) -> String? {
         attached.first { entry in entry.value.contains { $0.id == id } }?.key
     }
@@ -2423,35 +2426,40 @@ final class Store {
     }
 
     /// Takes what's written to a session its Mac says moved on as a copy (`SessionRow.goesOnAs`),
-    /// and the images with it, into the copy's box as they are, as its page opens the copy, where
+    /// and what's attached with it, into the copy's box as they are, as its page opens the copy, where
     /// that box is empty: its own box has given way to the line that opens the copy, on the same
-    /// Mac, which keeps the images for either. Where it isn't, nothing moves, so nothing joins onto
+    /// Mac, which keeps the attachments for either. Where it isn't, nothing moves, so nothing joins onto
     /// what's written there (a `!` command, say), and the page offers its words to copy. Only as
     /// you open it, so nothing comes back into the copy's box after.
     func carryDraft(from: String, to: String) {
         guard boxEmpty(to) else { return }
         if let words = drafts.removeValue(forKey: from) { drafts[to] = words }
-        if let images = attached.removeValue(forKey: from) { attached[to] = images }
+        if let attachments = attached.removeValue(forKey: from) { attached[to] = attachments }
     }
 
-    /// Keeps the images held for a new session's prompt on the Mac it starts on, answering how
-    /// the prompt refers to each, in order.
-    func keep(_ held: [AttachedImage], on mac: String) async throws -> [String] {
+    /// Keeps what's held for a new session's prompt on the Mac it starts on, answering how the prompt
+    /// refers to each, in order.
+    func keep(_ held: [Attachment], on mac: String) async throws -> [String] {
         var references: [String] = []
-        for image in held {
-            guard case .held(let jpeg) = image.state else { continue }
-            references.append(try await keep(jpeg, on: mac))
+        for attachment in held {
+            guard case .held(let bytes) = attachment.state else { continue }
+            references.append(try await keep(bytes, attachment.shows, on: mac))
         }
         return references
     }
 
-    /// Keeps a JPEG on `mac` for a prompt, answering how the prompt refers to it.
-    private func keep(_ jpeg: Data, on mac: String) async throws -> String {
+    /// Keeps an attachment's bytes on `mac` for a prompt, answering how the prompt refers to it.
+    private func keep(_ bytes: Data, _ shows: Attachment.Shows, on mac: String) async throws -> String {
         let core = try running()
-        let reference = try await Task.detached { try core.keepImage(device: mac, name: "image.jpg", bytes: jpeg) }.value
-        // Kept here too, so the prompt shows it at once.
-        if let path = ImagePrep.path(of: reference) { images.put(jpeg, at: path) }
-        return reference
+        switch shows {
+        case .file(let name, _):
+            return try await Task.detached { try core.keepFile(device: mac, name: name, bytes: bytes) }.value
+        case .picture:
+            let reference = try await Task.detached { try core.keepImage(device: mac, name: "image.jpg", bytes: bytes) }.value
+            // Kept here too, so the prompt shows it at once.
+            if let path = ImagePrep.path(of: reference) { images.put(bytes, at: path) }
+            return reference
+        }
     }
 
     /// An image a prompt on `mac` refers to, read from there once and kept.

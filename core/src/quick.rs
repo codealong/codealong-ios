@@ -22,6 +22,10 @@ const FOUND_SESSIONS: usize = 9;
 const FOUND_PRS: usize = 4;
 /// Suggestions at most.
 const SUGGESTIONS: usize = 3;
+/// Bots a prompt is offered to without asking who else could take it, at most (quickBots.ts `OFFERED`).
+const OFFERED: usize = 3;
+/// One you've written to within this long is one you use (quickBots.ts `LATELY_MS`).
+const LATELY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// A runner-up gets a row when it's at least this likely.
 const RUNNER_UP: f64 = 0.15;
 /// A bot this likely, by all that's for it, is what its session is suggested as (route.ts `MORE_AT`).
@@ -800,6 +804,10 @@ pub struct Suggestion {
     pub bot: Option<BotRow>,
     /// What handing it to the bot does, or what it's on (`bot_why`).
     pub bot_why: String,
+    /// What the bot answers on, which the box's own account and model have no say in: its session's,
+    /// "claude · Opus 5.5" (quickBots.ts `botRunsOn`). Empty for one with no session, whose Mac keeps
+    /// what it would start on to itself, and for any other suggestion.
+    pub runs_on: String,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -1583,13 +1591,14 @@ pub(crate) struct Around<'a> {
 
 /// Handing it to `bot`, whose session's row is `session`.
 fn bot_row(bot: &BotRow, session: Option<&SessionRow>, p: f64) -> Suggestion {
-    Suggestion { kind: SuggestKind::Bot, key: format!("bot:{}", bot.id), p, sureness: sureness(p), session: None, worktree: None, new_worktree: false, bot: Some(bot.clone()), bot_why: bot_why(bot, session) }
+    let runs_on = session.map(|s| std::iter::once(s.account.clone()).chain(s.model.clone().map(|m| crate::model_name(m, Vec::new()))).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")).unwrap_or_default();
+    Suggestion { kind: SuggestKind::Bot, key: format!("bot:{}", bot.id), p, sureness: sureness(p), session: None, worktree: None, new_worktree: false, bot: Some(bot.clone()), bot_why: bot_why(bot, session), runs_on }
 }
 
 /// Sending it to `row`'s session, or opening that (`open`).
 fn session_row(row: &SessionRow, open: bool, p: f64) -> Suggestion {
     let kind = if open { SuggestKind::Open } else { SuggestKind::Send };
-    Suggestion { kind, key: format!("{}:{}", if open { "open" } else { "send" }, row.key), p, sureness: sureness(p), session: Some(row.clone()), worktree: None, new_worktree: false, bot: None, bot_why: String::new() }
+    Suggestion { kind, key: format!("{}:{}", if open { "open" } else { "send" }, row.key), p, sureness: sureness(p), session: Some(row.clone()), worktree: None, new_worktree: false, bot: None, bot_why: String::new(), runs_on: String::new() }
 }
 
 /// Whether what's typed can be sent to a session: not where it would answer a prompt the session
@@ -1623,6 +1632,48 @@ fn send_to(rows: &[SessionRow], bots: &[BotRow], project: &str, query: &str, sen
     let mut sessions: Vec<&SessionRow> = rows.iter().filter(|r| !r.archived && !theirs.contains(r.key.as_str()) && (!words.is_empty() || !r.unattended) && has_words(&about(r), &words)).collect();
     sessions.sort_by(|a, b| elsewhere(&a.project).cmp(&elsewhere(&b.project)).then(b.last_prompt_at.cmp(&a.last_prompt_at)).then_with(|| a.key.cmp(&b.key)));
     bots.into_iter().map(|b| bot_row(b, row_of(b), 0.0)).chain(sessions.into_iter().map(|r| session_row(r, !takes_words(r, sends), 0.0))).collect()
+}
+
+/// The bots a prompt is offered to at once, before a Mac says who could take it and whatever it says:
+/// those of `project` (empty for all) you've written to most in the last month, as the Mac's panel
+/// offers them (quickBots.ts `offeredBots`). Its project's default bot, which leads there, isn't in the
+/// feed. Macs before 0.69 don't say how often you write to one, so none of theirs are.
+fn offered(feeds: &crate::Feeds, rows: &[SessionRow], bots: &[BotRow], project: &str, now: i64) -> Vec<Suggestion> {
+    let mut used: Vec<_> = bots
+        .iter()
+        .filter_map(|b| {
+            let (d, replica) = feeds.iter().find(|(d, _)| d.key == b.device)?;
+            let wrote = replica.bots.iter().find(|c| c.id == b.id)?.wrote.filter(|w| now - w.at < LATELY_MS)?;
+            let named = |of: Vec<String>| crate::project_names(feeds, &d.short, project).iter().any(|n| of.iter().any(|p| p.eq_ignore_ascii_case(n)));
+            let of_it = project.is_empty() || b.project.eq_ignore_ascii_case(project) || crate::bot_projects(feeds, &d.short, b).is_none_or(named);
+            of_it.then_some((wrote, b))
+        })
+        .collect();
+    used.sort_by(|(x, a), (y, b)| y.times.cmp(&x.times).then(y.at.cmp(&x.at)).then_with(|| a.key.cmp(&b.key)));
+    // One on its way from a Mac to another is on both, and one bot.
+    let mut seen = std::collections::HashSet::new();
+    used.retain(|(_, b)| seen.insert(b.id.as_str()));
+    used.into_iter().take(OFFERED).map(|(_, b)| bot_row(b, rows.iter().find(|r| b.session.as_ref() == Some(&r.key)), 0.0)).collect()
+}
+
+/// Who else could take a prompt: the bots offered at once (`Core::offered_bots`), first and in an order
+/// of their own, so they hold still as a Mac's answer comes, then whom it suggests (`suggested`), each
+/// once however it suggests them (quickBots.ts `composePromptRows`). `stale`: it answered for what was
+/// typed before, so how likely it thought a bot isn't said.
+#[uniffi::export]
+pub fn who_could_take(offered: Vec<Suggestion>, suggested: Vec<Suggestion>, stale: bool) -> Vec<Suggestion> {
+    let bot_of = |s: &Suggestion| match s.kind {
+        SuggestKind::Bot => s.bot.as_ref().map(|b| b.id.clone()),
+        SuggestKind::Send => s.session.as_ref().and_then(|r| r.bot.as_ref()).filter(|b| b.current).map(|b| b.id.clone()),
+        SuggestKind::Open | SuggestKind::Start => None,
+    };
+    let ids: std::collections::HashSet<String> = offered.iter().filter_map(bot_of).collect();
+    let weighed = |o: Suggestion| match suggested.iter().find(|s| bot_of(s) == bot_of(&o)).filter(|_| !stale) {
+        Some(s) => Suggestion { p: s.p, sureness: s.sureness, ..o },
+        None => o,
+    };
+    let bots: Vec<Suggestion> = offered.into_iter().map(weighed).collect();
+    bots.into_iter().chain(suggested.iter().filter(|s| bot_of(s).is_none_or(|id| !ids.contains(&id))).cloned()).collect()
 }
 
 /// Whether `mac` (its key) is here and takes what's sent from this phone.
@@ -1699,7 +1750,7 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, around: &Around) -> V
         // A new worktree is made from the repo's main checkout, so two of its worktrees make the
         // same row.
         let key = if new_worktree { format!("start:new:{}:{}", w.device, repo_id(w)) } else { format!("start:{}:{}", w.device, w.id) };
-        Suggestion { kind: SuggestKind::Start, key, p, sureness: sureness(p), session: None, worktree: Some(w.clone()), new_worktree, bot: None, bot_why: String::new() }
+        Suggestion { kind: SuggestKind::Start, key, p, sureness: sureness(p), session: None, worktree: Some(w.clone()), new_worktree, bot: None, bot_why: String::new(), runs_on: String::new() }
     };
     let start_in_repo = |r: Option<&api::Pick>, p: f64| -> Option<Suggestion> {
         // Its own worktrees alone: another of its Mac's repos can go by the same names here.
@@ -1719,7 +1770,7 @@ pub(crate) fn suggestions(route: &api::Route, short: &str, around: &Around) -> V
     let start_chat = |action_p: f64| -> Option<Suggestion> {
         let w = chats.filter(|_| route.no_repo > 0.0)?;
         let p = action_p * route.no_repo;
-        Some(Suggestion { kind: SuggestKind::Start, key: format!("start:chat:{}", w.device), p, sureness: sureness(p), session: None, worktree: Some(w.clone()), new_worktree: false, bot: None, bot_why: String::new() })
+        Some(Suggestion { kind: SuggestKind::Start, key: format!("start:chat:{}", w.device), p, sureness: sureness(p), session: None, worktree: Some(w.clone()), new_worktree: false, bot: None, bot_why: String::new(), runs_on: String::new() })
     };
     // A bot's session is the bot's, unless you look for it.
     let mut picks = route.sessions.iter().filter(|s| route.action == Action::Find || !(is_bot(&s.id) || covered.contains(here(short, &s.id).as_str())));
@@ -1907,6 +1958,19 @@ impl Core {
             let mut bots = crate::bots::bot_rows(feeds, &rows);
             bots.retain(|b| acts_on(feeds, &b.device));
             send_to(&rows, &bots, &project, &query, &|r| acts_on(feeds, &r.device))
+        })
+    }
+
+    /// The bots a prompt is offered to at once (`offered`), in `project` (empty for all).
+    pub fn offered_bots(&self, project: String) -> Vec<Suggestion> {
+        self.client.with_feeds(|feeds| {
+            if !feeds.iter().any(|(_, r)| r.bots.iter().any(|b| b.wrote.is_some())) {
+                return Vec::new();
+            }
+            let rows = crate::session_rows(feeds, true);
+            let mut bots = crate::bots::bot_rows(feeds, &rows);
+            bots.retain(|b| acts_on(feeds, &b.device));
+            offered(feeds, &rows, &bots, &project, now_ms())
         })
     }
 
@@ -3341,6 +3405,50 @@ pub(crate) mod tests {
         let worktrees: HashMap<String, Worktree> = [(remote_key(short, "/app"), worktree("/app", true, None, NOW))].into_iter().collect();
         let start = |p: f64| suggestions(&api::Route { actions: vec![(api::Action::Find, 0.95), (api::Action::Start, p)], lanes: vec![api::Pick { id: "/app".into(), p: 1.0 }], ..find(0.6) }, short, &around(&rows, &worktrees, &[], true)).iter().any(|s| s.kind == SuggestKind::Start);
         assert!(!start(0.05) && start(0.2));
+    }
+
+    /// The bots you write to most are offered at once, the project's alone in one, without a Mac being
+    /// asked; what one answers on is its session's account and model.
+    #[test]
+    fn a_prompt_is_offered_to_the_bots_you_write_to_most() {
+        use codealong_peer::bots::{BotCard, BotWrote};
+        use codealong_peer::feed::Replica;
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let card = |id: &str, project: &str, wrote: Option<(u32, i64)>| BotCard { id: id.into(), slug: id.into(), name: id.into(), project: Some(project.into()).filter(|p: &String| !p.is_empty()), wrote: wrote.map(|(times, ago)| BotWrote { at: NOW - ago, times }), ..BotCard::default() };
+        let studio = Replica {
+            bots: vec![
+                BotCard { session: Some("claude:claude2:s1".into()), ..card("triage", "Atlas", Some((9, DAY))) },
+                card("docs", "Atlas", Some((9, 2 * DAY))),
+                card("kestrel", "Northwind", Some((30, DAY))),
+                card("quiet", "Atlas", None),
+                card("old", "Atlas", Some((40, 31 * DAY))),
+                card("house", "", Some((1, DAY))),
+            ],
+            ..Replica::default()
+        };
+        // On its way from one Mac to the other, it's on both.
+        let air = Replica { bots: vec![card("docs", "Atlas", Some((9, 3 * DAY)))], ..Replica::default() };
+        let feeds = [(crate::bots::tests::device("m1", "Studio"), &studio), (crate::bots::tests::device("m2", "Air"), &air)];
+        let rows = vec![SessionRow { account: "claude2".into(), model: Some("claude-opus-5-5".into()), ..row("@m1:claude:claude2:s1", "Triage", Status::Idle, NOW) }];
+        let bots = crate::bots::bot_rows(&feeds, &rows);
+        let keys = |project: &str| offered(&feeds, &rows, &bots, project, NOW).into_iter().map(|s| s.bot.unwrap().key).collect::<Vec<_>>();
+        assert_eq!(keys("Atlas"), ["@m1:triage", "@m1:docs"]);
+        assert_eq!(keys(""), ["@m1:kestrel", "@m1:triage", "@m1:docs"], "three at most, of any project");
+        assert_eq!(keys("Kite"), [""; 0]);
+        let on = offered(&feeds, &rows, &bots, "Atlas", NOW);
+        assert_eq!(on.iter().map(|s| (s.kind, s.p, s.runs_on.as_str())).collect::<Vec<_>>(), [(SuggestKind::Bot, 0.0, "claude2 \u{b7} Opus 5.5"), (SuggestKind::Bot, 0.0, "")]);
+
+        // They hold their places as a Mac's answer comes, each once however it's suggested.
+        let triage = crate::BotOf { id: "triage".into(), handle: "bot:triage".into(), name: "Triage".into(), current: true, session: "session 1".into() };
+        let sent = session_row(&SessionRow { bot: Some(triage.clone()), ..rows[0].clone() }, false, 0.4);
+        let before = session_row(&SessionRow { bot: Some(crate::BotOf { current: false, ..triage }), ..row("before", "Triage", Status::Idle, NOW) }, false, 0.3);
+        let other = session_row(&row("a", "Fix the header", Status::Idle, NOW), false, 0.6);
+        let docs = Suggestion { p: 0.2, ..on[1].clone() };
+        let all = |stale: bool| who_could_take(on.clone(), vec![other.clone(), sent.clone(), docs.clone(), before.clone()], stale).into_iter().map(|s| (s.key, s.p)).collect::<Vec<_>>();
+        let is = |key: &str, p: f64| (key.to_string(), p);
+        assert_eq!(all(false), [is("bot:triage", 0.4), is("bot:docs", 0.2), is("send:a", 0.6), is("send:before", 0.3)]);
+        assert_eq!(all(true)[..2], [is("bot:triage", 0.0), is("bot:docs", 0.0)], "weighed for other words");
+        assert_eq!(who_could_take(Vec::new(), vec![docs.clone()], false), [docs]);
     }
 
     #[test]

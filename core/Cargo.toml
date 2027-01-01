@@ -25,11 +25,13 @@ says-its-checkout = []
 [dependencies]
 # The main repo's crate, pinned to a commit in its origin/main; move the pin to take a newer one
 # (CLAUDE.md, "The main repo is the source of the protocol").
-codealong-peer = { git = "https://github.com/codealong/codealong.git", rev = "4495de2c07c31b3c587074a0fb64975008d54d64" }
+codealong-peer = { git = "https://github.com/codealong/codealong.git", rev = "18a1aa1fc579104f3b76b0b3f80dad9a7ead32c7" }
 iroh = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uniffi = "0.33"
+# A file goes to a Mac in base64 (`api::FILE_KEEP`), as codealong-peer sends an image.
+data-encoding = "2"
 # A call's line (src/line.rs): WebRTC that does no I/O of its own, on Apple's cryptography.
 str0m = { version = "0.26", default-features = false, features = ["apple-crypto"] }
 

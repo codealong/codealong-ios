@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 /// A bot's page, as the Mac's bot panel shows it (BotConversation.tsx, BotAsk.tsx): its face, name
@@ -68,10 +67,10 @@ struct BotView: View {
     @State private var unheld: Unheld?
     /// Its session's turn is being stopped.
     @State private var stopping = false
-    /// Photos picked to go with what you write, and how many are still being read.
-    @State private var picking = false
-    @State private var picked: [PhotosPickerItem] = []
-    @State private var loadingPhotos = 0
+    /// What the + picks from, while its picker is up, and how many picked or pasted are still being
+    /// read.
+    @State private var attachFrom: AttachFrom?
+    @State private var reading = 0
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
 
     /// Whether the end of the conversation shows, how tall all of it is, how far down it's
@@ -562,11 +561,11 @@ struct BotView: View {
                 ListeningStrip()
             }
             CallStrip(key: address)
-            // A photo picked or pasted goes with what you write, kept on its Mac as a session's box
-            // keeps one, as the Mac's bot box takes one since 04b34b2a.
-            ReplyBox(open: typing || !text.isEmpty || !attached.isEmpty, size: sendSize, attach: whyNot == nil ? { picking = true } : nil, took: { attach($0) }, attachDisabled: sending) {
+            // A photo or a file picked or pasted goes with what you write, kept on its Mac as a
+            // session's box keeps one.
+            ReplyBox(open: typing || !text.isEmpty || !attached.isEmpty, size: sendSize, attach: whyNot == nil ? { attachFrom = $0 } : nil, took: { attach(.picture($0)) }, attachDisabled: sending) {
                 if !attached.isEmpty {
-                    AttachedRow(images: attached) { id in store.detach(id, from: page) }
+                    AttachedRow(attachments: attached) { id in store.detach(id, from: page) }
                 }
             } field: {
                 ZStack(alignment: .leading) {
@@ -580,8 +579,8 @@ struct BotView: View {
                     }
                     // ⌘⏎ on a keyboard sends, as on the Mac.
                     WritingField(text: Binding(get: { text }, set: { text = $0 }), focused: $typing, label: placeholder, editable: whyNot == nil && !sending, pasted: whyNot == nil ? { data in
-                        if let data { attach(data) } else { fail("The image you copied couldn't be read.") }
-                    } : nil, reading: $loadingPhotos, commandReturn: {
+                        if let data { attach(.picture(data)) } else { fail("The image you copied couldn't be read.") }
+                    } : nil, reading: $reading, commandReturn: {
                         Task { await send() }
                     })
                 }
@@ -628,27 +627,15 @@ struct BotView: View {
         .padding(.horizontal)
         .padding(.bottom, 6)
         .animation(.snappy, value: said)
-        .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: 6, matching: .images)
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            picked = []
-            loadingPhotos += items.count
-            for item in items {
-                Task {
-                    let data = try? await item.loadTransferable(type: Data.self)
-                    loadingPhotos -= 1
-                    if let data { attach(data) } else { fail("That photo couldn't be read from your library.") }
-                }
-            }
-        }
+        .attachPickers($attachFrom, for: page, reading: $reading) { picked, _ in attach(picked) } failed: { fail($0) }
     }
 
-    /// The images going with what you write, kept on its Mac, under its page's key.
-    private var attached: [AttachedImage] { store.attached[page] ?? [] }
+    /// What goes with what you write, kept on its Mac, under its page's key.
+    private var attached: [Attachment] { store.attached[page] ?? [] }
 
-    private func attach(_ data: Data) {
+    private func attach(_ picked: Picked) {
         guard let device = bot?.device else { return }
-        store.attach(data, to: page, mac: device) { why in fail(why) }
+        store.attach(picked, to: page, mac: device) { why in fail(why) }
     }
 
     private func fail(_ why: String) {
@@ -661,10 +648,10 @@ struct BotView: View {
         return "Talk to \(bot?.name ?? "it")"
     }
 
-    /// Words, or images alone, once each is kept on its Mac.
+    /// Words, or attachments alone, once each is kept on its Mac.
     private var canSend: Bool {
         let words = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return whyNot == nil && !busy && (words || !attached.isEmpty) && loadingPhotos == 0 && !attached.contains { $0.state == .keeping }
+        return whyNot == nil && !busy && (words || !attached.isEmpty) && reading == 0 && !attached.contains { $0.state == .keeping }
     }
 
     /// Something asked of its Mac waits on its answer: a send, an answer or its menu's.
@@ -937,12 +924,12 @@ struct BotView: View {
     private func send(now: Bool = false) async {
         let wrote = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, let talk else { return }
-        // Its images after its words, as the Mac's bot box writes them (the core's
-        // `message_with_images`). They leave the box as it goes, wherever the page is by then, so
+        // What's attached after its words, as the Mac's bot box writes them (the core's
+        // `message_with_attached`). They leave the box as it goes, wherever the page is by then, so
         // nothing sends them twice; ones attached meanwhile wait for the next, and those that went
         // come back if it doesn't go.
         let going = attached
-        let message = messageWithImages(text: wrote, references: going.compactMap(\.reference))
+        let message = messageWithAttached(text: wrote, references: going.compactMap(\.reference))
         store.attached[page] = nil
         if let session = bot?.writesTo {
             text = ""

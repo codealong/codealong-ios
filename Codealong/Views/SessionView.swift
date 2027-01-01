@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 /// One session: its conversation, what it waits on you to allow, and a box to reply. It follows the
@@ -236,11 +235,10 @@ struct SessionView: View {
     @State private var naming = false
     @State private var newLabel = ""
     @State private var typing = false
-    /// The photo picker is open, and what was picked in it.
-    @State private var picking = false
-    @State private var picked: [PhotosPickerItem] = []
-    /// Photos picked or pasted and still being read: the reply waits for them.
-    @State private var loadingPhotos = 0
+    /// What the + picks from, while its picker is up.
+    @State private var attachFrom: AttachFrom?
+    /// Photos and files picked or pasted and still being read: the reply waits for them.
+    @State private var reading = 0
     /// The files its words link to, as a tap opens them, and those it showed you.
     @State private var files = FileLinks()
     /// The send button's size, which a line of the reply box matches; it grows with the text size.
@@ -1179,10 +1177,10 @@ struct SessionView: View {
             } else if let app = row?.hostApp {
                 HostAppNote(app: app)
             } else {
-                ReplyBox(open: replyOpen, size: sendSize, attach: canAttach ? { picking = true } : nil, took: { attach($0) }, attachDisabled: sending) {
-                    // The images going with the reply sit in the box, over what's written.
+                ReplyBox(open: replyOpen, size: sendSize, attach: canAttach ? { attachFrom = $0 } : nil, took: { attach(.picture($0)) }, attachDisabled: sending) {
+                    // What goes with the reply sits in the box, over what's written.
                     if canAttach && !attached.isEmpty {
-                        AttachedRow(images: attached) { id in
+                        AttachedRow(attachments: attached) { id in
                             store.detach(id, from: key)
                         }
                     }
@@ -1198,8 +1196,8 @@ struct SessionView: View {
                         }
                         // A copied image pasted here goes with the reply, as a photo picked with + does.
                         WritingField(text: Binding(get: { draft }, set: { draft = $0 }), focused: $typing, label: placeholder(full: true), editable: canAct && !sending, pasted: canAttach ? { data in
-                            if let data { attach(data) } else { said = "The image you copied couldn't be read." }
-                        } : nil, reading: $loadingPhotos, session: key) {
+                            if let data { attach(.picture(data)) } else { said = "The image you copied couldn't be read." }
+                        } : nil, reading: $reading, session: key) {
                             // ⌘⏎ on a keyboard sends and goes on, as on the Mac.
                             guard canSend else { return }
                             Task { await send(thenNext: true) }
@@ -1265,19 +1263,7 @@ struct SessionView: View {
         .modifier(UnderBox(line: goesOnUnder != nil))
         // The line goes as the box opens to write in, and the keyboard comes up in its place.
         .animation(.snappy(duration: 0.25), value: goesOnUnder == nil)
-        .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: 6, matching: .images)
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            picked = []
-            loadingPhotos += items.count
-            for item in items {
-                Task {
-                    let data = try? await item.loadTransferable(type: Data.self)
-                    loadingPhotos -= 1
-                    if let data { attach(data) } else { said = "That photo couldn't be read from your library." }
-                }
-            }
-        }
+        .attachPickers($attachFrom, for: key, reading: $reading) { picked, _ in attach(picked) } failed: { said = $0 }
     }
 
     private var sendButton: some View {
@@ -1353,18 +1339,18 @@ struct SessionView: View {
     /// The microphone is in send's place while there's nothing to send, where it can listen. While
     /// it does, the strip over the box has its Stop.
     private var listens: Bool {
-        !sending && pending == nil && draft.isEmpty && attached.isEmpty && loadingPhotos == 0 && store.listening.on?.key != key && store.calling.on == nil && store.canListen(key)
+        !sending && pending == nil && draft.isEmpty && attached.isEmpty && reading == 0 && store.listening.on?.key != key && store.calling.on == nil && store.canListen(key)
     }
 
-    /// The images attached to the reply, kept with its draft.
-    private var attached: [AttachedImage] { store.attached[key] ?? [] }
+    /// What's attached to the reply, kept with its draft.
+    private var attached: [Attachment] { store.attached[key] ?? [] }
 
     /// Images can go with what's written: not with a deny, which only takes words.
     private var canAttach: Bool { canAct && !denying && !waitsElsewhere }
 
-    private func attach(_ data: Data) {
+    private func attach(_ picked: Picked) {
         guard let mac = row?.device else { return }
-        store.attach(data, to: key, mac: mac) { why in said = why }
+        store.attach(picked, to: key, mac: mac) { why in said = why }
     }
 
     /// Only a Mac with remote control on takes a reply or an answer from here.
@@ -1386,11 +1372,11 @@ struct SessionView: View {
     private var canSend: Bool {
         let words = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // Images alone are a reply too, once each is kept on its Mac; a deny takes only words.
-        let images = !attached.isEmpty && !denying
+        let attachments = !attached.isEmpty && !denying
         // A command led by `!` runs on its Mac whatever the session waits on there, and `/done`
         // alone is for its turn, not an answer.
         let elsewhere = waitsElsewhere && !bangCommand(text: draft) && doneTyped == nil
-        return canAct && !sending && !elsewhere && (words || images) && loadingPhotos == 0 && !attached.contains { $0.state == .keeping }
+        return canAct && !sending && !elsewhere && (words || attachments) && reading == 0 && !attached.contains { $0.state == .keeping }
     }
 
     /// What's written can go into the turn it's taking at once: not `/done`, which goes one way.
@@ -2155,8 +2141,8 @@ struct SessionView: View {
             }
         }
         let clear = { if reply == nil { draft = "" } }
-        // The images attached go first, each on a line of its own, as the Mac's box writes them.
-        let images = reply == nil ? attached.compactMap(\.reference) : []
+        // What's attached goes first, each on a line of its own, as the Mac's box writes them.
+        let references = reply == nil ? attached.compactMap(\.reference) : []
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // After `/done`, what's left is a prompt, whatever it starts with, as on the Mac.
         let typed = reply == nil && !doneAfter
@@ -2166,9 +2152,9 @@ struct SessionView: View {
                 said = why
                 return
             }
-            // A fork starts on words alone: the images would be left for the next reply here.
+            // A fork starts on words alone: what's attached would be left for the next reply here.
             if !attached.isEmpty {
-                said = "A fork starts with words only: take the images off to fork, or send them in a reply."
+                said = "A fork starts with words only: take off what’s attached to fork, or send it in a reply."
                 return
             }
             draft = ""
@@ -2189,7 +2175,7 @@ struct SessionView: View {
                 return
             }
             if !attached.isEmpty {
-                said = "A question on the side takes words only: take the images off to ask it, or send them in a reply."
+                said = "A question on the side takes words only: take off what’s attached to ask it, or send it in a reply."
                 return
             }
             draft = ""
@@ -2202,7 +2188,7 @@ struct SessionView: View {
         // waits on you too, rather than answering what it waits on.
         if typed, bangCommand(text: text) {
             if !attached.isEmpty {
-                said = "A command runs with words only: take the images off to run it, or send them in a reply."
+                said = "A command runs with words only: take off what’s attached to run it, or send it in a reply."
                 return
             }
             await runCommand(text)
@@ -2221,9 +2207,9 @@ struct SessionView: View {
                 how = .send(now: now, doneAfter: doneAfter)
             }
             clear()
-            if !images.isEmpty { store.attached[key] = nil }
+            if !references.isEmpty { store.attached[key] = nil }
             said = nil
-            store.post(key, title: title, text: ImagePrep.prompt(images: images, text: text), how: how)
+            store.post(key, title: title, text: ImagePrep.prompt(attached: references, text: text), how: how)
             store.dealtWith(key)
             if thenNext, let onward {
                 moveOn(to: onward, outcome: Outcome(.sent, doneAfter ? "Sending to “\(title)”. Marks done when finished." : "Sending to “\(title)”…"))
@@ -3193,7 +3179,7 @@ struct SessionView: View {
     /// on screen, with nothing of yours in its box.
     private func goesOnBySelf(_ how: Settled, asked: Asked) -> Bool {
         goingThrough && store.cameByQueue(key) && here && lease == asked.lease
-            && settlingGoesOn(how: how, stillWaits: pending != nil || waitsNewer(asked), asksLeft: UInt32(botAsk?.asks.count ?? 0), writing: replyOpen || loadingPhotos > 0)
+            && settlingGoesOn(how: how, stillWaits: pending != nil || waitsNewer(asked), asksLeft: UInt32(botAsk?.asks.count ?? 0), writing: replyOpen || reading > 0)
     }
 
     /// What its Mac says it waits on you for at a prompt, asked now rather than going by the card:
@@ -3455,8 +3441,8 @@ private struct HeldMessages: View {
 /// Allow is Resume & send (Deliver once it's running again). Its agent's ask to read a session a
 /// boundary group keeps from it, or to send a message out of the group it's in
 /// (`Pending.crossing`), names that session as a link and Allows or Sends it (resuming it, where it
-/// has stopped), or keeps it in; so is a question it would ask a teammate. A
-/// held message that can be delivered from now on too has Always deliver. A call its agent offers no way to
+/// has stopped), or keeps it in; so is a question it would ask a teammate. One to a session on another
+/// of your Macs shows exactly what goes (`GoingThere`). A held message that can be delivered from now on too has Always deliver. A call its agent offers no way to
 /// allow just this once has no Allow, only Always where it can be allowed from now on. As on the
 /// Mac, its head is only what it wants (a plan's, Plan), and what each answer does is in that
 /// button's hint: the line under them says only what changes how you'd answer, a call that can't
@@ -3515,6 +3501,8 @@ private struct ApprovalCard: View {
                     ScrollView { AskedList(questions: pending.questions) }
                         .scrollBounceBehavior(.basedOnSize)
                 }
+            } else if let there = pending.crossing?.there {
+                GoingThere(there: there)
             } else if let input = raw ? pending.input : pending.code?.code ?? pending.input, !input.isEmpty {
                 // A plan or a message is prose to read; anything else is a command or a change,
                 // shown as is. As tall as it is, up to a point, and it scrolls past that.
@@ -3549,7 +3537,7 @@ private struct ApprovalCard: View {
                 }
             } else if canAct {
                 HStack {
-                    Button(answering == .deny ? "Denying…" : "Deny", role: .destructive) { answer(.deny) }
+                    Button(answering == .deny ? "Denying…" : pending.crossing?.deny ?? "Deny", role: .destructive) { answer(.deny) }
                         .buttonStyle(.bordered)
                         .accessibilityHint(denies)
                     Spacer()
@@ -3611,10 +3599,11 @@ private struct ApprovalCard: View {
                         .font(.footnote)
                         .foregroundStyle(wake.escalates ? Color.red : Color.secondary)
                 } else if let crossing = pending.crossing {
-                    // Red where the session it resumes skips the prompts this one asks, the same.
-                    Text(crossing.says)
+                    // Red where the session it resumes skips the prompts this one asks, the same, and
+                    // where it didn't get to the Mac it's for.
+                    Text(crossing.there.map { Snooze.timed(crossing.says, until: $0.until) } ?? crossing.says)
                         .font(.footnote)
-                        .foregroundStyle(crossing.escalates ? Color.red : Color.secondary)
+                        .foregroundStyle(crossing.escalates || crossing.there?.failed == true ? Color.red : Color.secondary)
                 } else if pending.noOnce {
                     Text(pending.always ? "Its agent allows calls like this only from now on" : "Its agent offers no way to allow this")
                         .font(.footnote)
@@ -3694,6 +3683,46 @@ private struct ApprovalCard: View {
     /// What Always does, where its Mac doesn't say.
     private var alwaysDoes: String {
         pending.message && pending.wake == nil ? "Delivers it, and messages from other sessions from now on" : "Allows this call, and calls like it from now on"
+    }
+}
+
+/// A message leaving a boundary for a session on another of your Macs, as the Mac's LetOutThere.tsx
+/// shows it: whether a boundary keeps that session there, its account, the message as it's written,
+/// since what you send is exactly this, and the pictures that go with it.
+private struct GoingThere: View {
+    let there: CrossingThere
+    @Environment(\.imageMac) private var mac
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Label(there.kept, systemImage: "lock").foregroundStyle(there.outside ? Color.orange : Color.secondary)
+                if let account = there.account { Label(account, systemImage: "person.crop.circle").foregroundStyle(.secondary) }
+            }
+            .font(.caption)
+            UpTo(most: 240) {
+                ScrollView {
+                    Text(verbatim: there.text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            if !there.pictures.isEmpty, let mac {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(there.pictures, id: \.path) { picture in
+                            VStack(alignment: .leading, spacing: 2) {
+                                KeptImage(mac: mac, path: picture.path, side: 72)
+                                Text(verbatim: picture.name).lineLimit(1).truncationMode(.middle)
+                                Text(picture.size).foregroundStyle(.secondary)
+                            }
+                            .font(.caption2)
+                            .frame(width: 88, alignment: .leading)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
     }
 }
 
@@ -4614,7 +4643,7 @@ private struct HostAppNote: View {
 /// gives it the copy's box under a line saying so (MovedNote.tsx).
 private struct MovedNote: View {
     let copy: MovedTo
-    /// What's written here and not sent (empty for images alone), none for nothing.
+    /// What's written here and not sent (empty for attachments alone), none for nothing.
     var written: String?
     /// The copy's box is empty, so what's here goes into it as it opens; else it stays here,
     /// offered to copy, as nothing joins it onto what's there.
@@ -6396,7 +6425,7 @@ struct SessionGlance: View {
         let draft = store.drafts[key] ?? ""
         let attached = store.attached[key] ?? []
         let words = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        // As the screen's `canSend`: images alone are a reply once each is kept on its Mac.
+        // As the screen's `canSend`: attachments alone are a reply once each is kept on its Mac.
         let ready = canAct && pending?.cannot == nil && (words || (!attached.isEmpty && pending == nil)) && !attached.contains { $0.state == .keeping }
         let open = !draft.isEmpty || !attached.isEmpty
         let boxless = row?.goesOnAs != nil || row?.hostApp != nil
@@ -6482,9 +6511,9 @@ struct SessionGlance: View {
             } else if let app = row?.hostApp {
                 HostAppNote(app: app)
             } else {
-                ReplyBox(open: open, size: sendSize, attach: canAct && pending == nil ? {} : nil) {
+                ReplyBox(open: open, size: sendSize, attach: canAct && pending == nil ? { _ in } : nil) {
                     if canAct && pending == nil && !attached.isEmpty {
-                        AttachedRow(images: attached) { _ in }
+                        AttachedRow(attachments: attached) { _ in }
                     }
                 } field: {
                     let placeholder = replyWords(why: why, pending: pending, account: row?.account) {
@@ -6529,16 +6558,16 @@ let replyInset: CGFloat = 6
 /// The reply box, a control in glass as Codex's phone app draws its own, at the foot of the
 /// conversation, which goes under it at a hard edge rather than reading through it, and the quick
 /// search's, which starts a session (StartBox.swift). While you
-/// aren't writing it's folded to a line: photos, who a message goes to, and send, or stop while a
-/// turn runs. Open, its field has the box's width to itself, over a row of its buttons: photos on
+/// aren't writing it's folded to a line: the + that attaches, who a message goes to, and send, or stop while a
+/// turn runs. Open, its field has the box's width to itself, over a row of its buttons: the + on
 /// the left; the model, send now and send or stop on the right. The session's screen and a glance
 /// of it both draw it, so a session slid in looks as its screen will.
 struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
     let open: Bool
     /// The send button's, which a line of the box matches.
     let size: CGFloat
-    /// Picks photos to go with the reply; nil where none can go.
-    let attach: (() -> Void)?
+    /// Picks photos or files to go with the reply; nil where none can go.
+    let attach: ((AttachFrom) -> Void)?
     /// Takes one the camera took.
     let took: (Data) -> Void
     let attachDisabled: Bool
@@ -6558,7 +6587,7 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
     private let textInset: CGFloat = 10
     @State private var taking = false
 
-    init(open: Bool, size: CGFloat, attach: (() -> Void)?, took: @escaping (Data) -> Void = { _ in }, attachDisabled: Bool = false, tinted: Bool = false, beside: Bool = false, camera: Binding<Bool>? = nil, @ViewBuilder above: () -> Above, @ViewBuilder field: () -> Field, @ViewBuilder tools: () -> Tools, @ViewBuilder action: () -> Action) {
+    init(open: Bool, size: CGFloat, attach: ((AttachFrom) -> Void)?, took: @escaping (Data) -> Void = { _ in }, attachDisabled: Bool = false, tinted: Bool = false, beside: Bool = false, camera: Binding<Bool>? = nil, @ViewBuilder above: () -> Above, @ViewBuilder field: () -> Field, @ViewBuilder tools: () -> Tools, @ViewBuilder action: () -> Action) {
         self.open = open
         self.size = size
         self.attach = attach
@@ -6579,7 +6608,7 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
             // The field keeps its place whichever way the box is, so it keeps the keyboard as the
             // box opens around it.
             HStack(alignment: open ? .top : .center, spacing: 8) {
-                if !open || beside { photos }
+                if !open || beside { plus }
                 field
                     .frame(maxWidth: .infinity, minHeight: size, alignment: .leading)
                     .padding(.leading, (open && !beside) || attach == nil ? textInset : 0)
@@ -6589,7 +6618,7 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
             if open {
                 HStack(alignment: .bottom, spacing: 8) {
                     if !beside {
-                        photos
+                        plus
                         Spacer(minLength: 0)
                     }
                     tools
@@ -6604,10 +6633,10 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
     }
 
     @ViewBuilder
-    private var photos: some View {
-        // Photos go with the reply, kept on its Mac as they're picked.
+    private var plus: some View {
+        // What's picked goes with the reply, kept on its Mac as it's picked.
         if let attach {
-            AttachMenu(library: attach, camera: { (camera ?? $taking).wrappedValue = true }) {
+            AttachMenu(pick: attach, camera: { (camera ?? $taking).wrappedValue = true }) {
                 Image(systemName: "plus")
                     .font(.system(size: size / 2, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -6615,7 +6644,7 @@ struct ReplyBox<Above: View, Field: View, Tools: View, Action: View>: View {
                     .contentShape(.circle)
             }
             .disabled(attachDisabled)
-            .accessibilityLabel("Attach photos")
+            .accessibilityLabel("Attach")
         }
     }
 }

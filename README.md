@@ -133,7 +133,7 @@ that's answered, dismissed or withdrawn folds to a line (*Asked you* or *Dismiss
 asked, with *Merged* or *Queued* where its merge answered it, or *Archived*) that opens to its questions with what
 you picked, and what you answered stays in the conversation as yours, a question's header beside
 each answer. A box at the foot writes to it, as yours (remote control on there, as for a reply),
-with photos or a pasted image, as a reply takes them. While its session runs and doesn't wait on you at a
+with photos, files or a pasted image, as a reply takes them. While its session runs and doesn't wait on you at a
 prompt (a Mac of 0.50 or later), what you write goes straight to that session, as from the Mac's panel: it
 shows at once as *Sending…*, then *Sent*, and with when you sent it once the conversation has it, or, while
 the session's turn goes on, as *Queued until this turn ends* with *Send now*, *Edit* and *Remove*; the
@@ -348,8 +348,9 @@ long.
 
 **Act on a session**, on any Mac that has remote control turned on:
 
-- reply to it, or slip a message into the turn it's taking right now, with photos or a pasted
-  image (screenshots and the like) attached, which the agent gets as the Mac's paste does; a
+- reply to it, or slip a message into the turn it's taking right now, with photos, a pasted
+  image (screenshots and the like) or any other files (on a Mac of 0.69 or later, up to 20 MB each:
+  a log, a PDF) attached, which the agent gets as the Mac's paste does; a
   message its harness holds until the turn ends shows at the end of the conversation, with *Send
   now* to put it in the turn at once, *Edit* to take it out into the box, and *Remove* so it's never
   sent (where Codealong runs the session and holds them itself, *Edit* and *Remove* whether or not
@@ -384,7 +385,9 @@ long.
   from it, or *Send* its message out of the boundary it's in to a session outside (a Mac of 0.50 or
   later: the card names that session, as a link, and the boundary, and *Deny* keeps it in; where that session
   has stopped, from a Mac of 0.68 or later, it's *Resume & send*, saying where it resumes, and *Ask* where it's
-  a question to a teammate), read what a
+  a question to a teammate; where that session is on another of your machines, from a Mac of 0.69 or later, the card
+  has exactly what goes, its pictures too, with that session's account and whether a boundary keeps it there, and
+  only you *Send* it, here or on its own machine), read what a
   tool that runs code is asking to do in a session Codealong runs (what it's for, then the code as
   written, with *Show JSON* for the whole request), open a link an MCP server asks a Codex session
   to open (a Mac of 0.55 or later: Codex's ChatGPT apps asking you to sign in to one, or reconnect
@@ -560,9 +563,11 @@ terminal or the background, and for any session Codealong runs itself (from Macs
 which follows the place picked: where the account's place moves a session out of the main checkout
 into a worktree of its own before it changes anything (a Claude Code background job, from Macs
 since 0.24), it starts in the main checkout whatever work is under way there. The + in the box attaches
-photos, from your library or the camera, and an image pasted into it attaches too; they go with the prompt as they go with a reply. As you type, it finds sessions by what was said in them. Over the box,
-where the keyboard never covers it, is who else could take a prompt: whom the Mac you pick suggests,
-when it has Jev's suggestions on, a tap from having it (a session, or a bot), and *Another bot or
+photos, from your library or the camera, and files, and an image pasted into it attaches too; they go with the prompt as they go with a reply. As you type, it finds sessions by what was said in them. Over the box,
+where the keyboard never covers it, is who else could take a prompt: up to three bots, the ones of the
+project you've written to most in the last month, each with the account and model it answers on (on Macs of
+0.69 or later, and there at once); whom the Mac you pick suggests,
+when it has Jev's suggestions on, a tap from having it (a session, or a bot); and *Another bot or
 session*, which lists them all to pick from or search; under those, another worktree to start it in,
 and a line says when a session may already be doing it. What's suggested never changes what the arrow does. A bot is suggested by what it's on and what its settings
 on a Mac of 0.64 or later say it takes, and its page opens once it has your words. Or name the bot

@@ -227,7 +227,8 @@ fn grouped(n: u64) -> String {
 
 /// A file's size as the Finder says it (filePreview.ts `sizeWords`): "812 bytes", "2.1 KB",
 /// "214 KB", "1.8 MB".
-pub(crate) fn size_words(bytes: u64) -> String {
+#[uniffi::export]
+pub fn size_words(bytes: u64) -> String {
     if bytes < 1000 {
         return count(bytes, "byte");
     }

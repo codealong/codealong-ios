@@ -4,10 +4,10 @@ import SwiftUI
 /// or looks for one. The box is the session it would start, as the Mac's quick panel's is: at rest
 /// it says where that would be, and open, over the keyboard, each part of it (the repo, the
 /// worktree in it, the Mac, the agent) is a menu of its own beside the arrow that starts it.
-/// Over it, for a prompt, is who else could take it: whom the Mac suggests, and any other bot or
-/// session. They ride above the keyboard with the box, where the keyboard can't cover them, and
-/// scroll among themselves when the list leaves too little room for them all. What a Mac suggests
-/// never changes what the arrow does.
+/// Over it, for a prompt, is who else could take it: the bots you write to most, whom the Mac
+/// suggests, and any other bot or session. They ride above the keyboard with the box, where the
+/// keyboard can't cover them, and scroll among themselves when the list leaves too little room for
+/// them all. What a Mac suggests never changes what the arrow does.
 struct StartBox<Above: View, Field: View>: View {
     @Binding var composer: Composer
     let project: String
@@ -19,6 +19,8 @@ struct StartBox<Above: View, Field: View>: View {
     let typing: Bool
     /// What it asks for while nothing is typed.
     let placeholder: String
+    /// The bots a prompt is offered to whatever the Mac says, and before it does.
+    let offered: [Suggestion]
     /// Where what's typed goes, as the Mac suggests it.
     let suggestions: [Suggestion]
     /// The suggestions are for what was typed before: shown dimmed, doing nothing, until the
@@ -36,10 +38,10 @@ struct StartBox<Above: View, Field: View>: View {
     let acting: Bool
     /// How tall the list under it is: the box leaves a little of it showing.
     let room: CGFloat
-    /// Photos go with it: a prompt by themselves.
-    let photos: Bool
-    /// Pictures go with it, photos or Improve Codealong's of the screen, so a bot can be handed them
-    /// with nothing written.
+    /// Photos or files go with it: a prompt by themselves.
+    let attachments: Bool
+    /// Something goes with it, what's attached or Improve Codealong's picture of the screen, so a bot
+    /// can be handed it with nothing written.
     let attached: Bool
     /// The prompt is being spoken into the box.
     let dictating: Bool
@@ -47,8 +49,8 @@ struct StartBox<Above: View, Field: View>: View {
     /// camera, or a sheet of its own.
     @Binding var camera: Bool
     @Binding var sheet: StartSheet?
-    /// Picks photos to go with it, and takes one the camera took.
-    let attach: () -> Void
+    /// Picks photos or files to go with it, and takes a photo the camera took.
+    let attach: (AttachFrom) -> Void
     let took: (Data) -> Void
     /// Puts the cursor in it.
     let write: () -> Void
@@ -64,7 +66,7 @@ struct StartBox<Above: View, Field: View>: View {
     /// Speaks the prompt into the box, or stops, and stops with nothing more of it to come.
     let dictate: () -> Void
     let hush: () -> Void
-    /// The pictures going with it, over what's written.
+    /// What goes with it, over what's written.
     @ViewBuilder let above: Above
     /// Where it's written, given what the arrow does, for ⌘⏎ on a keyboard.
     @ViewBuilder let field: (_ go: @escaping () -> Void) -> Field
@@ -84,8 +86,8 @@ struct StartBox<Above: View, Field: View>: View {
     private var worktree: Worktree? { composer.worktree(store: store, project: project) }
     private var prompt: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// What's in it is a prompt to start, not a search.
-    private var asPrompt: Bool { readsAsPrompt(text: prompt, attached: photos) }
-    private var empty: Bool { prompt.isEmpty && !photos }
+    private var asPrompt: Bool { readsAsPrompt(text: prompt, attached: attachments) }
+    private var empty: Bool { prompt.isEmpty && !attachments }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -124,7 +126,7 @@ struct StartBox<Above: View, Field: View>: View {
         .padding(.bottom, 4)
         .animation(.snappy, value: note?.text)
         .animation(.snappy, value: empty)
-        .animation(.smooth, value: suggestions.map(\.key))
+        .animation(.smooth, value: (offered + suggestions).map(\.key))
         .animation(.smooth, value: mention)
         // Another project's, or another Mac's, is its own; and once the one held is gone, or opened
         // before its Mac listed any, the one the box says in its place.
@@ -300,19 +302,21 @@ struct StartBox<Above: View, Field: View>: View {
     /// Who else what's written could go to, each a tap from going there, and for a prompt anyone
     /// else; apart from those, what else could be started with it.
     private var others: some View {
-        let to = asPrompt ? suggestions.filter { $0.kind != .start } : suggestions
+        // The bots offered hold their places over whom the Mac suggests, as its answer comes.
+        let to = asPrompt ? whoCouldTake(offered: offered, suggested: suggestions.filter { $0.kind != .start }, stale: stale) : suggestions
         let or = asPrompt ? suggestions.filter { $0.kind == .start } : []
         return card(asPrompt ? "Or send it to" : "Suggested") {
-            if asPrompt && to.isEmpty && (working || routeProblem != nil) {
-                noneYet
-                Divider().padding(.leading, 52)
-            }
             ForEach(Array(to.enumerated()), id: \.element.key) { i, s in
                 if i > 0 { Divider().padding(.leading, 52) }
                 suggestion(s)
             }
             if asPrompt {
                 if !to.isEmpty { Divider().padding(.leading, 52) }
+                // With nobody offered, that it's being worked out; that it couldn't be, either way.
+                if (to.isEmpty && working) || (suggestions.isEmpty && !working && routeProblem != nil) {
+                    noneYet
+                    Divider().padding(.leading, 52)
+                }
                 anyone
             }
             if !or.isEmpty {
@@ -326,14 +330,16 @@ struct StartBox<Above: View, Field: View>: View {
     }
 
     private func suggestion(_ s: Suggestion) -> some View {
-        Button { suggest(s) } label: {
+        // A bot offered anyway is there for what's typed now, whatever the Mac last answered for.
+        let stale = stale && !offered.contains { $0.key == s.key }
+        return Button { suggest(s) } label: {
             SuggestionRow(suggestion: s, composer: composer, showDevice: store.devices.count > 1, named: asPrompt)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        // One at a time: a second tap while photos go to the Mac would send twice. A
+        // One at a time: a second tap while attachments go to the Mac would send twice. A
         // start waits for the place as the Mac offers it, as the box's does.
         .disabled(stale || (acting && s.kind != .open) || (s.kind == .start && composer.chosenPlace == nil))
         .opacity(stale ? 0.5 : 1)
@@ -860,7 +866,7 @@ private struct SendToPicker: View {
                         dismiss()
                         pick(s)
                     } label: {
-                        SuggestionRow(suggestion: s, composer: composer, showDevice: store.devices.count > 1, named: true).contentShape(.rect)
+                        SuggestionRow(suggestion: s, composer: composer, showDevice: store.devices.count > 1, named: true, handle: true).contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                 }

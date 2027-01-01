@@ -637,6 +637,8 @@ struct SuggestionRow: View {
     let showDevice: Bool
     /// It's under Or send it to, so a session or bot it goes to is just named, as the Mac's is.
     var named = false
+    /// A bot says how it's named in a prompt, where one's looked for, rather than what it answers on.
+    var handle = false
 
     var body: some View {
         let said = describe
@@ -700,7 +702,7 @@ struct SuggestionRow: View {
             return ("paperplane", named ? x.title : "Send to “\(x.title)”", age + x.sendWhy, place)
         }
         if let bot = suggestion.bot {
-            let place = [showDevice ? Names.short(bot.deviceName) : nil, "bot:\(bot.slug)"].compactMap { $0 }.joined(separator: " · ")
+            let place = [showDevice ? Names.short(bot.deviceName) : nil, handle ? "bot:\(bot.slug)" : suggestion.runsOn].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             return ("cpu", named ? bot.name : "Hand to \(bot.name)", suggestion.botWhy, place)
         }
         guard let w = suggestion.worktree else { return ("plus", "Start a new session", "", "") }

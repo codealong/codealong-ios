@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 /// The app opens on the page it was last on, at first Queue: the same sessions and PRs a swipe
@@ -79,14 +78,15 @@ struct QuickView: View {
     @State private var cursorTo: Int?
 
     @State private var composer = Composer()
-    /// Photos for the prompt, held here until it starts: then they're kept on its Mac, and go
-    /// before what's written, as a reply's do.
-    @State private var photos: [AttachedImage] = []
-    /// The photo picker is open, and what was picked in it.
-    @State private var picking = false
-    @State private var picked: [PhotosPickerItem] = []
-    /// Photos picked or pasted and still being read: a start waits for them.
-    @State private var loadingPhotos = 0
+    /// Photos and files for the prompt, held here until it starts: then they're kept on its Mac, and
+    /// go before what's written, as a reply's do.
+    @State private var attachments: [Attachment] = []
+    /// What the + picks from, while its picker is up.
+    @State private var attachFrom: AttachFrom?
+    /// Photos and files picked or pasted and still being read: a start waits for them.
+    @State private var reading = 0
+    /// The bots what's written is offered to whatever a Mac suggests (`offer`).
+    @State private var offered: [Suggestion] = []
     @State private var problem: String?
     @State private var acting = false
     /// Starts that went, for the haptic.
@@ -115,7 +115,7 @@ struct QuickView: View {
     private struct Begun: Identifiable {
         let id: UUID
         let text: String
-        var photos: [AttachedImage]
+        var attachments: [Attachment]
         let project: String
         /// Where it was to start: the worktree or the repo picked, on this Mac.
         let device: String?
@@ -192,7 +192,7 @@ struct QuickView: View {
 
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// What's in the box is a prompt to start, not a search.
-    private var asPrompt: Bool { readsAsPrompt(text: query, attached: !photos.isEmpty) }
+    private var asPrompt: Bool { readsAsPrompt(text: query, attached: !attachments.isEmpty) }
     /// What the list looks for: nothing while what's typed names a bot, which it goes to.
     private var searched: String { mention == nil ? query : "" }
 
@@ -284,6 +284,7 @@ struct QuickView: View {
             // Read again as the Macs and their bots change: one can go away while it's being written to.
             .onChange(of: "\(startProject)\u{1}\(text)", initial: true) { _, _ in readMention() }
             .onChange(of: store.tick) { _, _ in readMention() }
+            .onChange(of: "\(store.tick)\u{1}\(startProject)\u{1}\(asPrompt)\u{1}\(composer.incognito)") { offer() }
             .task(id: searched) { await searchSaid() }
             .task(id: "\(searched)\u{1}\(startProject)\u{1}\(routeDevice ?? "")\u{1}\(composer.isolatesIn)\u{1}\(composer.incognito)") { await suggest() }
             .onAppear {
@@ -427,11 +428,11 @@ struct QuickView: View {
     /// What's written, what goes with it and what it starts.
     private var startBox: some View {
         // Open while there's anything in it, or anything for it: folded, it says where it would start.
-        let open = typing || !text.isEmpty || !photos.isEmpty || store.improving != nil || dictation.on
-        return StartBox(composer: $composer, project: startProject, text: text, open: open, typing: typing, placeholder: placeholder, suggestions: suggestions(route), stale: routedFor != query, working: routing, routeProblem: routeProblem, mention: mention, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, photos: !photos.isEmpty, attached: attached, dictating: dictation.on, camera: $taking, sheet: $startSheet) {
-            picking = true
+        let open = typing || !text.isEmpty || !attachments.isEmpty || store.improving != nil || dictation.on
+        return StartBox(composer: $composer, project: startProject, text: text, open: open, typing: typing, placeholder: placeholder, offered: offered, suggestions: suggestions(route), stale: routedFor != query, working: routing, routeProblem: routeProblem, mention: mention, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, attachments: !attachments.isEmpty, attached: attached, dictating: dictation.on, camera: $taking, sheet: $startSheet) {
+            attachFrom = $0
         } took: {
-            hold($0)
+            hold(.picture($0))
         } write: {
             typing = true
         } clear: {
@@ -461,9 +462,9 @@ struct QuickView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
             }
-            if !photos.isEmpty {
-                AttachedRow(images: photos) { id in
-                    withAnimation(.snappy) { photos.removeAll { $0.id == id } }
+            if !attachments.isEmpty {
+                AttachedRow(attachments: attachments) { id in
+                    withAnimation(.snappy) { attachments.removeAll { $0.id == id } }
                 }
                 .disabled(acting)
             }
@@ -471,55 +472,41 @@ struct QuickView: View {
             // A copied image pasted here goes with the session, as a photo picked with + does.
             let box = writing
             WritingField(text: $text, focused: $typing, label: placeholder, lines: textSize.isAccessibilitySize ? 3 : 6, pasted: acting ? nil : { data in
-                if let data { hold(data, for: box) } else { problem = "The image you copied couldn't be read." }
-            }, reading: $loadingPhotos, cursor: { at, words in
+                if let data { hold(.picture(data), for: box) } else { problem = "The image you copied couldn't be read." }
+            }, reading: $reading, cursor: { at, words in
                 // Only a name being typed goes by it.
                 guard words.contains("@") else { return }
                 cursor = (at, words)
                 if words == text { readMention() }
             }, cursorTo: $cursorTo, commandReturn: go)
         }
-        .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: 6, matching: .images)
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            picked = []
-            loadingPhotos += items.count
-            let prompt = writing
-            // One after another, so they're in the prompt as they were picked.
-            Task {
-                for item in items {
-                    let data = try? await item.loadTransferable(type: Data.self)
-                    loadingPhotos -= 1
-                    if let data { hold(data, for: prompt) } else { problem = "That photo couldn't be read from your library." }
-                }
-            }
-        }
+        .attachPickers($attachFrom, for: writing, reading: $reading) { picked, box in hold(picked, for: box) } failed: { problem = $0 }
     }
 
-    /// Pictures go with what's written: photos, or Improve Codealong's of the screen.
-    private var attached: Bool { !photos.isEmpty || store.improving?.shot != nil }
+    /// Something goes with what's written: what's attached, or Improve Codealong's picture of the screen.
+    private var attached: Bool { !attachments.isEmpty || store.improving?.shot != nil }
 
     private var placeholder: String { store.improving == nil ? "Start something, or search" : "Describe how to improve Codealong" }
 
-    /// The prompt `box` with the words `asked` went to its Mac, with its photos: it leaves the box,
+    /// The prompt `box` with the words `asked` went to its Mac, with what was attached: it leaves the box,
     /// or what was set aside meanwhile. Words written since didn't go, so they stay.
     private func went(_ asked: String, from box: UUID) {
         setAside.removeAll { $0.id == box && $0.words == asked }
-        if let at = setAside.firstIndex(where: { $0.id == box }) { setAside[at].photos = [] }
+        if let at = setAside.firstIndex(where: { $0.id == box }) { setAside[at].attachments = [] }
         guard writing == box else { return }
         // Words written since are of the same prompt: they stay as apart as it was.
         if query == asked { (text, composer.incognito) = ("", false) }
-        photos = []
+        attachments = []
     }
 
-    /// Holds a photo, picked or pasted, for the prompt in the box, or for the one it was picked
-    /// for, set aside since.
-    private func hold(_ data: Data, for prompt: UUID? = nil) {
-        if let image = AttachedImage.held(data) {
+    /// Holds a photo or a file, picked or pasted, for the prompt in the box, or for the one it was
+    /// picked for, set aside since.
+    private func hold(_ picked: Picked, for prompt: UUID? = nil) {
+        if let attachment = Attachment.held(picked) {
             if let at = setAside.firstIndex(where: { $0.id == prompt }) {
-                setAside[at].photos.append(image)
+                setAside[at].attachments.append(attachment)
             } else if prompt == nil || prompt == writing {
-                withAnimation(.snappy) { photos.append(image) }
+                withAnimation(.snappy) { attachments.append(attachment) }
             }
         } else {
             problem = "That isn't an image."
@@ -626,18 +613,18 @@ struct QuickView: View {
         if !store.devices.isEmpty {
             pillsRow(names)
         }
-        if query.isEmpty, photos.isEmpty, let begun {
+        if query.isEmpty, attachments.isEmpty, let begun {
             HStack(spacing: 6) {
-                Label(begun.words.isEmpty ? "Your photos" : begun.words, systemImage: begun.incognito ? Incognito.symbol : "square.and.pencil")
+                Label(begun.words.isEmpty ? "What you attached" : begun.words, systemImage: begun.incognito ? Incognito.symbol : "square.and.pencil")
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("\(begun.incognito ? "Incognito: " : "")\(begun.words.isEmpty ? "Your photos" : begun.words)")
+                    .accessibilityLabel("\(begun.incognito ? "Incognito: " : "")\(begun.words.isEmpty ? "What you attached" : begun.words)")
                 Spacer(minLength: 0)
                 Button("Go on") { withAnimation(.snappy) { takeUp(begun) } }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Go on with your prompt")
                     // One still loading is for this prompt, or for the box this takes.
-                    .disabled(loadingPhotos > 0)
+                    .disabled(reading > 0)
             }
             .font(.footnote)
             .listRowSeparator(.hidden)
@@ -1662,6 +1649,13 @@ struct QuickView: View {
     }
     private static var tookForTest = false
 
+    /// The bots a prompt is offered to at once (the core's `offered_bots`), without waiting for a Mac to
+    /// say who could take it: none for a search, nor for one nobody else can take.
+    private func offer() {
+        let now = asPrompt && !composer.incognito ? store.offeredBots(project: startProject) : []
+        if offered != now { offered = now }
+    }
+
     /// A Mac's suggestions for what's typed, but the start the box under them makes already:
     /// listed over it, the same start was there twice.
     private func suggestions(_ route: RouteAnswer?) -> [Suggestion] {
@@ -1684,7 +1678,7 @@ struct QuickView: View {
             // It goes as a reply in the session's screen goes: shown there at once, back in its
             // box if it doesn't go.
             guard let row = s.session, !acting else { return }
-            // What's typed as it's tapped: the box stays open while the photos go to the Mac.
+            // What's typed as it's tapped: the box stays open while what's attached goes to the Mac.
             let asked = query
             let improving = store.improving
             let box = writing
@@ -1693,7 +1687,7 @@ struct QuickView: View {
             let prompt = await makePrompt(asked, improving: improving, on: row.device)
             acting = false
             guard let prompt else { return }
-            // It can have changed since it was offered, while the photos went: its Mac would send it
+            // It can have changed since it was offered, while what's attached went: its Mac would send it
             // nothing, or answer what it asks you with this. The words stay here.
             switch store.sendsTo(row.key) {
             case true?: break
@@ -1760,7 +1754,7 @@ struct QuickView: View {
         guard !acting, let worktree, let account = composer.account, let place = composer.chosenPlace?.id else { return }
         let newTree = composer.takesNewWorktree && !worktree.chat && (over2 ?? composer.newWorktree)
         // What starts is what's written and chosen as it's tapped: the box and the menu stay open
-        // while the photos go to the Mac.
+        // while what's attached goes to the Mac.
         let asked = query
         let (model, effort) = composer.takesModel ? (composer.model, composer.effort) : (nil, nil)
         let improving = store.improving
@@ -1804,7 +1798,7 @@ struct QuickView: View {
         }
     }
 
-    /// What's typed as the prompt of a start or a send on `mac`: the photos attached, kept there
+    /// What's typed as the prompt of a start or a send on `mac`: what's attached, kept there
     /// first, and improving Codealong, the picture of the screen after them, as the Mac's panel
     /// writes it for either (the core's rule). That picture is kept on the Mac improving began
     /// with, whose reference means nothing to another, so a prompt for another gets a copy kept
@@ -1815,8 +1809,8 @@ struct QuickView: View {
             problem = "The picture of the screen is still on its way to the Mac. Try again in a moment."
             return nil
         }
-        guard let images = await keptPhotos(on: mac) else { return nil }
-        let typed = ImagePrep.prompt(images: images, text: asked)
+        guard let references = await keptAttachments(on: mac) else { return nil }
+        let typed = ImagePrep.prompt(attached: references, text: asked)
         guard let improving else { return typed }
         var shots = improving.shot.map { [$0] } ?? []
         if let shot = improving.shot, mac != improving.target.device {
@@ -1836,17 +1830,17 @@ struct QuickView: View {
         if let improving, store.improving?.id == improving.id { store.improving = nil }
     }
 
-    /// The photos attached, kept on `mac` for the prompt, in order; nil, saying why, when they
-    /// can't be.
-    private func keptPhotos(on mac: String) async -> [String]? {
-        if loadingPhotos > 0 {
-            problem = "A photo is still being read. Try again in a moment."
+    /// What's attached, kept on `mac` for the prompt, in order; nil, saying why, when it can't be.
+    private func keptAttachments(on mac: String) async -> [String]? {
+        if reading > 0 {
+            problem = "What you attached is still being read. Try again in a moment."
             return nil
         }
         do {
-            return try await store.keep(photos, on: mac)
+            return try await store.keep(attachments, on: mac)
         } catch {
-            problem = "The photos couldn’t be kept on \(macName(mac)): \(words(error))"
+            let what = attachments.count == 1 ? "The \(attachments[0].name) you attached" : "What you attached"
+            problem = "\(what) couldn’t be kept on \(macName(mac)): \(words(error))"
             return nil
         }
     }
@@ -1916,10 +1910,10 @@ struct QuickView: View {
         dictation.leave()
         store.queueAsked = false
         (path, showingMacs, typing, page) = ([], false, false, .queue)
-        (picking, taking, startSheet) = (false, false, nil)
-        if !query.isEmpty || !photos.isEmpty || loadingPhotos > 0 {
-            setAside.append(Begun(id: writing, text: text, photos: photos, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id, incognito: composer.incognito))
-            (text, photos, writing, composer.incognito) = ("", [], UUID(), false)
+        (attachFrom, taking, startSheet) = (nil, false, nil)
+        if !query.isEmpty || !attachments.isEmpty || reading > 0 {
+            setAside.append(Begun(id: writing, text: text, attachments: attachments, project: project, device: composer.device, worktree: composer.worktreeID, repo: composer.repo, improving: store.improving?.id, incognito: composer.incognito))
+            (text, attachments, writing, composer.incognito) = ("", [], UUID(), false)
         }
         project = ""
         if store.talkAsked {
@@ -1932,15 +1926,15 @@ struct QuickView: View {
     /// one that's for that.
     private var begun: Begun? {
         let improving = store.improving?.id
-        return setAside.last { (improving == nil || $0.improving == improving) && !($0.words.isEmpty && $0.photos.isEmpty) }
+        return setAside.last { (improving == nil || $0.improving == improving) && !($0.words.isEmpty && $0.attachments.isEmpty) }
     }
 
-    /// `begun` in the empty box again, with its photos, its project and where it was to start.
+    /// `begun` in the empty box again, with what was attached, its project and where it was to start.
     private func takeUp(_ begun: Begun) {
         // Nor is what was being said of the prompt taken up.
         dictation.leave()
         setAside.removeAll { $0.id == begun.id }
-        (text, photos, writing, composer.incognito) = (begun.text, begun.photos, begun.id, begun.incognito)
+        (text, attachments, writing, composer.incognito) = (begun.text, begun.attachments, begun.id, begun.incognito)
         if project == begun.project {
             pickAgain(begun)
         } else {

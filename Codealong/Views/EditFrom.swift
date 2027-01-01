@@ -35,7 +35,7 @@ struct EditFromSheet: View {
 
     /// The edit as it goes: the images first, each on a line of its own, as a reply sends them.
     private var full: String {
-        ImagePrep.prompt(images: images.map(\.reference), text: text)
+        ImagePrep.prompt(attached: images.map(\.reference), text: text)
     }
 
     var body: some View {

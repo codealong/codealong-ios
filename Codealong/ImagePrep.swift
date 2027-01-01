@@ -30,10 +30,10 @@ enum ImagePrep {
         image.preparingThumbnail(of: CGSize(width: 168, height: 168)) ?? image
     }
 
-    /// A prompt with images: each on a line of its own before what's written, as the Mac's box
-    /// writes them.
-    static func prompt(images: [String], text: String) -> String {
-        (images + [text]).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
+    /// A prompt with images and files: each on a line of its own before what's written, as the Mac's
+    /// box writes them.
+    static func prompt(attached: [String], text: String) -> String {
+        (attached + [text]).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
     }
 
     /// Where a reference says its Mac keeps the image: `images/<hash>.<ext>`.

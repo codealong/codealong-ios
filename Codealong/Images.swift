@@ -2,20 +2,28 @@ import ImageIO
 import SwiftUI
 import UIKit
 
-/// An image you attached to a reply, kept on the session's Mac as soon as it's picked, so it's
-/// ready when you send (`Store.attach`): the reply refers to it as a paste into the Mac's box
-/// does (`![image](images/<hash>.jpg)`), and the Mac turns that into the agent's way to the file.
-/// One for a new session's prompt is held here until it starts (`Store.keep`), since the Mac it
-/// starts on can change until then.
-struct AttachedImage: Identifiable, Equatable {
+/// A picture or another file you attached to a reply, kept on the session's Mac as soon as it's
+/// picked, so it's ready when you send (`Store.attach`): the reply refers to it as a paste into the
+/// Mac's box does (`![image](images/<hash>.jpg)`, `[run.log](files/<hash>/run.log)`), and the Mac
+/// turns that into the agent's way to the file. One for a new session's prompt is held here until it
+/// starts (`Store.keep`), since the Mac it starts on can change until then.
+struct Attachment: Identifiable, Equatable {
     let id = UUID()
-    /// Drawn as it's read, for an image kept on its Mac already (`Store.draftForCopy`).
-    var thumb: UIImage
+    /// What's drawn for it: changed as it's read, for a picture kept on its Mac already
+    /// (`Store.draftForCopy`).
+    var shows: Shows
     var state: State
+
+    enum Shows: Equatable {
+        /// A picture, by its thumbnail.
+        case picture(UIImage)
+        /// Any other file, by its name and how big it is.
+        case file(String, bytes: Int)
+    }
 
     enum State: Equatable {
         /// On the phone, as it's sent, until the session it goes with starts.
-        case held(jpeg: Data)
+        case held(Data)
         case keeping
         /// How the reply refers to it.
         case kept(reference: String)
@@ -25,10 +33,23 @@ struct AttachedImage: Identifiable, Equatable {
         if case .kept(let reference) = state { reference } else { nil }
     }
 
-    /// An image held for a new session's prompt; nil for bytes that aren't one.
-    static func held(_ data: Data) -> AttachedImage? {
-        guard let prepared = ImagePrep.jpeg(data) else { return nil }
-        return AttachedImage(thumb: ImagePrep.thumb(prepared.image), state: .held(jpeg: prepared.data))
+    /// What it's called, where it's said rather than drawn.
+    var name: String {
+        switch shows {
+        case .picture: "image"
+        case .file(let name, _): name
+        }
+    }
+
+    /// One held for a new session's prompt; nil for a picture that isn't one.
+    static func held(_ picked: Picked) -> Attachment? {
+        switch picked {
+        case .picture(let data):
+            guard let prepared = ImagePrep.jpeg(data) else { return nil }
+            return Attachment(shows: .picture(ImagePrep.thumb(prepared.image)), state: .held(prepared.data))
+        case .file(let name, let data):
+            return Attachment(shows: .file(name, bytes: data.count), state: .held(data))
+        }
     }
 }
 
@@ -198,31 +219,29 @@ private struct ImageViewer: View {
     }
 }
 
-/// The images attached to a reply, over its box, or to a new session's prompt, under the input:
-/// each with a way to take it off, and a spinner while it's kept on its Mac.
+/// What's attached to a reply, or to a new session's prompt, over what's written: each with a way to
+/// take it off, and a spinner while it's kept on its Mac. A picture is its thumbnail, any other file
+/// its name.
 struct AttachedRow: View {
-    let images: [AttachedImage]
+    let attachments: [Attachment]
     let remove: (UUID) -> Void
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 10) {
-                ForEach(images) { image in
-                    Image(uiImage: image.thumb)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 56, height: 56)
-                        .clipShape(.rect(cornerRadius: 10))
-                        .accessibilityLabel(image.state == .keeping ? "Image, sending to its Mac" : "Image")
+                ForEach(attachments) { a in
+                    shown(a)
                         .overlay {
-                            if image.state == .keeping {
+                            if a.state == .keeping {
                                 RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.35))
                                 ProgressView().tint(.white)
                             }
                         }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(a.name.prefix(1).uppercased() + a.name.dropFirst() + (a.state == .keeping ? ", sending to its Mac" : ""))
                         .overlay(alignment: .topTrailing) {
                             Button {
-                                remove(image.id)
+                                remove(a.id)
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 20))
@@ -231,7 +250,7 @@ struct AttachedRow: View {
                             }
                             .buttonStyle(.plain)
                             .offset(x: 7, y: -7)
-                            .accessibilityLabel("Take this image off")
+                            .accessibilityLabel("Take \(a.name) off")
                         }
                 }
             }
@@ -239,5 +258,32 @@ struct AttachedRow: View {
             .padding(.trailing, 8)
         }
         .scrollIndicators(.hidden)
+    }
+
+    @ViewBuilder
+    private func shown(_ a: Attachment) -> some View {
+        switch a.shows {
+        case .picture(let thumb):
+            Image(uiImage: thumb)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 56, height: 56)
+                .clipShape(.rect(cornerRadius: 10))
+        case .file(let name, let bytes):
+            HStack(spacing: 8) {
+                Image(systemName: "doc").font(.title3).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    // Its end says what kind of file it is.
+                    Text(name).font(.footnote.weight(.medium)).truncationMode(.middle)
+                    Text(sizeWords(bytes: UInt64(bytes))).font(.caption).foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 56)
+            .frame(maxWidth: 200)
+            .fixedSize(horizontal: true, vertical: false)
+            .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 10))
+        }
     }
 }

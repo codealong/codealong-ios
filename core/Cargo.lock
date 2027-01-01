@@ -424,6 +424,7 @@ name = "codealong-mobile"
 version = "0.1.0"
 dependencies = [
  "codealong-peer",
+ "data-encoding",
  "iroh",
  "serde",
  "serde_json",
@@ -434,7 +435,7 @@ dependencies = [
 [[package]]
 name = "codealong-peer"
 version = "0.1.0"
-source = "git+https://github.com/codealong/codealong.git?rev=4495de2c07c31b3c587074a0fb64975008d54d64#4495de2c07c31b3c587074a0fb64975008d54d64"
+source = "git+https://github.com/codealong/codealong.git?rev=18a1aa1fc579104f3b76b0b3f80dad9a7ead32c7#18a1aa1fc579104f3b76b0b3f80dad9a7ead32c7"
 dependencies = [
  "anyhow",
  "codealong-peer-types",
@@ -450,7 +451,7 @@ dependencies = [
 [[package]]
 name = "codealong-peer-types"
 version = "0.1.0"
-source = "git+https://github.com/codealong/codealong.git?rev=4495de2c07c31b3c587074a0fb64975008d54d64#4495de2c07c31b3c587074a0fb64975008d54d64"
+source = "git+https://github.com/codealong/codealong.git?rev=18a1aa1fc579104f3b76b0b3f80dad9a7ead32c7#18a1aa1fc579104f3b76b0b3f80dad9a7ead32c7"
 dependencies = [
  "serde",
  "serde_json",
