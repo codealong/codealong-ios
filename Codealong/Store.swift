@@ -2387,27 +2387,41 @@ final class Store {
         outgoing[key]?.removeAll { $0.id == id }
     }
 
-    /// Attaches what was picked to a session's reply: in it at once, so the reply waits for it, and
-    /// kept on its Mac, so it's ready when you send. `failed` says why it couldn't be, when it
-    /// couldn't, and it's taken off.
-    func attach(_ picked: Picked, to key: String, mac: String, failed: @escaping (String) -> Void) {
-        guard var attachment = Attachment.held(picked), case .held(let bytes) = attachment.state else { return failed("That isn't an image.") }
-        attachment.state = .keeping
-        attached[key, default: []].append(attachment)
-        let (id, shows) = (attachment.id, attachment.shows)
+    /// Attaches what was picked to a session's reply: in it at once, so the reply waits for it wherever
+    /// you go meanwhile, then read, and kept on its Mac, so it's ready when you send. `failed` says why
+    /// it couldn't be, when it couldn't, and it's taken off.
+    func attach(_ item: PickedItem, to key: String, mac: String, failed: @escaping (String) -> Void) {
+        let picked = Attachment(reading: item)
+        attached[key, default: []].append(picked)
         Task {
+            var attachment = picked
             do {
-                let reference = try await keep(bytes, shows, on: mac)
-                // Under the key it went to meanwhile, if it went (`carryDraft`).
-                let now = attachedKey(of: id) ?? key
-                if let at = attached[now]?.firstIndex(where: { $0.id == id }) {
-                    attached[now]?[at].state = .kept(reference: reference)
-                }
+                guard attachment.read(try await item.read()), case .held(let bytes) = attachment.state else { throw CoreError.Failed(message: "That isn't an image.") }
+                attachment.state = .keeping
+                // Taken off while it was read, it doesn't go.
+                guard settle(attachment) else { return }
+                attachment.state = .kept(reference: try await keep(bytes, attachment.shows, on: mac))
+                settle(attachment)
             } catch {
-                detach(id, from: attachedKey(of: id) ?? key)
+                guard let now = attachedKey(of: picked.id) else { return }
+                detach(picked.id, from: now)
                 failed(words(error))
             }
         }
+    }
+
+    /// A picture read already (a photo just taken, an image pasted), attached the same way.
+    func attach(picture data: Data, to key: String, mac: String, failed: @escaping (String) -> Void) {
+        attach(PickedItem(name: nil) { .picture(data) }, to: key, mac: mac, failed: failed)
+    }
+
+    /// An attachment as it stands now, in the box it's in, which can be another's by now (`carryDraft`);
+    /// false once it was taken off.
+    @discardableResult
+    private func settle(_ attachment: Attachment) -> Bool {
+        guard let key = attachedKey(of: attachment.id), let at = attached[key]?.firstIndex(where: { $0.id == attachment.id }) else { return false }
+        attached[key]?[at] = attachment
+        return true
     }
 
     /// The session whose reply an attachment is with now.
@@ -2448,8 +2462,23 @@ final class Store {
         return references
     }
 
-    /// Keeps an attachment's bytes on `mac` for a prompt, answering how the prompt refers to it.
+    /// The last attachment on its way to each Mac.
+    private var keeping: [String: Task<String, any Error>] = [:]
+
+    /// Keeps an attachment's bytes on `mac` for a prompt, answering how the prompt refers to it: after
+    /// any on their way there, since each can be tens of megabytes more in memory as it goes.
     private func keep(_ bytes: Data, _ shows: Attachment.Shows, on mac: String) async throws -> String {
+        let before = keeping[mac]
+        let mine = Task {
+            _ = try? await before?.value
+            return try await keepNow(bytes, shows, on: mac)
+        }
+        keeping[mac] = mine
+        defer { if keeping[mac] == mine { keeping[mac] = nil } }
+        return try await mine.value
+    }
+
+    private func keepNow(_ bytes: Data, _ shows: Attachment.Shows, on mac: String) async throws -> String {
         let core = try running()
         switch shows {
         case .file(let name, _):
@@ -2466,6 +2495,12 @@ final class Store {
     func image(mac: String, path: String) async -> UIImage? {
         guard let core = try? running() else { return nil }
         return await images.image(path) { try await Task.detached { try core.readImage(device: mac, path: path) }.value }
+    }
+
+    /// An image on `mac` as it is there now, and whether it's animated: not one kept here from before.
+    func imageNow(mac: String, path: String) async -> (image: UIImage, moves: Bool)? {
+        guard let core = try? running(), let data = try? await Task.detached(operation: { try core.readImage(device: mac, path: path) }).value, let image = ImageCache.decoded(data) else { return nil }
+        return (image, ImageCache.frames(data) > 1)
     }
 
     /// Where a file a session handed you is on the phone, read from its Mac once and kept; `asked`

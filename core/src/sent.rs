@@ -210,10 +210,12 @@ fn says_same(sent: &str, step: &str) -> bool {
 
 /// Whether a prompt is the answers you picked (the Mac's inRecord.ts `saysPicked`): Codex has them as
 /// your next message where its agent asked without waiting on you, each question quoted with its
-/// answer under it. A prompt that only says the same as an answer isn't it.
+/// answer under it. A prompt that only says the same as an answer isn't it, nor another answer to the
+/// same question, which a long question alone would pass for (`says_same` goes by how it starts).
 fn says_picked(picked: &[AnswerLine], step: &str) -> bool {
     let quoted: Vec<String> = picked.iter().map(|a| format!("> {}\n\n{}", a.question, a.answer)).collect();
-    step.starts_with("> ") && says_same(&quoted.join("\n\n"), step)
+    let (words, _) = plain(step);
+    step.starts_with("> ") && says_same(&quoted.join("\n\n"), step) && picked.iter().all(|a| words.contains(&plain(&a.answer).0))
 }
 
 /// Words as both a box and a record would have them: without the pictures and files named in them
@@ -393,6 +395,7 @@ mod tests {
         let long = "Which of these should go first? ".repeat(40);
         let cut: String = long.chars().take(512).collect();
         assert_eq!(ids(picks(&[(long.trim(), "Docs")]), &[said("you", NOW + 500, &format!("> {cut}\n\nDocs"))]), ["p"]);
+        assert!(ids(picks(&[(long.trim(), "Docs")]), &[said("you", NOW + 500, &format!("> {cut}\n\nTests"))]).is_empty());
         // Not another answer, a prompt that only says the same, nor an answer from before.
         let blue = || picks(&[("Which color?", "Blue")]);
         assert!(ids(blue(), &[said("you", NOW + 500, "> Which color?\n\nRed"), said("you", NOW + 600, "Blue")]).is_empty());

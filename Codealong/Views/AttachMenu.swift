@@ -34,15 +34,22 @@ struct AttachMenu<Mark: View>: View {
     }
 }
 
-/// Something picked to go with what you write, as it was read.
+/// Something picked to go with what you write, before it's read, which can take a while: a file in
+/// iCloud Drive that isn't on the phone comes down first.
+struct PickedItem: Sendable {
+    /// A file's name; none for a photo.
+    let name: String?
+    let read: @Sendable () async throws -> Picked
+}
+
+/// The same as it was read.
 enum Picked: Sendable {
     /// A picture, which goes as `ImagePrep` makes it.
     case picture(Data)
     /// Any other file, which goes as it is, under its name.
     case file(String, Data)
 
-    /// A file picked, read whole away from the screen: one in iCloud Drive that isn't on the phone
-    /// comes down first. Throws why it can't go: a folder, or one too big.
+    /// A file picked, read away from the screen. Throws why it can't go: a folder, or one too big.
     static func read(_ url: URL) async throws -> Picked {
         try await Task.detached {
             let opened = url.startAccessingSecurityScopedResource()
@@ -70,16 +77,20 @@ enum Picked: Sendable {
             return
         }
         if let why = fileTooBig(name: name, bytes: UInt64(about.fileSize ?? 0)) { throw CoreError.Failed(message: why) }
-        self = .file(name, try Data(contentsOf: url))
+        // As a copy of the phone's own that's read as it goes, rather than held whole in memory: many
+        // can be picked, and a start holds them till it goes. Its name can go at once, its bytes with it.
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.copyItem(at: url, to: copy)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        self = .file(name, try Data(contentsOf: copy, options: .alwaysMapped))
     }
 }
 
 extension View {
-    /// The pickers the + opens (`from`): photos from your library, or files. Each is read and then
-    /// `took` has it, in the order picked, counted in `reading` meanwhile so nothing goes without it;
-    /// `box` is the one it was picked for, as it was then. `failed` has why one couldn't be read.
-    func attachPickers<Box: Sendable>(_ from: Binding<AttachFrom?>, for box: Box, reading: Binding<Int>, took: @escaping (Picked, Box) -> Void, failed: @escaping (String) -> Void) -> some View {
-        modifier(AttachPickers(from: from, box: box, reading: reading, took: took, failed: failed))
+    /// The pickers the + opens (`from`): photos from your library, or files. `took` has what was
+    /// picked, in order, still to be read; `failed`, why none could be.
+    func attachPickers(_ from: Binding<AttachFrom?>, took: @escaping ([PickedItem]) -> Void, failed: @escaping (String) -> Void) -> some View {
+        modifier(AttachPickers(from: from, took: took, failed: failed))
     }
 
     /// The camera, for one photo, whose file's bytes `took` has. On what stays as the keyboard
@@ -95,11 +106,9 @@ extension View {
     }
 }
 
-private struct AttachPickers<Box: Sendable>: ViewModifier {
+private struct AttachPickers: ViewModifier {
     @Binding var from: AttachFrom?
-    let box: Box
-    @Binding var reading: Int
-    let took: (Picked, Box) -> Void
+    let took: ([PickedItem]) -> Void
     let failed: (String) -> Void
     @State private var photos: [PhotosPickerItem] = []
 
@@ -109,14 +118,16 @@ private struct AttachPickers<Box: Sendable>: ViewModifier {
             .onChange(of: photos) { _, items in
                 guard !items.isEmpty else { return }
                 photos = []
-                take(items) { item in
-                    guard let data = try? await item.loadTransferable(type: Data.self) else { throw CoreError.Failed(message: "That photo couldn’t be read from your library.") }
-                    return .picture(data)
-                }
+                took(items.map { item in
+                    PickedItem(name: nil) {
+                        guard let data = try? await item.loadTransferable(type: Data.self) else { throw CoreError.Failed(message: "That photo couldn’t be read from your library.") }
+                        return .picture(data)
+                    }
+                })
             }
             .fileImporter(isPresented: up(.files), allowedContentTypes: [.item], allowsMultipleSelection: true) { chosen in
                 switch chosen {
-                case .success(let urls): take(urls, Picked.read)
+                case .success(let urls): took(urls.map { url in PickedItem(name: url.lastPathComponent) { try await Picked.read(url) } })
                 case .failure(let error): failed(words(error))
                 }
             }
@@ -124,24 +135,6 @@ private struct AttachPickers<Box: Sendable>: ViewModifier {
 
     private func up(_ picker: AttachFrom) -> Binding<Bool> {
         Binding(get: { from == picker }, set: { if !$0, from == picker { from = nil } })
-    }
-
-    /// One after another, so they're attached as they were picked.
-    private func take<Item: Sendable>(_ items: [Item], _ read: @escaping @Sendable (Item) async throws -> Picked) {
-        reading += items.count
-        let box = box
-        Task {
-            for item in items {
-                do {
-                    let picked = try await read(item)
-                    reading -= 1
-                    took(picked, box)
-                } catch {
-                    reading -= 1
-                    failed(words(error))
-                }
-            }
-        }
     }
 }
 

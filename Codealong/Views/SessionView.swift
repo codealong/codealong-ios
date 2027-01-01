@@ -237,7 +237,7 @@ struct SessionView: View {
     @State private var typing = false
     /// What the + picks from, while its picker is up.
     @State private var attachFrom: AttachFrom?
-    /// Photos and files picked or pasted and still being read: the reply waits for them.
+    /// Images pasted and still being read: the reply waits for them.
     @State private var reading = 0
     /// The files its words link to, as a tap opens them, and those it showed you.
     @State private var files = FileLinks()
@@ -1177,7 +1177,7 @@ struct SessionView: View {
             } else if let app = row?.hostApp {
                 HostAppNote(app: app)
             } else {
-                ReplyBox(open: replyOpen, size: sendSize, attach: canAttach ? { attachFrom = $0 } : nil, took: { attach(.picture($0)) }, attachDisabled: sending) {
+                ReplyBox(open: replyOpen, size: sendSize, attach: canAttach ? { attachFrom = $0 } : nil, took: { attach($0) }, attachDisabled: sending) {
                     // What goes with the reply sits in the box, over what's written.
                     if canAttach && !attached.isEmpty {
                         AttachedRow(attachments: attached) { id in
@@ -1196,7 +1196,7 @@ struct SessionView: View {
                         }
                         // A copied image pasted here goes with the reply, as a photo picked with + does.
                         WritingField(text: Binding(get: { draft }, set: { draft = $0 }), focused: $typing, label: placeholder(full: true), editable: canAct && !sending, pasted: canAttach ? { data in
-                            if let data { attach(.picture(data)) } else { said = "The image you copied couldn't be read." }
+                            if let data { attach(data) } else { said = "The image you copied couldn't be read." }
                         } : nil, reading: $reading, session: key) {
                             // ⌘⏎ on a keyboard sends and goes on, as on the Mac.
                             guard canSend else { return }
@@ -1263,7 +1263,10 @@ struct SessionView: View {
         .modifier(UnderBox(line: goesOnUnder != nil))
         // The line goes as the box opens to write in, and the keyboard comes up in its place.
         .animation(.snappy(duration: 0.25), value: goesOnUnder == nil)
-        .attachPickers($attachFrom, for: key, reading: $reading) { picked, _ in attach(picked) } failed: { said = $0 }
+        .attachPickers($attachFrom) { items in
+            guard let mac = row?.device else { return }
+            for item in items { store.attach(item, to: key, mac: mac) { said = $0 } }
+        } failed: { said = $0 }
     }
 
     private var sendButton: some View {
@@ -1348,9 +1351,9 @@ struct SessionView: View {
     /// Images can go with what's written: not with a deny, which only takes words.
     private var canAttach: Bool { canAct && !denying && !waitsElsewhere }
 
-    private func attach(_ picked: Picked) {
+    private func attach(_ picture: Data) {
         guard let mac = row?.device else { return }
-        store.attach(picked, to: key, mac: mac) { why in said = why }
+        store.attach(picture: picture, to: key, mac: mac) { why in said = why }
     }
 
     /// Only a Mac with remote control on takes a reply or an answer from here.
@@ -1376,7 +1379,7 @@ struct SessionView: View {
         // A command led by `!` runs on its Mac whatever the session waits on there, and `/done`
         // alone is for its turn, not an answer.
         let elsewhere = waitsElsewhere && !bangCommand(text: draft) && doneTyped == nil
-        return canAct && !sending && !elsewhere && (words || attachments) && reading == 0 && !attached.contains { $0.state == .keeping }
+        return canAct && !sending && !elsewhere && (words || attachments) && reading == 0 && !attached.contains(where: \.underWay)
     }
 
     /// What's written can go into the turn it's taking at once: not `/done`, which goes one way.
@@ -3502,7 +3505,7 @@ private struct ApprovalCard: View {
                         .scrollBounceBehavior(.basedOnSize)
                 }
             } else if let there = pending.crossing?.there {
-                GoingThere(there: there)
+                GoingThere(there: there, ask: pending.id)
             } else if let input = raw ? pending.input : pending.code?.code ?? pending.input, !input.isEmpty {
                 // A plan or a message is prose to read; anything else is a command or a change,
                 // shown as is. As tall as it is, up to a point, and it scrolls past that.
@@ -3691,6 +3694,8 @@ private struct ApprovalCard: View {
 /// since what you send is exactly this, and the pictures that go with it.
 private struct GoingThere: View {
     let there: CrossingThere
+    /// Which asking it is (`Pending.id`).
+    let ask: String
     @Environment(\.imageMac) private var mac
 
     var body: some View {
@@ -3711,7 +3716,7 @@ private struct GoingThere: View {
                     HStack(alignment: .top, spacing: 10) {
                         ForEach(there.pictures, id: \.path) { picture in
                             VStack(alignment: .leading, spacing: 2) {
-                                KeptImage(mac: mac, path: picture.path, side: 72)
+                                GoingPicture(mac: mac, path: picture.path, ask: ask)
                                 Text(verbatim: picture.name).lineLimit(1).truncationMode(.middle)
                                 Text(picture.size).foregroundStyle(.secondary)
                             }
@@ -6426,7 +6431,7 @@ struct SessionGlance: View {
         let attached = store.attached[key] ?? []
         let words = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // As the screen's `canSend`: attachments alone are a reply once each is kept on its Mac.
-        let ready = canAct && pending?.cannot == nil && (words || (!attached.isEmpty && pending == nil)) && !attached.contains { $0.state == .keeping }
+        let ready = canAct && pending?.cannot == nil && (words || (!attached.isEmpty && pending == nil)) && !attached.contains(where: \.underWay)
         let open = !draft.isEmpty || !attached.isEmpty
         let boxless = row?.goesOnAs != nil || row?.hostApp != nil
         let replied = store.messageOnTheWay(key)

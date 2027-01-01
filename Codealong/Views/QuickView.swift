@@ -83,7 +83,7 @@ struct QuickView: View {
     @State private var attachments: [Attachment] = []
     /// What the + picks from, while its picker is up.
     @State private var attachFrom: AttachFrom?
-    /// Photos and files picked or pasted and still being read: a start waits for them.
+    /// Images pasted and still being read: a start waits for them.
     @State private var reading = 0
     /// The bots what's written is offered to whatever a Mac suggests (`offer`).
     @State private var offered: [Suggestion] = []
@@ -432,7 +432,7 @@ struct QuickView: View {
         return StartBox(composer: $composer, project: startProject, text: text, open: open, typing: typing, placeholder: placeholder, offered: offered, suggestions: suggestions(route), stale: routedFor != query, working: routing, routeProblem: routeProblem, mention: mention, duplicate: route?.duplicate, problem: problem, acting: acting, room: listHeight, attachments: !attachments.isEmpty, attached: attached, dictating: dictation.on, camera: $taking, sheet: $startSheet) {
             attachFrom = $0
         } took: {
-            hold(.picture($0))
+            hold($0)
         } write: {
             typing = true
         } clear: {
@@ -472,7 +472,7 @@ struct QuickView: View {
             // A copied image pasted here goes with the session, as a photo picked with + does.
             let box = writing
             WritingField(text: $text, focused: $typing, label: placeholder, lines: textSize.isAccessibilitySize ? 3 : 6, pasted: acting ? nil : { data in
-                if let data { hold(.picture(data), for: box) } else { problem = "The image you copied couldn't be read." }
+                if let data { hold(data, for: box) } else { problem = "The image you copied couldn't be read." }
             }, reading: $reading, cursor: { at, words in
                 // Only a name being typed goes by it.
                 guard words.contains("@") else { return }
@@ -480,7 +480,9 @@ struct QuickView: View {
                 if words == text { readMention() }
             }, cursorTo: $cursorTo, commandReturn: go)
         }
-        .attachPickers($attachFrom, for: writing, reading: $reading) { picked, box in hold(picked, for: box) } failed: { problem = $0 }
+        .attachPickers($attachFrom) { items in
+            for item in items { hold(item, for: writing) }
+        } failed: { problem = $0 }
     }
 
     /// Something goes with what's written: what's attached, or Improve Codealong's picture of the screen.
@@ -499,18 +501,46 @@ struct QuickView: View {
         attachments = []
     }
 
-    /// Holds a photo or a file, picked or pasted, for the prompt in the box, or for the one it was
-    /// picked for, set aside since.
-    private func hold(_ picked: Picked, for prompt: UUID? = nil) {
-        if let attachment = Attachment.held(picked) {
-            if let at = setAside.firstIndex(where: { $0.id == prompt }) {
-                setAside[at].attachments.append(attachment)
-            } else if prompt == nil || prompt == writing {
-                withAnimation(.snappy) { attachments.append(attachment) }
-            }
-        } else {
-            problem = "That isn't an image."
+    /// Holds a picture read already, a photo just taken or an image pasted, as one picked is.
+    private func hold(_ picture: Data, for prompt: UUID? = nil) {
+        hold(PickedItem(name: nil) { .picture(picture) }, for: prompt ?? writing)
+    }
+
+    /// Holds what was picked for the prompt in the box, there at once and ready once it's read, or for
+    /// the one it was picked for, set aside since.
+    private func hold(_ item: PickedItem, for prompt: UUID) {
+        let picked = Attachment(reading: item)
+        if let at = setAside.firstIndex(where: { $0.id == prompt }) {
+            setAside[at].attachments.append(picked)
+        } else if prompt == writing {
+            withAnimation(.snappy) { attachments.append(picked) }
         }
+        Task {
+            var attachment = picked
+            do {
+                guard attachment.read(try await item.read()) else { throw CoreError.Failed(message: "That isn't an image.") }
+                change(picked.id) { $0 = attachment }
+            } catch {
+                // Taken off meanwhile, nobody asks why it couldn't be read.
+                if change(picked.id, { $0 = nil }) { problem = words(error) }
+            }
+        }
+    }
+
+    /// Changes an attachment wherever it is now, in the box or with a prompt set aside, or takes it off
+    /// (nil); false once it's gone.
+    @discardableResult
+    private func change(_ id: UUID, _ to: (inout Attachment?) -> Void) -> Bool {
+        func change(_ list: inout [Attachment]) -> Bool {
+            guard let at = list.firstIndex(where: { $0.id == id }) else { return false }
+            var one: Attachment? = list[at]
+            to(&one)
+            if let one { list[at] = one } else { list.remove(at: at) }
+            return true
+        }
+        if change(&attachments) { return true }
+        for at in setAside.indices where change(&setAside[at].attachments) { return true }
+        return false
     }
 
     /// The page, and the choices for that page.
@@ -1832,7 +1862,7 @@ struct QuickView: View {
 
     /// What's attached, kept on `mac` for the prompt, in order; nil, saying why, when it can't be.
     private func keptAttachments(on mac: String) async -> [String]? {
-        if reading > 0 {
+        if reading > 0 || attachments.contains(where: \.underWay) {
             problem = "What you attached is still being read. Try again in a moment."
             return nil
         }

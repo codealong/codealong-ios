@@ -2,26 +2,28 @@ import ImageIO
 import SwiftUI
 import UIKit
 
-/// A picture or another file you attached to a reply, kept on the session's Mac as soon as it's
-/// picked, so it's ready when you send (`Store.attach`): the reply refers to it as a paste into the
+/// A picture or another file you attached to a reply: there from when it's picked, so the reply waits
+/// for it, then read, and kept on the session's Mac, so it's ready when you send (`Store.attach`). The
+/// reply refers to it as a paste into the
 /// Mac's box does (`![image](images/<hash>.jpg)`, `[run.log](files/<hash>/run.log)`), and the Mac
 /// turns that into the agent's way to the file. One for a new session's prompt is held here until it
 /// starts (`Store.keep`), since the Mac it starts on can change until then.
 struct Attachment: Identifiable, Equatable {
     let id = UUID()
-    /// What's drawn for it: changed as it's read, for a picture kept on its Mac already
-    /// (`Store.draftForCopy`).
+    /// What's drawn for it, which is known once it's read.
     var shows: Shows
     var state: State
 
     enum Shows: Equatable {
-        /// A picture, by its thumbnail.
-        case picture(UIImage)
-        /// Any other file, by its name and how big it is.
-        case file(String, bytes: Int)
+        /// A picture, by its thumbnail; none until it's read.
+        case picture(UIImage?)
+        /// Any other file, by its name and, once it's read, how big it is.
+        case file(String, bytes: Int?)
     }
 
     enum State: Equatable {
+        /// Coming from your library or from Files, which can have it in iCloud.
+        case reading
         /// On the phone, as it's sent, until the session it goes with starts.
         case held(Data)
         case keeping
@@ -41,15 +43,28 @@ struct Attachment: Identifiable, Equatable {
         }
     }
 
-    /// One held for a new session's prompt; nil for a picture that isn't one.
-    static func held(_ picked: Picked) -> Attachment? {
+    /// It isn't ready to go yet.
+    var underWay: Bool { state == .reading || state == .keeping }
+
+    /// One just picked, which has still to be read.
+    init(reading item: PickedItem) {
+        self.init(shows: item.name.map { .file($0, bytes: nil) } ?? .picture(nil), state: .reading)
+    }
+
+    init(shows: Shows, state: State) {
+        (self.shows, self.state) = (shows, state)
+    }
+
+    /// Read: on the phone as it goes. False for a picture that isn't one.
+    mutating func read(_ picked: Picked) -> Bool {
         switch picked {
         case .picture(let data):
-            guard let prepared = ImagePrep.jpeg(data) else { return nil }
-            return Attachment(shows: .picture(ImagePrep.thumb(prepared.image)), state: .held(prepared.data))
+            guard let prepared = ImagePrep.jpeg(data) else { return false }
+            (shows, state) = (.picture(ImagePrep.thumb(prepared.image)), .held(prepared.data))
         case .file(let name, let data):
-            return Attachment(shows: .file(name, bytes: data.count), state: .held(data))
+            (shows, state) = (.file(name, bytes: data.count), .held(data))
         }
+        return true
     }
 }
 
@@ -96,7 +111,7 @@ final class ImageCache {
     }
 
     /// An image decoded at no more than `shown` pixels on its longer side.
-    private static func decoded(_ data: Data) -> UIImage? {
+    static func decoded(_ data: Data) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -105,6 +120,11 @@ final class ImageCache {
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         return UIImage(cgImage: image)
+    }
+
+    /// How many pictures an image holds: an animation's frames.
+    static func frames(_ data: Data) -> Int {
+        CGImageSourceCreateWithData(data as CFData, nil).map(CGImageSourceGetCount) ?? 0
     }
 
     /// A file name for a path, only for the ones Codealong makes: `<16 hex>.<ext>`.
@@ -184,6 +204,60 @@ struct KeptImage: View {
     }
 }
 
+/// A picture going with a message you're asked to let out, read from its Mac afresh for each `ask`: its
+/// Mac asks again under another id once the file there is another picture, and what the phone kept of
+/// it before would be the old one. It opens whole, and says where there's more of it than shows.
+struct GoingPicture: View {
+    let mac: String
+    let path: String
+    let ask: String
+    var side: CGFloat = 72
+    @Environment(Store.self) private var store
+    @State private var image: UIImage?
+    /// It's animated, and only its first frame shows.
+    @State private var moves = false
+    @State private var failed = false
+    @State private var whole = false
+
+    private var online: Bool { store.devices.contains { $0.key == mac && $0.online } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button { whole = true } label: {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(.quaternary)
+                    .frame(width: side, height: side)
+                    .overlay {
+                        if let image {
+                            Image(uiImage: image).resizable().scaledToFill()
+                        } else if failed {
+                            Image(systemName: "photo").foregroundStyle(.secondary)
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    .clipShape(.rect(cornerRadius: 10))
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(image == nil)
+            .accessibilityLabel(image == nil ? (failed ? "A picture its Mac couldn't send" : "A picture, loading") : "Picture")
+            .accessibilityHint("Shows it whole")
+            if moves { Text("Animated: its first frame").foregroundStyle(.orange) }
+            if failed { Text("Not shown: its Mac couldn’t send it").foregroundStyle(.orange) }
+        }
+        .task(id: "\(ask) \(path) \(online)") {
+            (image, moves, failed) = (nil, false, false)
+            let read = await store.imageNow(mac: mac, path: path)
+            guard !Task.isCancelled else { return }
+            (image, moves, failed) = (read?.image, read?.moves == true, read == nil)
+        }
+        .fullScreenCover(isPresented: $whole) {
+            if let image { ImageViewer(image: image) }
+        }
+    }
+}
+
 /// An image whole, on black: pinch to zoom, tap Done to close, share it from the corner.
 private struct ImageViewer: View {
     let image: UIImage
@@ -220,7 +294,7 @@ private struct ImageViewer: View {
 }
 
 /// What's attached to a reply, or to a new session's prompt, over what's written: each with a way to
-/// take it off, and a spinner while it's kept on its Mac. A picture is its thumbnail, any other file
+/// take it off, and a spinner while it's read and kept on its Mac. A picture is its thumbnail, any other file
 /// its name.
 struct AttachedRow: View {
     let attachments: [Attachment]
@@ -232,13 +306,13 @@ struct AttachedRow: View {
                 ForEach(attachments) { a in
                     shown(a)
                         .overlay {
-                            if a.state == .keeping {
+                            if a.underWay {
                                 RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.35))
                                 ProgressView().tint(.white)
                             }
                         }
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(a.name.prefix(1).uppercased() + a.name.dropFirst() + (a.state == .keeping ? ", sending to its Mac" : ""))
+                        .accessibilityLabel(a.name.prefix(1).uppercased() + a.name.dropFirst() + (a.state == .reading ? ", being read" : a.state == .keeping ? ", sending to its Mac" : ""))
                         .overlay(alignment: .topTrailing) {
                             Button {
                                 remove(a.id)
@@ -264,10 +338,11 @@ struct AttachedRow: View {
     private func shown(_ a: Attachment) -> some View {
         switch a.shows {
         case .picture(let thumb):
-            Image(uiImage: thumb)
+            Image(uiImage: thumb ?? UIImage())
                 .resizable()
                 .scaledToFill()
                 .frame(width: 56, height: 56)
+                .background(.quaternary)
                 .clipShape(.rect(cornerRadius: 10))
         case .file(let name, let bytes):
             HStack(spacing: 8) {
@@ -275,7 +350,7 @@ struct AttachedRow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     // Its end says what kind of file it is.
                     Text(name).font(.footnote.weight(.medium)).truncationMode(.middle)
-                    Text(sizeWords(bytes: UInt64(bytes))).font(.caption).foregroundStyle(.secondary)
+                    Text(bytes.map { sizeWords(bytes: UInt64($0)) } ?? "Reading…").font(.caption).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
             }

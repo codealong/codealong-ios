@@ -2430,14 +2430,12 @@ impl Core {
     }
 
     /// Keeps any other file on `device` the same way (`api::FILE_KEEP`), under the name it has here:
-    /// `[name](files/<hash>/<name>)`. Macs before 0.69 take only images, and say so.
+    /// `[name](files/<hash>/<name>)`. Macs before 0.69 take only images, and say so. Asked for one at a
+    /// time for a Mac: each is tens of megabytes on its way.
     pub fn keep_file(&self, device: String, name: String, bytes: Vec<u8>) -> Result<String, CoreError> {
         if let Some(why) = file_too_big(name.clone(), bytes.len() as u64) {
             return Err(CoreError::Failed(why));
         }
-        // One at a time, as the client sends images: they're tens of megabytes each on their way.
-        static SENDING: Mutex<()> = Mutex::new(());
-        let _one_at_a_time = SENDING.lock().unwrap_or_else(|e| e.into_inner());
         let params = serde_json::to_value(params::Keep { name, data: data_encoding::BASE64.encode(&bytes) }).map_err(|e| CoreError::Failed(e.to_string()))?;
         let kept = self.client.ask(&device, api::FILE_KEEP, params, FILE_WAIT).map_err(|e| CoreError::Failed(older_mac(e, &self.client, &device, "send files from here")))?;
         serde_json::from_value::<api::Kept>(kept).map(|k| k.reference).map_err(|e| CoreError::Failed(e.to_string()))

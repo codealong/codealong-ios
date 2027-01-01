@@ -67,8 +67,7 @@ struct BotView: View {
     @State private var unheld: Unheld?
     /// Its session's turn is being stopped.
     @State private var stopping = false
-    /// What the + picks from, while its picker is up, and how many picked or pasted are still being
-    /// read.
+    /// What the + picks from, while its picker is up, and how many images pasted are still being read.
     @State private var attachFrom: AttachFrom?
     @State private var reading = 0
     @ScaledMetric(relativeTo: .body) private var sendSize: CGFloat = 32
@@ -563,7 +562,7 @@ struct BotView: View {
             CallStrip(key: address)
             // A photo or a file picked or pasted goes with what you write, kept on its Mac as a
             // session's box keeps one.
-            ReplyBox(open: typing || !text.isEmpty || !attached.isEmpty, size: sendSize, attach: whyNot == nil ? { attachFrom = $0 } : nil, took: { attach(.picture($0)) }, attachDisabled: sending) {
+            ReplyBox(open: typing || !text.isEmpty || !attached.isEmpty, size: sendSize, attach: whyNot == nil ? { attachFrom = $0 } : nil, took: { attach($0) }, attachDisabled: sending) {
                 if !attached.isEmpty {
                     AttachedRow(attachments: attached) { id in store.detach(id, from: page) }
                 }
@@ -579,7 +578,7 @@ struct BotView: View {
                     }
                     // ⌘⏎ on a keyboard sends, as on the Mac.
                     WritingField(text: Binding(get: { text }, set: { text = $0 }), focused: $typing, label: placeholder, editable: whyNot == nil && !sending, pasted: whyNot == nil ? { data in
-                        if let data { attach(.picture(data)) } else { fail("The image you copied couldn't be read.") }
+                        if let data { attach(data) } else { fail("The image you copied couldn't be read.") }
                     } : nil, reading: $reading, commandReturn: {
                         Task { await send() }
                     })
@@ -627,15 +626,18 @@ struct BotView: View {
         .padding(.horizontal)
         .padding(.bottom, 6)
         .animation(.snappy, value: said)
-        .attachPickers($attachFrom, for: page, reading: $reading) { picked, _ in attach(picked) } failed: { fail($0) }
+        .attachPickers($attachFrom) { items in
+            guard let device = bot?.device else { return }
+            for item in items { store.attach(item, to: page, mac: device) { fail($0) } }
+        } failed: { fail($0) }
     }
 
     /// What goes with what you write, kept on its Mac, under its page's key.
     private var attached: [Attachment] { store.attached[page] ?? [] }
 
-    private func attach(_ picked: Picked) {
+    private func attach(_ picture: Data) {
         guard let device = bot?.device else { return }
-        store.attach(picked, to: page, mac: device) { why in fail(why) }
+        store.attach(picture: picture, to: page, mac: device) { why in fail(why) }
     }
 
     private func fail(_ why: String) {
@@ -651,7 +653,7 @@ struct BotView: View {
     /// Words, or attachments alone, once each is kept on its Mac.
     private var canSend: Bool {
         let words = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return whyNot == nil && !busy && (words || !attached.isEmpty) && reading == 0 && !attached.contains { $0.state == .keeping }
+        return whyNot == nil && !busy && (words || !attached.isEmpty) && reading == 0 && !attached.contains(where: \.underWay)
     }
 
     /// Something asked of its Mac waits on its answer: a send, an answer or its menu's.
