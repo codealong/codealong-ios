@@ -218,13 +218,14 @@ struct BotView: View {
         .onChange(of: store.tick, initial: true) { _, _ in
             bot = store.bot(key)
             if let bot { (mac, called) = (bot.device, bot.name) }
-            store.follow(bot?.session, on: page)
+            // Not under another page: this one can go from there without coming back.
+            if store.showing == page { store.follow(bot?.session, on: page) }
             lines = talk?.lines() ?? lines
             readAsks()
             settleSent()
         }
         // What its session held and gave back as its turn was stopped, or ended on an error.
-        .task(id: "\(sessionRow?.returned.map(\.id) ?? [])\(bot?.writesTo ?? "")\(whyNot == nil)\(sending)") { takeReturned() }
+        .task(id: "\(sessionRow?.returned.map(\.id) ?? [])\(whyNot == nil)\(sending)") { takeReturned() }
         // Why a message to its session didn't go: it's back in the box.
         .onChange(of: store.sendNotes[page], initial: true) { _, note in
             guard let note else { return }
@@ -889,10 +890,10 @@ struct BotView: View {
     }
 
     /// What Codealong held for its session and gave back goes in the box after what's written there,
-    /// once, here or on that one's page, whichever takes it first: where the box writes to that
-    /// session, as the Mac's does.
+    /// once, here or on that one's page, whichever takes it first: still running or not, as the bot
+    /// takes what the box sends either way.
     private func takeReturned() {
-        guard whyNot == nil, !sending, let key = bot?.writesTo, let listed = sessionRow?.returned, !listed.isEmpty, let conv = store.conversation(key) else { return }
+        guard whyNot == nil, !sending, let key = bot?.session, let listed = sessionRow?.returned, !listed.isEmpty, let conv = store.conversation(key) else { return }
         if let words = conv.takeReturned(listed: listed) { text = SessionView.adding(words, after: text) }
     }
 

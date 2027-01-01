@@ -1742,7 +1742,7 @@ struct QuickView: View {
         do {
             let sent = try await store.hand(prompt, to: bot.key)
             // Gone without being sure: said, as sending it again could have the bot get it twice.
-            if sent.uncertain { store.notice = sent.message }
+            if sent.uncertain { store.notice = [store.notice, sent.message].compactMap { $0 }.joined(separator: "\n\n") }
         } catch {
             problem = Codealong.words(error)
             return
