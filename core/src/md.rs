@@ -17,6 +17,7 @@
 //! (refs.rs).
 
 use crate::directives::{self, CardField, CardKind, CardVersion, StepKind};
+use crate::md_html;
 use crate::named;
 use crate::refs::{self, RepoHere};
 use crate::review_reply::{self, ReviewComment, ReviewVerdict, SuggestedAnswer};
@@ -33,7 +34,9 @@ pub enum MdBlock {
     /// `run`: whether it runs as commands for the session on its Mac (`run::code_run`).
     Code { text: String, run: CodeRun },
     /// Rows have as many cells as the header, as GitHub pads or trims them.
-    Table { align: Vec<MdAlign>, head: Vec<String>, rows: Vec<Vec<String>> },
+    /// A cell is a paragraph, or the lists an agent wrote in it as HTML and the words around them
+    /// (`md_html::cell`).
+    Table { align: Vec<MdAlign>, head: Vec<Vec<MdPart>>, rows: Vec<Vec<Vec<MdPart>>> },
     Rule,
     /// Slides to go through one at a time, as Antigravity's artifacts write them (a `carousel`
     /// fence, `<!-- slide -->` between slides: light and dark mocks, a walkthrough's steps), each
@@ -232,7 +235,10 @@ fn settled(b: MdBlock, by: Settle) -> MdBlock {
         MdBlock::Comment { title, place, text } => MdBlock::Comment { title: inline_with(&title, by), place, text: text.map(|t| inline_with(&t, by)) },
         MdBlock::Review { verdict, count, comments } => MdBlock::Review { verdict, count, comments: comments.into_iter().map(|c| ReviewComment { says: c.says.into_iter().map(|p| MdPart { block: settled(p.block, by), ..p }).collect(), ..c }).collect() },
         MdBlock::Asked { count, questions } => MdBlock::Asked { count, questions: questions.into_iter().map(|q| SuggestedAnswer { question: q.question.into_iter().map(|p| MdPart { block: settled(p.block, by), ..p }).collect(), ..q }).collect() },
-        MdBlock::Table { align, head, rows } => MdBlock::Table { align, head: head.iter().map(|c| inline_with(c, by)).collect(), rows: rows.iter().map(|r| r.iter().map(|c| inline_with(c, by)).collect()).collect() },
+        MdBlock::Table { align, head, rows } => {
+            let cells = |row: Vec<Vec<MdPart>>| row.into_iter().map(|cell| cell.into_iter().map(|p| MdPart { block: settled(p.block, by), ..p }).collect()).collect();
+            MdBlock::Table { align, head: cells(head), rows: rows.into_iter().map(cells).collect() }
+        }
         other => other,
     }
 }
@@ -310,7 +316,11 @@ fn marked_words(b: MdBlock, words: &mut Vec<String>, cards: u8) {
     match b {
         MdBlock::Heading { text, .. } | MdBlock::Paragraph { text } | MdBlock::Quote { text } => words.push(inline(&text)),
         MdBlock::List { items, .. } => words.extend(items.iter().map(|i| inline(i))),
-        MdBlock::Table { head, rows, .. } => words.extend(head.iter().chain(rows.iter().flatten()).map(|c| inline(c))),
+        MdBlock::Table { head, rows, .. } => {
+            for p in head.into_iter().chain(rows.into_iter().flatten()).flatten() {
+                marked_words(p.block, words, cards);
+            }
+        }
         MdBlock::Code { text, .. } => {
             let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
             // Fenced by more backticks than it holds in a row, so its own end the span.
@@ -716,10 +726,14 @@ pub(crate) fn parts_as(src: &str, written: bool) -> Vec<(u8, MdBlock)> {
 fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>) {
     let lines: Vec<&str> = src.split('\n').collect();
     let joint = if written { "\n" } else { " " };
+    // A tag in a prompt is what you typed, where a reply's `<br>` is a line break.
+    let said = |text: String| if written { text } else { md_html::with_breaks(&text) };
+    let cell = |text: &str| if written { vec![md_html::words(0, text.to_string())] } else { md_html::cell(text) };
+    let blank = |line: &str| line.trim().is_empty() || (!written && md_html::is_break_line(line));
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
-        if line.trim().is_empty() {
+        if blank(line) {
             i += 1;
             continue;
         }
@@ -766,7 +780,7 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
             continue;
         }
         if let Some((level, text)) = heading(line) {
-            out.push((depth, MdBlock::Heading { level, text: text.to_string() }));
+            out.push((depth, MdBlock::Heading { level, text: said(text.to_string()) }));
             i += 1;
             continue;
         }
@@ -783,10 +797,10 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
             i += 2;
             while i < lines.len() && !lines[i].trim().is_empty() && lines[i].contains('|') {
                 let r = cells(lines[i]);
-                rows.push((0..head.len()).map(|j| r.get(j).cloned().unwrap_or_default()).collect());
+                rows.push((0..head.len()).map(|j| cell(r.get(j).map_or("", String::as_str))).collect());
                 i += 1;
             }
-            out.push((depth, MdBlock::Table { align, head, rows }));
+            out.push((depth, MdBlock::Table { align, head: head.iter().map(|c| cell(c)).collect(), rows }));
             continue;
         }
         if let Some((number, _)) = item(line) {
@@ -827,7 +841,7 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
                     own.push_str(lines[i].trim());
                     i += 1;
                 }
-                items.push(own);
+                items.push(said(own));
                 let mut under: Vec<&str> = Vec::new();
                 // How many backticks opened the fence it's in, while it's in one.
                 let mut fence = 0;
@@ -876,19 +890,19 @@ fn read_blocks(src: &str, depth: u8, written: bool, out: &mut Vec<(u8, MdBlock)>
                 body.push(l.strip_prefix(' ').unwrap_or(l));
                 i += 1;
             }
-            out.push((depth, MdBlock::Quote { text: body.join(joint) }));
+            out.push((depth, MdBlock::Quote { text: said(body.join(joint)) }));
             continue;
         }
         let mut body = Vec::new();
         while i < lines.len() {
             let l = lines[i];
-            if l.trim().is_empty() || heading(l).is_some() || is_fence(l) || is_quote(l) || item(l).is_some() || table_at(&lines, i) || directives::opens(l) {
+            if blank(l) || heading(l).is_some() || is_fence(l) || is_quote(l) || item(l).is_some() || table_at(&lines, i) || directives::opens(l) {
                 break;
             }
             body.push(if written { l.trim_end() } else { l.trim() });
             i += 1;
         }
-        out.push((depth, MdBlock::Paragraph { text: body.join(joint) }));
+        out.push((depth, MdBlock::Paragraph { text: said(body.join(joint)) }));
     }
 }
 
@@ -1737,7 +1751,11 @@ fn block_words(b: MdBlock, words: &mut Vec<String>, links: &mut bool, cards: u8,
     match b {
         MdBlock::Heading { text, .. } | MdBlock::Paragraph { text } | MdBlock::Quote { text } => words.push(plain(&inline_with(&text, by), links)),
         MdBlock::List { items, .. } => words.extend(items.iter().map(|i| plain(&inline_with(i, by), links))),
-        MdBlock::Table { head, rows, .. } => words.extend(head.iter().chain(rows.iter().flatten()).map(|c| plain(&inline_with(c, by), links))),
+        MdBlock::Table { head, rows, .. } => {
+            for p in head.into_iter().chain(rows.into_iter().flatten()).flatten() {
+                block_words(p.block, words, links, cards, by);
+            }
+        }
         MdBlock::Code { text, .. } => words.push(text),
         MdBlock::Rule => {}
         MdBlock::Picture { alt, .. } => words.push(alt),
@@ -2195,6 +2213,28 @@ mod tests {
         assert_eq!(parts("1. one\n   more under it\n\n   - x\n2. two"), [(0, list(true, 1, &["one more under it"])), (1, list(false, 1, &["x"])), (0, list(true, 2, &["two"]))]);
     }
 
+    /// A table's row of cells that are only words.
+    fn cells_of(words: &[&str]) -> Vec<Vec<MdPart>> {
+        words.iter().map(|w| vec![MdPart { depth: 0, block: para(w) }]).collect()
+    }
+
+    #[test]
+    fn a_br_breaks_a_replys_line_and_a_cell_holds_a_list_written_as_html() {
+        // The Mac's Markdown.test.ts has the same.
+        let table = markdown("| Repo | Checks |\n|---|---|\n| **atlas** | <ul><li>Access review</li><li>by *cron*</li></ul> |\n| kestrel | `a`<br>`b` |".into());
+        let [MdPart { block: MdBlock::Table { rows, .. }, .. }] = table.as_slice() else { panic!("{table:?}") };
+        assert_eq!(rows, &vec![vec![cells_of(&["**atlas**"]).remove(0), vec![MdPart { depth: 0, block: list(false, 1, &["Access review", "by *cron*"]) }]], cells_of(&["kestrel", "`a`\n`b`"])]);
+        assert_eq!(blocks("It lands once they pass.\n\n<br>"), [para("It lands once they pass.")]);
+        assert_eq!(blocks("One.\n<br>\nTwo.<br/>"), [para("One."), para("Two.")]);
+        assert_eq!(blocks("- a<br>b"), [list(false, 1, &["a\nb"])]);
+        assert_eq!(blocks("```html\n<br>\n```"), [MdBlock::Code { text: "<br>".into(), run: CodeRun::No }]);
+        // A prompt is as you typed it.
+        let typed: Vec<_> = parts_as("| a |\n|---|\n| <ul><li>z</li></ul> |\n\nDrop the <br> here\n<br>", true).into_iter().map(|(_, b)| b).collect();
+        assert_eq!(typed, [MdBlock::Table { align: vec![MdAlign::Plain], head: cells_of(&["a"]), rows: vec![cells_of(&["<ul><li>z</li></ul>"])] }, para("Drop the <br> here\n<br>")]);
+        // On a line, its words.
+        assert_eq!(markdown_line_marked("| a |\n|---|\n| <ul><li>x</li><li>y</li></ul> |".into()), "a x y");
+    }
+
     #[test]
     fn reads_tables_with_their_alignment() {
         let src = "Results:\n| Name | Count | Note |\n|:-----|------:|:----:|\n| `a|b` | 2 | x \\| y |\n| short |\n\nAfter";
@@ -2204,15 +2244,15 @@ mod tests {
                 para("Results:"),
                 MdBlock::Table {
                     align: vec![MdAlign::Left, MdAlign::Right, MdAlign::Center],
-                    head: vec!["Name".into(), "Count".into(), "Note".into()],
+                    head: cells_of(&["Name", "Count", "Note"]),
                     // A pipe in code or escaped stays in its cell; a short row is padded.
-                    rows: vec![vec!["`a|b`".into(), "2".into(), "x | y".into()], vec!["short".into(), String::new(), String::new()]],
+                    rows: vec![cells_of(&["`a|b`", "2", "x | y"]), cells_of(&["short", "", ""])],
                 },
                 para("After"),
             ]
         );
         // Without the edge pipes, it's a table all the same.
-        assert!(matches!(&blocks("a | b\n--- | ---\n1 | 2")[0], MdBlock::Table { rows, .. } if rows == &vec![vec!["1".to_string(), "2".into()]]));
+        assert!(matches!(&blocks("a | b\n--- | ---\n1 | 2")[0], MdBlock::Table { rows, .. } if rows == &vec![cells_of(&["1", "2"])]));
         // A header with more cells than its delimiter row isn't one: as on the Mac, the lines go
         // on as a paragraph.
         assert_eq!(blocks("a | b\n---\nc"), [para("a | b --- c")]);
@@ -2540,8 +2580,8 @@ mod tests {
                     depth: 0,
                     block: MdBlock::Table {
                         align: vec![MdAlign::Plain, MdAlign::Plain],
-                        head: vec!["File".into(), "Link".into()],
-                        rows: vec![vec!["Code".into(), "[main.rs](codealong://sent/10/0/4?line=12)".into()]],
+                        head: cells_of(&["File", "Link"]),
+                        rows: vec![cells_of(&["Code", "[main.rs](codealong://sent/10/0/4?line=12)"])],
                     },
                 },
             ]

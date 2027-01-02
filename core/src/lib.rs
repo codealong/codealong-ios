@@ -45,6 +45,7 @@ mod line;
 mod listening;
 mod live;
 mod md;
+mod md_html;
 mod mentions;
 mod merge;
 mod named;

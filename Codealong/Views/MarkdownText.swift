@@ -20,18 +20,21 @@ struct MarkdownText: View {
     var cards = 0
     /// Its blocks, where the core has read them already (a review's comment).
     var read: [MdPart]?
+    /// In a table's cell, which is as wide as its column: its words, or a list and the words around
+    /// it, close together.
+    var inCell = false
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 20
     @Environment(\.repoHere) private var here
 
     var body: some View {
-        VStack(alignment: .leading, spacing: written ? lineHeight : 8) {
+        VStack(alignment: .leading, spacing: written ? lineHeight : inCell ? 4 : 8) {
             ForEach(Array((read ?? MarkdownCache.parts(text, written: written, files: files, here: here)).enumerated()), id: \.offset) { _, part in
                 block(part.block, depth: Int(part.depth))
                     .padding(.leading, CGFloat(part.depth) * 18)
             }
         }
         .textSelection(.enabled)
-        .frame(maxWidth: written ? nil : .infinity, alignment: .leading)
+        .frame(maxWidth: written || inCell ? nil : .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -244,8 +247,8 @@ struct CodeView: View {
 /// to a width a phone can read and scrolls sideways, as the Mac's scrolls when its words can't fit.
 private struct TableView: View {
     let align: [MdAlign]
-    let head: [String]
-    let rows: [[String]]
+    let head: [[MdPart]]
+    let rows: [[[MdPart]]]
     /// On the page's color, in a prompt's tinted bubble.
     var onPage = false
     /// Columns that fit a phone's width with their cells wrapping.
@@ -288,8 +291,8 @@ private struct TableView: View {
             .font(.subheadline)
     }
 
-    private func cell(_ s: String, column j: Int) -> some View {
-        Text(MarkdownText.inline(s))
+    private func cell(_ parts: [MdPart], column j: Int) -> some View {
+        MarkdownText(text: "", read: parts, inCell: true)
             .multilineTextAlignment(textAlignment(j))
             .frame(maxWidth: head.count <= fits ? nil : widest, alignment: Alignment(horizontal: alignment(j), vertical: .center))
             .fixedSize(horizontal: false, vertical: true)
