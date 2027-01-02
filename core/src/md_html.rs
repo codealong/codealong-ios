@@ -223,11 +223,11 @@ fn after<'a>(s: &'a str, start: &str) -> Option<&'a str> {
 
 /// A cell still being written, without the one of those tags it ends partway through.
 fn without_unfinished_tag(s: &str) -> &str {
-    let Some(at) = s.rfind('<') else { return s };
+    // An escaped one is a word's (`\<br`).
+    let Some(at) = s.rfind('<').filter(|&at| !s[..at].ends_with('\\')) else { return s };
     let tag = &s[at + 1..];
     let name = tag.strip_prefix('/').unwrap_or(tag);
-    let name = name.strip_suffix('/').unwrap_or(name).trim_end();
-    if ["", "u", "ul", "o", "ol", "l", "li", "br"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+    if ["", "u", "ul", "o", "ol", "l", "li", "br", "br/", "br /"].iter().any(|n| name.trim_end().eq_ignore_ascii_case(n)) {
         &s[..at]
     } else {
         s
@@ -251,7 +251,7 @@ mod tests {
         for text in ["``a ` <br> b``", "Use \\<br> here", ":codex-followup[Fix]{prompt=\"Replace <br> with a newline\"}"] {
             assert_eq!(with_breaks(text), text);
             let item = text.replace("<br>", "<li>");
-            assert_eq!(cell(&item), [words(0, item)]);
+            assert_eq!(cell(&format!("<ul><li>{item}</li></ul>")), [list(0, false, 1, &[&item])]);
         }
         assert_eq!(with_breaks("a ` b<br>c"), "a ` b\nc");
         assert!(["<br>", "  <br/> <br>"].into_iter().all(is_break_line));
@@ -274,7 +274,10 @@ mod tests {
             assert_eq!(cell(&format!("<ul><li>a{end}")), [list(0, false, 1, &["a"])], "{end}");
         }
         // Only what could be one of its tags is left for when it's whole.
-        assert_eq!(cell("<ul><li>x<y"), [list(0, false, 1, &["x<y"])]);
+        for text in ["x<y", "x<li/", "show \\<br/"] {
+            assert_eq!(cell(&format!("<ul><li>{text}")), [list(0, false, 1, &[text])]);
+        }
+        assert_eq!(cell("<ul><li>a<br /"), [list(0, false, 1, &["a"])]);
     }
 
     #[test]

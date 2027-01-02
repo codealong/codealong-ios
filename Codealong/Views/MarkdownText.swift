@@ -270,9 +270,10 @@ private struct TableView: View {
     }
 
     private var grid: some View {
-            // A row's cells start on one line, as the Mac's do, however long one of them is.
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 6) {
-                GridRow {
+            // A row's cells start at its top, as the Mac's do, however long one of them is. The header's
+            // stay in the middle: SwiftUI can leave it a line more than it needs.
+            Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 6) {
+                GridRow(alignment: .center) {
                     ForEach(head.indices, id: \.self) { j in
                         cell(head[j], column: j)
                             .fontWeight(.semibold)
