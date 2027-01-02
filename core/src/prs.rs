@@ -332,8 +332,9 @@ fn peer_method(m: MergeMethod) -> pr::Method {
 
 /// What GitHub's Markdown takes as HTML and the phone's doesn't, out of a PR's text: hidden
 /// comments (Codealong's review marks, templates' notes) go, and the tags GitHub writes small or
-/// folds text with (`<sub>`, `<details>`, `<br>` and the like) leave their text. Code, in blocks or
-/// in a line, is left as written.
+/// folds text with (`<sub>`, `<details>` and the like) leave their text. A `<br>`, and a list in a
+/// table's cell, stay for the Markdown they're in (md_html.rs): a line break here would end a
+/// table's row. Code, in blocks or in a line, is left as written.
 fn readable(text: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     // How many backticks opened the code block it's in, while it's in one: one of three inside one
@@ -442,20 +443,17 @@ fn code_spans(line: &str) -> Vec<(bool, &str)> {
     out
 }
 
-/// Text with the tags GitHub writes small or folds text with taken out, a line break as one.
+/// Text with the tags GitHub writes small or folds text with taken out.
 fn untagged(text: &str) -> String {
     const DROPPED: [&str; 16] = ["<sub>", "</sub>", "<sup>", "</sup>", "<details>", "</details>", "<summary>", "</summary>", "<p>", "</p>", "<b>", "</b>", "<i>", "</i>", "<em>", "</em>"];
     let mut kept = text.to_string();
-    for tag in ["<br>", "<br/>", "<br />"] {
-        kept = replace_ignoring_case(&kept, tag, "\n");
-    }
     for tag in DROPPED {
-        kept = replace_ignoring_case(&kept, tag, "");
+        kept = without_ignoring_case(&kept, tag);
     }
     kept
 }
 
-fn replace_ignoring_case(text: &str, tag: &str, with: &str) -> String {
+fn without_ignoring_case(text: &str, tag: &str) -> String {
     let lower = text.to_ascii_lowercase();
     if !lower.contains(tag) {
         return text.to_string();
@@ -464,7 +462,6 @@ fn replace_ignoring_case(text: &str, tag: &str, with: &str) -> String {
     let mut at = 0;
     while let Some(i) = lower[at..].find(tag) {
         out.push_str(&text[at..at + i]);
-        out.push_str(with);
         at += i + tag.len();
     }
     out.push_str(&text[at..]);
@@ -481,7 +478,10 @@ mod tests {
         let review = "Hold it.\n\n<sub>An agent's review (Claude Code) of 322941c, drafted by Codealong.</sub>\n<!-- codealong-review o/r#7 322941c -->";
         assert_eq!(readable(review), "Hold it.\n\nAn agent's review (Claude Code) of 322941c, drafted by Codealong.");
         // A template's note over several lines, and one inside a line.
-        assert_eq!(readable("## Summary\n<!-- What does\nit change? -->\nFaster.\nA <!-- x --> B<br>C"), "## Summary\nFaster.\nA  B\nC");
+        assert_eq!(readable("## Summary\n<!-- What does\nit change? -->\nFaster.\nA <!-- x --> B<br>C"), "## Summary\nFaster.\nA  B<br>C");
+        // A table's row stays one, with what its cells hold.
+        let row = "| a |\n|---|\n| `x`<br>`y` |\n| <ul><li>one</li></ul> |";
+        assert_eq!(readable(row), row);
         assert_eq!(readable("<details><SUMMARY>Logs</SUMMARY>\n\nlong\n</details>"), "Logs\n\nlong");
         // Code is as written, in a block or in a line.
         let code = "```html\n<sub>x</sub> <!-- y -->\n```";
