@@ -716,7 +716,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 snoozed_as: crate::builds_since(&d.app, crate::BOT_SNOOZE_SINCE).then(|| remote_key(&d.short, &format!("bot:{}", b.id))).into_iter().chain(session.clone()).collect(),
                 starting: b.starting,
                 waiting: b.waiting,
-                waits: waits_words(b.waiting, row.filter(|_| !b.starting), b.paused && holds),
+                waits: waits_words(b, row, holds),
                 writes_to: row.filter(|r| !b.starting && r.live && !r.at_a_prompt && crate::builds_since(&d.app, crate::BOT_QUEUE_SINCE)).map(|r| r.key.clone()),
                 queued: row.filter(|_| crate::builds_since(&d.app, crate::BOT_QUEUE_SINCE)).map(|r| crate::yours_queued(r.queued.clone())).unwrap_or_default(),
                 kept: here(&b.kept),
@@ -752,17 +752,17 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
 }
 
 /// What waits for a bot (`BotRow::waiting`), and what for: its session's turn, your answer there, or
-/// a session to take it. `held`: it's paused on a Mac that keeps what others send it until it's
-/// resumed, whatever its session is at; what you wrote can be among it there, so with a session it
-/// says no more than how many (bots.ts `pausedWords`). None for nothing.
-fn waits_words(waiting: u32, row: Option<&SessionRow>, held: bool) -> Option<String> {
-    if waiting == 0 {
+/// a session to take it. `holds`: its Mac keeps what others send a paused one until it's resumed,
+/// whatever its session is at; what you wrote can be among it where it has a session or one is
+/// starting for it, so there it says no more than how many (bots.ts `pausedWords`). None for nothing.
+fn waits_words(b: &BotCard, row: Option<&SessionRow>, holds: bool) -> Option<String> {
+    if b.waiting == 0 {
         return None;
     }
-    let what = messages_wait(waiting);
-    Some(match row {
-        Some(_) if held => format!("Paused \u{b7} {what}"),
-        None if held => format!("{what} until it\u{2019}s resumed"),
+    let what = messages_wait(b.waiting);
+    Some(match row.filter(|_| !b.starting) {
+        _ if b.paused && holds && (row.is_some() || b.starting) => format!("Paused \u{b7} {what}"),
+        _ if b.paused && holds => format!("{what} until it\u{2019}s resumed"),
         Some(r) if r.at_a_prompt => format!("{what} for your answer in its session"),
         Some(r) if r.status == Status::Working => format!("{what} for its turn to end"),
         Some(_) => format!("{what} to go in"),
@@ -1826,7 +1826,7 @@ impl Core {
             let (mac, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
             let card = replica.bots.iter().find(|b| b.id == bot && b.waiting > 0)?;
             let row = crate::session_rows(feeds, true).into_iter().find(|r| r.key == page);
-            waits_words(card.waiting, row.as_ref().filter(|_| !card.starting), card.paused && crate::builds_since(&mac.app, PAUSES_BOT_SINCE))
+            waits_words(card, row.as_ref(), crate::builds_since(&mac.app, PAUSES_BOT_SINCE))
         })
     }
 
@@ -2569,6 +2569,11 @@ pub(crate) mod tests {
         assert_eq!(paused("0.71.0", 0, None), ("Paused · writing to it starts a session".into(), None, None, "Resume bot".into()));
         assert_eq!(paused("0.71.0", 2, None), ("Paused · 2 messages wait".into(), Some("2 messages wait until it\u{2019}s resumed".into()), None, "Resume bot".into()));
         assert_eq!(paused("0.71.0", 1, Some(working.clone())), ("Working · session 2".into(), Some("Paused · 1 message waits".into()), Some(held.into()), "Resume bot".into()));
+        // One starting for what you wrote takes it paused or not, so that isn't said to wait for more.
+        let mut starting = one.clone();
+        let card = starting.bots.iter_mut().find(|b| b.id == "b-1").unwrap();
+        (card.paused, card.starting, card.waiting) = (true, true, 1);
+        assert_eq!((waits_words(card, None, true), waits_words(card, None, false)), (Some("Paused · 1 message waits".into()), Some("1 message waits for its next session".into())));
         assert_eq!(paused("0.70.0", 1, Some(working.clone())), ("Working · session 2".into(), Some("1 message waits for its turn to end".into()), Some(skipped.into()), "Resume its schedules".into()));
         assert_eq!(paused("0.70.0", 0, None), ("Its schedules paused: what you write still starts a session".into(), None, None, "Resume its schedules".into()));
         let of_app = |app: &str| bot_rows(&[(codealong_peer::client::Device { app: app.into(), ..device("m1", "Studio") }, &one)], &[]).into_iter().find(|b| b.key == "@m1:b-1").unwrap().pause;

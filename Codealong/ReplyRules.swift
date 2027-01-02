@@ -108,8 +108,8 @@ struct ReplyRules {
 
     /// It switches to another of the modes it offers, any time, where its Mac lists them (the
     /// Mac's SessionReply.tsx `switchesMode`): one Codealong runs, through its agent, running or not
-    /// (a Mac before 0.70 lists none for one that isn't), and one in a terminal or a Claude Code
-    /// background job, by Shift+Tab pressed there (the Mac's cycle.rs), which its Mac refuses while
+    /// (its Mac picks it up for the switch, as one before 0.70 does too where it lists them), and one
+    /// in a terminal or a Claude Code background job, by Shift+Tab pressed there (the Mac's cycle.rs), which its Mac refuses while
     /// it waits on you, and says why.
     var switchesMode: Bool {
         guard let row, row.live || row.hosted else { return false }

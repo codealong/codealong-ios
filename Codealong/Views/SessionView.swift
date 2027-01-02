@@ -1604,7 +1604,7 @@ struct SessionView: View {
         do {
             let sent = try await Task.detached { try conv.carryOn() }.value
             said = sent.message
-            store.dealtWith(key)
+            store.wrote(to: key)
         } catch {
             said = words(error)
         }
@@ -2217,7 +2217,11 @@ struct SessionView: View {
                 // A level the model it goes on with doesn't take isn't sent: the menu dropped it.
                 let taken = resumeEffort.flatMap { e in rules.goesOnEfforts(picked: resumeModel).contains { $0.id == e } ? e : nil }
                 let (model, effort) = resumeTakesModel ? (resumeModel, taken) : (nil, nil)
-                how = .resume(place: place.id, model: model, effort: effort, mode: rules.goesOnMode(picked: resumeMode)?.asked, doneAfter: doneAfter)
+                // The mode you picked goes as you picked it, even where it's no longer offered (its
+                // Mac came back on an older Codealong): refused with why, rather than going on in
+                // another without a word. The next goes as the menu now says.
+                how = .resume(place: place.id, model: model, effort: effort, mode: resumeMode, doneAfter: doneAfter)
+                if rules.goesOnMode(picked: resumeMode)?.asked == nil { resumeMode = nil }
             } else {
                 how = .send(now: now, doneAfter: doneAfter)
             }
@@ -2225,7 +2229,7 @@ struct SessionView: View {
             if !references.isEmpty { store.attached[key] = nil }
             said = nil
             store.post(key, title: title, text: ImagePrep.prompt(attached: references, text: text), how: how)
-            store.dealtWith(key)
+            store.wrote(to: key)
             if thenNext, let onward {
                 moveOn(to: onward, outcome: Outcome(.sent, doneAfter ? "Sending to “\(title)”. Marks done when finished." : "Sending to “\(title)”…"))
                 return
@@ -3629,19 +3633,26 @@ private struct ApprovalCard: View {
                         .font(.footnote)
                         .foregroundStyle(crossing.escalates || crossing.there?.failed == true ? Color.red : Color.secondary)
                 } else if let schedule = pending.schedule {
-                    Text(schedule.says)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    runsWhere(schedule)
                 } else if pending.noOnce {
                     Text(pending.always ? "Its agent allows calls like this only from now on" : "Its agent offers no way to allow this")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-            } else if let why {
-                Text(why).font(.footnote).foregroundStyle(.secondary)
+            } else {
+                // Where its commands would run is part of what it asks, answered from here or not.
+                if let schedule = pending.schedule { runsWhere(schedule) }
+                if let why { Text(why).font(.footnote).foregroundStyle(.secondary) }
             }
         }
         .modifier(WaitingCard())
+    }
+
+    /// Where a schedule's commands run, and as whom.
+    private func runsWhere(_ schedule: ScheduleAsk) -> some View {
+        Text(schedule.says)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
     }
 
     /// What it wants: what its code is for, in its agent's words, or the call by its label.

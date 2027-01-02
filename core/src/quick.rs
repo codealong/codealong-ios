@@ -1489,7 +1489,7 @@ fn is_bot(id: &str) -> bool {
 pub(crate) fn bot_why(bot: &BotRow, session: Option<&SessionRow>) -> String {
     let live = session.filter(|r| r.live);
     let ahead = bot.waiting + u32::from(live.is_some_and(|r| r.status == Status::Working));
-    let held = live.is_some_and(|r| r.status == Status::Needs && !r.asks);
+    let held = live.is_some_and(|r| r.at_a_prompt);
     let first = match (held, ahead) {
         (true, 0) => Some("Queues until its prompt is answered".to_string()),
         (true, n) => Some(format!("Queues until its prompt is answered \u{b7} {n} ahead of this")),
@@ -3457,12 +3457,15 @@ pub(crate) mod tests {
     #[test]
     fn a_bots_row_says_what_handing_to_it_does() {
         let bot = a_bot("triage", "App", Some("keeps"));
-        let at = |status: Status, live: bool| SessionRow { live, ..row("@abcdef0123:keeps", "Triage", status, NOW) };
+        let at = |status: Status, live: bool| SessionRow { live, at_a_prompt: status == Status::Needs, ..row("@abcdef0123:keeps", "Triage", status, NOW) };
         assert_eq!(bot_why(&bot, None), "Starts a session out of sight");
         assert_eq!(bot_why(&bot, Some(&at(Status::Idle, false))), "Resumes out of sight");
         assert_eq!(bot_why(&bot, Some(&at(Status::Idle, true))), "Coordinates this or hands off to a helper");
         assert_eq!(bot_why(&BotRow { waiting: 1, ..bot.clone() }, Some(&at(Status::Working, true))), "2 ahead of this");
         assert_eq!(bot_why(&bot, Some(&at(Status::Needs, true))), "Queues until its prompt is answered");
+        // A schedule's commands to allow, or a question its reply ends on, hold nothing up.
+        let asks = SessionRow { at_a_prompt: false, schedule_asks: true, ..at(Status::Needs, true) };
+        assert_eq!(bot_why(&bot, Some(&asks)), "Coordinates this or hands off to a helper");
         // Its status line leads what it takes, after what's ahead.
         let takes = BotRow { takes: Some("Small fixes".into()), ..bot };
         assert_eq!(bot_why(&takes, Some(&at(Status::Working, true))), "1 ahead of this \u{b7} Small fixes");

@@ -1731,7 +1731,7 @@ struct QuickView: View {
             store.post(row.key, title: row.title, text: prompt, how: .send(now: false))
             went(asked, from: box)
             leaveImproving(improving)
-            store.dealtWith(row.key)
+            store.wrote(to: row.key)
             path.append(row.key)
         case .start:
             guard let w = s.worktree else { return }

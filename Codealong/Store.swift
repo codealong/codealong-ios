@@ -968,6 +968,12 @@ final class Store {
         if let since = waiting(key)?.since { handled[key] = since }
     }
 
+    /// You wrote to `key`, a session, which deals with it, but for one whose schedule's commands wait
+    /// to be allowed: your words don't answer those, so it still waits on you.
+    func wrote(to key: String) {
+        if row(key)?.scheduleAsks != true { dealtWith(key) }
+    }
+
     /// `key` was dealt with as it waited `since` (`waiting(key)?.since` when asked): what waits on
     /// you anew meanwhile, while its Mac took its time, still waits.
     func dealtWith(_ key: String, since: Int64?) {
