@@ -2135,6 +2135,7 @@ pub(crate) mod tests {
             waits_finished: false,
             listening: false,
             at_a_prompt: false,
+            schedule_asks: false,
             mark: crate::Mark::Quiet,
             suggested_snooze: None,
             background: None,
@@ -3186,6 +3187,7 @@ pub(crate) mod tests {
             needs: None,
             bots: vec![],
             standalone: 1.0,
+            starts: Default::default(),
             model: "jev".into(),
             ms: 1,
             input_tokens: 0,
@@ -3223,7 +3225,8 @@ pub(crate) mod tests {
             badge: None,
             stands: String::new(),
             paused: false,
-            paused_apart: false,
+            paused_apart: None,
+            pause: "Pause bot".into(),
             snoozed_as: Vec::new(),
             starting: false,
             waiting: 0,
@@ -3439,7 +3442,7 @@ pub(crate) mod tests {
         assert_eq!(on.iter().map(|s| (s.kind, s.p, s.runs_on.as_str())).collect::<Vec<_>>(), [(SuggestKind::Bot, 0.0, "claude2 \u{b7} Opus 5.5"), (SuggestKind::Bot, 0.0, "")]);
 
         // They hold their places as a Mac's answer comes, each once however it's suggested.
-        let triage = crate::BotOf { id: "triage".into(), handle: "bot:triage".into(), name: "Triage".into(), current: true, session: "session 1".into() };
+        let triage = crate::BotOf { id: "triage".into(), handle: "bot:triage".into(), name: "Triage".into(), current: true, session: "session 1".into(), asks_first: false, paused: None };
         let sent = session_row(&SessionRow { bot: Some(triage.clone()), ..rows[0].clone() }, false, 0.4);
         let before = session_row(&SessionRow { bot: Some(crate::BotOf { current: false, ..triage }), ..row("before", "Triage", Status::Idle, NOW) }, false, 0.3);
         let other = session_row(&row("a", "Fix the header", Status::Idle, NOW), false, 0.6);
@@ -3608,6 +3611,7 @@ pub(crate) mod tests {
             needs: None,
             bots: vec![],
             standalone: 1.0,
+            starts: Default::default(),
             model: "jev".into(),
             ms: 1,
             input_tokens: 0,

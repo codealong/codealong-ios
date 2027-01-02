@@ -88,7 +88,8 @@ the core whenever `core/` isn't what it was last built from).
   `image-keep`, `file-keep` (Macs since 0.69), `todo-change`, `terminal-input`, `terminal-open`, `terminal-resize`, `terminal-close`, `account-sign-in` with its `-code`, `-state` and `-cancel`) where the Mac has remote control on (Settings › Devices there), and each of those is written
   to that Mac's `devices.log`. A field an older Mac would pass over without a word is sent only to one that
   knows it: a start kept apart from your others (`StartSpec::incognito`) is refused here for a Mac before 0.68
-  (`not_apart`), which would start it as any other. Who may ask for what is the main repo's `api::REQUESTS`; a Mac of an older
+  (`not_apart`), which would start it as any other, and the mode a stopped session goes on in
+  (`ResumeIn::mode`) is offered by, and sent to, one from 0.70 alone (core/src/resume_mode.rs). Who may ask for what is the main repo's `api::REQUESTS`; a Mac of an older
   build refuses a request it doesn't know, and the phone says why.
 - A session listens through it (`session-listen`, an action): the phone asks its Mac, the Mac asks
   the phone back for its ear, and what the phone hears goes to that Mac as words (`Msg::Ears`), as

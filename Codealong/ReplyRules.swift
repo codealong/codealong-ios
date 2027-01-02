@@ -42,6 +42,13 @@ struct ReplyRules {
         return resumeModel(account: account, place: resumeAt?.id, picked: picked, sessionModel: row?.model)
     }
 
+    /// The mode it goes on in where it's resumed, with `picked` picked, and the others that place
+    /// offers (the core's `resume_mode_at`): nil where it offers none, as on a Mac from before 0.70.
+    func goesOnMode(picked: String?) -> ResumeMode? {
+        guard let resumeAt else { return nil }
+        return resumeModeAt(place: resumeAt, ran: row?.mode, bot: row?.bot, picked: picked)
+    }
+
     /// The effort levels that model takes (the core's `efforts_for`).
     func goesOnEfforts(picked: String?) -> [StartModel] {
         guard let account else { return [] }
@@ -100,11 +107,12 @@ struct ReplyRules {
     }
 
     /// It switches to another of the modes it offers, any time, where its Mac lists them (the
-    /// Mac's SessionReply.tsx `switchesMode`): one Codealong runs, through its agent, and one in a
-    /// terminal or a Claude Code background job, by Shift+Tab pressed there (the Mac's cycle.rs),
-    /// which its Mac refuses while it waits on you, and says why.
+    /// Mac's SessionReply.tsx `switchesMode`): one Codealong runs, through its agent, running or not
+    /// (a Mac before 0.70 lists none for one that isn't), and one in a terminal or a Claude Code
+    /// background job, by Shift+Tab pressed there (the Mac's cycle.rs), which its Mac refuses while
+    /// it waits on you, and says why.
     var switchesMode: Bool {
-        guard let row, row.live else { return false }
+        guard let row, row.live || row.hosted else { return false }
         return row.modes.filter { !$0.id.isEmpty }.count > 1
     }
 
@@ -136,7 +144,7 @@ struct ReplyRules {
     }
 
     /// What its menu switches, as words a sentence ends with: "model, effort or mode", or only
-    /// those it offers (a stopped one's model and effort; a terminal's mode alone).
+    /// those it offers (a terminal's mode alone).
     var switchesWords: String {
         let what = [switchesModel ? "model" : nil, switchesEffort ? "effort" : nil, switchesMode ? "mode" : nil].compactMap { $0 }
         guard let last = what.last else { return takesAcceptAll ? "Accept all" : "model" }

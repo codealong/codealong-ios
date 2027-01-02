@@ -417,7 +417,7 @@ struct BotView: View {
         }
         if let bot {
             // Its Mac's own two (bots.ts `botActions`): a new session from its notes, or with none one
-            // that starts; and its schedules skipped or waking it again.
+            // that starts; and it paused, or resumed.
             Section {
                 // None while a session starting for it hasn't shown.
                 if let fresh = bot.fresh {
@@ -425,7 +425,7 @@ struct BotView: View {
                         Task { await act { try $0.fresh() } }
                     }
                 }
-                Button(bot.paused ? "Resume its schedules" : "Pause its schedules", systemImage: bot.paused ? "play" : "pause") {
+                Button(bot.pause, systemImage: bot.paused ? "play" : "pause") {
                     let paused = !bot.paused
                     Task { await act { try $0.pause(paused: paused) } }
                 }
@@ -1011,8 +1011,8 @@ struct BotHeader: View {
                         .lineLimit(compact ? 2 : nil)
                         .accessibilityLabel("Its status: \(status)")
                 }
-                if bot.pausedApart {
-                    Label("Its schedules are paused: each run is skipped.", systemImage: "pause.circle")
+                if let paused = bot.pausedApart {
+                    Label(paused, systemImage: "pause.circle")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

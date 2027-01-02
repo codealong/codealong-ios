@@ -96,7 +96,7 @@ pub(crate) struct TurnNow {
 impl TurnNow {
     pub(crate) fn of(s: &Session) -> TurnNow {
         // A question can leave its turn running while the session waits for you.
-        let live = s.status == PeerStatus::Working || (s.status == PeerStatus::Needs && !s.asks);
+        let live = s.status == PeerStatus::Working || (s.status == PeerStatus::Needs && !s.asks && !crate::scheduled::only_schedule_asks(s));
         let prompted = if s.last_prompt_at > 0 { s.last_prompt_at } else { i64::MAX };
         TurnNow { live, since: s.status_since.unwrap_or(s.last_prompt_at).min(prompted) }
     }

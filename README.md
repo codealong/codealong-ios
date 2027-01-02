@@ -145,8 +145,10 @@ and *Run* beside a shell block in what it said runs it as its session's
 do, the command then showing in the conversation as one you ran, with what it printed (a Mac of 0.56
 or later). Its session and the PRs that's on are in
 the ⋯ menu, and the session a tap away from each of its turns, and a link to a bot opens its page. The ⋯ menu
-also starts it afresh (a new session takes over from its notes; *Wake now* with none), pauses its
-schedules or resumes them, and lists its earlier sessions to open. Its open asks show the same way over the
+also starts it afresh (a new session takes over from its notes; *Wake now* with none), pauses it or
+resumes it, and lists its earlier sessions to open. Paused, on a Mac of 0.71 or later, only what you
+write wakes it: its schedules are skipped and what others send it waits until it's resumed, as its
+page says, and its session's row has a *Paused* chip; an older Mac skips its schedules alone. Its open asks show the same way over the
 box of the session it keeps going, answered, dismissed or folded there as on its page. A full session a bot started
 (not a helper) says *Started by* and the bot's face on its row, as the Mac's row does, and its ⋯ menu
 opens the bot. An orchestrator's page says under its title when it last looked, or that it's off, and folds
@@ -387,7 +389,10 @@ long.
   has stopped, from a Mac of 0.68 or later, it's *Resume & send*, saying where it resumes, and *Ask* where it's
   a question to a teammate; where that session is on another of your machines, from a Mac of 0.69 or later, the card
   has exactly what goes, its pictures too, with that session's account and whether a boundary keeps it there, and
-  only you *Send* it, here or on its own machine), read what a
+  only you *Send* it, here or on its own machine), let a schedule its agent set up run the shell
+  commands it was given (a Mac of 0.70 or later: the card has its name, when it runs, each command
+  whole and where they run, and *Allow* is asked only once; its turn is over meanwhile, so what you
+  write goes to it as ever), read what a
   tool that runs code is asking to do in a session Codealong runs (what it's for, then the code as
   written, with *Show JSON* for the whole request), open a link an MCP server asks a Codex session
   to open (a Mac of 0.55 or later: Codex's ChatGPT apps asking you to sign in to one, or reconnect
@@ -426,7 +431,7 @@ long.
   or later, a Codex model older than the newest offers no *Ultra* or *Persistent*; a Claude Code background job's too, from a Mac
   of 0.18 or later, and a Codex app thread's from its next turn, as one Codealong runs takes a
   switch made while its turn runs or waits on you, from a Mac of 0.32 or later, and its model and
-  effort while it isn't running, from a Mac of 0.33 or later): the mode of one in a terminal by
+  effort while it isn't running, from a Mac of 0.33 or later, its mode then from one of 0.70): the mode of one in a terminal by
   Shift+Tab pressed there, a background job's from a Mac of 0.21 or later, said in italics until its
   next prompt shows it took;
 - run a command its agent wrote for you to run: *Run* beside a shell block in its reply (asked
@@ -436,7 +441,8 @@ long.
   that Mac has. Needs a Mac newer than 0.22. From a Mac of 0.47 or later, a command run in its
   terminal shows in the conversation as one you ran, led by its `!`, with what it printed and a
   line saying how it exited, that it printed nothing, or that only its last lines are there;
-- resume one that isn't running, where and on what model you pick: in Codealong where its account
+- resume one that isn't running, where, on what model and in what mode you pick (a mode on a Mac of
+  0.70 or later, the one it goes on in by itself checked): in Codealong where its account
   offers that, as its Mac does (there on the model it was on unless you pick another), unless you pick another place, each saying what it is (a new tab
   in front, no window, on the app's own model) as the Mac's place chip lists them;
 - fork it: from a Mac of 0.58 or later, *Fork* in its menu opens a copy that waits for your next

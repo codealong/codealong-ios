@@ -220,7 +220,7 @@ final class ShareModel {
             // As it stands now that its Mac has said, which can be after it was picked.
             let row = core.sessions(keys: [key]).first ?? row
             let rules = ReplyRules(row: row, way: conv.way(), choices: try? core.startChoices(device: row.device), resumePlace: nil)
-            if rules.resuming, let place = rules.resumeAt { return try conv.resume(place: place.id, model: nil, effort: nil, prompt: prompt, doneAfter: false) }
+            if rules.resuming, let place = rules.resumeAt { return try conv.resume(place: place.id, model: nil, effort: nil, mode: nil, prompt: prompt, doneAfter: false) }
             return try conv.send(text: prompt, now: false, doneAfter: false)
         }.value
         stage = .sent(sent.message)

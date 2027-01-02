@@ -598,8 +598,8 @@ mod tests {
     fn what_you_answered_is_known_by_another_id_until_the_session_goes_on() {
         use codealong_peer::api;
         let q = |text: &str| api::Question { question: text.into(), header: None, options: vec![], multi_select: false, form: None };
-        let asks = |id: &str, text: &str| crate::pending_of(api::Pending { id: id.into(), label: format!("Asks you \u{b7} {text}"), questions: vec![q(text)], ..Default::default() }, false, true, &|_| None);
-        let call = |id: &str, label: &str, input: &str| crate::pending_of(api::Pending { id: id.into(), label: label.into(), input: Some(input.into()), ..Default::default() }, false, true, &|_| None);
+        let asks = |id: &str, text: &str| crate::pending_of(api::Pending { id: id.into(), label: format!("Asks you \u{b7} {text}"), questions: vec![q(text)], ..Default::default() }, false, true, "Studio", &|_| None);
+        let call = |id: &str, label: &str, input: &str| crate::pending_of(api::Pending { id: id.into(), label: label.into(), input: Some(input.into()), ..Default::default() }, false, true, "Studio", &|_| None);
         let closing = |was: &Pending, now: Pending, after: i64| prompt_closing(AnsweredPrompt { prompt: was.clone(), at: 1_000 }, now, 1_000 + after);
         // The hook's, then the job's own of the same questions, for a moment.
         let was = asks("ask-1", "Which kettle?");
@@ -617,7 +617,7 @@ mod tests {
         assert!(closing(&was, call("toolu_1", "Bash \u{b7} `make`", "make\n# one"), 200));
         assert!(!closing(&was, call("toolu_2", "Bash \u{b7} `make`", "make\n# two"), 200));
         // The next message held can be from the same session.
-        let held = |id: &str| crate::pending_of(api::Pending { id: id.into(), label: "Message from kestrel".into(), message: true, ..Default::default() }, false, true, &|_| None);
+        let held = |id: &str| crate::pending_of(api::Pending { id: id.into(), label: "Message from kestrel".into(), message: true, ..Default::default() }, false, true, "Studio", &|_| None);
         assert!(!closing(&held("held-1"), held("held-2"), 200));
     }
 }

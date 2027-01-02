@@ -22,6 +22,19 @@ use crate::{answer_lines, here_key, md, named, older_mac, AnswerLine, ChoicePrev
 /// so its bots' pictures are only named, as they were.
 const BOT_SAID_SINCE: (u32, u32, u32) = (0, 62, 0);
 
+/// The first release whose Mac keeps everything but what you write from waking a paused bot
+/// (20d170f60): what others send it waits until it's resumed. One before skips its schedules alone.
+const PAUSES_BOT_SINCE: (u32, u32, u32) = (0, 71, 0);
+
+/// What a bot's being paused means on a Mac of build `app`, in a sentence (bots.ts `PAUSED_MEANS`).
+pub(crate) fn paused_means(app: &str) -> &'static str {
+    if crate::builds_since(app, PAUSES_BOT_SINCE) {
+        "Paused: only what you write wakes it. Its schedules are skipped, and what others send it waits until it\u{2019}s resumed."
+    } else {
+        "Its schedules are paused: each run is skipped."
+    }
+}
+
 /// What a request about a bot (its key here) names it by where a session's key goes, for the files in
 /// what it said (botConversation.ts `botAddress`).
 #[uniffi::export]
@@ -157,10 +170,14 @@ pub struct BotRow {
     pub badge: Option<Mark>,
     /// Where it stands, in a few words (BotsBand.tsx `BADGE_WORD`, bots.ts `noSessionWords`).
     pub stands: String,
-    /// Nothing wakes it: its schedules are skipped. What you write still reaches it.
+    /// Its schedules are skipped, and on a Mac that holds it (`PAUSES_BOT_SINCE`), what others send it
+    /// waits. What you write still reaches it.
     pub paused: bool,
-    /// It's paused and `stands` says something else, so its page says that apart.
-    pub paused_apart: bool,
+    /// What that means (`paused_means`), for its page where `stands` doesn't say it's paused.
+    pub paused_apart: Option<String>,
+    /// What its menu's pause says (bots.ts `botActions`): "Pause bot" or "Resume bot", of its
+    /// schedules on a Mac that pauses no more than those.
+    pub pause: String,
     /// What its Mac is asked to snooze it by (`Core::snooze`): itself, on one that keeps a bot's snooze
     /// on the bot (`BOT_SNOOZE_SINCE`), and the session it keeps going, which an older one knows alone and
     /// a newer one can have a snooze on from before.
@@ -674,11 +691,13 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
             let family = crate::helpers::under(rows, session.as_deref().unwrap_or(&key));
             let standing = standing(b, row, helpers, &family);
             let fresh = (!b.starting).then(|| if session.is_some() { "Start afresh" } else { "Wake now" }.to_string());
-            let stands = stands(b, standing, row);
+            let holds = crate::builds_since(&d.app, PAUSES_BOT_SINCE);
+            let stands = stands(b, standing, row, holds);
             BotRow {
                 key,
                 wakes_at: b.next_at.filter(|_| stands == WAKES),
-                paused_apart: b.paused && stands != PAUSED,
+                paused_apart: (b.paused && stands != no_session_words(b, holds)).then(|| paused_means(&d.app).to_string()),
+                pause: format!("{} {}", if b.paused { "Resume" } else { "Pause" }, if holds { "bot" } else { "its schedules" }),
                 device: d.key.clone(),
                 device_name: d.name.clone(),
                 named_twice: false,
@@ -697,7 +716,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 snoozed_as: crate::builds_since(&d.app, crate::BOT_SNOOZE_SINCE).then(|| remote_key(&d.short, &format!("bot:{}", b.id))).into_iter().chain(session.clone()).collect(),
                 starting: b.starting,
                 waiting: b.waiting,
-                waits: waits_words(b.waiting, row.filter(|_| !b.starting)),
+                waits: waits_words(b.waiting, row.filter(|_| !b.starting), b.paused && holds),
                 writes_to: row.filter(|r| !b.starting && r.live && !r.at_a_prompt && crate::builds_since(&d.app, crate::BOT_QUEUE_SINCE)).map(|r| r.key.clone()),
                 queued: row.filter(|_| crate::builds_since(&d.app, crate::BOT_QUEUE_SINCE)).map(|r| crate::yours_queued(r.queued.clone())).unwrap_or_default(),
                 kept: here(&b.kept),
@@ -733,19 +752,26 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
 }
 
 /// What waits for a bot (`BotRow::waiting`), and what for: its session's turn, your answer there, or
-/// a session to take it. None for nothing.
-fn waits_words(waiting: u32, row: Option<&SessionRow>) -> Option<String> {
-    let what = match waiting {
-        0 => return None,
-        1 => "1 message waits".to_string(),
-        n => format!("{n} messages wait"),
-    };
+/// a session to take it. `held`: it's paused on a Mac that keeps what others send it until it's
+/// resumed, whatever its session is at; what you wrote can be among it there, so with a session it
+/// says no more than how many (bots.ts `pausedWords`). None for nothing.
+fn waits_words(waiting: u32, row: Option<&SessionRow>, held: bool) -> Option<String> {
+    if waiting == 0 {
+        return None;
+    }
+    let what = messages_wait(waiting);
     Some(match row {
+        Some(_) if held => format!("Paused \u{b7} {what}"),
+        None if held => format!("{what} until it\u{2019}s resumed"),
         Some(r) if r.at_a_prompt => format!("{what} for your answer in its session"),
         Some(r) if r.status == Status::Working => format!("{what} for its turn to end"),
         Some(_) => format!("{what} to go in"),
         None => format!("{what} for its next session"),
     })
+}
+
+fn messages_wait(n: u32) -> String {
+    if n == 1 { "1 message waits".into() } else { format!("{n} messages wait") }
 }
 
 /// The bots listed under `project` (empty for all): those it's the project of, and those whose
@@ -825,8 +851,8 @@ fn badge(standing: Status, row: Option<&SessionRow>) -> Option<Mark> {
 }
 
 /// Where it stands, in a few words: what its face says, and which of its sessions it's on; with no
-/// session, what comes of what you write and what wakes it.
-fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>) -> String {
+/// session, what comes of what you write and what wakes it (`no_session_words`, with its `holds`).
+fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>, holds: bool) -> String {
     // What it asks you leads, with a session or without.
     if b.asks.len() > 1 {
         return with_n(format!("Asks you {} things", b.asks.len()), if row.is_some() { b.n } else { 0 });
@@ -842,7 +868,7 @@ fn stands(b: &BotCard, standing: Status, row: Option<&SessionRow>) -> String {
         Status::Needs | Status::Unread | Status::Error => {}
         _ if b.starting => return "Its session is starting".into(),
         Status::Working if row.is_none() => return "No session · a helper is working".into(),
-        _ if row.is_none() => return no_session_words(b),
+        _ if row.is_none() => return no_session_words(b, holds),
         _ => {}
     }
     let word = match standing {
@@ -867,12 +893,16 @@ const PAUSED: &str = "Its schedules paused: what you write still starts a sessio
 
 /// What it stands at with no session (bots.ts `noSessionWords`), but for when its schedules wake
 /// it, which its page says by the clock.
-fn no_session_words(b: &BotCard) -> String {
+/// `holds`: its Mac keeps what others send a paused one (`PAUSES_BOT_SINCE`).
+fn no_session_words(b: &BotCard, holds: bool) -> String {
+    if b.paused && holds {
+        return if b.waiting > 0 { format!("Paused · {}", messages_wait(b.waiting)) } else { "Paused · writing to it starts a session".into() };
+    }
     if b.paused {
         return PAUSED.into();
     }
     if b.waiting > 0 {
-        return format!("No session · {} {}", b.waiting, if b.waiting == 1 { "message waits" } else { "messages wait" });
+        return format!("No session · {}", messages_wait(b.waiting));
     }
     if b.next_at.is_some() {
         return WAKES.into();
@@ -1556,8 +1586,8 @@ impl BotTalk {
         found.into_iter().map(|(id, _)| id).collect()
     }
 
-    /// Pauses its schedules, so each run is skipped (what you write still reaches it), or lets them
-    /// wake it again. Says what it did, as its Mac's windows say it.
+    /// Pauses it, so that only what you write wakes it (on a Mac before 0.71, only its schedules are
+    /// skipped), or resumes it. Says what it did, as its Mac's windows say it.
     pub fn pause(&self, paused: bool) -> Result<String, CoreError> {
         let to = if paused { "pause bots from here" } else { "resume bots from here" };
         Ok(self.client.bot_pause(&self.device, &self.id, paused).map_err(|e| self.refused_to(e, to))?.message)
@@ -1793,10 +1823,10 @@ impl Core {
     pub fn session_bot_waits(&self, page: String, bot: String) -> Option<String> {
         self.client.with_feeds(|feeds| {
             let (short, _) = split_remote(&page)?;
-            let (_, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
+            let (mac, replica) = feeds.iter().find(|(d, _)| d.short == short)?;
             let card = replica.bots.iter().find(|b| b.id == bot && b.waiting > 0)?;
             let row = crate::session_rows(feeds, true).into_iter().find(|r| r.key == page);
-            waits_words(card.waiting, row.as_ref().filter(|_| !card.starting))
+            waits_words(card.waiting, row.as_ref().filter(|_| !card.starting), card.paused && crate::builds_since(&mac.app, PAUSES_BOT_SINCE))
         })
     }
 
@@ -2507,7 +2537,7 @@ pub(crate) mod tests {
         (between.bots[2].waiting, between.bots[2].next_at) = (0, Some(9));
         let of = |between: &Replica, rows: &[SessionRow]| {
             let b = bot_rows(&[(device("m1", "Studio"), between)], rows)[1].clone();
-            (b.stands, b.wakes_at, b.paused_apart)
+            (b.stands, b.wakes_at, b.paused_apart.is_some())
         };
         assert_eq!(of(&between, &[]), ("No session · its schedules wake it".into(), Some(9), false));
         assert_eq!(of(&between, &[carried(Status::Needs)]), ("No session · a helper needs you".into(), None, false));
@@ -2525,6 +2555,24 @@ pub(crate) mod tests {
         // One on a Mac that shares no bots isn't the band's.
         idle.device = "key-m3".into();
         assert!(!band_has(&still, &idle));
+        // Paused on a Mac that holds what others send it, it says so: what waits until it's resumed, and
+        // what writing to it does. One before pauses only its schedules, and says that.
+        let paused = |app: &str, waiting: u32, row: Option<SessionRow>| {
+            let mut bots = one.clone();
+            let card = bots.bots.iter_mut().find(|b| b.id == "b-1").unwrap();
+            (card.paused, card.waiting) = (true, waiting);
+            let at = [(codealong_peer::client::Device { app: app.into(), ..device("m1", "Studio") }, &bots)];
+            let b = bot_rows(&at, row.as_slice()).into_iter().find(|b| b.key == "@m1:b-1").unwrap();
+            (b.stands, b.waits, b.paused_apart, b.pause)
+        };
+        let (held, skipped) = ("Paused: only what you write wakes it. Its schedules are skipped, and what others send it waits until it\u{2019}s resumed.", "Its schedules are paused: each run is skipped.");
+        assert_eq!(paused("0.71.0", 0, None), ("Paused · writing to it starts a session".into(), None, None, "Resume bot".into()));
+        assert_eq!(paused("0.71.0", 2, None), ("Paused · 2 messages wait".into(), Some("2 messages wait until it\u{2019}s resumed".into()), None, "Resume bot".into()));
+        assert_eq!(paused("0.71.0", 1, Some(working.clone())), ("Working · session 2".into(), Some("Paused · 1 message waits".into()), Some(held.into()), "Resume bot".into()));
+        assert_eq!(paused("0.70.0", 1, Some(working.clone())), ("Working · session 2".into(), Some("1 message waits for its turn to end".into()), Some(skipped.into()), "Resume its schedules".into()));
+        assert_eq!(paused("0.70.0", 0, None), ("Its schedules paused: what you write still starts a session".into(), None, None, "Resume its schedules".into()));
+        let of_app = |app: &str| bot_rows(&[(codealong_peer::client::Device { app: app.into(), ..device("m1", "Studio") }, &one)], &[]).into_iter().find(|b| b.key == "@m1:b-1").unwrap().pause;
+        assert_eq!((of_app("0.71.0"), of_app("0.70.0")), ("Pause bot".to_string(), "Pause its schedules".to_string()));
         // What you write goes straight to its session while that runs and sits at no prompt, from a Mac of
         // 0.50 or later; else to the bot, which says what waits with it, and what for.
         let takes = |app: &str, starting: bool, waiting: u32, row: Option<SessionRow>| {
@@ -2776,7 +2824,7 @@ pub(crate) mod tests {
         // A reporting helper of its waits on you, though its own turn is over.
         assert_eq!(marked(&r, Mark::Quiet, true), Status::Needs);
         r.mark = Mark::Error;
-        assert_eq!(stands(&b, standing(&b, Some(&r), false, &[]), Some(&r)), "Stopped with an error · session 2");
+        assert_eq!(stands(&b, standing(&b, Some(&r), false, &[]), Some(&r), true), "Stopped with an error · session 2");
         // Snoozed, it waits on nobody, its helpers neither, at work or not.
         r.snoozed = true;
         r.snoozed_until = Some(1);
@@ -2796,7 +2844,7 @@ pub(crate) mod tests {
         let mut row = crate::quick::tests::row("@m1:claude:atlas:s1", "Watch", Status::Working, 0);
         row.device = "key-m1".into();
         let plain = row.clone();
-        row.bot = Some(crate::BotOf { id: "b-1".into(), handle: "bot:watch".into(), name: "Watch".into(), current: true, session: "session 1".into() });
+        row.bot = Some(crate::BotOf { id: "b-1".into(), handle: "bot:watch".into(), name: "Watch".into(), current: true, session: "session 1".into(), asks_first: false, paused: None });
         let older = SessionRow { key: "@m2:claude:atlas:s1".into(), device: "key-m2".into(), ..row.clone() };
         let page = bots_page(bots.clone(), &[row, plain, older.clone()], "");
         assert_eq!(page.bots, bots);

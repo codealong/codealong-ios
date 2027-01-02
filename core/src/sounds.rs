@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn a_bot_sorted_here_makes_no_sound_by_the_session_it_has() {
-        let bots = |current: bool, status, since| SessionRow { bot: Some(crate::BotOf { id: "b-1".into(), handle: "bot:maps".into(), name: "Maps".into(), current, session: "session 1".into() }), ..session("@m:claude:atlas:a", status, since) };
+        let bots = |current: bool, status, since| SessionRow { bot: Some(crate::BotOf { id: "b-1".into(), handle: "bot:maps".into(), name: "Maps".into(), current, session: "session 1".into(), asks_first: false, paused: None }), ..session("@m:claude:atlas:a", status, since) };
         for (current, sound) in [(true, None), (false, Some(Sound::YourTurn))] {
             let mut c = after(vec![bots(current, Status::Idle, NOW - 3_600_000)]);
             c.sorted(&[crate::bots::bot_address("@m:b-1".into())], NOW - 1_000);

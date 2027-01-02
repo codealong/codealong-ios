@@ -212,6 +212,11 @@ struct QuickSessionRow: View {
             if let finished = row.finished {
                 Chip(words: finished.label, symbol: finished.sure ? "checkmark.seal.fill" : "checkmark.seal", tint: finished.sure ? .green : .secondary)
             }
+            // Its bot is paused, on the row of its session now, as the Mac's chip says it.
+            if let paused = row.bot?.paused {
+                Chip(words: "Paused", symbol: "pause.fill", tint: .secondary)
+                    .accessibilityLabel(paused)
+            }
             if row.agentSeen != nil {
                 Chip(words: "Seen by agent", symbol: "eye", tint: .secondary)
             }

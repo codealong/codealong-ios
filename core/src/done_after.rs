@@ -71,7 +71,7 @@ fn takes(s: &Session) -> bool {
 /// its Mac refuses an idle one; and while it's armed, whatever it's doing.
 pub(crate) fn offered(s: &Session, app: &str) -> bool {
     let busy = s.status == PeerStatus::Working
-        || s.waits_at_a_prompt()
+        || crate::scheduled::at_a_prompt(s)
         || s.background.is_some()
         || s.running.is_some()
         || !s.agents.is_empty()

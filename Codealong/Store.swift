@@ -1152,7 +1152,7 @@ final class Store {
         // took can be starting a turn that neither the row nor the conversation shows yet.
         guard !pumping.contains(row.key), (outgoing[row.key] ?? []).allSatisfy({ if case .sent = $0.state { !$0.beginsTurn } else { false } }) else { return not("Another message to it is still on its way.") }
         let rules = ReplyRules(row: self.row(row.key) ?? row, way: way, choices: offered, resumePlace: nil)
-        let how: Outgoing.How = if rules.resuming, let place = rules.resumeAt { .resume(place: place.id, model: nil, effort: nil) } else { .send(now: false) }
+        let how: Outgoing.How = if rules.resuming, let place = rules.resumeAt { .resume(place: place.id, model: nil, effort: nil, mode: nil) } else { .send(now: false) }
         return await tell(row, text, how: how)
     }
 
@@ -2135,7 +2135,7 @@ final class Store {
                     let conv = try core.conversation(key: key)
                     switch next.how {
                     case .send(let now, let doneAfter): return try conv.send(text: next.text, now: now, doneAfter: doneAfter)
-                    case .resume(let place, let model, let effort, let doneAfter): return try conv.resume(place: place, model: model, effort: effort, prompt: next.text, doneAfter: doneAfter)
+                    case .resume(let place, let model, let effort, let mode, let doneAfter): return try conv.resume(place: place, model: model, effort: effort, mode: mode, prompt: next.text, doneAfter: doneAfter)
                     case .steer(let id): return SendOutcome(message: try conv.steer(id: id), queued: nil, uncertain: false, toBot: false)
                     // It went as its answer did (`answeredWith`), so it never waits here to go.
                     case .answer: return SendOutcome(message: "", queued: nil, uncertain: false, toBot: false)
@@ -2558,7 +2558,7 @@ struct Outgoing: Identifiable, Equatable {
         /// session done once the turn it starts finishes with nothing left for you.
         case send(now: Bool, doneAfter: Bool = false)
         /// Going on with a session that isn't running, where and on what you picked.
-        case resume(place: String, model: String?, effort: String?, doneAfter: Bool = false)
+        case resume(place: String, model: String?, effort: String?, mode: String?, doneAfter: Bool = false)
         /// A message the session's harness held (by its id there), sent into the turn now.
         case steer(String)
         /// It went as the answer to what the session waited on: the words of a No, or your answers
@@ -2578,7 +2578,7 @@ struct Outgoing: Identifiable, Equatable {
     /// Its Mac marks the session done once the turn it starts finishes.
     var doneAfter: Bool {
         switch how {
-        case .send(_, let after), .resume(_, _, _, let after): after
+        case .send(_, let after), .resume(_, _, _, _, let after): after
         case .steer, .answer: false
         }
     }

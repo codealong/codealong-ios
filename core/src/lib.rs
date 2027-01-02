@@ -55,10 +55,12 @@ mod lists;
 mod queue;
 mod quick;
 mod refs;
+mod resume_mode;
 mod returned;
 mod review;
 mod review_reply;
 mod run;
+mod scheduled;
 mod sent;
 mod session_prs;
 mod signin;
@@ -78,7 +80,9 @@ pub use helpers::HelperLine;
 pub use lists::*;
 pub use md::*;
 pub use quick::*;
+pub use resume_mode::{ResumeMode, ResumeModes};
 pub use run::{bang_command, CodeRun};
+pub use scheduled::{ScheduleAsk, ScheduleCommand};
 pub use signin::{MacAccount, SignInRun, SignInStep};
 pub use snooze::{snooze_ends, AutoSnooze, SnoozeClock, SnoozeWake};
 pub use sounds::Sound;
@@ -650,8 +654,11 @@ pub struct SessionRow {
     pub listening: bool,
     /// It waits on you at a prompt, where what's typed would answer it: a call to allow, a
     /// question through its harness, a held message (`Session::waits_at_a_prompt`). Not one whose
-    /// reply only asks you something, nor a stuck one.
+    /// reply only asks you something, nor a stuck one, nor one `schedule_asks` says.
     pub at_a_prompt: bool,
+    /// All it waits on you for is a schedule's shell commands to allow (`Pending::schedule`), its turn
+    /// being over: what you write goes to it as any message does. False from Macs before 0.70.
+    pub schedule_asks: bool,
     /// What its status mark draws (`mark_of`), as the Mac's SessionGlyph does.
     pub mark: Mark,
     /// A snooze to offer it, until the usage limit that stopped it lifts (or until its account has
@@ -719,12 +726,24 @@ pub struct BotOf {
     /// Which of its sessions this is, as the Mac's header says it beside its name (BotFace.tsx
     /// `BotLine`): "session 3", or "session 2, taken over from" for an earlier one.
     pub session: String,
+    /// It asks before it changes anything, whatever mode its session is in (`SessionBot::asks_first`).
+    pub asks_first: bool,
+    /// What its being paused means, for the Paused chip on the row of its session now (LaneRow.tsx
+    /// `PausedChip`); none while it isn't, and on an earlier session of its.
+    pub paused: Option<String>,
+}
+
+impl BotOf {
+    /// The bot `b`, on a Mac of build `app`, which says what pausing it does there.
+    fn on(b: &codealong_peer::model::SessionBot, app: &str) -> BotOf {
+        BotOf { paused: (b.current && b.paused).then(|| bots::paused_means(app).to_string()), ..BotOf::from(b) }
+    }
 }
 
 impl From<&codealong_peer::model::SessionBot> for BotOf {
     fn from(b: &codealong_peer::model::SessionBot) -> Self {
         let session = if b.current { format!("session {}", b.n) } else { format!("session {}, taken over from", b.n) };
-        BotOf { id: b.id.clone(), handle: format!("bot:{}", b.slug), name: b.name.clone(), current: b.current, session }
+        BotOf { id: b.id.clone(), handle: format!("bot:{}", b.slug), name: b.name.clone(), current: b.current, session, asks_first: b.asks_first, paused: None }
     }
 }
 
@@ -1267,7 +1286,7 @@ fn helpers_waited_on(s: &Session) -> Option<&codealong_peer::model::WaitingHelpe
 
 /// Whether a session is taking a turn, as its Mac's feed says: working on it, not only waiting on
 /// what an ended turn left running (`left_running`); stuck in one; or holding one for your answer
-/// at a prompt (`waits_at_a_prompt`), not one whose ended turn's reply asks you something. A reply
+/// at a prompt (`scheduled::at_a_prompt`), not one whose ended turn's reply asks you something. A reply
 /// kept as it was written goes with the turn (`Conversation::live`).
 fn turn_running(s: &Session) -> bool {
     match s.status {
@@ -1275,7 +1294,7 @@ fn turn_running(s: &Session) -> bool {
         // `turn_running`, lanes.ts `stuckMidTurn`).
         _ if s.stalled_since.is_some() => !s.left_running(),
         PeerStatus::Working => !s.left_running(),
-        PeerStatus::Needs => s.waits_at_a_prompt(),
+        PeerStatus::Needs => scheduled::at_a_prompt(s),
         _ => false,
     }
 }
@@ -3127,7 +3146,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 paged_midturn: paged_at.is_some(),
                 asked_midturn: paged_at.is_none() && waits_midturn.is_some(),
                 calls: talks(s, &d.app, &replica.bots),
-                listens: talks(s, &d.app, &replica.bots) && !(s.archived && s.waits_at_a_prompt()),
+                listens: talks(s, &d.app, &replica.bots) && !(s.archived && scheduled::at_a_prompt(s)),
                 helps_an_agent: s.helps_an_agent(),
                 clears_urgent: s.urgent.is_some() && !s.archived && !s.helps_an_agent(),
                 loud: s.is_loud(),
@@ -3142,7 +3161,8 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 finished: finished_words(s, status),
                 waits_finished: s.waits_finished(),
                 listening: s.listening,
-                at_a_prompt: s.waits_at_a_prompt(),
+                at_a_prompt: scheduled::at_a_prompt(s),
+                schedule_asks: scheduled::only_schedule_asks(s),
                 mark: mark_of(s, status, snoozed_until.is_some(), aside, reading, done),
                 // Snoozed, working or not, as its Mac has it.
                 suggested_snooze: suggested_snooze(s, status == Status::Working, s.snoozed_until.is_some_and(|t| t > now), now, builds_since(&d.app, ROOM_SNOOZE_SINCE)).filter(|_| snoozes(s, &d.app)),
@@ -3153,7 +3173,7 @@ fn session_rows_for(feeds: &Feeds, scope: RowScope, archived: &archive::Archive,
                 orchestrator: s.orchestrator.as_ref().map(|o| orchestrator_of(o, |p| projects.orchestrated(&replica.lanes, p))),
                 snoozes: snoozes(s, &d.app),
                 kept_by_orchestrator: s.orchestrator.is_some() && s.bot.is_none(),
-                bot: s.bot.as_ref().map(BotOf::from),
+                bot: s.bot.as_ref().map(|b| BotOf::on(b, &d.app)),
                 started_by: bots::started_by(s, &by_key, &replica.bots, &d.short),
                 held_stamp: s.held_stamp.clone(),
                 browser_tabs: s.browser_tabs.iter().map(BrowserTab::from).collect(),
@@ -4539,6 +4559,11 @@ pub struct Pending {
     /// then tells its agent you've been there (`LinkAsk`). A phone older than this shows it as a
     /// call to allow, whose Allow answers without opening it.
     pub link: Option<LinkAsk>,
+    /// It's the shell commands the session's agent gave a schedule (`api::Pending::schedule`, Macs
+    /// from 0.70): Allow lets it run them by itself from then on, and Deny keeps it off. Its turn is
+    /// over, so what you write doesn't answer it (`SessionRow::schedule_asks`). A phone older than
+    /// this shows it as a call to allow, which comes to the same.
+    pub schedule: Option<ScheduleAsk>,
     /// Messages Codealong holds for it while it waits on you (`api::Pending::held`, Macs from
     /// 0.41): another session's, its side conversation's or Codealong's, which would answer what
     /// it asks if typed into it now. They go once it's answered, as they'd have gone then; until
@@ -4892,31 +4917,33 @@ fn move_ask(m: &api::MoveAsk) -> MoveAsk {
 
 /// Whether Accept all answers `p` in a session Codealong runs: a tool call that can be allowed just
 /// this once, and none of what always waits on you, plans, questions, links and what Codealong
-/// itself asks you before it lets an agent do it (the Mac's SessionApproval.tsx
-/// `canOfferAcceptAll`). A form its agent asks for ("Asks you \u{b7} Go on?", board.rs `asks_you`) can
+/// itself asks you before it lets an agent do it, a schedule's commands among that (the Mac's
+/// SessionApproval.tsx `canOfferAcceptAll`). A form its agent asks for ("Asks you \u{b7} Go on?", board.rs `asks_you`) can
 /// have no questions, only a yes or no, and waits as any form does (`auto_accept_eligible`).
 fn accept_all_answers(p: &api::Pending) -> bool {
     let asks = matches!(p.label.split(" \u{b7} ").next(), Some("ask_question" | "AskUserQuestion" | "Asks you"));
-    p.cannot.is_none() && !p.no_once && !p.plan && p.link.is_none() && p.questions.is_empty() && !asks && p.terminal.is_none() && p.move_to.is_none() && p.read.is_none() && p.leaves.is_none() && p.wake.is_none() && !p.message
+    p.cannot.is_none() && !p.no_once && !p.plan && p.link.is_none() && p.questions.is_empty() && !asks && p.terminal.is_none() && p.move_to.is_none() && p.read.is_none() && p.leaves.is_none() && p.wake.is_none() && p.schedule.is_none() && !p.message
 }
 
 /// What a session waits on you for, as the card shows it; `hosted`: Codealong runs the session,
 /// whose agent's questions all come to Codealong (a form, or Codex's asked without waiting), and
 /// declining them tells it you didn't answer, and it goes on, as the Mac's SessionReply.tsx
-/// `form` goes by `Session::hosted`; `live`: it's running, which a held wake says (`WakeAsk`).
-fn pending_of(p: api::Pending, hosted: bool, live: bool, named: Named) -> Pending {
+/// `form` goes by `Session::hosted`; `live`: it's running, which a held wake says (`WakeAsk`); `mac`:
+/// its Mac's name, where a schedule's commands run.
+fn pending_of(p: api::Pending, hosted: bool, live: bool, mac: &str, named: Named) -> Pending {
     let keeps_answers = !p.questions.is_empty() && !p.exiting && !p.dialog && !p.no_message_answer && p.questions.iter().all(|q| q.form.as_ref().is_none_or(|f| *f == api::FormField::default()));
     let form = !p.questions.is_empty() && (hosted || p.questions.iter().any(|q| q.form.is_some()));
     // As the Mac's engine takes it (actions/prompts.rs `is_answerable_question`), which refuses
     // any other: a form field with a hint at all, even a blank one, wants particular words.
     let takes_words = |q: &api::Question| q.form.as_ref().is_none_or(|f| !f.choices_only && !f.secret && f.hint.is_none());
-    let held_answers = !p.questions.is_empty() && p.cannot.is_none() && !p.exiting && !p.dialog && !p.no_message_answer && p.terminal.is_none() && p.move_to.is_none() && p.wake.is_none() && p.read.is_none() && p.leaves.is_none() && !p.plan && !p.message && p.questions.iter().all(takes_words);
+    let held_answers = !p.questions.is_empty() && p.cannot.is_none() && !p.exiting && !p.dialog && !p.no_message_answer && p.terminal.is_none() && p.move_to.is_none() && p.wake.is_none() && p.read.is_none() && p.leaves.is_none() && p.schedule.is_none() && !p.plan && !p.message && p.questions.iter().all(takes_words);
     // Only a call to allow: what reads as prose, or has a head of its own, isn't one.
-    let call = hosted && p.questions.is_empty() && !p.plan && !p.message && p.move_to.is_none() && p.wake.is_none() && p.read.is_none() && p.leaves.is_none();
+    let call = hosted && p.questions.is_empty() && !p.plan && !p.message && p.move_to.is_none() && p.wake.is_none() && p.read.is_none() && p.leaves.is_none() && p.schedule.is_none();
     Pending {
         code: p.input.as_deref().filter(|_| call && p.link.is_none()).and_then(|input| code_ask(&p.label, input)),
         // One its Mac can't answer from here is only to read, as the Mac's box leaves it.
         link: p.link.as_deref().filter(|_| p.cannot.is_none()).map(|url| link_ask(url, &p)),
+        schedule: p.schedule.as_ref().map(|a| scheduled::schedule_ask(a, mac)),
         held: p.held.iter().map(|m| held_of(m, named)).collect(),
         held_answers,
         instance: p.instance,
@@ -6078,7 +6105,7 @@ impl Conversation {
         let Some(p) = self.client.pending(&self.device, &self.key)? else { return Ok(None) };
         let (hosted, live, may_accept) = self.hosted_and_live();
         let accept_all = may_accept && accept_all_answers(&p);
-        Ok(Some(Pending { accept_all, ..pending_of(p, hosted, live, &self.named()) }))
+        Ok(Some(Pending { accept_all, ..pending_of(p, hosted, live, &mac_name(&self.client, &self.device), &self.named()) }))
     }
 
     /// Answers the tool call `id`, if it's still the one the session waits on.
@@ -6179,7 +6206,7 @@ impl Conversation {
     /// takes it up in Codealong again and tells it once to carry on, checking first what its last
     /// step did (start.rs `carry_on_hosted`). Says how it went, as a send does.
     pub fn carry_on(&self) -> Result<SendOutcome, CoreError> {
-        let resume = api::ResumeIn { place: api::Place::Codealong, model: None, effort: None };
+        let resume = api::ResumeIn { place: api::Place::Codealong, model: None, effort: None, mode: None };
         Ok(self.client.resume(&self.device, &self.key, resume, "")?.into())
     }
 
@@ -6320,12 +6347,17 @@ impl Conversation {
     }
 
     /// Goes on with it where `place` says (one of its account's `resumes`), on `model` and
-    /// `effort` where that place takes them, on `prompt`, marked done after it with `done_after`.
-    /// Says how it went, as a send does.
-    pub fn resume(&self, place: String, model: Option<String>, effort: Option<String>, prompt: String, done_after: bool) -> Result<SendOutcome, CoreError> {
+    /// `effort` where that place takes them, in `mode` where you picked one (`ResumeMode::asked`),
+    /// on `prompt`, marked done after it with `done_after`. Says how it went, as a send does.
+    pub fn resume(&self, place: String, model: Option<String>, effort: Option<String>, mode: Option<String>, prompt: String, done_after: bool) -> Result<SendOutcome, CoreError> {
         let place = api::Place::from_word(&place).ok_or_else(|| CoreError::Failed(format!("{place} isn't a place a session can go on in.")))?;
         let takes = place_takes_model(place, true);
-        let resume = api::ResumeIn { place, model: model.filter(|_| takes), effort: effort.filter(|_| takes) };
+        // It can have gone back to an older Codealong since it offered the mode, which would go on
+        // in another without a word.
+        if mode.is_some() && !resume_mode::takes(&self.client, &self.device) {
+            return Err(CoreError::Failed(format!("Update Codealong on {} to pick the mode this goes on in.", mac_name(&self.client, &self.device))));
+        }
+        let resume = api::ResumeIn { place, model: model.filter(|_| takes), effort: effort.filter(|_| takes), mode };
         if done_after {
             return self.send_done(api::SESSION_RESUME, params::Resume { key: self.key.clone(), resume, prompt, done_after });
         }
@@ -6628,6 +6660,7 @@ mod tests {
             crossing: None,
             code: None,
             link: None,
+            schedule: None,
             held: vec![],
             held_answers: false,
             instance: None,
@@ -7058,7 +7091,7 @@ mod tests {
             ..Default::default()
         };
         let none: Named = &|_| None;
-        let asked = |escalates, live| pending_of(wake(escalates), false, live, none).wake.unwrap();
+        let asked = |escalates, live| pending_of(wake(escalates), false, live, "Studio", none).wake.unwrap();
         let stopped = asked(false, false);
         assert_eq!((stopped.button.as_str(), stopped.busy.as_str()), ("Resume & send", "Resuming…"));
         assert_eq!(stopped.says, "It isn’t running. Resumes in the background with this message.");
@@ -7074,12 +7107,12 @@ mod tests {
         assert_eq!(asked(true, true).says, "This session skips permission prompts (its sender doesn’t). Deliver to send it as that session’s message.");
         // A Mac that names no place: it resumes, without saying where.
         let nowhere = api::Pending { wake: Some(api::WakeAsk { place: " ".into(), escalates: false }), ..wake(false) };
-        assert_eq!(pending_of(nowhere, false, false, none).wake.unwrap().says, "It isn’t running. Resumes with this message.");
-        let p = pending_of(wake(false), false, false, none);
+        assert_eq!(pending_of(nowhere, false, false, "Studio", none).wake.unwrap().says, "It isn’t running. Resumes with this message.");
+        let p = pending_of(wake(false), false, false, "Studio", none);
         assert!(p.message && p.questions.is_empty() && !p.held_answers);
         assert_eq!(p.input.as_deref(), Some("Rebuild the launcher."));
         // A held message that isn't a wake has none.
-        assert!(pending_of(api::Pending { wake: None, ..wake(false) }, false, false, none).wake.is_none());
+        assert!(pending_of(api::Pending { wake: None, ..wake(false) }, false, false, "Studio", none).wake.is_none());
     }
 
     /// A bot's page shows only what you wrote of what its session holds: not Codealong's own, nor
@@ -7113,14 +7146,14 @@ mod tests {
         let leaves = api::Pending { id: "x-2".into(), label: "Send to “Astra review” · leaves authorized".into(), input: Some("The fix is on *main*.".into()), leaves: Some(across), ..Default::default() };
         let listed = |key: &str| (key == "claude:work:k7").then(|| "Astra review".to_string());
         let none: Named = &|_| None;
-        let r = pending_of(read.clone(), false, false, &listed);
+        let r = pending_of(read.clone(), false, false, "Studio", &listed);
         assert_eq!(r.label, "Read [“Astra review”](codealong://session/claude:work:k7) · kept in authorized");
         let c = r.crossing.unwrap();
         assert!(!c.sends);
         assert_eq!((c.button.as_str(), c.busy.as_str(), c.group.as_str()), ("Allow", "Allowing…", "authorized"));
         assert_eq!(c.says, "It’s in the boundary authorized, which this session isn’t in. Allow lets this session read it from now on.");
         assert_eq!(c.denies, "Keeps it in the boundary: its agent is told no, or write below what to do instead");
-        let l = pending_of(leaves.clone(), false, false, &listed);
+        let l = pending_of(leaves.clone(), false, false, "Studio", &listed);
         assert_eq!(l.label, "Send to [“Astra review”](codealong://session/claude:work:k7) · leaves authorized");
         assert_eq!(l.input.as_deref(), Some("The fix is on *main*."));
         let c = l.crossing.unwrap();
@@ -7130,16 +7163,16 @@ mod tests {
         assert_eq!(c.does, "Sends this message out of the boundary to that session");
         // A session this phone doesn't list is named as its Mac wrote it, not a link, and its title
         // stays words.
-        assert_eq!(pending_of(read.clone(), false, false, none).label, "Read “Astra review” · kept in authorized");
+        assert_eq!(pending_of(read.clone(), false, false, "Studio", none).label, "Read “Astra review” · kept in authorized");
         let marked = api::Pending { label: "Read “Review *draft*” · kept in authorized".into(), ..read.clone() };
-        assert_eq!(pending_of(marked, false, false, none).label, "Read “Review \\*draft\\*” · kept in authorized");
+        assert_eq!(pending_of(marked, false, false, "Studio", none).label, "Read “Review \\*draft\\*” · kept in authorized");
         // A held message never answers it (it asks no questions), and one that's neither has none.
         assert!(!l.held_answers && l.questions.is_empty());
         // To a session that isn't running it resumes it, and says where; first, where that one skips
         // the prompts this one asks, that.
         let resumes = |escalates: bool| {
             let to = leaves.leaves.clone().map(|c| api::Crossing { wake: Some(api::WakeAsk { place: "in the background".into(), escalates }), ..c });
-            pending_of(api::Pending { label: "Resume & send to “Astra review” · leaves authorized · skips permission prompts".into(), leaves: to, ..leaves.clone() }, false, false, &listed)
+            pending_of(api::Pending { label: "Resume & send to “Astra review” · leaves authorized · skips permission prompts".into(), leaves: to, ..leaves.clone() }, false, false, "Studio", &listed)
         };
         let p = resumes(false);
         assert_eq!(p.label, "Resume & send to [“Astra review”](codealong://session/claude:work:k7) · leaves authorized · skips permission prompts");
@@ -7153,12 +7186,12 @@ mod tests {
         assert!(c.escalates && c.says.starts_with("It skips permission prompts (this session doesn’t). Resumes in the background"));
         // A question to a teammate names no session.
         let asks = api::Pending { id: "x-3".into(), label: "Ask Sam Smith about northwind/web#12 · leaves authorized".into(), input: Some("Ship it?".into()), leaves: Some(api::Crossing { group: "authorized".into(), ..Default::default() }), ..Default::default() };
-        let p = pending_of(asks, false, false, &listed);
+        let p = pending_of(asks, false, false, "Studio", &listed);
         assert_eq!(p.label, "Ask Sam Smith about northwind/web#12 · leaves authorized");
         let c = p.crossing.unwrap();
         assert_eq!((c.sends, c.button.as_str(), c.busy.as_str()), (true, "Ask", "Asking…"));
         assert_eq!(c.says, "Your teammate is outside the boundary authorized this session is in. Ask sends them this question, as your agent’s.");
-        assert!(pending_of(api::Pending { read: None, ..read }, false, false, none).crossing.is_none());
+        assert!(pending_of(api::Pending { read: None, ..read }, false, false, "Studio", none).crossing.is_none());
     }
 
     /// A message for a session on another of your Macs shows exactly what goes, with whose boundary
@@ -7177,7 +7210,7 @@ mod tests {
         };
         let ask = |there: api::CrossingThere| {
             let leaves = api::Crossing { key: "@9f8e7d6c5b:claude:claude-lab:hero".into(), title: "Redo the hero".into(), group: "northwind".into(), wake: None, there: Some(there) };
-            pending_of(api::Pending { id: "letout-7".into(), label: "Send to “Redo the hero” on Mac mini · leaves northwind".into(), input: Some("It **fails** \u{202e}here\u{200b} 👩\u{200d}💻".into()), leaves: Some(leaves), ..Default::default() }, false, false, none)
+            pending_of(api::Pending { id: "letout-7".into(), label: "Send to “Redo the hero” on Mac mini · leaves northwind".into(), input: Some("It **fails** \u{202e}here\u{200b} 👩\u{200d}💻".into()), leaves: Some(leaves), ..Default::default() }, false, false, "Studio", none)
         };
         let p = ask(there.clone());
         assert_eq!(p.label, "Send to “Redo the hero” on Mac mini · leaves northwind");
@@ -7212,7 +7245,7 @@ mod tests {
         const URL: &str = "https://chatgpt.com/apps/northwind/reconnect";
         let none: Named = &|_| None;
         let asks = api::Pending { id: "elicitation-e1".into(), label: "Reconnect Northwind on ChatGPT to restore access for this request".into(), input: Some(URL.into()), link: Some(URL.into()), always: true, instance: Some(42), ..Default::default() };
-        let p = pending_of(asks.clone(), true, true, none);
+        let p = pending_of(asks.clone(), true, true, "Studio", none);
         let link = p.link.clone().expect("a link to open");
         assert_eq!((link.url.as_str(), link.asked.as_str()), (URL, "elicitation-e1|42"));
         assert_eq!((link.open.as_str(), link.go_on.as_str()), ("Open link", "Continue"));
@@ -7221,11 +7254,11 @@ mod tests {
         // nor one to allow from now on.
         assert_eq!((p.label.as_str(), p.input.as_deref(), p.code.is_none(), p.always), ("Reconnect Northwind on ChatGPT to restore access for this request", Some(URL), true, false));
         // Its id alone where its Mac stamps no instance.
-        assert_eq!(pending_of(api::Pending { instance: None, ..asks.clone() }, true, true, none).link.unwrap().asked, "elicitation-e1");
+        assert_eq!(pending_of(api::Pending { instance: None, ..asks.clone() }, true, true, "Studio", none).link.unwrap().asked, "elicitation-e1");
         // One that can't be answered here is only to read; a Mac before 0.55 sends no link, and
         // it's a call to allow.
-        assert!(pending_of(api::Pending { cannot: Some("Answer it on its Mac".into()), ..asks.clone() }, true, true, none).link.is_none());
-        let older = pending_of(api::Pending { link: None, ..asks }, true, true, none);
+        assert!(pending_of(api::Pending { cannot: Some("Answer it on its Mac".into()), ..asks.clone() }, true, true, "Studio", none).link.is_none());
+        let older = pending_of(api::Pending { link: None, ..asks }, true, true, "Studio", none);
         assert!(older.link.is_none() && older.always);
     }
 
@@ -7244,8 +7277,8 @@ mod tests {
 
         let question = |form: Option<api::FormField>| api::Question { question: "Where?".into(), header: None, options: vec![], multi_select: false, form };
         let asks = |qs: Vec<api::Question>| api::Pending { id: "q".into(), label: "Asks you".into(), questions: qs, instance: Some(7), held: vec![held("Fix", Some("claude:work:k2"), 5)], ..Default::default() };
-        let answers = |p: api::Pending| pending_of(p, false, false, &listed).held_answers;
-        let p = pending_of(asks(vec![question(None)]), false, false, &listed);
+        let answers = |p: api::Pending| pending_of(p, false, false, "Studio", &listed).held_answers;
+        let p = pending_of(asks(vec![question(None)]), false, false, "Studio", &listed);
         assert_eq!((p.held.len(), p.held_answers, p.instance), (1, true, Some(7)));
         // Not where what it asks takes only choices, hidden or particular words, or can't be
         // answered here; nor a call to allow.
@@ -7260,7 +7293,7 @@ mod tests {
         assert!(!answers(api::Pending { dialog: true, ..asks(vec![question(None)]) }));
         assert!(!answers(api::Pending { no_message_answer: true, ..asks(vec![question(None)]) }));
         assert!(!answers(api::Pending { cannot: Some("Answer it in its terminal.".into()), ..asks(vec![question(None)]) }));
-        let call = pending_of(asks(vec![]), false, false, &listed);
+        let call = pending_of(asks(vec![]), false, false, "Studio", &listed);
         assert!(!call.held_answers && call.held.len() == 1);
     }
 
@@ -7696,7 +7729,7 @@ mod tests {
         let asked = |input: &str, hosted: bool, change: fn(&mut api::Pending)| {
             let mut p: api::Pending = serde_json::from_value(serde_json::json!({ "id": "c", "label": label, "input": input, "cannot": null, "always": true })).unwrap();
             change(&mut p);
-            pending_of(p, hosted, true, &|_| None)
+            pending_of(p, hosted, true, "Studio", &|_| None)
         };
         let pretty = serde_json::to_string_pretty(&plain).unwrap();
         let card = asked(&pretty, true, |_| {});
@@ -7761,6 +7794,7 @@ mod tests {
             crossing: None,
             code: None,
             link: None,
+            schedule: None,
             held: vec![],
             held_answers: false,
             instance: None,
@@ -7814,6 +7848,7 @@ mod tests {
             crossing: None,
             code: None,
             link: None,
+            schedule: None,
             held: vec![],
             held_answers: false,
             instance: None,
@@ -7933,6 +7968,7 @@ mod tests {
             serde_json::json!({ "noOnce": true }),
             serde_json::json!({ "plan": true }),
             serde_json::json!({ "message": true }),
+            serde_json::json!({ "schedule": { "id": "s-1", "name": "Nightly build", "when": "every day at 2:00", "cwd": "~", "commands": [{ "says": "Run", "command": "make nightly" }] } }),
             serde_json::json!({ "link": "https://example.com" }),
             serde_json::json!({ "label": "AskUserQuestion \u{b7} Which region?" }),
             serde_json::json!({ "label": "ask_question" }),
@@ -7942,6 +7978,42 @@ mod tests {
         ] {
             assert!(!accept_all_answers(&ask(never.clone())), "{never}");
         }
+    }
+
+    #[test]
+    fn a_schedules_commands_are_a_card_of_their_own_that_holds_no_turn() {
+        use codealong_peer::model::SCHEDULE_ASKS;
+        let label = format!("{SCHEDULE_ASKS}`make nightly` \u{b7} every day at 2:00, in ~");
+        let commands = vec![api::ScheduleCommand { says: "Run".into(), command: "make nightly".into() }];
+        let asks = api::ScheduleAsk { id: "s-1".into(), name: "Nightly build".into(), when: "every day at 2:00".into(), cwd: "~".into(), commands, ..Default::default() };
+        // Whatever its command reads as: not a tool's code to run.
+        let p = pending_of(api::Pending { id: "a-1".into(), label: label.clone(), input: Some("make nightly".into()), schedule: Some(asks), ..Default::default() }, true, true, "Studio", &|_| None);
+        assert_eq!(p.schedule.map(|s| (s.head, s.commands.len())), Some(("Run on a schedule on Studio".into(), 1)));
+        assert!(p.code.is_none() && !p.always && !p.held_answers && !p.accept_all);
+        let s = Session { status: PeerStatus::Needs, excerpt: Some(label), hosted: true, live: true, ..Session::new(Harness::Claude, "claude", "s") };
+        assert!(!turn_running(&s));
+        assert_eq!(placeholder(&s, None, None, false), "Send to claude");
+        assert_eq!(placeholder(&Session { excerpt: Some("Bash \u{b7} `make nightly`".into()), ..s }, None, None, false), "Send to claude: it takes this after its current turn");
+    }
+
+    #[test]
+    fn a_place_offers_the_modes_a_session_goes_on_in_and_a_start_none() {
+        let mode = |id: &str, label: &str| codealong_peer::model::SessionMode { kind: codealong_peer::model::ModeKind::Other, label: label.into(), detail: String::new(), id: id.into(), expected: false };
+        let mut a = start_tests::account(&[api::Place::Terminal, api::Place::ClaudeApp], None);
+        a.resumes = vec![api::Place::Terminal, api::Place::ClaudeApp];
+        a.places[0].modes = Some(api::ResumeModes { offered: vec![mode("default", "Manual"), mode("plan", "Plan")], kept: vec!["plan".into()], otherwise: Some("default".into()) });
+        let c = start_choices(api::StartOptions { accounts: vec![a], ..Default::default() });
+        let of = |p: &StartPlace| p.modes.as_ref().map(|m| m.offered.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
+        assert_eq!(c.accounts[0].resumes.iter().map(of).collect::<Vec<_>>(), [Some(vec!["default".to_string(), "plan".into()]), None]);
+        assert!(c.accounts[0].places.iter().all(|p| p.modes.is_none()));
+    }
+
+    #[test]
+    fn a_paused_bots_session_says_what_that_means_on_its_mac() {
+        let b = |current: bool, paused: bool| codealong_peer::model::SessionBot { id: "b-1".into(), slug: "kestrel".into(), name: "Kestrel".into(), n: 2, current, paused, ..Default::default() };
+        assert_eq!(BotOf::on(&b(true, true), "0.70.0").paused.as_deref(), Some("Its schedules are paused: each run is skipped."));
+        assert!(BotOf::on(&b(true, true), "0.71.0").paused.unwrap().starts_with("Paused: only what you write wakes it."));
+        assert_eq!((BotOf::on(&b(true, false), "0.71.0").paused, BotOf::on(&b(false, true), "0.71.0").paused), (None, None));
     }
 
     #[test]
@@ -7961,7 +8033,7 @@ mod tests {
         let keeps = |change: serde_json::Value| {
             let mut p = serde_json::json!({ "id": "c", "label": "AskUserQuestion", "input": null, "cannot": null, "questions": [question(serde_json::Value::Null)] });
             p.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
-            pending_of(serde_json::from_value(p).unwrap(), true, true, &|_| None).keeps_answers
+            pending_of(serde_json::from_value(p).unwrap(), true, true, "Studio", &|_| None).keeps_answers
         };
         // Claude Code's in a session Codealong runs come as a form whose fields ask nothing more.
         assert!(keeps(serde_json::json!({})) && keeps(serde_json::json!({ "questions": [question(serde_json::json!({}))] })));
@@ -7984,16 +8056,16 @@ mod tests {
             ..Default::default()
         };
         let none: Named = &|_| None;
-        let p = pending_of(asked(None), true, false, none);
+        let p = pending_of(asked(None), true, false, "Studio", none);
         assert!(p.form);
         assert_eq!(p.says.as_deref(), Some("Pick a region for the deploy."));
-        let p = pending_of(asked(None), false, false, none);
+        let p = pending_of(asked(None), false, false, "Studio", none);
         assert!(!p.form && p.says.is_none());
         // A form's fields say so wherever the feed's word on hosting stands.
-        assert!(pending_of(asked(Some(api::FormField::default())), false, false, none).form);
+        assert!(pending_of(asked(Some(api::FormField::default())), false, false, "Studio", none).form);
         // A call to allow is never one.
         let call = api::Pending { questions: vec![], ..asked(None) };
-        assert!(!pending_of(call, true, false, none).form);
+        assert!(!pending_of(call, true, false, "Studio", none).form);
     }
 
     /// An agent's ask to move its session says where to and what that carries, as the Mac's
@@ -8008,15 +8080,15 @@ mod tests {
             ..Default::default()
         };
         let none: Named = &|_| None;
-        let says = |native, escalates| pending_of(ask(native, escalates), false, false, none).move_to.unwrap().says;
+        let says = |native, escalates| pending_of(ask(native, escalates), false, false, "Studio", none).move_to.unwrap().says;
         assert_eq!(says(true, false), "Carries the whole conversation over to work.");
         assert_eq!(says(false, false), "Hands off to work (Codex) with a brief and its whole transcript.");
         assert_eq!(says(true, true), "work skips permission prompts, where this session asks you. Carries the conversation over.");
         assert_eq!(says(false, true), "work skips permission prompts, where this session asks you. Hands off to Codex with a brief and its transcript.");
-        let p = pending_of(ask(true, true), false, false, none);
+        let p = pending_of(ask(true, true), false, false, "Studio", none);
         assert!(p.move_to.as_ref().is_some_and(|m| m.escalates && m.account == "work"));
         assert_eq!(p.input.as_deref(), Some("Check the outage thread in Slack"));
-        assert!(pending_of(api::Pending { move_to: None, ..ask(true, false) }, false, false, none).move_to.is_none());
+        assert!(pending_of(api::Pending { move_to: None, ..ask(true, false) }, false, false, "Studio", none).move_to.is_none());
     }
 
     #[test]
@@ -8623,6 +8695,9 @@ pub struct StartPlace {
     pub takes_model: bool,
     /// What it is beyond its name, under it where it's picked (`place_note`).
     pub note: String,
+    /// The modes a session going on here can be put in (`resume_mode_at`). None where it takes none
+    /// (an app), from Macs before 0.70, and always for a start.
+    pub modes: Option<ResumeModes>,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -9142,7 +9217,11 @@ impl Core {
 
     /// What `device` can start, asked of it.
     pub fn start_choices(&self, device: String) -> Result<StartChoices, CoreError> {
-        let o = self.client.start_options(&device)?;
+        let mut o = self.client.start_options(&device)?;
+        // One built between releases can offer modes that its release's number says it takes none of.
+        if !resume_mode::takes(&self.client, &device) {
+            o.accounts.iter_mut().flat_map(|a| &mut a.places).for_each(|p| p.modes = None);
+        }
         Ok(start_choices(o))
     }
 
@@ -9156,7 +9235,7 @@ impl Core {
         }
         let place = api::Place::from_word(&place).ok_or_else(|| CoreError::Failed(format!("{place} isn't a place a session can start.")))?;
         let takes = place_takes_model(place, false);
-        let spec = api::StartSpec { lane_id: worktree, account, place, prompt, model: model.filter(|_| takes), effort: effort.filter(|_| takes), worktree: new_worktree, todos: Vec::new(), from: None, helper: false, report: false, incognito };
+        let spec = api::StartSpec { lane_id: worktree, account, place, prompt, model: model.filter(|_| takes), effort: effort.filter(|_| takes), worktree: new_worktree, todos: Vec::new(), from: None, helper: false, report: false, incognito, picked_by: None };
         let started = self.client.start_session(&device, &spec)?;
         let short = device.get(..10).unwrap_or(&device);
         Ok(StartedSession { key: started.key.map(|k| remote_key(short, &k)), message: started.message })
@@ -9720,6 +9799,7 @@ fn start_choices(o: api::StartOptions) -> StartChoices {
                     new_worktree_by: tree,
                     takes_model: place_takes_model(p, !starts),
                     note: place_note(p, o.behind, !starts),
+                    modes: o.modes.as_ref().filter(|_| !starts).map(ResumeModes::from),
                 })
             };
             let efforts = if a.efforts.is_empty() && a.harness == Harness::Claude { claude_efforts.clone() } else { listed(&a.efforts) };
@@ -9787,7 +9867,8 @@ fn placeholder(s: &Session, way: Option<&Way>, resuming: Option<(api::Place, boo
     // turn its agent holds open for them (`held_turn`), unless messages already wait for it
     // (replyWays.ts `replyPlaceholder`).
     let after = s.status == PeerStatus::Working && !(held_turn && s.waits_in_background() && s.queued.is_empty());
-    let busy = after || (s.status == PeerStatus::Needs && s.need() != Some(Need::Reply));
+    // Nor is one in a turn that waits only for you to allow a schedule's commands.
+    let busy = after || (s.status == PeerStatus::Needs && s.need() != Some(Need::Reply) && !scheduled::only_schedule_asks(s));
     if s.hosted {
         return if busy { format!("{to}: it takes this after its current turn") } else { to };
     }
@@ -9951,6 +10032,7 @@ mod order_tests {
             waits_finished: false,
             listening: false,
             at_a_prompt: false,
+            schedule_asks: false,
             mark: Mark::Quiet,
             suggested_snooze: None,
         }
@@ -11707,7 +11789,7 @@ mod order_tests {
         // project lists that session apart, so there its helper has a row of its own.
         for r in &mut rows {
             match r.key.as_str() {
-                "@book:claude:claude:now" => r.bot = Some(BotOf { id: "b-1".into(), handle: "bot:atlas".into(), name: "Atlas".into(), current: true, session: "session 2".into() }),
+                "@book:claude:claude:now" => r.bot = Some(BotOf { id: "b-1".into(), handle: "bot:atlas".into(), name: "Atlas".into(), current: true, session: "session 2".into(), asks_first: false, paused: None }),
                 "@mini:claude:claude:build" => (r.status, r.section, r.unattended) = (Status::Needs, InboxSection::NeedsYou, false),
                 _ => {}
             }
@@ -11902,11 +11984,11 @@ mod start_tests {
         assert_eq!(can(&Session { archived: true, ..bots }), (false, false));
     }
 
-    fn account(places: &[api::Place], chosen: Option<api::Place>) -> api::StartAccount {
+    pub(crate) fn account(places: &[api::Place], chosen: Option<api::Place>) -> api::StartAccount {
         api::StartAccount {
             name: "claude".into(),
             harness: codealong_peer::model::Harness::Claude,
-            places: places.iter().map(|p| api::PlaceOption { place: *p, label: p.word().into(), behind: false, service: false, isolates_in: Vec::new() }).collect(),
+            places: places.iter().map(|p| api::PlaceOption { place: *p, label: p.word().into(), behind: false, service: false, isolates_in: Vec::new(), modes: None }).collect(),
             chosen,
             unavailable: None,
             default_model: None,
@@ -12014,7 +12096,7 @@ mod start_tests {
         codex.resumes = vec![Terminal, Background, CodexApp, Codealong];
         let mut claude = account(&[Background, ClaudeApp], None);
         claude.resumes = vec![Background, ClaudeApp];
-        let o = api::StartOptions { accounts: vec![codex, claude], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default() };
+        let o = api::StartOptions { accounts: vec![codex, claude], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default(), auto_picks: Default::default(), reviewers: Default::default() };
         let c = start_choices(o);
         let of = |places: &[StartPlace]| places.iter().map(|p| (p.id.clone(), p.takes_model, p.note.clone())).collect::<Vec<_>>();
         let row = |id: &str, takes: bool, note: &str| (id.to_string(), takes, note.to_string());
@@ -12045,7 +12127,7 @@ mod start_tests {
         let with = |default: Option<&str>| {
             let mut a = account(&[api::Place::Terminal], None);
             a.default_effort = default.map(String::from);
-            let o = api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![level("high", "High"), level("xhigh", "Extra")], groups: vec![], auto_group: String::new(), project_defaults: Default::default() };
+            let o = api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![level("high", "High"), level("xhigh", "Extra")], groups: vec![], auto_group: String::new(), project_defaults: Default::default(), auto_picks: Default::default(), reviewers: Default::default() };
             start_choices(o).accounts[0].default_effort.clone()
         };
         assert_eq!(with(Some("xhigh")).as_deref(), Some("Extra"));
@@ -12056,7 +12138,7 @@ mod start_tests {
         // another, by the harness's own settings or by what that model takes.
         let mut a = account(&[api::Place::Terminal], None);
         (a.default_model, a.default_effort, a.default_effort_from) = (Some("opus".into()), Some("xhigh".into()), Some("account".into()));
-        let o = api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![level("xhigh", "Extra")], groups: vec![], auto_group: String::new(), project_defaults: Default::default() };
+        let o = api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![level("xhigh", "Extra")], groups: vec![], auto_group: String::new(), project_defaults: Default::default(), auto_picks: Default::default(), reviewers: Default::default() };
         let a = start_choices(o).accounts.remove(0);
         assert_eq!(default_effort_for(a.clone(), None).as_deref(), Some("Extra"));
         assert_eq!(default_effort_for(a.clone(), Some("opus".into())).as_deref(), Some("Extra"));
@@ -12083,7 +12165,7 @@ mod start_tests {
         luna.efforts = ["low", "medium", "high", "max"].map(String::from).to_vec();
         a.models = vec![astra, luna, api::ModelOption::new("gpt-5.5", "GPT-5.5")];
         (a.default_model, a.default_effort, a.default_effort_from) = (Some("gpt-6.1-luna".into()), Some("ultra".into()), Some("account".into()));
-        let o = |a: api::StartAccount| api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default() };
+        let o = |a: api::StartAccount| api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default(), auto_picks: Default::default(), reviewers: Default::default() };
         let c = start_choices(o(a.clone())).accounts.remove(0);
         let ids = |e: Vec<StartModel>| e.into_iter().map(|e| e.id).collect::<Vec<_>>();
         assert_eq!(ids(efforts_for(c.clone(), Some("gpt-6.1-luna".into()), None)), ["low", "medium", "high", "max"]);
@@ -12162,7 +12244,7 @@ mod start_tests {
         codex.name = "codex".into();
         codex.harness = Harness::Codex;
         codex.models = vec![api::ModelOption::new("gpt-5.5", "GPT-5.5")];
-        let o = api::StartOptions { accounts: vec![claude, codex], codex_projects: vec![], claude_models: vec![api::ModelOption::new("opus", "Opus")], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default() };
+        let o = api::StartOptions { accounts: vec![claude, codex], codex_projects: vec![], claude_models: vec![api::ModelOption::new("opus", "Opus")], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default(), auto_picks: Default::default(), reviewers: Default::default() };
         let c = start_choices(o);
         // A Mac that lists no models for Claude Code's account lists them for all of Claude Code,
         // which makes a new worktree from a terminal there; nobody makes Codex one on such a Mac.
@@ -12207,7 +12289,7 @@ mod start_tests {
     fn codealong_makes_a_new_worktree_where_the_harness_makes_none() {
         use api::Place::*;
         let all = [Terminal, Background, CodexApp, Codealong];
-        let by = |a: api::StartAccount| start_choices(api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default() }).accounts[0].places.iter().map(|p| p.new_worktree_by.clone()).collect::<Vec<_>>();
+        let by = |a: api::StartAccount| start_choices(api::StartOptions { accounts: vec![a], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default(), auto_picks: Default::default(), reviewers: Default::default() }).accounts[0].places.iter().map(|p| p.new_worktree_by.clone()).collect::<Vec<_>>();
         let codex = |codealong_worktree: bool| api::StartAccount { name: "codex".into(), harness: Harness::Codex, models: vec![api::ModelOption::new("gpt-5.5", "GPT-5.5")], codealong_worktree, ..account(&all, None) };
         let codealong = || Some("Codealong".to_string());
         // Codex makes none on its command line: Codealong does, there and for its own sessions,
@@ -12221,7 +12303,7 @@ mod start_tests {
         // A session going on never takes one.
         let mut resumes = codex(true);
         resumes.resumes = vec![Terminal, Codealong];
-        let c = start_choices(api::StartOptions { accounts: vec![resumes], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default() });
+        let c = start_choices(api::StartOptions { accounts: vec![resumes], codex_projects: vec![], claude_models: vec![], claude_efforts: vec![], groups: vec![], auto_group: String::new(), project_defaults: Default::default(), auto_picks: Default::default(), reviewers: Default::default() });
         assert!(c.accounts[0].resumes.iter().all(|p| p.new_worktree_by.is_none()));
     }
 }

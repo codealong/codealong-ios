@@ -143,9 +143,10 @@ struct SessionDetailsView: View {
     private func chips(_ pages: [WebPage]) -> some View {
         let tabs = row.browserTabs
         let owners = store.prOwners(row)
-        if row.incognito || row.blocked != nil || row.flagged != nil || row.blockedReplies != nil || !row.ahead.isEmpty || !pages.isEmpty || files != nil || !tabs.isEmpty || row.background != nil || row.finished != nil || !row.peers.isEmpty || !owners.isEmpty || !row.labels.isEmpty || !todos.isEmpty {
+        if row.incognito || row.bot?.paused != nil || row.blocked != nil || row.flagged != nil || row.blockedReplies != nil || !row.ahead.isEmpty || !pages.isEmpty || files != nil || !tabs.isEmpty || row.background != nil || row.finished != nil || !row.peers.isEmpty || !owners.isEmpty || !row.labels.isEmpty || !todos.isEmpty {
             FlowLayout(spacing: 7) {
                 if row.incognito { DetailChip(words: "Incognito", symbol: Incognito.symbol) }
+                if let paused = row.bot?.paused { DetailChip(words: "Paused", symbol: "pause.fill").accessibilityLabel(paused) }
                 ForEach(row.ahead, id: \.kind) { DetailChip(words: $0.label, symbol: $0.symbol, tint: $0.tint) }
                 if row.blocked != nil || row.flagged != nil {
                     DetailChip(words: "Flagged", symbol: "flag.fill", tint: .red)
