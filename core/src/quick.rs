@@ -1488,7 +1488,7 @@ fn is_bot(id: &str) -> bool {
 /// (quickBots.ts `botRowWhy`). `session` is its session's row.
 pub(crate) fn bot_why(bot: &BotRow, session: Option<&SessionRow>) -> String {
     let live = session.filter(|r| r.live);
-    let ahead = bot.waiting + u32::from(live.is_some_and(|r| r.status == Status::Working));
+    let ahead = if bot.holds { 0 } else { bot.waiting } + u32::from(live.is_some_and(|r| r.status == Status::Working));
     let held = live.is_some_and(|r| r.at_a_prompt);
     let first = match (held, ahead) {
         (true, 0) => Some("Queues until its prompt is answered".to_string()),
@@ -3225,6 +3225,7 @@ pub(crate) mod tests {
             badge: None,
             stands: String::new(),
             paused: false,
+            holds: false,
             paused_apart: None,
             pause: "Pause bot".into(),
             snoozed_as: Vec::new(),
@@ -3466,6 +3467,10 @@ pub(crate) mod tests {
         // A schedule's commands to allow, or a question its reply ends on, hold nothing up.
         let asks = SessionRow { at_a_prompt: false, schedule_asks: true, ..at(Status::Needs, true) };
         assert_eq!(bot_why(&bot, Some(&asks)), "Coordinates this or hands off to a helper");
+        // What others sent a paused one waits until it's resumed, so only its turn is ahead of this.
+        let paused = BotRow { waiting: 1, paused: true, holds: true, ..bot.clone() };
+        assert_eq!(bot_why(&paused, Some(&at(Status::Idle, true))), "Coordinates this or hands off to a helper");
+        assert_eq!(bot_why(&paused, Some(&at(Status::Working, true))), "1 ahead of this");
         // Its status line leads what it takes, after what's ahead.
         let takes = BotRow { takes: Some("Small fixes".into()), ..bot };
         assert_eq!(bot_why(&takes, Some(&at(Status::Working, true))), "1 ahead of this \u{b7} Small fixes");

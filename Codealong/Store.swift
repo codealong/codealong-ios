@@ -969,9 +969,12 @@ final class Store {
     }
 
     /// You wrote to `key`, a session, which deals with it, but for one whose schedule's commands wait
-    /// to be allowed: your words don't answer those, so it still waits on you.
-    func wrote(to key: String) {
-        if row(key)?.scheduleAsks != true { dealtWith(key) }
+    /// to be allowed: your words don't answer those, so it still waits on you. Whether they did.
+    @discardableResult
+    func wrote(to key: String) -> Bool {
+        guard row(key)?.scheduleAsks != true else { return false }
+        dealtWith(key)
+        return true
     }
 
     /// `key` was dealt with as it waited `since` (`waiting(key)?.since` when asked): what waits on
@@ -1040,7 +1043,7 @@ final class Store {
         return await Task.detached(priority: .utility) {
             if read { core.prefetch(key: key) }
             let pending = waits ? try? conv.pending() : nil
-            return Kept(items: conv.kept(), hasOlder: conv.hasOlder(), pending: pending, way: conv.way(), repo: conv.repoHere())
+            return Kept(items: conv.kept(), hasOlder: conv.hasOlder(), pending: pending, way: try? conv.way(), repo: conv.repoHere())
         }.value
     }
 
@@ -1140,7 +1143,7 @@ final class Store {
                 return not("Its Mac didn't say what it's waiting on.")
             }
         }
-        let way = await Task.detached { conv.way() }.value
+        let way = await Task.detached { try? conv.way() }.value
         let offered = if let known = choices[row.device] { known } else { try? await startChoices(row.device) }
         let movedOn = (Went.not("It has moved on since I read it out, so I haven't sent that."), id: String?.none)
         do {

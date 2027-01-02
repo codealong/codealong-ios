@@ -6340,10 +6340,11 @@ impl Conversation {
         run::known(&self.commands, &self.device).is_some_and(|(names, _)| run::is_command_block(&text, &names))
     }
 
-    /// How a message sent to it would reach it, as its Mac says; None for one Codealong runs, and
-    /// from Macs before 2026-09-30, which don't say.
-    pub fn way(&self) -> Option<Way> {
-        self.client.way(&self.device, &self.key).ok().flatten().map(Way::from)
+    /// How a message sent to it would reach it, as its Mac says; None for one Codealong runs. Fails
+    /// where its Mac didn't answer, or is from before 2026-09-30 and can't, which says nothing of how:
+    /// a page goes by what it was told last.
+    pub fn way(&self) -> Result<Option<Way>, CoreError> {
+        Ok(self.client.way(&self.device, &self.key)?.map(Way::from))
     }
 
     /// Goes on with it where `place` says (one of its account's `resumes`), on `model` and

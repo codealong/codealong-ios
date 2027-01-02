@@ -2117,7 +2117,9 @@ struct SessionView: View {
     /// and what its Mac can start, for its account's models and where it can go on.
     private func readWay() async {
         guard let conv = conversation ?? store.conversation(key), online, let device = row?.device else { return }
-        way = await Task.detached { conv.way() }.value
+        // Not told, it stands as it was: forgotten, a session that isn't running would be sent to as if
+        // it ran, past the place, model and mode picked for it.
+        if case .success(let said) = await Task.detached(operation: { Result { try conv.way() } }).value { way = said }
         _ = try? await store.startChoices(device)
     }
 
@@ -2229,7 +2231,7 @@ struct SessionView: View {
             if !references.isEmpty { store.attached[key] = nil }
             said = nil
             store.post(key, title: title, text: ImagePrep.prompt(attached: references, text: text), how: how)
-            store.wrote(to: key)
+            let dealt = store.wrote(to: key)
             if thenNext, let onward {
                 moveOn(to: onward, outcome: Outcome(.sent, doneAfter ? "Sending to “\(title)”. Marks done when finished." : "Sending to “\(title)”…"))
                 return
@@ -2237,7 +2239,7 @@ struct SessionView: View {
             // A schedule's commands it asked about still do.
             if after.isEmpty && botAsk == nil && pending == nil { said = "Nothing else waits on you." }
             actedSaid = said
-            withAnimation(.snappy) { acted = true }
+            if dealt { withAnimation(.snappy) { acted = true } }
             withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
             return
         }

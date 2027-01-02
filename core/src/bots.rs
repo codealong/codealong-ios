@@ -173,6 +173,9 @@ pub struct BotRow {
     /// Its schedules are skipped, and on a Mac that holds it (`PAUSES_BOT_SINCE`), what others send it
     /// waits. What you write still reaches it.
     pub paused: bool,
+    /// It's paused on a Mac that keeps what others send it until it's resumed (`PAUSES_BOT_SINCE`), so
+    /// what waits for it isn't ahead of what you write.
+    pub holds: bool,
     /// What that means (`paused_means`), for its page where `stands` doesn't say it's paused.
     pub paused_apart: Option<String>,
     /// What its menu's pause says (bots.ts `botActions`): "Pause bot" or "Resume bot", of its
@@ -713,6 +716,7 @@ pub(crate) fn bot_rows(feeds: &Feeds, rows: &[SessionRow]) -> Vec<BotRow> {
                 badge: badge(standing, row),
                 standing,
                 paused: b.paused,
+                holds: b.paused && holds,
                 snoozed_as: crate::builds_since(&d.app, crate::BOT_SNOOZE_SINCE).then(|| remote_key(&d.short, &format!("bot:{}", b.id))).into_iter().chain(session.clone()).collect(),
                 starting: b.starting,
                 waiting: b.waiting,
