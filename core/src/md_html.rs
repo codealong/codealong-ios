@@ -2,10 +2,12 @@
 //! Mac reads them (the main repo's `src/markdownHtml.ts`): a line break (`<br>`), and a list inside
 //! a table's cell (`<ul>`, `<ol>`, `<li>`). Any other tag, one with attributes, and a list that
 //! doesn't read as one are left as written, since what looks like a tag is as often a word
-//! (`Array<B>`) and nothing an agent says may go missing. So is all of a code span, and all of a
-//! prompt of yours, which shows as you typed it.
+//! (`Array<B>`) and nothing an agent says may go missing. So is all of a code span, a tag written
+//! not to be one (`\<br>`), what a Codex directive holds, and all of a prompt of yours, which shows
+//! as you typed it.
 
-use crate::md::{MdBlock, MdPart};
+use crate::directives;
+use crate::md::{past_code_span, MdBlock, MdPart};
 
 /// How many lists one in another are read in a cell. One further in leaves the cell as written.
 const DEEP: usize = 8;
@@ -174,20 +176,26 @@ fn lay(nodes: Vec<Node>, depth: u8, out: &mut Vec<MdPart>) {
     }
 }
 
-/// The first tag in `s` outside a code span, as `read` reads one where it starts: where that is,
-/// what it is, and how long it's written.
+/// The first tag in `s` as `read` reads one where it starts: where that is, what it is, and how long
+/// it's written. None is read in what's whole as it's written: a code span, an escape, and a
+/// directive among the words, whose prompt goes to the session's box as it's written.
 fn next_tag<T>(s: &str, read: impl Fn(&str) -> Option<(T, usize)>) -> Option<(usize, T, usize)> {
     let mut i = 0;
-    while let Some(at) = s[i..].find(['`', '<']).map(|n| i + n) {
+    while let Some(at) = s[i..].find(['\\', '`', ':', '<']).map(|n| i + n) {
         let rest = &s[at..];
-        i = at + 1;
-        if rest.starts_with('`') {
-            if let Some(end) = rest[1..].find('`').filter(|&end| end > 0) {
-                i = at + end + 2;
-            }
-        } else if let Some((tag, len)) = read(rest) {
-            return Some((at, tag, len));
-        }
+        i = at
+            + match rest.as_bytes()[0] {
+                b'\\' if rest[1..].starts_with(|c: char| c.is_ascii_punctuation()) => 2,
+                b'`' => {
+                    let ticks = rest.bytes().take_while(|&b| b == b'`').count();
+                    past_code_span(rest, ticks, ticks)
+                }
+                b':' => directives::inline_at(rest, s[..at].chars().next_back()).map_or(1, |(_, len)| len),
+                _ => match read(rest) {
+                    Some((tag, len)) => return Some((at, tag, len)),
+                    None => 1,
+                },
+            };
     }
     None
 }
@@ -213,11 +221,16 @@ fn after<'a>(s: &'a str, start: &str) -> Option<&'a str> {
     s.get(..start.len()).filter(|h| h.eq_ignore_ascii_case(start)).map(|_| &s[start.len()..])
 }
 
-/// A cell still being written, without the tag it ends partway through.
+/// A cell still being written, without the one of those tags it ends partway through.
 fn without_unfinished_tag(s: &str) -> &str {
-    match s.rfind('<') {
-        Some(at) if s[at + 1..].strip_prefix('/').unwrap_or(&s[at + 1..]).chars().all(|c| c.is_ascii_alphabetic()) => &s[..at],
-        _ => s,
+    let Some(at) = s.rfind('<') else { return s };
+    let tag = &s[at + 1..];
+    let name = tag.strip_prefix('/').unwrap_or(tag);
+    let name = name.strip_suffix('/').unwrap_or(name).trim_end();
+    if ["", "u", "ul", "o", "ol", "l", "li", "br"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+        &s[..at]
+    } else {
+        s
     }
 }
 
@@ -234,6 +247,13 @@ mod tests {
         assert_eq!(with_breaks("a<br>b <br/> c<BR />d"), "a\nb\nc\nd");
         assert_eq!(with_breaks("<br>a<br><br>"), "a");
         assert_eq!(with_breaks("the `<br>` tag, a <b"), "the `<br>` tag, a <b");
+        // What's whole as it's written has none: a longer code span, an escape, a follow-up's prompt.
+        for text in ["``a ` <br> b``", "Use \\<br> here", ":codex-followup[Fix]{prompt=\"Replace <br> with a newline\"}"] {
+            assert_eq!(with_breaks(text), text);
+            let item = text.replace("<br>", "<li>");
+            assert_eq!(cell(&item), [words(0, item)]);
+        }
+        assert_eq!(with_breaks("a ` b<br>c"), "a ` b\nc");
         assert!(["<br>", "  <br/> <br>"].into_iter().all(is_break_line));
         assert!(!["", "a<br>", "`<br>`", "<br"].into_iter().any(is_break_line));
     }
@@ -253,6 +273,8 @@ mod tests {
         for end in ["", "<", "</", "</l", "</li>", "</li><", "</li></ul"] {
             assert_eq!(cell(&format!("<ul><li>a{end}")), [list(0, false, 1, &["a"])], "{end}");
         }
+        // Only what could be one of its tags is left for when it's whole.
+        assert_eq!(cell("<ul><li>x<y"), [list(0, false, 1, &["x<y"])]);
     }
 
     #[test]

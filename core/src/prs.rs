@@ -391,7 +391,8 @@ fn readable(text: &str) -> String {
         if kept.trim().is_empty() && !line.trim().is_empty() {
             continue;
         }
-        out.push(kept);
+        // One that's only a `<br>` is a gap, and a text of nothing else has nothing to show.
+        out.push(if crate::md_html::is_break_line(&kept) { String::new() } else { kept });
     }
     out.join("\n").trim_end().to_string()
 }
@@ -482,6 +483,8 @@ mod tests {
         // A table's row stays one, with what its cells hold.
         let row = "| a |\n|---|\n| `x`<br>`y` |\n| <ul><li>one</li></ul> |";
         assert_eq!(readable(row), row);
+        assert_eq!(readable("<br>"), "");
+        assert_eq!(readable("One.\n<br>\nTwo."), "One.\n\nTwo.");
         assert_eq!(readable("<details><SUMMARY>Logs</SUMMARY>\n\nlong\n</details>"), "Logs\n\nlong");
         // Code is as written, in a block or in a line.
         let code = "```html\n<sub>x</sub> <!-- y -->\n```";

@@ -1547,7 +1547,7 @@ fn pictures_at(text: &str, path: fn(&str) -> Option<String>) -> Vec<(usize, usiz
 
 /// Past a code span opened by `ticks` backticks that end at `start`: where it closes, or `start`
 /// where it never does, so its backticks are only themselves.
-fn past_code_span(text: &str, start: usize, ticks: usize) -> usize {
+pub(crate) fn past_code_span(text: &str, start: usize, ticks: usize) -> usize {
     let b = text.as_bytes();
     let mut j = start;
     while j < b.len() {
@@ -2228,6 +2228,12 @@ mod tests {
         assert_eq!(blocks("One.\n<br>\nTwo.<br/>"), [para("One."), para("Two.")]);
         assert_eq!(blocks("- a<br>b"), [list(false, 1, &["a\nb"])]);
         assert_eq!(blocks("```html\n<br>\n```"), [MdBlock::Code { text: "<br>".into(), run: CodeRun::No }]);
+        // A follow-up's prompt, and code in longer marks, are as they're written.
+        let follow_up = markdown(":codex-followup[Fix]{prompt=\"Replace <br> with a newline\"}".into());
+        let [MdPart { block: MdBlock::Paragraph { text }, .. }] = follow_up.as_slice() else { panic!("{follow_up:?}") };
+        let url = text.split_once("](").unwrap().1.trim_end_matches(')');
+        assert_eq!(directives::follow_up_prompt(url.into()).as_deref(), Some("Replace <br> with a newline"));
+        assert_eq!(blocks("``a ` <br> b``"), [para("``a ` <br> b``")]);
         // A prompt is as you typed it.
         let typed: Vec<_> = parts_as("| a |\n|---|\n| <ul><li>z</li></ul> |\n\nDrop the <br> here\n<br>", true).into_iter().map(|(_, b)| b).collect();
         assert_eq!(typed, [MdBlock::Table { align: vec![MdAlign::Plain], head: cells_of(&["a"]), rows: vec![cells_of(&["<ul><li>z</li></ul>"])] }, para("Drop the <br> here\n<br>")]);
